@@ -684,6 +684,16 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 		}
 		return nil
 	}, finish)
+	if errors.Is(err, errExecutionChanged) {
+		// Preparation or the operator changed the ticket first. Retry and Restart
+		// reconcile only an interrupted journal.
+		rec.Phase = "recovery_required"
+		if err := saveExecution(cfg, rec); err != nil {
+			d.retainFinalizationReservation(task, t)
+			log.Error("persist interrupted workflow", "err", err)
+		}
+		return
+	}
 	if err != nil {
 		log.Error("commit workflow transition", "err", err)
 		return

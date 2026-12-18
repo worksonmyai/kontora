@@ -179,13 +179,20 @@ func branchCheckoutOpts(t *testing.T, f branchFixture, lookup BranchLookup) (*Ma
 	}
 }
 
+// handoverSource is where another ticket's checkout sits in TestExistingBranchCheckout.
+func handoverSource(f branchFixture) string {
+	return filepath.Join(filepath.Dir(f.repo), "worktrees", "checkout", "tst-source")
+}
+
 func TestExistingBranchCheckout(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name string
 		// setup prepares refs before lookup; change alters them after the save.
 		setup, change func(t *testing.T, f branchFixture)
-		wantErr       string
+		// handover offers the checkout at handoverSource.
+		handover bool
+		wantErr  string
 	}{
 		{name: "local unpublished commit", setup: func(t *testing.T, f branchFixture) {
 			commitOn(t, f.repo, "refs/heads/"+testBranch, "main", "local work")
@@ -229,6 +236,11 @@ func TestExistingBranchCheckout(t *testing.T) {
 		}, change: func(t *testing.T, f branchFixture) {
 			mustGit(t, f.repo, "worktree", "add", filepath.Join(t.TempDir(), "other"), testBranch)
 		}, wantErr: "outside this ticket's worktree"},
+		{name: "taken over from another ticket", setup: func(t *testing.T, f branchFixture) {
+			commitOn(t, f.repo, "refs/heads/"+testBranch, "main", "local work")
+		}, change: func(t *testing.T, f branchFixture) {
+			mustGit(t, f.repo, "worktree", "add", handoverSource(f), testBranch)
+		}, handover: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newBranchFixture(t)
@@ -239,6 +251,13 @@ func TestExistingBranchCheckout(t *testing.T) {
 				tc.change(t, f)
 			}
 			m, opts := branchCheckoutOpts(t, f, lookup)
+			if tc.handover {
+				common, err := CommonDir(f.repo)
+				require.NoError(t, err)
+				source, err := resolvedPath(handoverSource(f))
+				require.NoError(t, err)
+				opts.Handover = &Handover{From: Checkout{Repository: common, Path: source, Branch: testBranch}}
+			}
 			before, err := gitOutput(f.repo, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes")
 			require.NoError(t, err)
 			path, created, err := m.CreateContext(ctx, opts)
@@ -252,6 +271,9 @@ func TestExistingBranchCheckout(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.True(t, created)
+			if tc.handover {
+				require.NoDirExists(t, handoverSource(f))
+			}
 			require.NoError(t, CheckBranch(f.repo, path, testBranch))
 			require.Equal(t, lookup.SHA, prFixtureRef(t, path, "HEAD"))
 			require.True(t, hasCommit(ctx, f.repo, lookup.BaseSHA))

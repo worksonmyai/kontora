@@ -509,7 +509,9 @@ lookup, review the new values before creating the ticket.
 
 If the branch is checked out in another worktree, or another ticket is queued
 or running on it, the lookup says so. You can save a draft, but queueing it
-fails until the checkout is free. A pull request reference, which a workflow
+fails until the checkout is free. A Done ticket's checkout does not block the
+ticket: the new ticket can [take it over](#take-over-the-checkout-of-a-done-ticket).
+A pull request reference, which a workflow
 declares with `mode: reference`, accepts forks and merged pull requests and
 never changes the ticket's checkout.
 
@@ -597,8 +599,10 @@ description.
 Before the first checkout, Kontora repeats the lookup. If the branch moved, was
 deleted, or is now checked out somewhere else, or if the base on `origin` no
 longer contains the saved base commit, the ticket pauses before an agent starts.
-Check and save the input again to continue. Kontora never creates the branch
-from the base and never resets an existing branch.
+Check and save the input again to continue. If a Done ticket's checkout holds
+the branch, the ticket [takes it over](#take-over-the-checkout-of-a-done-ticket)
+instead of pausing. Kontora never creates the branch from the base and never
+resets an existing branch.
 
 The base commit is fetched into the repository for the merge, but Kontora does
 not move the local base branch or `origin/BASE`. A private ref keeps the base
@@ -612,6 +616,37 @@ Cleanup removes the worktree and keeps the branch. Kontora does not push the
 branch unless the workflow does. Another ticket without a pull request or
 branch input cannot reuse this worktree for the same branch name; its run
 pauses.
+
+#### Take over the checkout of a Done ticket
+
+A ticket with a pull request or branch input runs in its own checkout of the
+branch, and Git allows only one checkout of a branch. When the worktree of a
+Done ticket holds the branch, the new ticket takes that worktree over when it
+starts. Kontora moves it with `git worktree move` to the new ticket's worktree
+path and records it as the new ticket's checkout. Ignored files, such as
+installed dependencies and build output, move with it. Both tickets get a note
+with the old and the new path. The ticket preview says which checkout moves.
+
+Kontora takes over the checkout only if all of these are true:
+
+- The ticket that holds it is Done, and no run, review, action, workflow wait
+  or board transfer holds that ticket.
+- Kontora recorded the checkout for that ticket.
+- The checkout has no uncommitted changes and no untracked files. No merge or
+  rebase is in progress, and Git does not report the checkout as locked or
+  prunable.
+- Nothing exists at the new ticket's worktree path.
+- The branch passes the checks for a new checkout. For a pull request, the
+  local branch must be at the pull request head on `origin`. For a branch
+  input, the branch must still be at the saved commit.
+
+If a condition is false, the preview gives the reason, and a ticket that
+starts anyway pauses with it. A ticket in Human review keeps its checkout
+until you move it to Done.
+
+The `worktree_created` hooks run for the moved checkout. The `worktree_removed`
+hooks do not run for the Done ticket, and its later cleanup does not remove the
+moved checkout.
 
 #### Scheduled pickup
 

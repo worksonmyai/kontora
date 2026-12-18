@@ -1574,7 +1574,10 @@ reference lookup adds `head_repo`, and `fork` when the head repository differs.
 `matches` lists them, newest first. Look one up by its link. For a checkout
 lookup, `blocker` explains why the checkout cannot start now, for example
 because the branch is checked out elsewhere or another ticket holds it. Such a
-ticket can only be saved as a draft. For a lookup that cannot be used, read
+ticket can only be saved as a draft. A Done ticket's checkout that the new
+ticket can [take over](tickets.md#take-over-the-checkout-of-a-done-ticket) is not a
+blocker. The template preview adds a warning that names that checkout
+instead. For a lookup that cannot be used, read
 `status` and `error`. `unverifiable` means GitHub no longer names the head
 repository.
 
@@ -1613,9 +1616,10 @@ Creating a ticket as `todo`, queueing a draft with `POST /api/tickets/{id}/run`
 or a move to `todo`, changing the pull request or branch of a `todo` ticket,
 and a template preview with `status: todo` check the checkout again. They
 return `409`, or a preview blocker, when the origin URL does not match the
-repository, the branch is checked out in another worktree, or another ticket
-is queued, active or running on it. Pickup checks the daemon's reservations
-again before it creates the worktree or runs a hook.
+repository, the branch is checked out in another worktree that the ticket
+cannot take over, or another ticket is queued, active or running on it. Pickup
+checks the daemon's reservations again before it creates the worktree or runs
+a hook.
 
 A reference input takes the link and the reviewed `sha` from a reference
 lookup, plus optional `head_repo` and `state`. The daemon stores it as
@@ -1646,7 +1650,7 @@ completed lookup returns HTTP 200. Read `status`:
 | `unsafe` | The branch is `main`, `master`, the default branch or the base, is a symbolic ref locally or on `origin`, or differs from a local branch only in letter case. |
 | `missing` | The branch is not local or on `origin`, or the base is not on `origin`. |
 | `behind`, `diverged` | The local branch does not contain the `origin` branch. |
-| `occupied` | The branch is checked out in another worktree. |
+| `occupied` | The branch is checked out in another worktree, and it is not a Done ticket's checkout that the new ticket can take over. |
 | `unknown` | `origin` has commits the checkout has not fetched, so Kontora cannot compare them with the local branch. The lookup never fetches. Run `git fetch origin` in the project and look up again. |
 | `unconfigured` | No project has that name. |
 | `network` | `origin` could not be read. Retry. |

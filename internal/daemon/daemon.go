@@ -2669,15 +2669,19 @@ func (d *Daemon) prepareLaunchWorktree(taskCtx context.Context, p prepareWorktre
 		d.pauseExecution(taskCtx, p.t, p.filePath, err.Error())
 		return "", "", false
 	}
-	repoPath, wtPath, created, err := d.createLaunchWorktree(taskCtx, p.cfg, p.t, p.branch, p.existingOnly)
+	repoPath, wtPath, created, taken, err := d.createLaunchWorktree(taskCtx, p.cfg, p.t, p.branch, p.existingOnly)
 	if err != nil {
 		p.log.Error("create worktree failed", "path", repoPath, "err", err)
 		d.pauseExecution(taskCtx, p.t, p.filePath, "create worktree failed: "+err.Error())
 		return "", "", false
 	}
-	if !created {
+	switch {
+	case taken != nil:
+		p.log.Info("worktree taken over", "path", wtPath, "branch", p.branch, "from_ticket", taken.source, "from", taken.from)
+		d.noteCheckoutHandover(taskCtx, p, taken, wtPath)
+	case !created:
 		p.log.Info("reusing existing worktree for branch", "path", wtPath, "branch", p.branch)
-	} else {
+	default:
 		p.log.Info("worktree created", "path", wtPath, "branch", p.branch)
 	}
 	if p.t.HasCheckoutInput() && !d.executionCurrent(taskCtx, p.t, p.filePath) {

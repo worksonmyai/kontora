@@ -264,6 +264,43 @@ func TestPullRequestCheckoutPreflight(t *testing.T) {
 	require.Equal(t, []string{fmt.Sprintf("Ticket %s is queued or active on branch feature/review. Save the ticket as a draft.", first.ID)}, queued.Blockers)
 }
 
+func TestPullRequestCheckoutPreflightOffersDoneTicketCheckout(t *testing.T) {
+	h, d := newTicketInputDaemon(t)
+	ctx := t.Context()
+	patch := prInputPatch(prTestSHA, "main")
+	patch["scope"] = json.RawMessage(`"all threads"`)
+	preview := func() web.TemplateTicketPreview {
+		t.Helper()
+		p, err := d.PreviewTemplateTicket(ctx, web.TemplateTicketRequest{Template: "address-review", Status: "todo", Inputs: patch})
+		require.NoError(t, err)
+		return p
+	}
+	source, err := ticket.ParseBytes([]byte(h.taskMD("tst-source", "done", "one-stage")))
+	require.NoError(t, err)
+	require.NoError(t, source.SetField("branch", "feature/review"))
+	data, err := source.Marshal()
+	require.NoError(t, err)
+	file := h.writeTicket("tst-source.md", string(data))
+	d.tickets[source.ID] = newTicketState(source, file)
+	path := filepath.Join(h.wtDir, h.repoName, source.ID)
+	mustGit(t, h.repoDir, "worktree", "add", "-b", "feature/review", path)
+	require.NoError(t, rememberTicketCheckout(h.cfg, worktree.CreateOpts{RepoPath: h.repoDir, TaskID: source.ID, Branch: "feature/review"}, path))
+
+	queued := preview()
+	require.Empty(t, queued.Blockers)
+	require.NotEmpty(t, queued.PreviewToken)
+	require.Contains(t, strings.Join(queued.Warnings, "\n"), "Kontora moves the checkout of Done ticket tst-source")
+	require.Empty(t, d.LookupPullRequest(ctx, web.PRLookupQuery{URL: prTestURL}).Blocker)
+
+	reviewing := source.Clone()
+	require.NoError(t, reviewing.SetField("status", string(ticket.StatusHumanReview)))
+	d.tickets[source.ID] = newTicketState(reviewing, file)
+	queued = preview()
+	require.Len(t, queued.Blockers, 1)
+	require.Contains(t, queued.Blockers[0], "Branch feature/review is checked out for ticket tst-source")
+	require.Contains(t, queued.Blockers[0], "Only a Done ticket hands over its checkout")
+}
+
 func TestPullRequestLaunchRefusesLateCheckoutConflict(t *testing.T) {
 	h, d := newTicketInputDaemon(t)
 	created, err := d.CreateTicket(web.CreateTicketRequest{Title: "Review", Pipeline: "review-pr", Status: "open", Inputs: prInputPatch(prTestSHA, "main")})
@@ -274,9 +311,10 @@ func TestPullRequestLaunchRefusesLateCheckoutConflict(t *testing.T) {
 	d.mu.Lock()
 	d.runningBranches[common+"\x00feature/review"] = "tst-other"
 	d.mu.Unlock()
-	_, path, _, err := d.createLaunchWorktree(t.Context(), d.config(), stored, stored.Branch, false)
+	_, path, _, taken, err := d.createLaunchWorktree(t.Context(), d.config(), stored, stored.Branch, false)
 	require.ErrorContains(t, err, "checkout conflict: Branch feature/review is reserved by ticket tst-other")
 	require.Empty(t, path)
+	require.Nil(t, taken)
 	require.NoDirExists(t, d.pullRequestCheckoutPath(filepath.Base(h.repoDir), created.ID), "nothing touches the checkout")
 }
 

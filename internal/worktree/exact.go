@@ -311,6 +311,16 @@ func checkExactWorkspace(repo, ref, path, oid string, clean bool) error {
 }
 
 func requireClean(path string) error {
+	return requireStatusClean(path, true)
+}
+
+// requireNoLocalChanges is requireClean without the ignored files, such as
+// installed dependencies and build output.
+func requireNoLocalChanges(path string) error {
+	return requireStatusClean(path, false)
+}
+
+func requireStatusClean(path string, ignored bool) error {
 	// Git status can hide edits under these index flags. Preserve the flags and workspace for explicit recovery.
 	out, err := gitOutput(path, "--no-optional-locks", "ls-files", "-v", "-z")
 	if err != nil {
@@ -323,7 +333,11 @@ func requireClean(path string) error {
 	}
 	// Inspect the filesystem directly; an fsmonitor hook can both hide changes
 	// and run arbitrary work while the caller holds its admission locks.
-	out, err = gitOutput(path, "--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none")
+	args := []string{"--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"}
+	if ignored {
+		args = append(args, "--ignored=matching")
+	}
+	out, err = gitOutput(path, args...)
 	if err != nil {
 		return err
 	}

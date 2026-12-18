@@ -23,7 +23,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/worktree"
 )
 
-func prepareCreateTicketInputs(ctx context.Context, cfg *config.Config, req *web.CreateTicketRequest) (ticket.InputValues, map[string]string, error) {
+func prepareCreateTicketInputs(ctx context.Context, cfg *config.Config, req *web.CreateTicketRequest, handover branchHandover) (ticket.InputValues, map[string]string, error) {
 	if req.Kind != "" {
 		if req.Template != "" || len(req.Inputs) != 0 {
 			return nil, nil, invalidTicketInput("epics cannot use templates or workflow inputs")
@@ -47,7 +47,7 @@ func prepareCreateTicketInputs(ctx context.Context, cfg *config.Config, req *web
 	}
 	pipeline, _ := cfg.ResolveTicketDefaults(req.Path, req.Pipeline, req.Agent, req.Parent != "")
 	defs := append(slices.Clone(cfg.Pipelines[pipeline].Inputs), tmpl.Inputs...)
-	values, binding, err := resolveInputPatch(ctx, cfg, defs, nil, req.Inputs, nil, boardTicketExists(cfg))
+	values, binding, err := resolveInputPatch(ctx, cfg, defs, nil, req.Inputs, nil, handover, boardTicketExists(cfg))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -321,8 +321,19 @@ func removableInput(def config.InputDefinition, current any, existing bool) erro
 	return nil
 }
 
+// freeCheckout names the checkout that does not make a branch occupied: own,
+// or without own the Done ticket's checkout that handover finds.
+func freeCheckout(own *worktree.Checkout, handover branchHandover) func(project, branch string) *worktree.Checkout {
+	return func(project, branch string) *worktree.Checkout {
+		if own != nil || handover == nil {
+			return own
+		}
+		return handover(project, branch)
+	}
+}
+
 // own is the checkout recorded for the edited ticket, nil for a new ticket.
-func resolveInputPatch(ctx context.Context, cfg *config.Config, defs []config.InputDefinition, before ticket.InputValues, patch map[string]json.RawMessage, own *worktree.Checkout, ticketExists func(string) bool) (ticket.InputValues, *checkoutBinding, error) {
+func resolveInputPatch(ctx context.Context, cfg *config.Config, defs []config.InputDefinition, before ticket.InputValues, patch map[string]json.RawMessage, own *worktree.Checkout, handover branchHandover, ticketExists func(string) bool) (ticket.InputValues, *checkoutBinding, error) {
 	if len(patch) == 0 {
 		return before, nil, validateRequiredInputs(defs, before)
 	}
@@ -406,7 +417,7 @@ func resolveInputPatch(ctx context.Context, cfg *config.Config, defs []config.In
 		return nil, nil, err
 	}
 	if checkout.Type == config.InputGitBranch {
-		b, err := verifySubmittedBranch(ctx, cfg, checkoutRaw, own)
+		b, err := verifySubmittedBranch(ctx, cfg, checkoutRaw, freeCheckout(own, handover))
 		if err != nil {
 			return nil, nil, err
 		}
@@ -496,7 +507,7 @@ func needsInputUpdate(cfg *config.Config, t *ticket.Ticket, req web.UpdateTicket
 	return target != t.Pipeline && (len(cfg.Pipelines[target].Inputs) > 0 || len(cfg.Pipelines[t.Pipeline].Inputs) > 0 || len(t.Inputs) > 0)
 }
 
-func prepareInputUpdate(ctx context.Context, cfg *config.Config, before *ticket.Ticket, req web.UpdateTicketRequest) (*preparedInputUpdate, error) {
+func prepareInputUpdate(ctx context.Context, cfg *config.Config, before *ticket.Ticket, req web.UpdateTicketRequest, handover branchHandover) (*preparedInputUpdate, error) {
 	if !needsInputUpdate(cfg, before, req) {
 		return nil, nil
 	}
@@ -548,7 +559,7 @@ func prepareInputUpdate(ctx context.Context, cfg *config.Config, before *ticket.
 	if stored == nil {
 		stored = ticket.InputValues{}
 	}
-	values, binding, err := resolveInputPatch(ctx, cfg, defs, stored, req.Inputs, own, boardTicketExists(cfg))
+	values, binding, err := resolveInputPatch(ctx, cfg, defs, stored, req.Inputs, own, handover, boardTicketExists(cfg))
 	if err != nil {
 		return nil, err
 	}

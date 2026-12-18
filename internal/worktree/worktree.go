@@ -140,7 +140,7 @@ func FindWorktreeForBranch(repoPath, branch string) (string, error) {
 
 type branchCheckout struct {
 	path, ref, lockReason string
-	prunable              bool
+	locked, prunable      bool
 }
 
 func findBranchCheckout(repoPath, branch string) (branchCheckout, error) {
@@ -157,7 +157,7 @@ func findBranchCheckout(repoPath, branch string) (branchCheckout, error) {
 		case "branch":
 			entry.ref = value
 		case "locked":
-			entry.lockReason = value
+			entry.locked, entry.lockReason = true, value
 		case "prunable":
 			entry.prunable = true
 		case "":
@@ -232,6 +232,9 @@ type CreateOpts struct {
 	// ExistingBranch starts the checkout on Branch as saved by a git_branch
 	// input. Base names the origin branch it merges from.
 	ExistingBranch *BranchCheckout
+	// Handover names another ticket's checkout of Branch that a pull request
+	// or branch checkout may move to its own path instead of adding one.
+	Handover *Handover
 	// BeforeAdd records preparation for a new checkout before Git can register it.
 	// It is not called when reusing an existing checkout.
 	BeforeAdd func(path string) error
@@ -249,6 +252,8 @@ func (m *Manager) CreateContext(ctx context.Context, opts CreateOpts) (wtPath st
 		if err := ValidatePullRequestBranches(opts.Branch, opts.Base); err != nil {
 			return "", false, err
 		}
+	} else if opts.Handover != nil {
+		return "", false, fmt.Errorf("only a pull request or branch checkout can take over another checkout")
 	}
 	if opts.ExistingBranch != nil && (opts.ExistingBranch.Base != opts.Base || strings.EqualFold(opts.Branch, "main") || strings.EqualFold(opts.Branch, "master")) {
 		return "", false, fmt.Errorf("branch input %q cannot start a ticket checkout on base %q", opts.Branch, opts.Base)
@@ -262,6 +267,11 @@ func (m *Manager) CreateContext(ctx context.Context, opts CreateOpts) (wtPath st
 		}
 		if err := checkWorktreeOwnership(opts.RepoPath, m.Path(opts.RepoName, opts.TaskID), leases); err != nil {
 			return err
+		}
+		if opts.Handover != nil {
+			if err := checkWorktreeOwnership(opts.RepoPath, opts.Handover.From.Path, leases); err != nil {
+				return err
+			}
 		}
 		var createErr error
 		common := filepath.Dir(filepath.Dir(leasePath))

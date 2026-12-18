@@ -1083,11 +1083,11 @@ If a launched submission fails or lacks acknowledgement, read the ticket before 
 
 ### The stage brief
 
-Every stage agent is also given a short brief, appended to its own system prompt with `--append-system-prompt`. The stage prompt says what to do; the brief says who is in charge of the ticket.
+Kontora appends a short brief to the system prompt of Claude and Pi stage agents. The stage prompt describes the work. The brief tells the agent to follow the run's result instructions and the shared [handoff instructions](#stage-handoffs).
 
-Kontora decides the ticket's next status from the execution and, for supervised work, its explicit result and final validation. Exit zero alone cannot advance supervised work. An agent that sets the status itself is not signalling an outcome, it is overriding one: the daemon reads any such write as a human's, kills the run and discards the exit, so the step's `on_success` never applies and no final summary is written. An owned supervised run may still record a failed cancellation history entry. The built-in brief states that, points the agent at the shared [handoff instructions](#stage-handoffs), and names the verbs the CLI refuses.
+Kontora decides the ticket's next status. Exit zero alone cannot replace a required result. Graph agents require a result by default. Supervised runs also require a result and final validation. If an agent changes its own status, the daemon treats the change as a human override. It stops the run and discards the exit. The step's `on_success` never applies and no final summary is written. An owned supervised run may still record a failed cancellation history entry.
 
-Those refusals are real, not advice. The daemon exports `KONTORA_TICKET_ID` to the agent, and `done`, `cancel`, `move`, `pause`, `retry`, `skip`, `set-stage` and `schedule` aimed at that ticket are rejected before anything is written, as is `archive`, which sweeps the whole store. A prefix counts: `kontora done kon-q` is refused while `kon-q88f` is running. Everything else, `note` and `summary` included, is untouched, and the same commands work normally against any other ticket and from any shell outside a run.
+With `KONTORA_TICKET_ID` set, the CLI refuses `done`, `cancel`, `move`, `pause`, `retry`, `skip`, `set-stage`, `schedule`, `workflow-restart` and `release` on that ticket. A matching prefix also counts. The CLI refuses `archive`, deployment receipts, `plugin run` and `plugin redeliver` from stage agents regardless of target. Agents can still use `note` and `summary`.
 
 Set `system_prompt:` to replace the whole built-in brief. Kontora uses the replacement as literal text, not a template. A replacement that needs the ticket ID must state the rule without naming it. Only `claude` and `pi` agents take the flag; every other agent receives no brief either way. An empty or whitespace-only value keeps the built-in brief.
 
@@ -1424,8 +1424,10 @@ a new invocation of the same visit.
 The ticket's `stage` is a node ID, not a template name or list position.
 Execution identity, visit identity, loop counts and definition fingerprint are
 stored in `graph_state`; history retains provenance across retries and restarts.
-A changed effective graph, stage, agent or relevant execution configuration
-pauses an existing execution rather than silently adopting the new definition.
+When the fingerprint changes, the next pickup can adopt the new definition if
+it accepts the saved node, loop counts and last result. A saved wait or frozen
+action inputs prevent adoption. If Kontora pauses the execution, restore the
+matching definition or inspect earlier effects before restarting.
 Changing `summary_prompt` or `final_outcome` does not change the fingerprint.
 Use [workflow controls](cli.md#kontora-workflow-restart-ticket_id) after inspection.
 `retry` keeps the same executable visit and loop counts, or repeats a paused
@@ -1616,8 +1618,10 @@ Conditions, loops, and declared waits do not replace the producer. A check
 supplies its exit code and exact invocation log reference, plus a UTF-8 excerpt
 of the first 16 KiB at most. The prompt distinguishes unavailable, empty, and
 truncated output. Kontora never substitutes another attempt's visit log. A
-successful agent supplies the validated result summary and any declared verdict,
-not transcript text. An agent that takes a `blocked` edge supplies the validated
+successful agent with an explicit result supplies its validated summary and
+any declared verdict. Success through `completion: exit_code` without a report
+supplies no summary, verdict or delivery outputs. Require an explicit result
+if another node needs them. An agent that takes a `blocked` edge supplies the validated
 summary and next step. An ordinary agent failure identifies the producer but
 has no accepted summary or verdict. An accepted plugin action supplies its
 summary but no verdict or check output. Suspension, interruption, a rejected

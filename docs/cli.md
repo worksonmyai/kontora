@@ -35,7 +35,7 @@ See [Shell completions](configuration.md#shell-completions) for ticket ID sugges
 | `TICKETS_DIR` | the same commands | Compatibility alias for the standalone `ticket` CLI. Read only when `KONTORA_TICKETS_DIR` is unset or blank. |
 | `KONTORA_AGENT` | `kontora note` | The configured name of the agent the run belongs to. The daemon exports it to the agents it spawns, so an agent's own note is signed with the name it runs as. `--author` outranks it. |
 | `KONTORA_STAGE` | agents and hooks | The stage the run belongs to. |
-| `KONTORA_TICKET_ID` | stage agents and lifecycle commands | Current ticket; blocks `done`, `cancel`, `move`, `pause`, `retry`, `skip`, `set-stage`, `schedule`, `workflow-restart`, and `release` on that ticket. Stage agents also cannot run `archive` or publish deployment receipts with `release`. |
+| `KONTORA_TICKET_ID` | stage agents and lifecycle commands | Current ticket; blocks `done`, `cancel`, `move`, `pause`, `retry`, `skip`, `set-stage`, `schedule`, `workflow-restart`, and `release` on that ticket. Stage agents also cannot run `archive`, `plugin run`, `plugin redeliver` or publish deployment receipts with `release`. |
 | `KONTORA_RESULT_VERSION` | `result`, `wait` | Bound protocol: `1` for legacy supervised runs, `2` for graph agents, `3` for wake-enabled graph agents. |
 | `KONTORA_WAKE_MAX` | `result`, `wait` | Captured positive wake allowance for version 3. |
 | `KONTORA_CHECK_TIMEOUT` | `result`, `wait` | Captured positive probe timeout as a Go duration for version 3. |
@@ -43,7 +43,7 @@ See [Shell completions](configuration.md#shell-completions) for ticket ID sugges
 | `KONTORA_NODE_VISIT_ID` | graph results | Current executable visit identity, retained on retry. |
 | `KONTORA_DEFINITION_FINGERPRINT` | graph results | Bound effective workflow definition fingerprint. |
 | `KONTORA_RESULT_VERDICTS` | graph results | JSON array of this node's declared verdicts. |
-| `KONTORA_RESULT_ALLOW_OUTPUTS` | graph results and Pi | The daemon sets `1` for graph agent nodes. Do not set it in agent or check configuration. |
+| `KONTORA_RESULT_ALLOW_OUTPUTS` | `result` and Pi | The daemon sets `1` for graph agent nodes and in-place follow-ups. Do not set it in agent or check configuration. |
 | `KONTORA_EXIT_CODE_COMPLETION` | graph results and Pi | The daemon sets `1` for an invocation bound to `completion: exit_code`. Set the mode in the workflow definition, not the environment. |
 | `KONTORA_INVOCATION_ID` | `result` | Identity of this physical invocation; changes on retry and resume-to-fresh fallback. |
 | `KONTORA_RESULT_TICKET` | `result` | Exact ticket identity bound to this invocation. |
@@ -62,7 +62,7 @@ The ticket directory environment variables override the config file. A stray exp
 
 The daemon sets `KONTORA_WORKFLOW_EXECUTION_ID` and the following variables for
 [command conditions](configuration.md#command-conditions). The `KONTORA_LAST_*`
-values refer to the latest agent or check result, not a prior condition evaluation.
+values refer to the latest agent, check or plugin action result. A condition evaluation does not replace that result.
 Unavailable `KONTORA_LAST_*` values are empty strings.
 
 | Variable | Value |
@@ -535,7 +535,9 @@ to pass.
 
 The ticket must have a saved execution. The target can be an agent, check,
 action, loop or wait. The daemon refuses any target that can reach a condition
-without producing the result it needs. Unlike a restart at entry, `--from`
+without producing the result it needs. A path to a node that binds `delivery.commit`
+or `previous.outputs` also needs a preceding executable in the new execution.
+Start at or before the producer. Unlike a restart at entry, `--from`
 does not cancel a wait or clear recovery records. An active wait, queued
 continuation, running probe or pending recovery record blocks the request.
 Unresolved dependencies block a restart that would run an executable node.
@@ -631,7 +633,8 @@ For graphs, the owning daemon follows the `complete` port for an agent or the
 `pass` port for a check. The daemon can skip an action or condition only if all
 its ports lead to the same node. It cannot skip a wait, loop, or end node.
 The destination must be executable or an `end`. Otherwise, use `set-stage` to
-choose an executable node.
+choose an executable node. You cannot skip to an action that requires
+`delivery.commit` or `previous.outputs`. Run the producer first.
 
 A skip to an executable node queues dependency-ready work even with automatic
 pickup off. A skip to an end applies its configured status and keeps the
@@ -647,7 +650,8 @@ Selects a named legacy stage or an executable graph node ID. It preserves status
 For graphs, only selecting the current executable visit is a no-op. Any other
 selection creates a new visit in the same execution, even if the graph visited
 that node before. The target does not need an incoming edge from the current
-node. Use `kontora view TICKET_ID` to find node IDs and `kontora retry TICKET_ID`
+node. You cannot select a new visit at an action that requires `delivery.commit`
+or `previous.outputs`. Use `kontora view TICKET_ID` to find node IDs and `kontora retry TICKET_ID`
 to run a selection on a paused ticket.
 
 Before `skip` or `set-stage`, pause running work or an armed workflow wait.
@@ -1155,7 +1159,9 @@ markers, and phase checkpoints are not terminal results.
 
 #### Delivery outputs
 
-Only a complete graph agent result (version 2 or 3) can include `outputs`.
+A `complete` result can include `outputs` for a graph agent (version 2 or 3)
+or an in-place follow-up (version 2). Kontora records follow-up reports separately.
+They cannot supply [workflow inputs](configuration.md#plugin-workflow-inputs).
 Omit `outputs` if there is nothing verified to report. Use a single object for
 `commit` and `pull_request`. Each other kind is a nonempty ordered list of
 objects. Omit unused kinds and optional fields. All entry fields are nonblank
@@ -1486,10 +1492,12 @@ Field names match regardless of case. Each field can appear only once per event.
   if the node declares any. An agent event with `outcome: blocked` must omit
   `verdict`. It takes the `blocked` edge if configured. Otherwise the simulation
   stops at that node with status `paused` and exits nonzero.
-- Action events supply only `node` and an outgoing `port`.
-- Human and deployment wait events use `wait: released` or, when configured,
-  `wait: timeout`. Plugin wait events use any outgoing port, including `timeout`.
-  Omit completion fields for all wait events.
+- Action events use `node` and an outgoing `port`, for example `{"node":"package","port":"uploaded"}`.
+- Wait events use `wait`, not `port`. For a plugin wait, supply a declared port,
+  for example `{"node":"checks","wait":"pass"}`. For a human or deployment wait,
+  use `released`. Any wait with a timeout also accepts `timeout`.
+- Omit `outcome`, `exit_code` and `verdict` for actions and waits. A successful
+  agent, action or non-timeout plugin probe can include [delivery outputs](#delivery-outputs).
 
 A command condition event supplies only `node` and `exit_code`, for example
 `{"node":"has-notes","exit_code":0}`. Do not supply `outcome`, `verdict`, or
@@ -1508,10 +1516,26 @@ For example, save this as `scenario.json` to try one repair and a human release:
 ]
 ```
 
-The trace prints ordered transitions and the final cursor. An end, an ordinary
-failure that pauses for lack of a failure edge, and a node missing its next
-event exit zero. A rejected transition, including an unexpected node or extra
-event after a pause or end, exits nonzero.
+For a plugin action followed by a wait that binds `delivery.commit`, supply the
+report on the action. The trace names the producer and the selected commit:
+
+```json
+[
+  {"node":"package", "port":"uploaded", "outputs":{
+    "commit":{"sha":"0123456789abcdef0123456789abcdef01234567", "subject":"Build package"}}},
+  {"node":"checks", "wait":"pass"}
+]
+```
+
+A probe's outputs belong to the wait transition. They do not replace the
+preceding executable's report. To test missing evidence, omit `outputs` and
+stop the scenario after `package`. The graph pauses at `checks` before the probe.
+For a complete example, run `kontora skills show plugins 'Test a workflow action'`.
+
+Read the `Final:` line. An end, a wait, missing scenario input and a pause for
+missing evidence or an ordinary failure without a failure edge all exit zero.
+A rejected transition, including an unexpected node or extra event after a
+pause or end, exits nonzero.
 
 Preflight explores agent verdicts that can fit in a result file, ordinary agent
 failures, and configured `blocked` edges. It explores representative check exits
@@ -1523,7 +1547,9 @@ of its branches.
 
 For a fresh ticket, preflight assumes there is no checkout until an agent, check,
 or action completes. It warns with a witness path if a deployment wait or a plugin wait that
-needs `worktree` or `commit` can be reached before then. Preflight assumes each
+needs `worktree`, `commit` or `delivery.commit` can be reached before then.
+It can warn about a producer that cannot supply a required report, but cannot
+verify a real report or Git ancestry. Preflight assumes each
 earlier wait can release or time out. It does not look for a checkout. At runtime,
 an existing checkout can let the wait start; it does not release the wait.
 
@@ -1546,6 +1572,9 @@ Pass `--run-plugin-doctor` only if you trust the config and its scripts. The fla
 
 ### `kontora plugin`
 
+For new extensions, start with the [API 2 guide](plugin-development.md#choose-an-extension).
+Use `plugin test` to execute Lua offline and `workflow-simulate` to check graph routing separately.
+
 | Command | What it does |
 |---------|--------------|
 | `kontora plugin list` | Print live plugin status, errors, and counters as JSON. Includes unconfigured bundled plugins. |
@@ -1553,7 +1582,7 @@ Pass `--run-plugin-doctor` only if you trust the config and its scripts. The fla
 | `kontora plugin describe NAME\|PATH` | Print the Lua descriptor as JSON. |
 | `kontora plugin check PATH` | Check the script and descriptor. Warn if a wait mode has `min_poll` below 10 seconds. |
 | `kontora plugin call NAME\|PATH METHOD` | Run `probe`, `action`, `deliver`, or `doctor` locally. Add `--fixture FILE` to run offline. `event` requires `--fixture`. |
-| `kontora plugin new [--wait\|--channel\|--action] PATH` | Write a starter `.lua` file. Defaults to a wait plugin. Refuses an existing file. |
+| `kontora plugin new [--wait\|--channel\|--action] PATH` | Write a legacy `.lua` script. Defaults to a wait plugin. Refuses an existing file. |
 | `kontora plugin test PACKAGE FILE` | Run an offline [callback sequence](plugin-fixture-operations.md#callback-sequences) from a version 2 JSON fixture. |
 | `kontora plugin schema [--lua] [NAME\|PATH]` | Print the API 2 schema or Lua language server definitions. Optionally include a package's public fields. |
 | `kontora plugin pack PATH --output FILE` | Write a new archive and print its SHA-256. |
@@ -1576,6 +1605,8 @@ Use `--url` and `--token` or a local daemon connection for `list`, `reload` and 
 | `kontora plugin deliveries` | List durable events with attempt counts and delivery states. |
 | `kontora plugin redeliver PLUGIN/SUBSCRIPTION EVENT_ID` | Retry an exhausted delivery. Check external effects first. |
 
+Stage agents cannot invoke `plugin run` or `plugin redeliver`, even for another ticket.
+
 Use `--revision` and `--target-revision` to require the catalog and ticket revisions you inspected. Omit `--target-revision` for board commands. To supply your own request ID, pass `--request-id ID`. Before dispatch, `run` prints the request ID and any revisions you omitted to stderr.
 
 After a disconnect, use `kontora plugin request REQUEST_ID` first. An `uncertain` result means the provider might already have applied the effect. Check the provider before issuing a new request.
@@ -1592,7 +1623,7 @@ For `describe` and `call`, use a configured name, a bundled name, a package dire
 
 Only call scripts you trust. Callbacks can use host modules, including commands and HTTP. State is temporary unless you pass `--state-dir PATH`.
 
-For an offline call, pass `--fixture FILE` and name an embedded plugin or a `.lua` file. Fixture mode does not read config or resolve configured aliases. Do not combine `--fixture` with `--config`, `--input`, `--state-dir`, `--with`, or `--plugin-with`. See [Test a callback offline](plugin-development.md#test-a-callback-offline) for the fixture format.
+For one offline call, pass `--fixture FILE` with a version 1 fixture and an explicit path or bundled plugin name. For API 2 callbacks that need grants, use `plugin test`. Fixture mode does not read config or resolve configured aliases. Do not combine `--fixture` with `--config`, `--input`, `--state-dir`, `--with`, or `--plugin-with`. See [Test a callback offline](plugin-development.md#test-a-callback-offline) for the fixture format.
 
 For an ordinary `plugin call`, `--plugin-with JSON` replaces the configured plugin-level settings. Descriptor defaults still apply. Use `--with JSON` for wait, action, or channel settings. With `doctor`, use either `--plugin-with` or its alias `--with`.
 
@@ -1603,7 +1634,7 @@ kontora plugin new --action ./example-action.lua
 kontora plugin call ./example-action.lua action
 ```
 
-An action returns a declared `port` and can include `summary` and `output`.
+An action returns a declared `port` and can include `summary` and `output`. API 2 actions and completed probes can also return structured `outputs`.
 
 A callback error prints a JSON error and exits 1. Argument, script-load, and
 fixture errors go to stderr and leave stdout empty. If the callback also
@@ -1670,7 +1701,8 @@ kontora skills list                 # the topics, one line each
 kontora skills list cli             # that topic's section headings
 kontora skills show tickets         # the whole topic as markdown
 kontora skills show cli "kontora new"   # one section of it
-kontora skills show plugins             # plugin setup, authoring, and examples
+kontora skills show plugins 'Choose a plugin'
+kontora skills show plugins 'Test a workflow action'
 ```
 
 The section argument matches a `##` or `###` heading: exactly first, then as a unique case-insensitive substring, so `show cli "kontora new"` prints `## kontora new`. An ambiguous name prints the candidates and exits 1, as does an unknown topic. A bare `new` is ambiguous because it also matches `kontora automation new`.
@@ -1709,7 +1741,7 @@ The HTTPS board hostname in native Pocket ID mode is for browsers. A daemon
 bearer token does not authenticate CLI requests there. Use the
 [local daemon connection](#local-daemon-connections) instead.
 
-Supported: `ls`, `view`, `new`, `init`, `update`, `delete`, `run`, `schedule`, `pause`, `retry`, `workflow-restart`, `release`, `cancel`, `done`, `move`, `skip`, `set-stage`, `note`, `summary`, `dep`, `undep`, `link`, `unlink`, `logs`, `activity`, `changes`, `stats`, all `ticket` and `automation` children, `review`, `annotate`, `config`, `attach`.
+Supported: `ls`, `view`, `new`, `init`, `update`, `delete`, `run`, `schedule`, `pause`, `retry`, `workflow-restart`, `release`, `cancel`, `done`, `move`, `skip`, `set-stage`, `note`, `summary`, `dep`, `undep`, `link`, `unlink`, `logs`, `activity`, `changes`, `stats`, all `ticket` and `automation` children, `review`, `annotate`, `config`, `attach` and [daemon plugin commands](#daemon-plugin-commands), including `plugin list` and `plugin reload`. Other `plugin` commands run locally.
 
 Rejected, because they act on local files: `edit`, `search`, `archive`, `estimate-compaction`, `sessions`, `doctor`, `start`, `setup`.
 

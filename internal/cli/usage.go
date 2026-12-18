@@ -97,6 +97,16 @@ func WriteUsage(fs *flag.FlagSet) {
 		fmt.Fprintf(w, "\nFlags:\n")
 		fs.PrintDefaults()
 	}
+	switch name {
+	case "plugin", "plugin new", "plugin check", "plugin describe", "plugin schema", "plugin test":
+		fmt.Fprintln(w, "\nOffline example: kontora skills show plugins 'Test a workflow action'")
+	case "plugin call":
+		fmt.Fprintln(w, "\nUse package:PATH for a single API 2 file. For commands and views, use plugin test instead.")
+		fmt.Fprintln(w, "Fixtures: kontora skills show plugins 'Test a callback offline'")
+	case "workflow-simulate":
+		fmt.Fprintln(w, "\nExample: kontora workflow-simulate --recipe implement-test-review --preflight")
+		fmt.Fprintln(w, "Scenarios: kontora skills show pipelines 'Starter graph and offline simulation'")
+	}
 	WriteUsageFooter(w, name)
 	refuseOwnTicket := cmd.RefuseOwnTicket
 	switch name {

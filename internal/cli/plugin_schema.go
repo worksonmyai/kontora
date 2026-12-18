@@ -178,7 +178,7 @@ func newPluginSchema() pluginSchema {
 	defs.resources()
 	return pluginSchema{
 		Schema: "https://json-schema.org/draft/2020-12/schema", Ref: root.Ref, API: 2,
-		Description: "Kontora API 2: return require('kontora').plugin{...}. x-lua gives callback signatures. Host calls require both declared permissions and operator grants.",
+		Description: "Kontora Lua API 2. Return require('kontora').plugin{...}. See $defs for declarations and callback types, x-lua for signatures and host for functions. Each listed permission requires both a package request and an operator grant.",
 		Features:    pluginwire.HostFeatures(), Defs: defs, Host: pluginHostCalls(),
 	}
 }
@@ -193,6 +193,14 @@ func (defs pluginDefs) declarations() {
 	p["required_features"].Items.Enum = pluginwire.HostFeatures()
 	p["permissions"].Description = "See host for per-call grants. os.getenv(name) requires env:NAME."
 	p["waits"], p["channels"] = p["wait_modes"], p["channel_types"]
+	p["channels"].Description = "Deliver a routed notification. Return no values on success, not even nil."
+	p["waits"].Description = "Return nil to keep polling. To finish, return a table with a declared port."
+	p["actions"].Description = "Return a table with one declared port. A retry can repeat an effect."
+	p["commands"].Description = "Run on request from a client. Return an object matching the command's result fields."
+	p["views"].Description = "Render components from a ticket snapshot and granted state. No live requests or writes."
+	p["hooks"].Description = "Make a synchronous decision. Return true or nil to allow, false to refuse."
+	p["subscriptions"].Description = "Observe events. For durable delivery, deduplicate effects by subscription and event ID."
+	p["schedules"].Description = "Run periodic callbacks without starting an agent."
 	for _, name := range []string{"wait_modes", "channel_types", "capabilities", "events"} {
 		delete(p, name)
 	}
@@ -207,6 +215,7 @@ func (defs pluginDefs) declarations() {
 		props["settings"] = props["fields"]
 		delete(props, "fields")
 		if inputs := props["inputs"]; inputs != nil {
+			inputs.Description = "Supported bindings. Select inputs on the graph node to pass them to the callback."
 			inputs.Items.Enum = []string{"worktree", "commit", "delivery.commit", "previous.outputs"}
 		}
 	}
@@ -242,6 +251,15 @@ func (defs pluginDefs) callbacks() {
 	callback("Hook", "run", "fun(input: Kontora.HookInput): boolean?", "id", "event")
 	callback("Schedule", "run", "fun(input: Kontora.ScheduleInput)", "id", "schedule")
 	callback("Subscription", "handle", "fun(input: Kontora.SubscriptionInput)", "id", "event")
+
+	for _, name := range []string{"ProbeInput", "ActionInput"} {
+		props := defs[name].Properties
+		props["commit"].Description = "Bind commit for checkout HEAD or delivery.commit for the reported pull request head or commit SHA."
+		props["previous_outputs"].Description = "The preceding executable's accepted report. Bind previous.outputs on the graph node."
+	}
+	result := defs["ActionResult"].Properties
+	result["output"].Description = "Diagnostic text."
+	result["outputs"].Description = "Structured delivery report. Requires a declared port."
 
 	// A pending probe may omit port and supply a duration for retry_after.
 	probe := schemaObject()
@@ -299,14 +317,18 @@ func (defs pluginDefs) resources() {
 	}
 	defs["WriteRequest"] = schemaObject()
 	defs["NoteRequest"] = schemaObject()
+	defs["NoteRequest"].Description = "Supply text or body, never both. Set parent to the note ID for a reply."
 	for _, key := range []string{"body", "text", "parent"} {
 		defs["NoteRequest"].Properties[key] = &pluginType{Type: "string"}
 	}
 	defs["ReleaseRequest"] = schemaObject("execution_id", "wait_id", "reason")
-	defs["ReleaseRequest"].Properties["port"] = &pluginType{Type: "string"}
+	defs["ReleaseRequest"].Description = "Use the ticket revision, execution_id and wait.id from workflows.waits."
+	defs["ReleaseRequest"].Properties["port"] = &pluginType{Type: "string", Description: "Required for a plugin wait. Omit for a human wait."}
 	defs["RunAutomationRequest"] = schemaObject()
+	defs["RunAutomationRequest"].Description = "Use the automation ID and definition revision from automations.get."
 	defs["RunAutomationRequest"].Properties["input"] = &pluginType{}
 	defs["StopAutomationRequest"] = schemaObject("n")
+	defs["StopAutomationRequest"].Description = "Use the automation ID, run number n and run revision, not the definition revision."
 	defs["StopAutomationRequest"].Properties["n"] = &pluginType{Type: "integer"}
 	guard := schemaObject("id", "source", "revision", "request_id")
 	guard.Properties["source"].Enum = []string{"primary"}

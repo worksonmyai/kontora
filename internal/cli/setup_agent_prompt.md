@@ -41,15 +41,16 @@ file nothing reads.
 
 ## Rules for this task
 
-1. Read the raw config file at the path above. Do not use `kontora config` as
+1. If the file exists, read the raw config at the path above. Do not use `kontora config` as
    the source you write back: it prints the effective config, which includes
    built-in defaults such as the `rework` stage. Writing that output to disk
    turns defaults into user settings.
 2. Ask the user the questions in the interview below before you write anything.
    Do not guess an agent binary, a repository path, or an automation boundary.
-3. Show the user the agents, stages, pipelines, and projects you intend to
-   write, and where automation stops for human review. Get an explicit yes.
-4. Write the file only after the user agrees and after validation passes.
+3. Show the user the proposed changes, including any plugin grants and external effects.
+   Explain where automation stops for human review. Get an explicit yes.
+4. Validate a temporary candidate before replacing the live file. The daemon
+   watches plugin source too. Keep drafts outside any active package directory.
 
 An ordinary `kontora new` defaults to `todo`. With `auto_pick_up: true` (the default),
 a running daemon can start it immediately.
@@ -75,6 +76,8 @@ it and the user does not want it changed.
   changes, or wait for CI or an approval? Each of those needs a graph. Read
   `kontora skills show pipelines 'Legacy pipelines and graphs'` before you
   choose.
+- If the user wants a plugin, which events or user actions should trigger it?
+  Which data may it read, what may it change and which services may it contact?
 - What git branch prefix should Kontora use for work branches?
 - How many agents may run at once?
 - Where must automation stop and wait for a human?
@@ -106,31 +109,23 @@ Kontora uses the process exit code and keeps the raw log.
 
 ## Config shape
 
-Top-level keys: `tickets_dir`, `secondary_tickets_dirs`, `logs_dir`, `worktrees_dir`,
+Top-level keys: `tickets_dir`, `secondary_tickets_dirs`, `logs_dir`, `worktrees_dir`, `attachments_dir`,
 `branch_prefix`, `branch_naming`, `editor`, `pager`, `default_agent`, `default_pipeline`,
 `max_concurrent_agents`, `max_concurrent_epic_supervisors`, `auto_pick_up`,
 `instance_name`, `instance_color`, `author`, `tmux_session`, `statuses`, `environment`, `hooks`,
 `system_prompt`, `resume_prompt`, `annotation_prompt`, `summary_model`, `summary_effort`,
-`summary_prompt`, `web`, `agents`, `stages`, `pipelines`, `projects`, `automations`, `plannotator`,
-`assistant`, `metrics`, `notifications`, `plugins`, `plugins_dir`.
+`summary_prompt`, `web`, `pocket_id`, `agents`, `stages`, `pipelines`, `templates`, `projects`,
+`automations`, `bots`, `plannotator`, `assistant`, `metrics`, `notifications`, `plugins`, `plugins_dir`.
+See `kontora skills show config 'Top-level fields'` for defaults.
 
 `summary_prompt` sets plain-text instructions for the background final outcome
 pass. Graph pipelines can override it. Use `final_outcome: true` on a terminal
 legacy step or eligible graph agent node to use the run's own summary instead.
 See `kontora skills show pipelines` for the routing rules.
 
-Plugins add notification channel types such as `slack/message` and graph wait
-modes such as `github/checks`. Leave them disabled unless the user asks for them.
-Enable a bundled script with an entry such as `plugins: {slack: {}}`. Set `path`
-for a local Lua script; relative paths start at `plugins_dir`. Keep credentials
-out of `with`. Use `kontora skills show plugins` for setup, local testing, and
-script examples. Plugins run inside the daemon with its permissions. Do not
-run plugin callbacks from a config you do not trust.
-
 Each `secondary_tickets_dirs` entry is a path string or a mapping with required
-string `path` and optional string `name`. No other keys are accepted. Set `name`
-to label the folder's tickets on the board. A name must be non-blank and contain
-no newline.
+`path` and optional `name` and `color` strings. A name must be non-blank and
+contain no newline. `color` accepts the same values as `instance_color`.
 
 ```yaml
 tickets_dir: ~/.kontora/tickets
@@ -187,9 +182,9 @@ falling back to the name's first 3 alphanumerics when that gives fewer than two
 A stage prompt is a Go `text/template` string. Available expressions:
 `{{ .Ticket.ID }}`, `{{ .Ticket.Title }}`, `{{ .Ticket.Description }}`,
 `{{ .Ticket.FilePath }}`, and `{{ file "PLAN.md" }}`, which reads a file from
-the ticket's worktree. Stages in one pipeline share a worktree, so a file is how
-one stage hands work to the next: a plan stage writes `PLAN.md`, the next stage
-reads it.
+the ticket's worktree. Use `{{ fileOptional "PLAN.md" }}` if the file may be
+absent. For graph agents, `handoff: previous` adds the preceding executable's
+evidence to the prompt. See `kontora skills show pipelines Stages`.
 
 `on_success` accepts `next`, `done`, `human_review`, or a custom status from
 `statuses:`. `on_failure` accepts `retry`, `back`, `pause`, `human_review`, or a
@@ -200,6 +195,23 @@ A project's `agent` is stamped into each new ticket for that repository, and a
 ticket-level agent replaces the agent on every step of its pipeline at runtime.
 Set a project agent only when one agent should run the whole pipeline for that
 repository.
+
+## Plugins
+
+Leave plugins disabled unless requested. Start with `kontora skills show plugins 'Choose a plugin'`.
+Use only trusted source. Loading the config evaluates plugin entry points.
+
+- Bundled scripts such as `plugins: {github: {}}` and local `path` scripts
+  run in the host process. They do not use grants.
+- For new Lua code, use `package` and `api_version = 2`. Kontora uses a separate
+  worker. Review `kontora plugin schema` and grant only requested permissions
+  the user approved. Keep credentials out of `with`. Relative paths start at `plugins_dir`.
+- Test API 2 callbacks offline with `kontora plugin test PACKAGE FILE.json`.
+  For an example with graph routing, read `kontora skills show plugins 'Test a workflow action'`.
+  `plugin call` without a fixture and `doctor --run-plugin-doctor` can have real effects.
+- For graph actions and waits, use the config key as the prefix in `mode`.
+  Bind required inputs on the node. Read `kontora skills show pipelines 'Plugin workflow inputs'`.
+  Check every outcome edge. A plugin wait also needs a positive timeout and a `timeout` edge.
 
 ## Epic-child pipeline defaults
 
@@ -231,14 +243,13 @@ them not to change, clear or replace child pipelines. They must not edit pipelin
 definitions, stage definitions or project pipeline defaults.
 Supervisors must create children without `--pipeline`. Do not substitute another
 pipeline or bypass workflows through `init`, stage skipping, direct file edits, or pause/retry sequences.
-The supervisor asks delivery and scope questions in one kickoff batch. Save the
-questions and answers together and reuse them on later runs. Only recorded kickoff approval
-permits the supervisor to push the epic branch and open one PR at the approved destination.
-Children skip prohibited publication and continue permitted work.
-Supervisors and children try permitted fixes. If the operator can resolve a
-remaining obstacle to required work, ask and wait for an answer. Submit `blocked`
-only when those steps cannot resolve the obstacle. These are prompt instructions,
-not runtime enforcement. Ordinary operator commands remain available.
+Choose a child pipeline that commits locally without publishing. Supervisors
+use `yield` to wait for children or ask one question. They do not ask about
+delivery. Only the operator's `pull_request` decision on the epic page enables
+`kontora supervisor publish`. Notes and chat do not authorize publication.
+See `kontora skills show tickets 'Epic supervision'` for the turn and delivery rules.
+The prompt restrictions on editing pipelines are not runtime enforcement.
+Ordinary operator commands remain available.
 
 A pipeline default does not authorize commits or publication. `commit-no-push` still
 contains a commit stage. Ask about the user's authority boundary before selecting
@@ -310,6 +321,17 @@ that refer to a renamed stage. Select a renamed pipeline by its new name. Keep o
 YAML document. Do not use `kontora config` as the editable source. Validate the merged
 config with `kontora doctor`. Keep `plan-only` a per-ticket choice.
 
+For a graph, preview `kontora setup --recipe implement-test-review`. Replace
+`YOUR_AGENT` on each agent node. Replace the `tests` node's `exit 2` and the
+repair prompt's `YOUR_TEST_COMMAND` with the same trusted test command.
+Only exit code `1` selects repair. See
+`kontora skills show pipelines 'Starter graph and offline simulation'`.
+
+Graph agents normally need an explicit result. State which verdicts or delivery
+outputs the next node needs. If the review node declares `changes_requested`,
+report findings with `outcome: complete` and `verdict: changes_requested`. A note cannot replace a required result. See
+`kontora skills show cli 'kontora result'`.
+
 The default boundary is `human_review`. A pipeline that ends in `done` gives the
 user no place to look at the result before the ticket closes. `human_review` is
 not approval and can release dependent tickets. Check the ticket note for the plan
@@ -339,8 +361,9 @@ The config fails to load when any of these does not hold:
 - A stage appears at most once in the same legacy pipeline.
 - A `version: 2` graph pipeline follows the rules in
   `kontora skills show pipelines 'Workflow graphs'`.
-  `kontora workflow-simulate --config FILE --pipeline NAME --preflight` checks
-  one graph.
+  Use `kontora workflow-simulate --config FILE --pipeline NAME --preflight` on the candidate.
+  Then replace `--preflight` with `--scenario FILE.json` to check a specific path.
+  Inspect the final node and status. Neither mode runs agents, checks or plugin callbacks.
 - Every project has a `path`, and no two projects normalize to the same
   directory.
 - A project's `pipeline` and `epic_child_pipeline`, when set, name configured
@@ -355,7 +378,7 @@ The config fails to load when any of these does not hold:
 - `assistant.companion.name` is at most 64 Unicode characters, not whitespace-only,
   and contains no control characters. An empty value defaults to `Kotik`.
   Validation does not depend on `assistant.agent` or `companion.enabled`.
-- Every `timeout` carries a unit: `60m`, `2h`, `90s`. A bare number does not
+- Give each `timeout` a unit: `60m`, `2h`, `90s`. A bare number does not
   parse.
 - A `model`, on a stage or in `summary_model`, is one pattern or a map. Every
   map key is a configured agent name or an agent kind (`claude`, `pi`). A list
@@ -422,11 +445,11 @@ found when that stage starts, not before. Read every prompt you write.
 ## After the write
 
 A running daemon reloads these without a restart: `agents`, `stages`,
-`pipelines`, `projects`, `automations`, `statuses`, `environment`, `hooks`,
+`pipelines`, `templates`, `projects`, `automations`, `bots`, `statuses`, `environment`, `hooks`,
 `auto_pick_up`, `default_agent`, `default_pipeline`, `branch_prefix`, `branch_naming`,
 `author`, `system_prompt`, `resume_prompt`, `annotation_prompt`, `summary_model`,
 `summary_effort`, `summary_prompt`, `max_concurrent_agents`, `max_concurrent_epic_supervisors`,
-`notifications`, `plugins`, and `assistant`. The `plannotator` block reloads live except for
+`notifications`, `plugins`, `instance_color`, `web.theme` and `assistant`. The `plannotator` block reloads live except for
 `plannotator.reviews_dir`. The CLI reads `editor` and `pager` on the next command.
 
 Both concurrency limits apply to the next admission. Raising a limit lets queued
@@ -442,9 +465,9 @@ companion requests. Disabling retains stored data. An already-running requested
 turn remains stoppable.
 
 These need a daemon restart: `tickets_dir`, `secondary_tickets_dirs`, `worktrees_dir`,
-`logs_dir`, `plugins_dir`, `instance_name`, `tmux_session`, `plannotator.reviews_dir`,
-and the whole `web` and `metrics` blocks. The daemon keeps the running value and logs one warning
-per field that differs on disk.
+`logs_dir`, `attachments_dir`, `plugins_dir`, `instance_name`, `tmux_session`, `plannotator.reviews_dir`,
+`web` except `web.theme`, and `metrics`. The daemon keeps the running values on reload.
+A change to `pocket_id` rejects the reload. Ask the operator to stop the daemon before changing it.
 
 A running agent keeps the prompt, arguments, model, timeout, and binary it
 started with. An edit takes effect on the next stage that spawns. Changes to project

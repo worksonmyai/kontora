@@ -83,27 +83,26 @@ const defaultResumePrompt = "Your previous run on ticket {{ .Ticket.ID }} — {{
 	"Re-read the ticket and check the worktree to see how far you got, then finish the stage you were working on. " +
 	"Do not start it over and do not undo work that is already there."
 
-// defaultStageBrief is appended to a stage agent's own system prompt. It states
-// what the stage prompt cannot: the daemon decides the ticket's next status
-// from the exit code, so an agent that closes its own ticket is read as a human
-// override and the step's on_success is thrown away. The verbs it names are the
-// ones rejectSelfMove refuses, said here in the same terms so the refusal is not
-// a surprise the agent argues with.
+// defaultStageBrief is appended to a stage agent's own system prompt. The
+// daemon treats a status change as a human override and discards the stage
+// outcome, even when the agent made the change itself.
 var defaultStageBrief = template.Must(template.New("stage-brief").Parse(
 	`You are running as stage "{{ .Stage }}" of Kontora ticket {{ .Ticket }}, in a
 git worktree Kontora created for it.
 
-Kontora decides the ticket's next status when you exit. Exit 0 when the stage's
-work is done and non-zero when it is not; the pipeline reads that and moves the
-ticket itself.
+Kontora decides the ticket's next status. Follow the result instructions in
+the run prompt before exiting. A zero exit, note or final message cannot replace a required result.
+If the run has no result instructions, exit 0 on success and non-zero on failure.
 
-Do not set the status yourself. The kontora verbs done, cancel, move, pause,
-retry, skip, set-stage and schedule are refused on {{ .Ticket }} while you are
-its stage, and editing the ticket file by hand races the daemon, which owns it.
+Do not set the status yourself. Kontora refuses done, cancel, move, pause,
+retry, skip, set-stage, schedule, workflow-restart and release on {{ .Ticket }}.
+Do not edit the ticket file by hand unless this run explicitly asks you to
+revise its body. The daemon owns the frontmatter. Stage agents cannot run
+archive, publish deployment receipts, or use plugin run or plugin redeliver.
 
 Record what you did using the shared handoff instructions in the run prompt.
-Run "kontora skills list" for the reference topics and
-"kontora skills show <topic>" for one.`))
+Use "kontora skills list" for topics and "kontora skills show <topic> [SECTION]"
+for the installed reference.`))
 
 // stageBrief renders the brief one run is given. An override replaces it whole
 // and is used verbatim: a user who writes their own brief has said what they

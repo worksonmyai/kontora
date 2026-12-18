@@ -60,6 +60,8 @@ func workflowFingerprint(cfg *config.Config, t *ticket.Ticket, graph *config.Wor
 		node.FinalOutcome = false
 		node.Verdicts = slices.Clone(node.Verdicts)
 		slices.Sort(node.Verdicts)
+		node.Inputs = slices.Clone(node.Inputs)
+		slices.Sort(node.Inputs)
 		if node.When != nil && len(node.When.In) > 1 {
 			when := *node.When
 			when.In = slices.Clone(when.In)
@@ -139,6 +141,9 @@ func (d *Daemon) initializeWorkflow(cfg *config.Config, t *ticket.Ticket, graph 
 	if err != nil {
 		return pause(err.Error())
 	}
+	if err := checkSavedActionCheckout(t); err != nil {
+		return pause(err.Error())
+	}
 	if reservation := workflowReservation(t); reservation != nil {
 		if err := d.validateWaitProgress(t, reservation); err != nil {
 			return pause(err.Error())
@@ -151,8 +156,13 @@ func (d *Daemon) initializeWorkflow(cfg *config.Config, t *ticket.Ticket, graph 
 	if err := adoptedDefinitionRejected(t, fingerprint, after); err != nil {
 		return pause(err.Error())
 	}
-	if err := d.finishControlAdvance(t, after); err != nil {
+	selected := after.Next != nil
+	prepareActionAdvance(cfg, t, &after, t.GraphState == nil)
+	if err := d.installControlAdvance(t, after); err != nil {
 		return err
+	}
+	if selected && t.Status == ticket.StatusPaused {
+		return errWorkflowNoSpawn
 	}
 	if after.Next == nil && after.Condition == nil {
 		if after.Rejected {
@@ -186,7 +196,13 @@ func workflowPickupCursor(t *ticket.Ticket, graph *config.WorkflowGraph, fingerp
 		if state.Wait != nil {
 			return nil, "", errors.New("workflow definition changed while the workflow waits; restore the definition or use workflow-restart")
 		}
+		if state.Inputs != nil {
+			return nil, "", errors.New("workflow definition changed after freezing action inputs; restore the definition or use workflow-restart")
+		}
 		state = adoptWorkflowDefinition(state, graph, fingerprint)
+	}
+	if err := validateSavedActionInputs(t, graph); err != nil {
+		return nil, "", err
 	}
 	if node, ok := graph.Node(stage); ok && node.Type == "end" {
 		return nil, "", errors.New("workflow is at an end node; use workflow-restart")
@@ -280,6 +296,10 @@ func (d *Daemon) bindAgentExecution(t *ticket.Ticket, p spawnAgentParams, params
 	if rec == nil {
 		return d.bindExecution(t, p, params, epicID)
 	}
+	if rec.Invocation.AllowOutputs {
+		// A workflow binds the invocation before the checkout exists.
+		rec.Invocation.Worktree = p.wtPath
+	}
 	maps.Copy(params.Env, rec.Invocation.Env())
 	params.RequireTermination = true
 	params.TerminalReported = func() bool { return terminalReported(rec.Invocation.ResultPath) }
@@ -305,6 +325,9 @@ func (d *Daemon) runAgentLaunch(ctx context.Context, t *ticket.Ticket, p spawnAg
 		if d.journalRunner {
 			params.withLaunchScope = withScope
 		}
+	}
+	if !p.annotation {
+		d.bindStageStart(ctx, p.cfg, t, &params)
 	}
 	return d.runTicketLaunch(ctx, t, p.filePath, params, ticketLaunchBinding{annotation: p.annotation})
 }
@@ -409,6 +432,10 @@ func (d *Daemon) runGraphExecutable(root, task context.Context, cfg *config.Conf
 		return
 	}
 	p.repoPath, p.wtPath = repoPath, wtPath
+	if err := d.freezeEntryActionInputs(task, t, path, wtPath, node, rec); err != nil {
+		finishFailure("freeze action inputs: " + err.Error())
+		return
+	}
 	rec.Worktree = wtPath
 	if err := saveExecution(cfg, rec); err != nil {
 		finishFailure("persist workflow worktree: " + err.Error())
@@ -535,7 +562,7 @@ const graphOutputInstructions = "\n\n## Delivery outputs\n" +
 	"Report full Git SHAs for the revisions you verified. Use 64 hex digits for SHA-256.\n" +
 	"Use RFC 3339 timestamps with uppercase T and either uppercase Z or a numeric offset. Do not use leap seconds.\n" +
 	"Use absolute HTTPS URLs without credentials or query strings. Omit signed or secret-bearing links rather than editing them.\n" +
-	"Use clean worktree-relative paths. Use a durable URL if the reference must survive worktree removal.\n" +
+	"Use clean worktree-relative paths. Submitting the result copies each reported regular file of up to 100 MiB, so it stays available after the worktree is removed.\n" +
 	"On resume or retry, check which delivery actions already succeeded. Reuse verified results without repeating those writes.\n" +
 	"Reporting grants no permission to write. A report cannot publish anything or release a workflow wait.\n"
 

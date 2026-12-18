@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/notify"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
@@ -117,20 +118,27 @@ func (d *Daemon) notifyTarget(t *ticket.Ticket) notifyTarget {
 }
 
 func (d *Daemon) observe(t *ticket.Ticket, origin notify.Origin) {
-	d.observeTicket(t, origin, ticketWrite{})
+	d.observeTicket(t, origin, ticketWrite{}, nil)
 }
 
 // observeTicket reports a ticket's state to lifecycle consumers. Track changes to
 // in-flight reviews synchronously, before sending notifications or events.
 // A ticket that names no notification status is still reported so the notifier
 // remembers the status for the next transition.
-func (d *Daemon) observeTicket(t *ticket.Ticket, origin notify.Origin, write ticketWrite) {
+func (d *Daemon) observeTicket(t *ticket.Ticket, origin notify.Origin, write ticketWrite, deltas []event.Event) {
 	d.observePlannotatorTarget(t.ID, t)
 	status := string(t.Status)
 	e := ticketLifecycleEvent(d.config(), t, config.ExpandTilde(t.Path))
+	// Keep legacy status diffing, but share the durable event ID and revision.
+	if len(deltas) > 0 && (deltas[0].Kind == event.TicketCreated || deltas[0].Kind == event.StatusChanged) {
+		e, deltas = deltas[0], deltas[1:]
+	}
 	e.To = status
 	e.TriggerChain = write.triggerChain
 	d.events.Observe(e, write.plugin)
+	for _, delta := range deltas {
+		d.events.Publish(delta)
+	}
 	if !d.notifier.Live() {
 		d.notifier.Observe(notify.Observation{Origin: notify.OriginObserved, ID: t.ID, Status: status})
 		return

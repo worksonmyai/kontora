@@ -3,26 +3,45 @@ package pluginwire
 import "time"
 
 type Descriptor struct {
-	Name         string                  `json:"name"`
-	Version      string                  `json:"version"`
-	APIVersion   int                     `json:"api_version,omitempty"`
-	Settings     []Field                 `json:"settings"`
-	ChannelTypes []ChannelTypeDescriptor `json:"channel_types"`
-	WaitModes    []WaitModeDescriptor    `json:"wait_modes"`
-	Actions      []ActionDescriptor      `json:"actions"`
-	WebViews     []WebViewDescriptor     `json:"web_views,omitempty"`
-	Events       []string                `json:"events,omitempty"`
-	Capabilities []string                `json:"capabilities"`
+	Name             string                   `json:"name"`
+	Version          string                   `json:"version"`
+	APIVersion       int                      `json:"api_version,omitempty"`
+	MinHostVersion   string                   `json:"min_host_version,omitempty"`
+	RequiredFeatures []string                 `json:"required_features,omitempty"`
+	Permissions      []string                 `json:"permissions,omitempty"`
+	Settings         []Field                  `json:"settings"`
+	ChannelTypes     []ChannelTypeDescriptor  `json:"channel_types"`
+	WaitModes        []WaitModeDescriptor     `json:"wait_modes"`
+	Actions          []ActionDescriptor       `json:"actions"`
+	WebViews         []WebViewDescriptor      `json:"web_views,omitempty"`
+	Events           []string                 `json:"events,omitempty"`
+	Commands         []CommandDescriptor      `json:"commands,omitempty"`
+	Views            []ViewDescriptor         `json:"views,omitempty"`
+	Hooks            []HookDescriptor         `json:"hooks,omitempty"`
+	Schedules        []ScheduleDescriptor     `json:"schedules,omitempty"`
+	Subscriptions    []SubscriptionDescriptor `json:"subscriptions,omitempty"`
+	Capabilities     []string                 `json:"capabilities"`
 }
 
 type Field struct {
-	Name      string   `json:"name"`
+	Name      string   `json:"name,omitempty"`
 	Type      string   `json:"type"`
 	Required  bool     `json:"required,omitempty"`
 	Default   any      `json:"default,omitempty"`
 	Enum      []string `json:"enum,omitempty"`
 	Sensitive bool     `json:"sensitive,omitempty"`
 	Doc       string   `json:"doc,omitempty"`
+	Fields    []Field  `json:"fields,omitempty"`
+	Items     *Field   `json:"items,omitempty"`
+	Min       *int     `json:"min,omitempty"`
+	Max       *int     `json:"max,omitempty"`
+	MinLength *int     `json:"min_length,omitempty"`
+	MaxLength *int     `json:"max_length,omitempty"`
+	MinItems  *int     `json:"min_items,omitempty"`
+	MaxItems  *int     `json:"max_items,omitempty"`
+	Pattern   string   `json:"pattern,omitempty"`
+
+	privateEnum [][32]byte
 }
 
 type ChannelTypeDescriptor struct {
@@ -37,6 +56,7 @@ type WaitModeDescriptor struct {
 	Doc         string   `json:"doc,omitempty"`
 	Ports       []string `json:"ports"`
 	Needs       []string `json:"needs"`
+	Inputs      []string `json:"inputs,omitempty"`
 	DefaultPoll string   `json:"default_poll"`
 	MinPoll     string   `json:"min_poll"`
 	Fields      []Field  `json:"fields"`
@@ -46,6 +66,7 @@ type ActionDescriptor struct {
 	Name   string   `json:"name"`
 	Doc    string   `json:"doc,omitempty"`
 	Ports  []string `json:"ports"`
+	Inputs []string `json:"inputs,omitempty"`
 	Fields []Field  `json:"fields"`
 }
 

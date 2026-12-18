@@ -98,6 +98,8 @@ See [Getting started](docs/getting-started.md) for monitoring, review, retries, 
 - [CLI reference](docs/cli.md): create, run, inspect, and manage tickets.
 - [Tickets](docs/tickets.md): dependencies, epics, schedules, and file format.
 - [Automations](docs/automations.md): recurring agent tasks without tickets.
+- [Workflow graphs](docs/configuration.md#workflow-graphs): route on checks and review verdicts, retry or wait for approval.
+- [Plugin development](docs/plugin-development.md): write a Lua package and test it offline. For a self-contained example, run `kontora skills show plugins 'Test a workflow action'`.
 - [Remote access](docs/remote.md): use a daemon on another machine.
 - [API reference](docs/api.md): integrate with the board or inspect [cost estimates](docs/api.md#cost-estimates).
 - [Changelog](CHANGELOG.md): release history.

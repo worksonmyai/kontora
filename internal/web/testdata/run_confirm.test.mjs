@@ -39,6 +39,8 @@ function stubFetch(t, app, reply) {
 }
 
 const writes = requests => requests.filter(({ method }) => method !== 'GET');
+const branchInput = { type: 'git_branch', project: 'Repo', branch: 'feature', source: 'local',
+  sha: 'a'.repeat(40), origin_sha: '', base: 'main', base_sha: 'b'.repeat(40) };
 
 test('queue reason identifies blockers without treating readiness as scheduler admission', () => {
   const cases = [
@@ -162,10 +164,12 @@ test('Confirm waits for pending changes and reports why a reviewed run was not s
     ['repo', { run_preview: { ...savedPreview, repo: '/other' } }],
     ['agent', { run_preview: { ...savedPreview, agent: 'other' } }],
     ['workflow input', { inputs: { focus: 'Check the API contract' } }],
+    ['branch input start', { inputs: { target: { ...branchInput, sha: 'c'.repeat(40) } } }],
+    ['branch input base', { inputs: { target: { ...branchInput, base_sha: 'c'.repeat(40) } } }],
     ['blockers', { blockers: ['prereq'] }],
   ]) {
     await t.test(name, async st => {
-      const app = setup();
+      const app = setup({ inputs: { target: branchInput } });
       const requests = stubFetch(st, app);
       await app.openRunConfirm(app.selectedTicket);
       app.lifecycleDraftBarrier = async () => {
@@ -179,6 +183,17 @@ test('Confirm waits for pending changes and reports why a reviewed run was not s
       assert.deepEqual(writes(requests), []);
     });
   }
+});
+
+test('run review names where a branch input checkout starts', async t => {
+  const app = setup({ inputs: { target: { ...branchInput, source: 'origin' } } });
+  stubFetch(t, app);
+  await app.openRunConfirm(app.selectedTicket);
+  assert.equal(app.runConfirmView().start, 'aaaaaaa on origin/feature · merges from origin/main');
+  const plain = setup();
+  stubFetch(t, plain);
+  await plain.openRunConfirm(plain.selectedTicket);
+  assert.equal(plain.runConfirmView().start, '');
 });
 
 test('Confirm refuses an action reloaded under the same node ID', async t => {
@@ -333,4 +348,32 @@ test('a stale, missing or non-primary chain holder cannot start a primary namesa
     assert.equal(await app.runBlockerFirst(), undefined);
     assert.equal(dispatch.mock.callCount(), 0);
   }
+});
+
+test('run review key changes with every typed input value', async () => {
+  const { runReviewKey } = await import('../ui/run_confirm.js');
+  const base = { id: 'subject', pipeline: 'handoff', inputs: { dry_run: false, example: '  a\n  b', priority: 'low' } };
+  const variants = [
+    base,
+    { ...base, inputs: { ...base.inputs, dry_run: true } },
+    { ...base, inputs: { ...base.inputs, example: '  a\n b' } },
+    { ...base, inputs: { ...base.inputs, priority: 'high' } },
+    { ...base, inputs: { example: base.inputs.example, priority: 'low' } },
+  ];
+  assert.equal(new Set(variants.map(runReviewKey)).size, variants.length);
+
+  const ref = { type: 'github_pr_ref', url: 'https://github.com/acme/app/pull/7', state: 'open', head_repo: 'acme/app',
+    head_branch: 'fix', head_sha: 'a'.repeat(40), base_branch: 'main' };
+  const file = { type: 'file', id: '0'.repeat(32), name: 'a.zip', size: 3, sha256: 'b'.repeat(64) };
+  const typed = { ...base, inputs: { upstream: ref, handoff: file } };
+  const typedVariants = [
+    typed,
+    { ...typed, inputs: { ...typed.inputs, upstream: { ...ref, head_sha: 'c'.repeat(40) } } },
+    { ...typed, inputs: { ...typed.inputs, upstream: { ...ref, head_branch: 'other' } } },
+    { ...typed, inputs: { ...typed.inputs, upstream: { ...ref, base_branch: 'release' } } },
+    { ...typed, inputs: { ...typed.inputs, upstream: { ...ref, state: 'closed' } } },
+    { ...typed, inputs: { ...typed.inputs, handoff: { ...file, sha256: 'c'.repeat(64) } } },
+    { ...typed, inputs: { ...typed.inputs, handoff: { ...file, id: '1'.repeat(32) } } },
+  ];
+  assert.equal(new Set(typedVariants.map(runReviewKey)).size, typedVariants.length, 'a new commit or file invalidates the confirmation');
 });

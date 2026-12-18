@@ -36,10 +36,12 @@ func callPluginFixture(ctx context.Context, w, stderr io.Writer, target, method,
 		return false, err
 	}
 	name, path := target, ""
-	if filepath.Ext(target) == ".lua" {
-		name, path = "", config.ExpandTilde(target)
+	var entry config.Plugin
+	if filepath.Ext(target) == ".lua" || strings.HasPrefix(target, "package:") || strings.ContainsAny(target, `/\`) {
+		name = ""
+		path, entry = localPluginPath(target)
 	}
-	plugin, err := configload.LoadScriptWithOptions(ctx, name, path, f.Options())
+	plugin, err := configload.LoadConfigured(ctx, name, path, entry, f.Options())
 	if err != nil {
 		return false, err
 	}

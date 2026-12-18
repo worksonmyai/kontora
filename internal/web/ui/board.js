@@ -497,6 +497,7 @@ export function kontoraBoard() {
         +   epicBreadcrumb + '<p class="' + titleCls + '">' + esc(pt.rest) + '</p>'
         + '</div>'
         + statusRow
+        + (this.pluginCardMarkup?.(ticket) || '')
         + ask
         + '<div class="card-footer flex items-center justify-between gap-2 font-mono text-[11px] leading-4 text-tx-log">'
         +   '<div class="flex items-center gap-1.5 min-w-0">'
@@ -523,7 +524,7 @@ export function kontoraBoard() {
       // A sibling finishing changes the epic breadcrumb without changing this ticket.
       var secondary = this.isSecondary(ticket);
       var epic = secondary ? null : this._epicRollup[(ticket.parent && ticket.parent.id) || ''];
-      var epicSig = epic ? [epic.id, epic.title, epic.done, epic.total].join(':') : '';
+      var epicSig = this.epicBreadcrumbKey(epic);
       var source = secondary ? this.ticketSources.find(s => s.id === ticket.source) ?? null : null;
       var sourcePath = secondary ? this.sourceLabel(ticket, source) : '';
       var machine = secondary ? this.sourceName(ticket, source) : '';
@@ -542,7 +543,7 @@ export function kontoraBoard() {
               reviewAt, reviewAt && this._cardReviewTimeKind(ticket),
               (ticket.stages || []).join('>'), JSON.stringify(ticket.graph_execution || null), !!ticket.graph_definition,
               progress?.index, progress?.total, progress?.segments.join(','),
-              this._cardRelationSummary(ticket), prSig,
+              this._cardRelationSummary(ticket), prSig, this.pluginCardMarkup?.(ticket),
               ticket.kind, ticket.epic_execution, epicSig,
               this.showPipelineBadges ? 1 : 0, this.showAgentMeta ? 1 : 0].join('\u0001');
     },
@@ -592,6 +593,7 @@ export function kontoraBoard() {
         items += '<div role="presentation" class="px-3 pt-2 pb-1 font-mono text-[10px] font-semibold uppercase tracking-[.1em] text-tx-log">Set status</div>';
         dests.forEach(mv => { items += item(mv.endpoint, mv.statusLabel, mv.status); });
       }
+      for (const command of this.pluginCommands?.(ticket) || []) items += item('plugin', command.label, command.id);
       if (!items) items = '<span class="block px-3 py-2 text-[13px] font-sans text-tx-log">No actions available</span>';
       return '<div class="card-menu absolute right-0 top-7 min-w-[10rem] overflow-y-auto overscroll-contain rounded-lg border border-surface-700/60 bg-surface-900/95 shadow-lg shadow-black/30 z-20" role="menu">' + items + '</div>';
     },
@@ -754,11 +756,17 @@ export function kontoraBoard() {
 
     // Render every current column. No-op until the column DOM exists (gated by
     // _boardInit, set in init's $nextTick).
-    renderBoard() {
+    // only limits the pass to those column keys; a column a drag left dirty is
+    // still patched.
+    renderBoard(only) {
       if (!this._boardInit) return;
       if (this._dragging) { this._renderHeld = true; return; }
+      // A render the drag held may have covered every column.
+      if (this._renderHeld) only = null;
       this._renderHeld = false;
-      this.columns.forEach((col) => this.renderColumn(col.key));
+      this.columns.forEach((col) => {
+        if (!only || only.has(col.key) || this._dirtyCols[col.key]) this.renderColumn(col.key);
+      });
       this._dropStaleCardMenu();
       if (epicHoverTrigger && !epicHoverTrigger.isConnected) this.boardEpicHover(null);
     },
@@ -884,7 +892,10 @@ export function kontoraBoard() {
           self._closeCardMenu(true);
           if (!mid) return;
           var act = item.dataset.act;
-          if (act === 'epic-overview') {
+          if (act === 'plugin') {
+            const ticket = self.lifecycleResolve(mid);
+            if (ticket) self.pluginOpenCommand(item.dataset.status, ticket, trigger);
+          } else if (act === 'epic-overview') {
             self.openEpic(mid);
           } else {
             const actionKey = act + ':' + (item.dataset.status || '');
@@ -998,6 +1009,8 @@ export function kontoraBoard() {
         if (self.isMobile) return;
         e.preventDefault();
         e.stopPropagation();
+        // The New ticket dialog covers the assistant, so it would open out of sight.
+        if (key === 'j' && self.currentView === 'new') return;
         const blocking = self.interactionOwner?.();
         if (blocking && !(key === 'k' && (blocking === 'palette' || blocking === 'workflow-inputs' && !self.ticketInputCurrentDraft()?.pending))) return;
         self.closeAgentPicker(false);
@@ -1065,7 +1078,7 @@ export function kontoraBoard() {
         if (!e.repeat) this.boardFilterToggleBar();
         return;
       }
-      if (key === '/' && this.currentView !== 'settings' && !this.isMobile) {
+      if (key === '/' && !['settings', 'new'].includes(this.currentView) && !this.isMobile) {
         var filter = document.getElementById('board-filter');
         if (filter?.getClientRects().length) { this._keySeq = ''; e.preventDefault(); filter.focus(); filter.select(); return; }
       }

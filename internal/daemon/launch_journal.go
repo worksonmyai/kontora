@@ -152,7 +152,7 @@ func (d *Daemon) unlaunchedClaimBinding(t *ticket.Ticket) launchjournal.ClaimBin
 	if err != nil || checkout == "" || worktree.CheckBranch(repo, checkout, t.Branch) != nil {
 		return launchjournal.ClaimBinding{}
 	}
-	if t.PullRequest() != nil && launchWorktreePath(checkout) != launchWorktreePath(d.worktrees.Path(filepath.Base(repo), t.ID)) {
+	if t.HasCheckoutInput() && launchWorktreePath(checkout) != launchWorktreePath(d.worktrees.Path(filepath.Base(repo), t.ID)) {
 		return launchjournal.ClaimBinding{}
 	}
 	return launchjournal.ClaimBinding{Repository: common, Branch: t.Branch, Worktree: launchWorktreePath(checkout), Pipeline: t.Pipeline, Stage: t.Stage}
@@ -197,7 +197,7 @@ func (d *Daemon) runTicketLaunch(ctx context.Context, t *ticket.Ticket, path str
 		return notStarted, err
 	}
 	if !d.journalRunner {
-		if t.PullRequest() != nil && !authority() {
+		if t.HasCheckoutInput() && !authority() {
 			return notStarted, errExecutionChanged
 		}
 		return d.runner(ctx, p)
@@ -206,7 +206,7 @@ func (d *Daemon) runTicketLaunch(ctx context.Context, t *ticket.Ticket, path str
 	if err != nil {
 		return notStarted, err
 	}
-	common, branch, worktreePath, err := d.ticketLaunchResources(t, p.Dir, binding.annotation && t.PullRequest() == nil)
+	common, branch, worktreePath, err := d.ticketLaunchResources(t, p.Dir, binding.annotation && !t.HasCheckoutInput())
 	if err != nil {
 		return notStarted, err
 	}

@@ -53,10 +53,11 @@ type detailModel struct {
 	agents       []string // available agents for cycling (empty = not yet fetched)
 	agentPending bool
 
-	err        error
-	readOnly   bool
-	attachable bool
-	diagnostic string
+	err         error
+	readOnly    bool
+	attachable  bool
+	diagnostic  string
+	pluginPanel string
 }
 
 func newDetailModel(info web.TicketInfo, width, height int) detailModel {
@@ -325,6 +326,9 @@ func (m detailModel) View() string {
 
 func (m detailModel) hints() []string {
 	var parts []string
+	if !m.readOnly && m.ticket.Source == "" {
+		parts = append(parts, "x plugins")
+	}
 	st := ticket.Status(m.ticket.Status)
 	if !m.readOnly && m.ticket.Kontora {
 		if isGraph(m.ticket) {
@@ -456,11 +460,12 @@ func (m detailModel) selectedLogTarget() logTarget {
 }
 
 func (m detailModel) ticketContent() string {
+	body := m.pluginPanel + m.ticket.Body
 	if !isGraph(m.ticket) {
-		return m.ticket.Body
+		return body
 	}
 	var b strings.Builder
-	b.WriteString(m.ticket.Body + "\n\nWorkflow graph\n")
+	b.WriteString(body + "\n\nWorkflow graph\n")
 	if d := m.ticket.GraphDefinition; d != nil {
 		fmt.Fprintf(&b, "entry: %s\n", d.Entry)
 		for _, n := range d.Nodes {

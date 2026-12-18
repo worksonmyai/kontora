@@ -461,7 +461,7 @@ func checkPluginScript(ctx context.Context, cfg *config.Config, name, stateDir s
 		check("FAIL", label+" script", err.Error())
 		return registry.Spec{}, false
 	}
-	plugin, err := configload.LoadScript(ctx, name, path, stateDir)
+	plugin, err := configload.LoadConfigured(ctx, name, path, cfg.Plugins[name], lua.Options{StateDir: stateDir})
 	if _, ok := errors.AsType[*fs.PathError](err); ok {
 		check("FAIL", label+" script", err.Error())
 		return registry.Spec{}, false
@@ -481,7 +481,7 @@ func checkPluginScript(ctx context.Context, cfg *config.Config, name, stateDir s
 		return registry.Spec{}, false
 	}
 	check("OK", label+" descriptor", "valid")
-	return registry.Spec{Path: path, Descriptor: plugin.Descriptor, Runtime: plugin.Runtime, With: cfg.Plugins[name].With}, true
+	return registry.Spec{Path: path, Descriptor: plugin.Descriptor, Runtime: plugin.Runtime, With: cfg.Plugins[name].With, Grants: cfg.Plugins[name].Grants}, true
 }
 
 // doctorCatalog defers descriptor checks only where doctor has already

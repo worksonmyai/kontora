@@ -1,0 +1,201 @@
+package lua
+
+import (
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/worksonmyai/kontora/internal/automation"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
+	glua "github.com/yuin/gopher-lua"
+)
+
+func (v *vm) admit(k *glua.LTable, desc pluginwire.Descriptor, packaged bool) error {
+	if err := desc.ValidateFieldSchemas(); err != nil {
+		return err
+	}
+	if !packaged {
+		if desc.APIVersion == 2 {
+			return errors.New("api_version must be the Lua number 1 or nil for path; API 2 requires package")
+		}
+		return nil
+	}
+	if desc.APIVersion != 2 {
+		return errors.New("package requires api_version = 2")
+	}
+	if err := desc.ValidateRequirements(); err != nil {
+		return err
+	}
+	features := v.L.NewTable()
+	for _, name := range pluginwire.HostFeatures() {
+		features.RawSetString(name, glua.LTrue)
+	}
+	k.RawSetString("features", features)
+	return nil
+}
+
+func (d *declaration) workflowInputs(api2 bool, keys ...string) []string {
+	if !api2 {
+		d.checkKeys(keys...)
+		return nil
+	}
+	d.checkKeys(append(keys, "inputs")...)
+	inputs := stringList(d, "inputs")
+	if d.err == nil {
+		d.err = pluginwire.CheckList("inputs", inputs, pluginwire.ValidWorkflowInput)
+	}
+	return inputs
+}
+
+func (v *vm) describePackage(d *declaration, desc *pluginwire.Descriptor, names map[string]bool) error {
+	desc.MinHostVersion = d.text("min_host_version")
+	desc.RequiredFeatures = stringList(d, "required_features")
+	desc.Permissions = stringList(d, "permissions")
+	if d.err != nil {
+		return d.err
+	}
+	if d.table.RawGetString("min_host_version") != glua.LNil && desc.MinHostVersion == "" {
+		return errors.New("min_host_version must not be empty")
+	}
+	if err := pluginwire.CheckList("permissions", desc.Permissions, pluginwire.ValidPermission); err != nil {
+		return err
+	}
+	for name := range names {
+		if !pluginwire.ValidLocalID(name) {
+			return fmt.Errorf("invalid plugin type %q", name)
+		}
+	}
+	for _, view := range desc.WebViews {
+		if names[view.ID] {
+			return fmt.Errorf("duplicate id %q", view.ID)
+		}
+		names[view.ID] = true
+	}
+	v.callbacks = make(map[callbackKey]callback)
+	commands := make(map[string]bool)
+	for _, group := range []struct{ field, kind, handler string }{
+		{"commands", "command", "run"},
+		{"views", "view", "render"},
+		{"hooks", "hook", "run"},
+		{"schedules", "schedule", "run"},
+		{"subscriptions", "subscription", "handle"},
+	} {
+		tables := arrayOf[*glua.LTable](d, group.field)
+		if d.err != nil {
+			return d.err
+		}
+		for i, t := range tables {
+			item := declaration{ctx: d.ctx, table: t}
+			id := item.text("id")
+			fn := field[*glua.LFunction](&item, group.handler)
+			path := fmt.Sprintf("%s[%d]", group.field, i+1)
+			switch {
+			case item.err != nil:
+				return fmt.Errorf("%s: %w", path, item.err)
+			case !pluginwire.ValidLocalID(id):
+				return fmt.Errorf("%s: invalid id %q", path, id)
+			case names[id]:
+				return fmt.Errorf("%s: duplicate id %q", path, id)
+			case fn == nil:
+				return fmt.Errorf("%s: requires a %s function", path, group.handler)
+			}
+			names[id] = true
+			timeout := item.text("timeout")
+			var limit time.Duration
+			if t.RawGetString("timeout") != glua.LNil {
+				limit, _ = time.ParseDuration(timeout)
+				if limit <= 0 {
+					return fmt.Errorf("%s: timeout must be a positive duration", path)
+				}
+			}
+			if err := item.describeCallback(desc, group.kind, id, timeout, commands); err != nil {
+				return fmt.Errorf("%s (%s): %w", path, id, err)
+			}
+			v.callbacks[callbackKey{group.kind, id}] = callback{fn: fn, timeout: limit}
+		}
+	}
+	return nil
+}
+
+func (d *declaration) describeCallback(desc *pluginwire.Descriptor, kind, id, timeout string, commands map[string]bool) error {
+	switch kind {
+	case "command":
+		d.checkKeys("id", "label", "scope", "confirmation", "timeout", "effects", "fields", "result", "run")
+		c := pluginwire.CommandDescriptor{
+			ID: id, Label: d.text("label"), Scope: d.text("scope"), Confirmation: d.text("confirmation"),
+			Timeout: timeout, Effects: stringList(d, "effects"),
+		}
+		if d.err != nil {
+			return d.err
+		}
+		if err := c.Validate(); err != nil {
+			return err
+		}
+		var err error
+		c.Fields, err = d.fields("fields", 1)
+		if err != nil {
+			return fmt.Errorf("fields: %w", err)
+		}
+		c.Result, err = d.fields("result", 1)
+		if err != nil {
+			return fmt.Errorf("result: %w", err)
+		}
+		desc.Commands = append(desc.Commands, c)
+		commands[id] = true
+	case "view":
+		d.checkKeys("id", "label", "kind", "commands", "render")
+		view := pluginwire.ViewDescriptor{ID: id, Label: d.text("label"), Kind: d.text("kind"), Commands: stringList(d, "commands")}
+		if d.err != nil {
+			return d.err
+		}
+		if err := view.Validate(commands); err != nil {
+			return err
+		}
+		desc.Views = append(desc.Views, view)
+	case "hook":
+		d.checkKeys("id", "event", "on_failure", "timeout", "run")
+		h := pluginwire.HookDescriptor{ID: id, Event: d.text("event"), OnFailure: d.text("on_failure"), Timeout: timeout}
+		if d.err != nil {
+			return d.err
+		}
+		switch h.Event {
+		case "worktree_created", "stage_start", "stage_end":
+		default:
+			return fmt.Errorf("unknown hook event %q", h.Event)
+		}
+		if h.OnFailure == "" {
+			h.OnFailure = "pause"
+			if h.Event == "stage_end" {
+				h.OnFailure = "warn"
+			}
+		}
+		if h.OnFailure != "warn" && h.OnFailure != "pause" {
+			return errors.New("on_failure must be warn or pause")
+		}
+		desc.Hooks = append(desc.Hooks, h)
+	case "schedule":
+		d.checkKeys("id", "schedule", "timezone", "timeout", "run")
+		s := pluginwire.ScheduleDescriptor{ID: id, Schedule: d.text("schedule"), Timezone: d.text("timezone"), Timeout: timeout}
+		if d.err != nil {
+			return d.err
+		}
+		if s.Schedule == "" {
+			return errors.New("schedule is required")
+		}
+		if _, err := automation.Compile(s.Schedule, s.Timezone); err != nil {
+			return err
+		}
+		desc.Schedules = append(desc.Schedules, s)
+	case "subscription":
+		d.checkKeys("id", "event", "durable", "timeout", "handle")
+		s := pluginwire.SubscriptionDescriptor{ID: id, Event: d.text("event"), Durable: d.flag("durable"), Timeout: timeout}
+		if d.err != nil {
+			return d.err
+		}
+		if err := s.Validate(); err != nil {
+			return err
+		}
+		desc.Subscriptions = append(desc.Subscriptions, s)
+	}
+	return nil
+}

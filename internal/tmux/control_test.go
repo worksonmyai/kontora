@@ -277,16 +277,31 @@ func controlReplies(t *testing.T, ch <-chan controlResult, count int) [][]byte {
 
 func TestControlLifecycleAndSnapshots(t *testing.T) {
 	skipIfNoTmux(t)
+	for _, identity := range []bool{false, true} {
+		t.Run(fmt.Sprintf("identity=%v", identity), func(t *testing.T) {
+			testControlLifecycleAndSnapshots(t, identity)
+		})
+	}
+}
+
+func testControlLifecycleAndSnapshots(t *testing.T, identity bool) {
 	name := "control ; display-message -p INJECTED-" + randomSuffix()
-	startTestWindow(t, name, t.TempDir(), "sh", "-c", "printf 'snapshot-marker\\n'; exec sleep 600")
+	viewer := "kontora-view-" + randomSuffix()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	start := func() (*Control, error) { return StartControl(ctx, testSession, name, viewer, false) }
+	if identity {
+		id, err := newWindowIdentity(testSession, name, t.TempDir(), "printf 'snapshot-marker\\n'; exec sleep 600")
+		require.NoError(t, err)
+		start = func() (*Control, error) { return StartControlIdentity(ctx, id, viewer, false) }
+	} else {
+		startTestWindow(t, name, t.TempDir(), "sh", "-c", "printf 'snapshot-marker\\n'; exec sleep 600")
+	}
 	t.Cleanup(func() { _ = KillWindow(testSession, name) })
 	require.Eventually(t, func() bool {
 		return strings.Contains(controlTmux(t, "capture-pane", "-p", "-t", WindowTarget(testSession, name)), "snapshot-marker")
 	}, 3*time.Second, 10*time.Millisecond, "tmux never displayed the snapshot marker")
-	viewer := "kontora-view-" + randomSuffix()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	c, err := StartControl(ctx, testSession, name, viewer, false)
+	c, err := start()
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, c.Close()) })
 	assert.True(t, controlNumericID(c.PaneID, '%'))
@@ -415,6 +430,119 @@ func TestControlSnapshotModeFormats(t *testing.T) {
 					}
 				})
 			}
+		})
+	}
+}
+
+// wrapIdentitySetup wraps the real tmux binary. It logs each invocation, can run one
+// real command before the setup batch, and can replace one hook name so that
+// its set-hook fails.
+func wrapIdentitySetup(t *testing.T, before, failHook string) (log string) {
+	t.Helper()
+	tmuxPath, err := exec.LookPath("tmux")
+	require.NoError(t, err)
+	bin := t.TempDir()
+	log = filepath.Join(t.TempDir(), "calls")
+	script := `#!/bin/sh
+printf '%s\n' "$*" >> "$IDENTITY_TMUX_LOG"
+case "$*" in
+*list-panes*)
+	if [ -n "$IDENTITY_TMUX_BEFORE" ]; then sh -c "$IDENTITY_TMUX_BEFORE" >/dev/null 2>&1 || exit 97; fi
+	if [ -n "$IDENTITY_TMUX_FAIL_HOOK" ]; then
+		for a; do
+			shift
+			case "$a" in *"'$IDENTITY_TMUX_FAIL_HOOK'"*) a=$(printf '%s' "$a" | sed "s/'$IDENTITY_TMUX_FAIL_HOOK'/'after-kontora-invalid'/") ;; esac
+			set -- "$@" "$a"
+		done
+	fi ;;
+esac
+exec ` + shellQuote(tmuxPath) + ` "$@"
+`
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "tmux"), []byte(script), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("IDENTITY_TMUX_LOG", log)
+	t.Setenv("IDENTITY_TMUX_BEFORE", strings.ReplaceAll(before, "tmux ", shellQuote(tmuxPath)+" "))
+	t.Setenv("IDENTITY_TMUX_FAIL_HOOK", failHook)
+	return log
+}
+
+func TestControlIdentitySetup(t *testing.T) {
+	skipIfNoTmux(t)
+	for _, tt := range []struct {
+		name, failHook string
+		// before runs as a shell command with $WINDOW and $SESSION set.
+		before   string
+		lastLink bool
+		wantErr  string
+	}{
+		{name: "attaches with one setup batch"},
+		{name: "display hook fails", failHook: "after-display-message", wantErr: "invalid option"},
+		{name: "capture hook fails", failHook: "after-capture-pane", wantErr: "invalid option"},
+		{name: "extra pane", before: `tmux split-window -d -t "$WINDOW" -- sleep 600`, wantErr: "kontora-viewer-identity-changed"},
+		{name: "extra pane in last link", before: `tmux kill-session -t "$SESSION" && tmux split-window -d -t "$WINDOW" -- sleep 600`,
+			lastLink: true, wantErr: "kontora-viewer-identity-changed"},
+		{name: "target changed", before: `tmux new-window -d -t "$VIEWER:" -- sleep 600`, wantErr: "kontora-viewer-identity-changed"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			session := testSession
+			if tt.lastLink {
+				session = "control-origin-" + randomSuffix()
+			}
+			id, err := newWindowIdentity(session, "control-identity-"+randomSuffix(), t.TempDir(), "exec sleep 600")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = KillWindowIdentity(id) })
+			viewer := "kontora-view-" + randomSuffix()
+			t.Setenv("WINDOW", id.WindowID)
+			t.Setenv("SESSION", id.SessionID)
+			t.Setenv("VIEWER", "="+viewer)
+			log := wrapIdentitySetup(t, tt.before, tt.failHook)
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			c, err := StartControlIdentity(ctx, id, viewer, true)
+			var calls []byte
+			var lines []string
+			attaches := 0
+			read := func() bool {
+				calls, _ = os.ReadFile(log)
+				lines = strings.Split(strings.TrimSuffix(string(calls), "\n"), "\n")
+				attaches = 0
+				for _, line := range lines {
+					if strings.Contains(line, "attach-session") {
+						attaches++
+					}
+				}
+				return attaches > 0
+			}
+			read()
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				t.Cleanup(func() { assert.NoError(t, c.Close()) })
+				// The attach client starts asynchronously.
+				require.Eventually(t, read, 3*time.Second, 10*time.Millisecond)
+				// Inspect, new-session, set-option, link-window, list-windows, the batch and attach.
+				assert.Len(t, lines, 7, "%s", calls)
+				assert.Equal(t, 1, attaches)
+				assert.Equal(t, id.WindowID, c.WindowID)
+				hooks := controlTmux(t, "show-hooks", "-t", "="+viewer+":")
+				assert.Contains(t, hooks, "after-display-message")
+				assert.Contains(t, hooks, "after-capture-pane")
+				return
+			}
+			require.ErrorContains(t, err, tt.wantErr)
+			assert.Nil(t, c)
+			assert.Zero(t, attaches, "a failed setup never attaches: %s", calls)
+			assert.Empty(t, controlTmux(t, "list-clients", "-F", "#{client_name}", "-f", "#{==:#{client_session},"+viewer+"}"))
+			present, err := InspectWindowIdentity(id)
+			require.NoError(t, err)
+			assert.True(t, present, "the agent window survives")
+			if !tt.lastLink {
+				require.Error(t, exec.Command("tmux", "has-session", "-t", "="+viewer).Run(), "the viewer session is removed")
+				return
+			}
+			controlTmux(t, "has-session", "-t", "="+viewer)
+			t.Cleanup(func() { _ = exec.Command("tmux", "kill-session", "-t", "="+viewer).Run() })
+			hooks := controlTmux(t, "show-hooks", "-t", "="+viewer+":")
+			assert.NotContains(t, hooks, "after-display-message", "an extra pane is refused before mutation")
 		})
 	}
 }

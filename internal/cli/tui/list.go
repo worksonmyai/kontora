@@ -66,9 +66,11 @@ type listModel struct {
 	filtering bool
 	filter    string
 
-	connected  bool
-	attachable bool
-	diagnostic string
+	connected    bool
+	attachable   bool
+	diagnostic   string
+	badges       map[string]string
+	pluginStatus string
 	// loaded turns true on the first ticket refresh. Bubble Tea renders once
 	// before Init's fetch resolves, and an empty list before that means "not
 	// fetched yet", not "no tickets".
@@ -413,6 +415,9 @@ func (m listModel) View() string {
 	} else {
 		header += styleFaint.Render(" · ") + styleDisconnected.Render("file mode")
 	}
+	if m.pluginStatus != "" && !m.filtering {
+		header += styleFaint.Render(truncateStr(" · "+m.pluginStatus, m.width-lipgloss.Width(header)))
+	}
 	if m.filtering {
 		filterStr := styleFilter.Render(truncateStr("/"+m.filter+"▌", max(0, m.width-lipgloss.Width(header)-1)))
 		header = padRight(header, m.width-lipgloss.Width(filterStr)-1) + filterStr
@@ -487,7 +492,7 @@ func (m listModel) View() string {
 					idx := col.offset + row
 					isSelected := ci == m.colIdx && idx == m.rowIdx
 					if idx < len(col.tickets) {
-						parts = append(parts, renderCardLine(col.tickets[idx], colW, isSelected, line))
+						parts = append(parts, renderCardLine(col.tickets[idx], colW, isSelected, line, m.badges[col.tickets[idx].ID]))
 					} else {
 						parts = append(parts, padRight("", colW))
 					}
@@ -502,7 +507,7 @@ func (m listModel) View() string {
 	b.WriteByte('\n')
 	hints := []string{"h/l columns", "j/k navigate", "enter detail", "d done", "/ filter"}
 	if m.connected {
-		hints = append(hints, "n new", "p pause", "r retry")
+		hints = append(hints, "x plugins", "n new", "p pause", "r retry")
 		sel := m.selected()
 		switch {
 		case sel != nil && isGraph(*sel):
@@ -529,7 +534,7 @@ func (m listModel) View() string {
 	return b.String()
 }
 
-func renderCardLine(t web.TicketInfo, colW int, selected bool, line int) string {
+func renderCardLine(t web.TicketInfo, colW int, selected bool, line int, badge string) string {
 	var content string
 	switch line {
 	case 0: // ID + duration
@@ -560,6 +565,9 @@ func renderCardLine(t web.TicketInfo, colW int, selected bool, line int) string 
 			content = "  not a kontora ticket"
 		case t.ScheduledAt != "" && ticket.Status(t.Status) == ticket.StatusOpen:
 			content = "  starts " + cli.FormatSchedule(t.ScheduledAt)
+		}
+		if badge != "" && t.Source == "" {
+			content += "  " + badge
 		}
 	}
 	content = padRight(truncateStr(content, colW), colW)

@@ -10,12 +10,23 @@ export function kontoraDetailView() {
   let cancelScrollRestore = null;
 
   return {
+    _notesDetailSeq: null,
+
+    notesMounted() {
+      return this._notesDetailSeq === this._ticketDetailSeq;
+    },
+
+    _activateNotes() {
+      this._notesDetailSeq = this._ticketDetailSeq;
+    },
+
     detailMode(mobile = this.isMobile) {
       return mobile ? this.detailTab : this.activeTab === 'session' ? 'terminal'
         : this.activeTab === 'summary' ? 'ticket' : this.activeTab;
     },
 
     supportedDetailMode(mode, ticket = this.selectedTicket, mobile = this.isMobile) {
+      if (mode?.startsWith('plugin:')) return this.pluginTabAvailable?.(mode) ? mode : 'ticket';
       if (mode === 'workflow') return !mobile && this.showWorkflowGraph(ticket) ? mode : 'ticket';
       if (this.isSecondary(ticket)) {
         if (!mobile && !['ticket', 'notes'].includes(mode)) return 'ticket';

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -119,23 +120,27 @@ func (d *Daemon) reloadConfigLocked() (_ *config.Config, err error) {
 	d.pinRestartOnly(cur, next)
 	// Clock adjustments must not move revisions backwards within a daemon.
 	next.RuntimeRevision = max(d.configRevision(cur)+1, time.Now().UnixMicro())
-	// Plugin wait probes must select and validate against the same published config and runtime.
-	workflowEventsMu.Lock()
-	if err := d.applyReloadConfig(next); err != nil {
-		workflowEventsMu.Unlock()
-		return nil, err
-	}
 	var specs map[string]registry.Spec
 	if d.pluginRuntime.Load() != nil {
 		specs = pluginSpecs(next, plugins)
 	}
-	pluginsChanged := d.applyNotifications(next, specs)
-	d.mu.Lock()
-	d.applyEventConsumers(next)
-	d.scriptPaths = scriptPaths(plugins)
-	if specs != nil {
-		plugins = nil
+	var pluginsChanged bool
+	// Plugin wait probes must select and validate against the same published config and runtime.
+	workflowEventsMu.Lock()
+	err = d.publishReloadConfig(next, specs, func() {
+		pluginsChanged = d.applyNotifications(next, specs)
+		d.pluginSubscriptions.Store(d.installedSubscriptions())
+		d.applyEventConsumers(next)
+		d.scriptPaths = scriptPaths(plugins)
+		if specs != nil {
+			plugins = nil
+		}
+	})
+	if err != nil {
+		workflowEventsMu.Unlock()
+		return nil, err
 	}
+	d.mu.Lock()
 	if !*cur.AutoPickUp && *next.AutoPickUp {
 		for _, ts := range d.tickets {
 			if ts.ticket.Status == ticket.StatusTodo {
@@ -178,15 +183,33 @@ func (d *Daemon) reloadConfigLocked() (_ *config.Config, err error) {
 	return next, nil
 }
 
+func (d *Daemon) applyReloadConfig(next *config.Config) error {
+	return d.publishReloadConfig(next, nil, nil)
+}
+
 // Keep the runtime snapshot and automation admission in step while validating
 // the candidate. A rejected automation change must not retire any live bot IDs,
 // and a retired ID must be rejected before we change any automation definitions.
-func (d *Daemon) applyReloadConfig(next *config.Config) error {
+func (d *Daemon) publishReloadConfig(next *config.Config, specs map[string]registry.Spec, installPlugins func()) (err error) {
 	if err := d.reconcileBotProfiles(next, true); err != nil {
 		return err
 	}
 	d.automationMu.Lock()
 	defer d.automationMu.Unlock()
+	// Ticket observers must use the same routes from reconciliation through publication.
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if installPlugins != nil {
+		undo, prepareErr := d.prepareSubscriptionReload(specs)
+		if prepareErr != nil {
+			return fmt.Errorf("reconciling plugin subscriptions; repair storage and restart: %w", prepareErr)
+		}
+		defer func() {
+			if err != nil && undo != nil {
+				err = errors.Join(err, undo())
+			}
+		}()
+	}
 	if d.automationStore != nil && d.automationErr == nil {
 		if err := d.reconcileAutomationConfigLocked(next); err != nil {
 			if !errors.Is(err, automation.ErrUnavailable) {
@@ -211,15 +234,16 @@ func (d *Daemon) applyReloadConfig(next *config.Config) error {
 		}
 		return err
 	}
-	d.mu.Lock()
 	cur := d.config()
 	d.resizePoolsLocked(next.MaxConcurrentAgents, next.MaxConcurrentEpicSupervisors)
+	if installPlugins != nil {
+		installPlugins()
+	}
 	d.cfg.Store(next)
 	for _, ts := range d.tickets {
 		t := ts.ticket
 		d.warnWorkflowMismatch(t, app.WorkflowAssignmentMismatch(cur, t), app.WorkflowAssignmentMismatch(next, t))
 	}
-	d.mu.Unlock()
 	return nil
 }
 
@@ -277,6 +301,11 @@ func (d *Daemon) pinRestartOnly(cur, next *config.Config) {
 	if next.LogsDir != cur.LogsDir {
 		warn("logs_dir", cur.LogsDir, next.LogsDir)
 		next.LogsDir = cur.LogsDir
+	}
+	// A change would strand every attached file, like logs_dir.
+	if next.AttachmentsDir != cur.AttachmentsDir {
+		warn("attachments_dir", cur.AttachmentsDir, next.AttachmentsDir)
+		next.AttachmentsDir = cur.AttachmentsDir
 	}
 	if next.PluginsDir != cur.PluginsDir {
 		warn("plugins_dir", cur.PluginsDir, next.PluginsDir)
@@ -427,7 +456,7 @@ func (d *Daemon) startReloadTriggers(ctx context.Context, wg *sync.WaitGroup, hu
 
 type configWatcher struct {
 	watcher *watcher.Watcher
-	paths   atomic.Pointer[map[string]bool]
+	filter  atomic.Pointer[configWatchPlan]
 	dirs    map[string]os.FileInfo
 	sources []string
 	plan    configWatchPlan
@@ -439,8 +468,9 @@ func (d *Daemon) openConfigWatcher() func() {
 	}
 	watch := &configWatcher{}
 	match := func(path string) bool {
-		paths := watch.paths.Load()
-		return paths != nil && (*paths)[configWatchPathKey(path)]
+		plan := watch.filter.Load()
+		path = configWatchPathKey(path)
+		return plan != nil && (plan.paths[path] || plan.packageDirs[filepath.Dir(path)])
 	}
 	w, err := watcher.NewBatch(d.debounce, match)
 	if err != nil {
@@ -472,7 +502,7 @@ func (d *Daemon) runConfigWatcher(ctx context.Context, wg *sync.WaitGroup, start
 	wg.Go(func() {
 		// Confirm the scripts read before startup still match after attaching the watches.
 		for _, script := range startupScripts {
-			if ctx.Err() == nil && configload.ScriptChanged(ctx, script.path, script.hash) {
+			if ctx.Err() == nil && script.changed(ctx) {
 				w.Signal()
 				break
 			}
@@ -502,9 +532,10 @@ func (d *Daemon) runConfigWatcher(ctx context.Context, wg *sync.WaitGroup, start
 }
 
 type configWatchPlan struct {
-	paths   map[string]bool
-	targets map[string]string
-	dirs    map[string]os.FileInfo
+	paths       map[string]bool
+	packageDirs map[string]bool
+	targets     map[string]string
+	dirs        map[string]os.FileInfo
 }
 
 func configWatchPathKey(path string) string {
@@ -517,9 +548,10 @@ func configWatchPathKey(path string) string {
 
 func planConfigWatch(sources []string) configWatchPlan {
 	plan := configWatchPlan{
-		paths: make(map[string]bool), targets: make(map[string]string), dirs: make(map[string]os.FileInfo),
+		paths: make(map[string]bool), packageDirs: make(map[string]bool),
+		targets: make(map[string]string), dirs: make(map[string]os.FileInfo),
 	}
-	for _, source := range sources {
+	for i, source := range sources {
 		paths := configWatchPaths(source)
 		if len(paths) == 0 {
 			continue
@@ -529,6 +561,11 @@ func planConfigWatch(sources []string) configWatchPlan {
 		}
 		target := paths[len(paths)-1]
 		plan.targets[source] = target
+		if i > 0 && !plan.packageDirs[configWatchPathKey(target)] {
+			if info, err := os.Lstat(source); err == nil && info.IsDir() {
+				plan.addPackage(target, info)
+			}
+		}
 		dir := filepath.Dir(target)
 		plan.paths[configWatchPathKey(dir)] = true // The watched directory itself can move or disappear.
 		if _, ok := plan.dirs[dir]; !ok {
@@ -540,8 +577,35 @@ func planConfigWatch(sources []string) configWatchPlan {
 	return plan
 }
 
+// Watch directories even when a missing or invalid module prevents the package from loading.
+func (p configWatchPlan) addPackage(root string, info os.FileInfo) {
+	p.dirs[root] = info
+	p.packageDirs[configWatchPathKey(root)] = true
+	// Match the directory limit in packagefs so an invalid package cannot exhaust the daemon's watches.
+	remaining := 256
+	for _, subtree := range []string{"lib", "tests"} {
+		_ = filepath.WalkDir(filepath.Join(root, subtree), func(path string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return fs.SkipDir
+			}
+			if !entry.IsDir() {
+				return nil
+			}
+			if remaining == 0 {
+				return fs.SkipAll
+			}
+			remaining--
+			if info, err := entry.Info(); err == nil {
+				p.dirs[path] = info
+				p.packageDirs[configWatchPathKey(path)] = true
+			}
+			return nil
+		})
+	}
+}
+
 func (p configWatchPlan) same(next configWatchPlan) bool {
-	return maps.Equal(p.targets, next.targets) && maps.Equal(p.paths, next.paths) && maps.EqualFunc(p.dirs, next.dirs, os.SameFile)
+	return maps.Equal(p.targets, next.targets) && maps.Equal(p.paths, next.paths) && maps.Equal(p.packageDirs, next.packageDirs) && maps.EqualFunc(p.dirs, next.dirs, os.SameFile)
 }
 
 func (p configWatchPlan) retainedMoved(next configWatchPlan) bool {
@@ -552,6 +616,12 @@ func (p configWatchPlan) retainedMoved(next configWatchPlan) bool {
 		}
 		dir := filepath.Dir(target)
 		if target != old || !sameWatchDir(p.dirs[dir], next.dirs[dir]) {
+			return true
+		}
+	}
+	// A package directory can be replaced without moving its parent or changing its name.
+	for dir, info := range p.dirs {
+		if next.packageDirs[configWatchPathKey(dir)] && !sameWatchDir(info, next.dirs[dir]) {
 			return true
 		}
 	}
@@ -577,7 +647,7 @@ func (d *Daemon) refreshConfigWatch(attempted []string, duringLoad bool) {
 
 func (d *Daemon) installConfigWatchPlan(watch *configWatcher, plan configWatchPlan) bool {
 	watch.plan = plan
-	watch.paths.Store(&plan.paths)
+	watch.filter.Store(&plan)
 
 	registered := make(map[string]os.FileInfo)
 	for _, dir := range watch.watcher.Dirs() {

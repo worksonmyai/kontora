@@ -15,6 +15,7 @@ var Commands = []Command{
 		{Name: "closed", Desc: "Show done/cancelled/closed tickets"},
 		{Name: "archived", Desc: "Show archived tickets"},
 		{Name: "static", Desc: "Print static table instead of interactive TUI"},
+		{Name: "tui", Desc: "Open the interactive board, including in remote mode (requires a terminal and no filters)"},
 		{Name: "status", Desc: "Only show tickets in this status", Value: "text"},
 		{Name: "project", Desc: "Only show tickets for this configured project", Value: "project"},
 		{Name: "path", Desc: "Only show tickets for this repository path", Value: "path"},
@@ -39,6 +40,10 @@ var Commands = []Command{
 		{Name: "agent", Desc: "Only search tickets for this agent", Value: "agent"},
 	}},
 	{Name: "new", Group: "Tickets", Desc: "Create a ticket", Config: true, Store: true, Remote: true, Args: "TITLE", Flags: []Flag{
+		{Name: "template", Desc: "Create from this template through the daemon, without a title", Value: "text"},
+		{Name: "input", Desc: "Template input as ID=VALUE (repeatable)", Value: "text"},
+		{Name: "input-file", Desc: "Template text input from a local file as ID=PATH (repeatable)", Value: "text"},
+		{Name: "file", Desc: "Attach a local file to a template file input as ID=PATH (repeatable)", Value: "text"},
 		{Name: "path", Desc: "Repository path", Value: "path"},
 		{Name: "pipeline", Desc: "Pipeline name, or \"none\"", Value: "pipeline"},
 		{Name: "agent", Desc: "Agent name, or \"none\"", Value: "agent"},
@@ -123,6 +128,7 @@ var Commands = []Command{
 	{Name: "link", Group: "Tickets", Desc: "Relate a ticket to one or more others", Config: true, Store: true, Remote: true, TicketID: true, Args: "TICKET_ID..."},
 	{Name: "unlink", Group: "Tickets", Desc: "Remove a relation between tickets", Config: true, Store: true, Remote: true, TicketID: true, Args: "TICKET_ID..."},
 	{Name: "ticket", Group: "Tickets", Desc: "Read and manage tickets by source through the daemon", Args: "COMMAND", Subcommands: ticketCommands()},
+	{Name: "template", Group: "Tickets", Desc: "List, inspect and preview ticket templates through the daemon", Args: "COMMAND", Subcommands: templateCommands()},
 	{Name: "archive", Group: "Tickets", Desc: "Archive old done/cancelled tickets", Config: true, Store: true, Flags: []Flag{
 		{Name: "days", Desc: "Required: age threshold in days", Value: "text"},
 		{Name: "dry-run", Desc: "List what would be archived, write nothing"},
@@ -201,7 +207,7 @@ var Commands = []Command{
 		{Name: "agent", Desc: "Print setup instructions for a coding agent"},
 		{Name: "recipe", Desc: SetupRecipeHelp, Value: "name"},
 	}},
-	{Name: "workflow-simulate", Group: "Getting started", Desc: "Simulate or preflight a workflow graph offline", Config: true, Flags: []Flag{
+	{Name: "workflow-simulate", Group: "Getting started", Desc: "Check graph routes offline. Choose --recipe or --config with --pipeline, then --preflight or --scenario.", Config: true, Flags: []Flag{
 		{Name: "recipe", Desc: "Built-in graph recipe name", Value: "name", Choices: []string{graphRecipeName}},
 		{Name: "pipeline", Desc: "Graph pipeline name in the explicit config", Value: "pipeline"},
 		{Name: "scenario", Desc: WorkflowScenarioHelp, Value: "path"},
@@ -214,11 +220,37 @@ var Commands = []Command{
 		{Name: "edit", Desc: "Edit configuration", Config: true, Remote: true},
 		{Name: "get", Desc: "Read one running setting", Args: "KEY", Config: true, Remote: true},
 	}},
-	{Name: "plugin", Group: "Other", Desc: "Inspect and test plugins", Subcommands: []Command{
+	{Name: "plugin", Group: "Other", Desc: "Develop Lua packages locally or inspect and run plugins on a daemon", Subcommands: []Command{
 		{Name: "list", Desc: "Show live plugin status and unconfigured bundled plugins", Config: true, Remote: true},
-		{Name: "describe", Desc: "Print a plugin descriptor", Args: "NAME|PATH", Config: true},
-		{Name: "check", Desc: "Check a Lua script and its descriptor", Args: "PATH"},
-		{Name: "call", Desc: "Run one probe, action, deliver, or doctor call locally (event requires --fixture)", Args: "NAME|PATH METHOD", Config: true, Flags: []Flag{
+		{Name: "catalog", Desc: "Print the daemon's applied commands, views and settings as JSON", Config: true, Remote: true, Flags: []Flag{
+			{Name: "ticket", Desc: "Include the revision of this exact primary ticket", Value: "id"},
+		}},
+		{Name: "run", Desc: "Run a daemon command and print the result as JSON. Use plugin catalog to inspect arguments and effects.", Args: "PLUGIN/COMMAND", Config: true, Remote: true, Flags: []Flag{
+			{Name: "ticket", Desc: "Exact primary ticket ID for a ticket command", Value: "id"},
+			{Name: "args", Desc: "Command arguments as a JSON object", Value: "json"},
+			{Name: "confirm", Desc: "Accept the command's confirmation prompt"},
+			{Name: "revision", Desc: "Require this inspected catalog revision", Value: "text"},
+			{Name: "target-revision", Desc: "Require this inspected ticket revision", Value: "text"},
+			{Name: "request-id", Desc: "Request ID (generated if omitted). Reuse only for the same request.", Value: "id"},
+		}},
+		{Name: "request", Desc: "Print a saved command result as JSON without running the command again", Args: "REQUEST_ID", Config: true, Remote: true},
+		{Name: "deliveries", Desc: "Print durable plugin event delivery status and failures as JSON", Config: true, Remote: true},
+		{Name: "redeliver", Desc: "Requeue one exhausted event for the same subscription. This can repeat external effects.", Args: "PLUGIN/SUBSCRIPTION EVENT_ID", Config: true, Remote: true},
+		{Name: "inspect", Desc: "Show applied versions, grants, callback and delivery counters as JSON", Args: "[NAME]", Config: true, Remote: true},
+		{Name: "logs", Desc: "Show recent host diagnostics for a configured plugin", Args: "NAME", Config: true, Remote: true},
+		{Name: "permissions", Desc: "Compare requested permissions with applied grants", Args: "NAME", Config: true, Remote: true},
+		{Name: "schema", Desc: "Print the Lua API 2 schema, host signatures and permissions. Add a package to include its fields.", Args: "[NAME|PATH]", Config: true, Flags: []Flag{{Name: "lua", Desc: "Generate Lua language server definitions"}}},
+		{Name: "test", Desc: "Test a local API 2 package against a version 2 JSON fixture. No daemon or live services.", Args: "PACKAGE FILE"},
+		{Name: "describe", Desc: "Load a local descriptor without calling handlers. Use package:PATH for a single API 2 file.", Args: "NAME|PATH", Config: true},
+		{Name: "check", Desc: "Check a Lua script or package (use package:PATH for a single-file package)", Args: "PATH"},
+		{Name: "pack", Desc: "Pack a local Lua package and print its SHA-256", Args: "PATH", Flags: []Flag{{Name: "output", Value: "file", Desc: "Write to a new file"}}},
+		{Name: "verify", Desc: "Check an offline archive and print its SHA-256", Args: "ARCHIVE", Flags: []Flag{{Name: "sha256", Value: "digest", Desc: "Compare against a trusted digest"}}},
+		{Name: "install", Desc: "Install a verified archive without activating it", Args: "ARCHIVE", Flags: []Flag{
+			{Name: "sha256", Value: "digest", Desc: "Required SHA-256 from an independent source"},
+			{Name: "plugins-dir", Value: "directory", Desc: "Daemon plugins directory"},
+		}},
+		{Name: "rollback", Desc: "Verify an installed version and print the package setting to restore", Args: "DIGEST", Flags: []Flag{{Name: "plugins-dir", Value: "directory", Desc: "Daemon plugins directory"}}},
+		{Name: "call", Desc: "Run probe, action, deliver or doctor locally with real host access. Use --fixture for offline calls (required for event).", Args: "NAME|PATH METHOD", Config: true, Flags: []Flag{
 			{Name: "fixture", Desc: "Run offline with scripted host responses", Value: "path"},
 			{Name: "with", Desc: "Settings for the wait mode, action, channel, or doctor call", Value: "json"},
 			{Name: "plugin-with", Desc: "Override plugin-level settings", Value: "json"},
@@ -226,7 +258,7 @@ var Commands = []Command{
 			{Name: "state-dir", Desc: "Directory for state (default: a temporary directory)", Value: "path"},
 		}},
 		{Name: "reload", Desc: "Ask the daemon to reload its config and all configured scripts", Args: "NAME", Config: true, Remote: true},
-		{Name: "new", Desc: "Write a starter Lua plugin", Args: "PATH", Flags: []Flag{
+		{Name: "new", Desc: "Write a legacy Lua script. For API 2, start with kontora plugin schema.", Args: "PATH", Flags: []Flag{
 			{Name: "wait", Desc: "Write a wait plugin (default)"},
 			{Name: "channel", Desc: "Write a notification channel plugin"},
 			{Name: "action", Desc: "Write an action plugin"},
@@ -259,6 +291,30 @@ func ticketCommands() []Command {
 		{Name: "reparent", Desc: "Move a primary ticket under an epic and print JSON", Args: "TICKET_ID EPIC_ID", RefuseOwnTicket: true, Flags: []Flag{primary}},
 		{Name: "unparent", Desc: "Clear a primary ticket's parent only if it matches and print JSON", Args: "TICKET_ID", RefuseOwnTicket: true, Flags: []Flag{
 			primary, {Name: "expected-parent", Desc: "Required: exact epic ID from the reviewed ticket detail", Value: "text"},
+		}},
+	}
+	for i := range children {
+		// Store flags select the board to verify in local mode, not a disk fallback.
+		children[i].Config = true
+		children[i].Store = true
+		children[i].Remote = true
+	}
+	return children
+}
+
+func templateCommands() []Command {
+	children := []Command{
+		{Name: "list", Desc: "List the daemon's ticket templates", Flags: []Flag{{Name: "json", Desc: "Print JSON"}}},
+		{Name: "show", Desc: "Show a template and its inputs", Args: "TEMPLATE", Flags: []Flag{{Name: "json", Desc: "Print JSON"}}},
+		{Name: "preview", Desc: "Show the ticket a template would create, without creating it", Args: "TEMPLATE", Flags: []Flag{
+			{Name: "path", Desc: "Repository path on the daemon host", Value: "path"},
+			{Name: "input", Desc: "Input as ID=VALUE (repeatable)", Value: "text"},
+			{Name: "input-file", Desc: "Text input from a local file as ID=PATH (repeatable)", Value: "text"},
+			{Name: "file", Desc: "Local file for a file input as ID=PATH; preview reads only its size and digest", Value: "text"},
+			{Name: "status", Desc: "Initial status", Value: "text", Choices: []string{"open", "todo"}},
+			{Name: "agent", Desc: "Agent name, or \"none\"", Value: "agent"},
+			{Name: "parent", Desc: "Epic to file this ticket under", Value: "ticket"},
+			{Name: "json", Desc: "Print JSON"},
 		}},
 	}
 	for i := range children {

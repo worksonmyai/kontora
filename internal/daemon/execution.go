@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/config"
@@ -54,6 +55,8 @@ type executionClaim struct {
 	expected     executionIdentity
 	snapshot     *ticket.Ticket
 	cardProgress web.WorkflowCardProgress
+	stageStarted sync.Once
+	triggerChain []string
 }
 type executionContextKey struct{}
 
@@ -75,7 +78,9 @@ func (d *Daemon) executionMatchesLocked(ctx context.Context, snapshot, current *
 
 func (d *Daemon) patchExecution(ctx context.Context, snapshot *ticket.Ticket, filePath string, patch func(*ticket.Ticket) error) (*ticket.Ticket, error) {
 	var saved *ticket.Ticket
-	err := d.withTicketMutationOrigin(notify.OriginDaemon, func(repo app.MutationRepository) error {
+	// Check cancellation with the claim below. Once accepted, save the exit
+	// and its events together even if the task stops during the write.
+	err := d.withTicketMutationScope(context.WithoutCancel(ctx), notify.OriginDaemon, func(repo app.MutationRepository) error {
 		st, err := repo.Get(snapshot.ID)
 		if err != nil {
 			return err
@@ -277,7 +282,7 @@ func (d *Daemon) claimExecution(ctx context.Context, cfg *config.Config, id stri
 			return err
 		}
 		t := st.Ticket
-		if ctx.Err() != nil || !t.Kontora || t.Status != ticket.StatusTodo || t.IsPassiveEpic() || t.HasOwnershipMetadata() {
+		if ctx.Err() != nil || !t.Kontora || t.Status != ticket.StatusTodo || t.IsPassiveEpic() || t.HasOwnershipMetadata() || t.ActionRun != nil {
 			return errExecutionChanged
 		}
 		if t.Path != before.Path || t.Branch != before.Branch || t.AnnotationReturnStatus != before.AnnotationReturnStatus {
@@ -329,6 +334,9 @@ func (d *Daemon) claimExecution(ctx context.Context, cfg *config.Config, id stri
 			}
 			return err
 		}
+		// A plugin can queue the ticket while pickup resolves the repository.
+		// Use the chain committed with the claim, not the earlier snapshot.
+		claim.triggerChain = d.tickets[id].triggerChain
 		snapshot = t.Clone()
 		claim.snapshot = snapshot
 		filePath = st.FilePath
@@ -348,7 +356,7 @@ func pickupRepositoryIdentity(cfg *config.Config, before *ticket.Ticket) (string
 	if err := validateWorkflowLaunchInputs(cfg, before); err != nil {
 		return "", err
 	}
-	if before.AnnotationReturnStatus != "" && before.PullRequest() == nil {
+	if before.AnnotationReturnStatus != "" && !before.HasCheckoutInput() {
 		return "", nil
 	}
 	identity, err := worktree.CommonDir(expandTilde(before.Path))
@@ -377,4 +385,11 @@ func pickupDependenciesResolved(cfg *config.Config, repo app.MutationRepository,
 		}
 	}
 	return true
+}
+
+func refuseActionRun(t *ticket.Ticket, verb string) error {
+	if err := ticket.RefuseActionRun(t, verb); err != nil {
+		return fmt.Errorf("%w: %w", web.ErrInvalidState, err)
+	}
+	return nil
 }

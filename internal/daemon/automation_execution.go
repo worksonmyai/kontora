@@ -20,6 +20,15 @@ import (
 	"github.com/worksonmyai/kontora/internal/tmux"
 )
 
+func (d *Daemon) updateAutomationRun(id string, n uint64, change func(*automation.Run) error) (automation.Run, error) {
+	completions := automationCompletions{daemon: d}
+	run, err := d.automationStore.UpdateRunWithCompletion(id, n, change, completions.prepare)
+	if err == nil {
+		completions.publish()
+	}
+	return run, err
+}
+
 func (d *Daemon) executeAutomation(execution *automationExecution) (stopped bool) {
 	run := execution.run
 	defer func() {
@@ -170,7 +179,7 @@ func (d *Daemon) completeAutomationRun(ctx context.Context, run automation.Run, 
 		outcome, summary = "failed", automationContextError(ctx, run, hookErr).Error()
 	}
 	cost := automationRunCost(launch.Paths.Events, launch.Model)
-	updated, err := d.automationStore.UpdateRun(run.AutomationID, run.N, func(r *automation.Run) error {
+	updated, err := d.updateAutomationRun(run.AutomationID, run.N, func(r *automation.Run) error {
 		if r.Phase == "terminal" {
 			return automation.ErrConflict
 		}
@@ -210,7 +219,7 @@ func automationContextError(ctx context.Context, run automation.Run, cause error
 }
 
 func (d *Daemon) cancelUnlaunchedAutomation(run automation.Run) bool {
-	_, err := d.automationStore.UpdateRun(run.AutomationID, run.N, func(r *automation.Run) error {
+	_, err := d.updateAutomationRun(run.AutomationID, run.N, func(r *automation.Run) error {
 		if r.Phase == "terminal" {
 			return nil
 		}
@@ -385,7 +394,7 @@ func (d *Daemon) failAutomationRun(run automation.Run, cause error, uncertain bo
 	if uncertain {
 		phase = "recovery_required"
 	}
-	saved, err := d.automationStore.UpdateRun(run.AutomationID, run.N, func(r *automation.Run) error {
+	saved, err := d.updateAutomationRun(run.AutomationID, run.N, func(r *automation.Run) error {
 		if r.Phase == "terminal" {
 			return nil
 		}

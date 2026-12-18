@@ -80,7 +80,7 @@ func TestInvocationEnv(t *testing.T) {
 	assert.Equal(t, map[string]string{
 		"KONTORA_RESULT_AUTOMATION": "", "KONTORA_RESULT_RUN_NUMBER": "",
 		"KONTORA_WAKE_MAX": "", "KONTORA_CHECK_TIMEOUT": "", "KONTORA_EXIT_CODE_COMPLETION": "",
-		"KONTORA_RESULT_VERDICTS": "", "KONTORA_RESULT_ALLOW_OUTPUTS": "", "KONTORA_WORKFLOW_EXECUTION_ID": "", "KONTORA_NODE_VISIT_ID": "", "KONTORA_DEFINITION_FINGERPRINT": "",
+		"KONTORA_RESULT_VERDICTS": "", "KONTORA_RESULT_ALLOW_OUTPUTS": "", "KONTORA_RESULT_WORKTREE": "", "KONTORA_WORKFLOW_EXECUTION_ID": "", "KONTORA_NODE_VISIT_ID": "", "KONTORA_DEFINITION_FINGERPRINT": "",
 		"KONTORA_RESULT_VERSION": "1", "KONTORA_INVOCATION_ID": "inv-123", "KONTORA_RESULT_TICKET": "kon-test", "KONTORA_RESULT_STAGE": "implement", "KONTORA_RESULT_FILE": inv.ResultPath,
 	}, env)
 	got, err := InvocationFromEnv(func(k string) string { return env[k] })
@@ -120,6 +120,7 @@ func TestInvocationEnv(t *testing.T) {
 		{ResultTicketEnvVar, "kon-*"}, {ResultTicketEnvVar, "kon-?"}, {ResultTicketEnvVar, "kon-[1]"},
 		{ResultStageEnvVar, "."}, {ResultStageEnvVar, ".."}, {ResultStageEnvVar, "a/b"}, {ResultStageEnvVar, `a\b`}, {ResultStageEnvVar, "../review"}, {ResultStageEnvVar, "/review"},
 		{ResultStageEnvVar, " "}, {ResultStageEnvVar, "\t\n"}, {ResultStageEnvVar, "bad\x00stage"}, {ResultStageEnvVar, "bad\xffstage"},
+		{ResultWorktreeEnvVar, "/tmp/worktree"},
 		{ResultFileEnvVar, "relative.json"}, {ResultFileEnvVar, "/"}, {ResultFileEnvVar, "/tmp/../result"}, {ResultFileEnvVar, "/tmp/bad\x00"},
 	} {
 		t.Run(fmt.Sprintf("%s=%q", tt.key, tt.value), func(t *testing.T) {

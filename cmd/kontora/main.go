@@ -94,6 +94,7 @@ var handlers = map[string]func(){
 	"ls":                  cmdLs,
 	"search":              cmdSearch,
 	"new":                 cmdNew,
+	"template":            cmdTemplate,
 	"view":                cmdView,
 	"edit":                cmdEdit,
 	"update":              cmdUpdate,
@@ -150,6 +151,7 @@ func main() {
 			version = info.Main.Version
 		}
 	}
+	configload.HostVersion = version
 	if len(os.Args) < 2 {
 		if isatty.IsTerminal(os.Stdout.Fd()) {
 			cmdLs()
@@ -478,6 +480,7 @@ func cmdLs() {
 	closed := fs.Bool("closed", false, "show done/cancelled tickets")
 	archived := fs.Bool("archived", false, "show archived tickets")
 	static := fs.Bool("static", false, "print static table instead of interactive TUI")
+	openTUI := fs.Bool("tui", false, "open the interactive board, including in remote mode (requires a terminal and no filters)")
 	status := fs.String("status", "", "only show tickets in this status")
 	project := fs.String("project", "", "only show tickets for this configured project")
 	repoPath := fs.String("path", "", "only show tickets for this repository path")
@@ -508,6 +511,23 @@ func cmdLs() {
 	}
 
 	rc := remoteClient(*urlFlag, *tokenFlag)
+	query := *static || *closed || *archived || opts.Filtering()
+	stage := os.Getenv(config.TicketEnvVar) != ""
+	if *openTUI {
+		switch {
+		case query:
+			log.Fatal("--tui cannot be combined with --static, --json or list filters")
+		case stage || os.Getenv(cli.AssistantThreadEnv) != "":
+			log.Fatal("--tui is not available to stage agents or the Assistant")
+		case !interactiveTerminal():
+			log.Fatal("--tui requires an interactive terminal")
+		case rc != nil:
+			if err := tui.RunRemote(rc); err != nil {
+				log.Fatal(err)
+			}
+			return
+		}
+	}
 	if rc == nil && opts.Attention {
 		rc = mustLocalClient(mustLoadStoreConfig(*configPath, *ticketsDir))
 	}
@@ -529,8 +549,7 @@ func cmdLs() {
 
 	cfg := mustLoadStoreConfig(*configPath, *ticketsDir)
 
-	// Any filter or JSON makes this a query, not the board.
-	if !*static && !*closed && !*archived && !opts.Filtering() && isatty.IsTerminal(os.Stdout.Fd()) {
+	if !query && !stage && isatty.IsTerminal(os.Stdout.Fd()) {
 		if err := tui.Run(cfg); err != nil {
 			log.Fatal(err)
 		}
@@ -545,6 +564,9 @@ func cmdLs() {
 func cmdNew() {
 	fs := newFlagSet("new")
 	configPath, ticketsDir := addStoreFlags(fs)
+	templateID := fs.String("template", "", "create from this template through the daemon; the template renders the title")
+	var templateInputs templateInputFlags
+	templateInputs.add(fs, "template input as ID=VALUE (repeatable)", "template text input from a local file as ID=PATH (repeatable)")
 	repoPath := fs.String("path", "", "repository path (defaults to the parent epic's path, otherwise current git root; required in remote mode)")
 	pipeline := fs.String("pipeline", "", "pipeline name, or \"none\" to skip the project default")
 	agent := fs.String("agent", "", "agent name, or \"none\" to skip the project default")
@@ -581,6 +603,37 @@ func cmdNew() {
 		log.Fatalf("%s comes after the title: put flags before the title (kontora new [flags] TITLE), or quote a title that contains it", word)
 	}
 	title := strings.Join(fs.Args(), " ")
+	if *templateID != "" {
+		var conflicts []string
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "pipeline", "branch", "base-branch", "kind", "at", "after", "notify", "notify-channels", "description-file":
+				conflicts = append(conflicts, "--"+f.Name)
+			}
+		})
+		if title != "" {
+			conflicts = append([]string{"a title"}, conflicts...)
+		}
+		if len(conflicts) > 0 {
+			log.Fatalf("--template renders the title and decides the workflow and checkout; remove %s", strings.Join(conflicts, ", "))
+		}
+		if *status != "" && *status != "open" && *status != "todo" {
+			log.Fatalf("status must be open or todo, got %q", *status)
+		}
+		client := daemonClientWithConfig(*urlFlag, *tokenFlag, func() *config.Config {
+			return mustLoadStoreConfig(*configPath, *ticketsDir)
+		})
+		info, err := client.Config()
+		if err != nil {
+			log.Fatal(err)
+		}
+		req, files := templateRequest(client, info, remoteModeSelected(*urlFlag), *templateID, *repoPath, *status, *agent, *parent, templateInputs.values)
+		printNewTicket(createFromTemplate(client, req, files, *quiet), *quiet)
+		return
+	}
+	if len(templateInputs.values) > 0 {
+		log.Fatal("--input, --input-file and --file need --template")
+	}
 	if title == "" {
 		log.Fatal("title is required: kontora new [flags] TITLE")
 	}

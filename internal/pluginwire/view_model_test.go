@@ -1,0 +1,188 @@
+package pluginwire
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestDecodeView(t *testing.T) {
+	desc := ViewDescriptor{ID: "builds/queue", Kind: "queue", Commands: []string{"builds/refresh", "builds/retry"}}
+	tickets := map[string]bool{"t1": true, "t2": true}
+	model, err := DecodeView(json.RawMessage(`{"components":[
+		{"type":"text","text":"CI < 5 minutes","children":[
+			{"type":"button","label":"Refresh","ticket":"t1","command":"refresh"},
+			{"type":"form","command":"builds/retry"}]},
+		{"type":"ticket_list","tickets":["t2","t1"]},
+		{"type":"badge","text":"Failed","tone":"error","ticket":"t2"},
+		{"type":"stat","label":"Skipped","value":"3","tone":"neutral"},
+		{"type":"key_value","label":"Branch","value":"main"},
+		{"type":"table","columns":["Check","State"],"rows":[["Lint","Passed"]]},
+		{"type":"progress","value":"0","tone":"warn"},
+		{"type":"progress","value":"100","tone":"ok"},
+		{"type":"link","url":"https://ci.example:8443/build%201#checks"}
+	]}`), desc, tickets)
+	require.NoError(t, err)
+	require.Len(t, model.Components, 9)
+	require.Equal(t, "builds/refresh", model.Components[0].Children[0].Command)
+	require.Equal(t, "builds/retry", model.Components[0].Children[1].Command)
+	require.Equal(t, []string{"t2", "t1"}, model.Components[1].Tickets)
+	require.Equal(t, [][]string{{"Lint", "Passed"}}, model.Components[5].Rows)
+
+	model, err = DecodeView(json.RawMessage(`{"components":[]}`), desc, nil)
+	require.NoError(t, err)
+	require.Equal(t, []Component{}, model.Components)
+}
+
+func TestDecodeViewRejectsInvalidModels(t *testing.T) {
+	desc := ViewDescriptor{ID: "ci/panel", Commands: []string{"ci/refresh"}}
+	for _, data := range []string{
+		``, `[]`, `{}`, `{"Components":[]}`, `{"components":null}`, `{"components":[null]}`,
+		`{"components":[],"script":"run()"}`, `{"components":[],"components":[]}`, `{"components":[]} {}`,
+		`{"components":[{"type":"text","text":"x","children":[{"type":"text","text":"y","onClick":"run()"}]}]}`,
+		`{"components":[{"type":"text","\u0074ype":"button","command":"refresh"}]}`,
+		`{"components":[{"type":"text","text":"ok","label":null}]}`,
+	} {
+		got, err := DecodeView(json.RawMessage(data), desc, nil)
+		require.Error(t, err, data)
+		require.Zero(t, got)
+	}
+}
+
+func TestDecodeViewRejectsInvalidComponents(t *testing.T) {
+	desc := ViewDescriptor{ID: "ci/panel", Commands: []string{"ci/refresh"}}
+	tickets := map[string]bool{"t1": true, "t2": false}
+	for _, tc := range []struct{ name, component string }{
+		{"unknown type", `{"type":"html","text":"x"}`},
+		{"unknown tone", `{"type":"text","text":"x","tone":"red"}`},
+		{"empty text", `{"type":"text","text":" "}`},
+		{"HTML label", `{"type":"stat","value":"4","label":"\u003cimg src=x onerror=alert(1)>"}`},
+		{"terminal in table", `{"type":"table","columns":["Check"],"rows":[["\u001b[0m"]]}`},
+		{"empty column", `{"type":"table","columns":[" "]}`},
+		{"missing columns", `{"type":"table","rows":[["x"]]}`},
+		{"uneven row", `{"type":"table","columns":["a","b"],"rows":[["x"]]}`},
+		{"negative progress", `{"type":"progress","value":"-1"}`},
+		{"large progress", `{"type":"progress","value":"101"}`},
+		{"fractional progress", `{"type":"progress","value":"0.5"}`},
+		{"numeric progress", `{"type":"progress","value":50}`},
+		{"missing progress", `{"type":"progress"}`},
+		{"unexpected table", `{"type":"text","text":"x","rows":[]}`},
+		{"unexpected link", `{"type":"text","text":"x","url":"https://ci.example"}`},
+		{"unexpected command", `{"type":"badge","text":"x","command":"refresh"}`},
+		{"unexpected list", `{"type":"badge","text":"x","tickets":["t1"]}`},
+		{"missing command", `{"type":"form"}`},
+		{"undeclared command", `{"type":"button","command":"delete"}`},
+		{"other plugin", `{"type":"button","command":"other/refresh"}`},
+		{"nested command", `{"type":"text","text":"x","children":[{"type":"form","command":"ci/delete"}]}`},
+		{"outside snapshot", `{"type":"button","command":"refresh","ticket":"t3"}`},
+		{"nested ticket", `{"type":"text","text":"x","children":[{"type":"badge","text":"x","ticket":"t2"}]}`},
+		{"denied list entry", `{"type":"ticket_list","tickets":["t1","t2"]}`},
+		{"duplicate list entry", `{"type":"ticket_list","tickets":["t1","t1"]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := json.RawMessage(`{"components":[{"type":"button","command":"refresh"},` + tc.component + `]}`)
+			got, err := DecodeView(data, desc, tickets)
+			require.Error(t, err)
+			require.Zero(t, got)
+		})
+	}
+}
+
+func TestDecodeViewRequiresQualifiedDescriptor(t *testing.T) {
+	data := json.RawMessage(`{"components":[{"type":"button","command":"refresh"}]}`)
+	for _, desc := range []ViewDescriptor{
+		{ID: "panel", Commands: []string{"ci/refresh"}},
+		{ID: "ci/panel", Commands: []string{"refresh"}},
+		{ID: "ci/panel", Commands: []string{"other/refresh"}},
+	} {
+		_, err := DecodeView(data, desc, nil)
+		require.Error(t, err)
+	}
+}
+
+func TestDecodeViewCardTickets(t *testing.T) {
+	desc := ViewDescriptor{ID: "ci/badges", Kind: "card_badge"}
+	data := json.RawMessage(`{"components":[{"type":"badge","ticket":"t1","text":"Ready"}]}`)
+	_, err := DecodeView(data, desc, map[string]bool{"t1": true})
+	require.NoError(t, err)
+	_, err = DecodeView(data, desc, nil)
+	require.Error(t, err)
+	_, err = DecodeView(json.RawMessage(`{"components":[{"type":"badge","text":"Ready"}]}`), desc, map[string]bool{"t1": true})
+	require.Error(t, err)
+}
+
+func TestDecodeViewRejectsUnsafeLinks(t *testing.T) {
+	for _, link := range []string{
+		"", "//ci.example", "/checks", "http://ci.example", "javascript:alert(1)", "data:text/html,test", "file:///tmp/build",
+		"https:ci.example", "https:///build", "https://:443/path", "https://ci.example:99999", "https://user@ci.example",
+		"https://ci.example/?token=hidden", "https://ci.example\\@other.example", "https://ci.example/path with spaces",
+		"https://ci.example/%0d%0a", "https://ci.example/#%1b", "https://ci.example/%zz", "https://ci.example/%ff",
+		"https://ci%E2%80%AE.example", "https://ci.example/%3Cscript%3E",
+	} {
+		data, err := json.Marshal(ViewModel{Components: []Component{{Type: "link", URL: link}}})
+		require.NoError(t, err)
+		_, err = DecodeView(data, ViewDescriptor{ID: "ci/panel"}, nil)
+		require.Error(t, err, link)
+	}
+}
+
+func TestDecodeViewLimits(t *testing.T) {
+	desc := ViewDescriptor{ID: "ci/panel"}
+	txt := Component{Type: "text", Text: "x"}
+	nested := txt
+	for i := 1; i < maxViewDepth; i++ {
+		nested = Component{Type: "text", Text: "x", Children: []Component{nested}}
+	}
+	decode := func(c Component) error {
+		data, err := json.Marshal(ViewModel{Components: []Component{c}})
+		require.NoError(t, err)
+		_, err = DecodeView(data, desc, nil)
+		return err
+	}
+	oversized := `{"components":[]}` + strings.Repeat(" ", maxDisplayBytes)
+	_, err := DecodeView(json.RawMessage(oversized), desc, nil)
+	require.ErrorContains(t, err, "bytes")
+	require.NoError(t, decode(nested))
+	require.ErrorContains(t, decode(Component{Type: "text", Text: "x", Children: []Component{nested}}), "levels")
+	many := txt
+	for range maxViewComponents - 1 {
+		many.Children = append(many.Children, txt)
+	}
+	require.NoError(t, decode(many))
+	many.Children = append(many.Children, txt)
+	require.ErrorContains(t, decode(many), "components")
+	require.ErrorContains(t, decode(Component{Type: "text", Text: strings.Repeat("x", maxViewTextBytes+1)}), "bytes")
+	require.ErrorContains(t, decode(Component{Type: "table", Columns: make([]string, maxViewColumns+1)}), "columns")
+	rows := make([][]string, maxViewRows+1)
+	for i := range rows {
+		rows[i] = []string{"passed"}
+	}
+	require.ErrorContains(t, decode(Component{Type: "table", Columns: []string{"x"}, Rows: rows}), "rows")
+	tickets := make(map[string]bool)
+	list := Component{Type: "ticket_list"}
+	for i := range maxViewRows + 1 {
+		id := fmt.Sprintf("ticket-%d", i)
+		tickets[id] = true
+		list.Tickets = append(list.Tickets, id)
+	}
+	data, err := json.Marshal(ViewModel{Components: []Component{list}})
+	require.NoError(t, err)
+	_, err = DecodeView(data, desc, tickets)
+	require.ErrorContains(t, err, "entries")
+}
+
+func TestValidateDisplayJSON(t *testing.T) {
+	require.NoError(t, ValidateDisplayJSON(json.RawMessage(`{"summary":"Tests < 3s ✓","data":[1,true,{"name":"Build & test"}]}`)))
+	for _, data := range []string{
+		``, `{`, `{} []`, `{"ok":1,"ok":2}`, `{"\u003cscript>" : 1}`, `{"nested":["<b>bad</b>"]}`,
+		`{"x":"JaVaScRiPt:alert(1)"}`, `{"x":"data:text/html,test"}`, `{"nested":[{"x":"\u001b]52;;data\u0007"}]}`,
+		`{"\u009b31m":"x"}`, `{"x":"\r"}`, `{"x":"\u007f"}`, `{"x":"\u0000"}`, `{"x":"\u202e"}`,
+		`{"x":"\ud800"}`, "\"\xff\"", `"` + strings.Repeat("x", maxDisplayBytes) + `"`,
+		strings.Repeat("[", 100) + strings.Repeat("]", 100),
+	} {
+		require.Error(t, ValidateDisplayJSON(json.RawMessage(data)), "accepted %.80q", data)
+	}
+}

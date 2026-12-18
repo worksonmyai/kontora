@@ -9,11 +9,15 @@ import (
 	"strings"
 
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/worktree"
 )
 
 func validateWorkflowLaunchInputs(cfg *config.Config, t *ticket.Ticket) error {
+	if err := checkoutDeclarationConflict(cfg.Pipelines[t.Pipeline].Inputs, t.Inputs); err != nil {
+		return err
+	}
 	for _, input := range cfg.Pipelines[t.Pipeline].Inputs {
 		value, present := t.Inputs[input.ID]
 		if !present {
@@ -24,9 +28,6 @@ func validateWorkflowLaunchInputs(cfg *config.Config, t *ticket.Ticket) error {
 		}
 		var valid bool
 		switch input.Type {
-		case config.InputText:
-			text, ok := value.(string)
-			valid = ok && (!input.Required || strings.TrimSpace(text) != "")
 		case config.InputGitHubPR:
 			switch pr := value.(type) {
 			case ticket.GitHubPRInput:
@@ -34,6 +35,14 @@ func validateWorkflowLaunchInputs(cfg *config.Config, t *ticket.Ticket) error {
 			case *ticket.GitHubPRInput:
 				valid = pr != nil
 			}
+		case config.InputGitBranch:
+			_, valid = value.(ticket.GitBranchInput)
+		case config.InputFile:
+			valid = validFileInput(value, true)
+		case config.InputGitHubPRRef:
+			valid = validPRReference(value)
+		default:
+			valid = validScalarInput(input, value)
 		}
 		if !valid {
 			return fmt.Errorf("workflow %q: input %q must be %s", t.Pipeline, input.ID, input.Type)
@@ -41,6 +50,9 @@ func validateWorkflowLaunchInputs(cfg *config.Config, t *ticket.Ticket) error {
 	}
 	if pr := t.PullRequest(); pr != nil {
 		return validateStoredPullRequest(cfg, t, pr)
+	}
+	if b := t.GitBranch(); b != nil {
+		return validateStoredBranch(cfg, t, b)
 	}
 	return nil
 }
@@ -64,59 +76,124 @@ func validateStoredPullRequest(cfg *config.Config, t *ticket.Ticket, pr *ticket.
 	return nil
 }
 
+// recheckPullRequestReferences asks GitHub again about every reference the
+// workflow declares. A changed head or an unverifiable head repository needs
+// a fresh review of the input. The checkout is never derived from them.
+func recheckPullRequestReferences(ctx context.Context, cfg *config.Config, t *ticket.Ticket) error {
+	refs := t.Inputs.PullRequestRefs()
+	for _, def := range cfg.Pipelines[t.Pipeline].Inputs {
+		ref, ok := refs[def.ID]
+		if def.Type != config.InputGitHubPRRef || !ok {
+			continue
+		}
+		lookup := lookupPullRequestMode(ctx, cfg, ref.URL, config.InputModeReference)
+		if lookup.Status != "found" {
+			return fmt.Errorf("recheck pull request reference %q: %s", def.ID, lookup.Error)
+		}
+		if lookup.PR.SHA != ref.HeadSHA || !strings.EqualFold(lookup.PR.HeadRepo, ref.HeadRepo) || lookup.PR.Head != ref.HeadBranch {
+			return fmt.Errorf("pull request reference %q (%s#%d) now has head %s on %s:%s instead of the reviewed %s; review the input again",
+				def.ID, ref.Repo, ref.Number, shortSHA(lookup.PR.SHA), lookup.PR.HeadRepo, lookup.PR.Head, shortSHA(ref.HeadSHA))
+		}
+	}
+	return nil
+}
+
+func shortSHA(sha string) string {
+	if len(sha) > 12 {
+		return sha[:12]
+	}
+	return sha
+}
+
 func launchInputsDigest(t *ticket.Ticket) [32]byte {
 	if len(t.Inputs) == 0 {
 		return [32]byte{}
 	}
-	data, _ := json.Marshal(t.Inputs) // InputValues contains only text and GitHubPRInput.
+	data, _ := json.Marshal(t.Inputs) // InputValues contains only text, booleans, GitHubPRInput and GitBranchInput.
 	return sha256.Sum256(data)
 }
 
-func (d *Daemon) createLaunchWorktree(ctx context.Context, cfg *config.Config, t *ticket.Ticket, branch string, existingOnly bool) (repo, path string, created bool, err error) {
+// createLaunchWorktree returns the checkout it took over from a Done ticket in
+// taken, or nil.
+func (d *Daemon) createLaunchWorktree(ctx context.Context, cfg *config.Config, t *ticket.Ticket, branch string, existingOnly bool) (repo, path string, created bool, taken *takenCheckout, err error) {
 	repoName, repo, err := d.resolvePath(t)
 	if err != nil {
-		return "", "", false, fmt.Errorf("resolve path failed: %w", err)
+		return "", "", false, nil, fmt.Errorf("resolve path failed: %w", err)
 	}
 	opts := worktree.CreateOpts{RepoPath: repo, RepoName: repoName, TaskID: t.ID, Branch: branch, Base: ticketBase(t)}
 	if pr := t.PullRequest(); pr != nil {
 		if err := validateStoredPullRequest(cfg, t, pr); err != nil {
-			return "", "", false, err
+			return "", "", false, nil, err
 		}
 		if branch != pr.Branch {
-			return "", "", false, fmt.Errorf("reserved branch does not match the stored pull request head")
+			return "", "", false, nil, fmt.Errorf("reserved branch does not match the stored pull request head")
 		}
 		prior, err := readTicketCheckout(cfg, t.ID)
 		if err != nil {
-			return "", "", false, fmt.Errorf("read pull request worktree identity: %w", err)
+			return "", "", false, nil, fmt.Errorf("read pull request worktree identity: %w", err)
 		}
 		if err := worktree.CheckPullRequestOrigin(ctx, repo, pr.Repo); err != nil {
-			return "", "", false, err
+			return "", "", false, nil, err
 		}
 		head, err := currentPullRequestHead(ctx, cfg, pr)
 		if err != nil {
-			return "", "", false, err
+			return "", "", false, nil, err
 		}
 		opts.PullRequest = &worktree.PullRequestCheckout{
 			Repository: pr.Repo, Head: pr.Head, LiveHead: head, PriorCheckout: prior, ExistingOnly: existingOnly,
 		}
 	}
-	if err := d.GuardTicketLaunch(t.ID, "", "", launchWorktreePath(d.worktrees.Path(repoName, t.ID))); err != nil {
-		return "", "", false, err
+	if b := t.GitBranch(); b != nil {
+		if err := validateStoredBranch(cfg, t, b); err != nil {
+			return "", "", false, nil, err
+		}
+		if branch != b.Branch {
+			return "", "", false, nil, fmt.Errorf("reserved branch does not match the stored branch input")
+		}
+		prior, err := readTicketCheckout(cfg, t.ID)
+		if err != nil {
+			return "", "", false, nil, fmt.Errorf("read branch worktree identity: %w", err)
+		}
+		opts.ExistingBranch = &worktree.BranchCheckout{
+			Source: b.Source, Head: b.SHA, Base: b.Base, BaseHead: b.BaseSHA, PriorCheckout: prior, ExistingOnly: existingOnly,
+		}
 	}
-	if opts.PullRequest == nil {
+	if opts.PullRequest != nil || opts.ExistingBranch != nil {
+		// Another execution may have taken the branch since the preview or
+		// the queue check. Refuse before hooks or agents see the checkout.
+		if conflict := d.launchCheckoutConflict(ctx, cfg, t); conflict != "" {
+			return "", "", false, nil, fmt.Errorf("checkout conflict: %s", conflict)
+		}
+		if !existingOnly {
+			if opts.Handover, taken, err = d.launchHandover(cfg, t, repo, branch); err != nil {
+				return "", "", false, nil, err
+			}
+		}
+	}
+	if err := d.GuardTicketLaunch(t.ID, "", "", launchWorktreePath(d.worktrees.Path(repoName, t.ID))); err != nil {
+		return "", "", false, nil, err
+	}
+	if opts.PullRequest == nil && opts.ExistingBranch == nil {
 		path, created, err = d.createTicketWorktree(cfg, opts)
 	} else {
 		path, created, err = d.createTicketWorktreeContext(ctx, cfg, opts)
 	}
-	return repo, path, created, err
+	if err == nil && created {
+		e := d.ticketLaunchEvent(ctx, cfg, t, event.WorktreeCreated, path)
+		e.Branch = branch
+		d.publishLaunchObservation(e)
+	}
+	if taken != nil && !taken.moved {
+		taken = nil
+	}
+	return repo, path, created, taken, err
 }
 
 func (d *Daemon) checkTicketLaunchInputs(ctx context.Context, cfg *config.Config, t *ticket.Ticket, dir string, refresh bool) error {
 	if err := validateWorkflowLaunchInputs(cfg, t); err != nil {
 		return err
 	}
-	pr := t.PullRequest()
-	if pr == nil {
+	if !t.HasCheckoutInput() {
 		return nil
 	}
 	repoName, repo, err := d.resolvePath(t)
@@ -126,12 +203,19 @@ func (d *Daemon) checkTicketLaunchInputs(ctx context.Context, cfg *config.Config
 	path := launchWorktreePath(dir)
 	expected := d.pullRequestCheckoutPath(repoName, t.ID)
 	if path == "" || path != expected {
-		return fmt.Errorf("pull request launch requires the ticket worktree at %s", expected)
+		return fmt.Errorf("pull request or branch launch requires the ticket worktree at %s", expected)
 	}
 	if refresh {
-		_, _, _, err := d.createLaunchWorktree(ctx, cfg, t, t.Branch, true)
+		_, _, _, _, err := d.createLaunchWorktree(ctx, cfg, t, t.Branch, true)
 		return err
 	}
+	if b := t.GitBranch(); b != nil {
+		if err := d.checkStoredTicketCheckout(cfg, t, repo, path); err != nil {
+			return err
+		}
+		return worktree.CheckBranchHead(ctx, path, b.SHA)
+	}
+	pr := t.PullRequest()
 	if err := d.checkStoredPullRequestCheckout(ctx, cfg, t, repo, path, pr); err != nil {
 		return err
 	}
@@ -143,25 +227,31 @@ func (d *Daemon) checkTicketLaunchInputs(ctx context.Context, cfg *config.Config
 }
 
 func (d *Daemon) checkStoredPullRequestCheckout(ctx context.Context, cfg *config.Config, t *ticket.Ticket, repo, path string, pr *ticket.GitHubPRInput) error {
+	if err := d.checkStoredTicketCheckout(cfg, t, repo, path); err != nil {
+		return err
+	}
+	return worktree.CheckPullRequestOrigin(ctx, path, pr.Repo)
+}
+
+// checkStoredTicketCheckout verifies that a pull request or branch ticket runs
+// in the checkout recorded for it, on its branch. Hooks can change both.
+func (d *Daemon) checkStoredTicketCheckout(cfg *config.Config, t *ticket.Ticket, repo, path string) error {
 	expected := d.pullRequestCheckoutPath(filepath.Base(repo), t.ID)
 	if launchWorktreePath(path) != expected {
-		return fmt.Errorf("pull request requires the ticket worktree at %s", expected)
+		return fmt.Errorf("the ticket must run in its worktree at %s", expected)
 	}
 	recorded, err := readTicketCheckout(cfg, t.ID)
 	if err != nil {
-		return fmt.Errorf("read pull request worktree identity: %w", err)
+		return fmt.Errorf("read ticket worktree identity: %w", err)
 	}
 	common, err := worktree.CommonDir(repo)
 	if err != nil {
 		return err
 	}
 	if recorded == nil || *recorded != (worktree.Checkout{Repository: common, Path: path, Branch: t.Branch}) {
-		return fmt.Errorf("%w: recorded pull request checkout does not match the launch", worktree.ErrRecoveryRequired)
+		return fmt.Errorf("%w: the recorded ticket checkout does not match the launch; review the worktree before retrying", worktree.ErrRecoveryRequired)
 	}
-	if err := worktree.CheckBranch(repo, path, t.Branch); err != nil {
-		return err
-	}
-	return worktree.CheckPullRequestOrigin(ctx, path, pr.Repo)
+	return worktree.CheckBranch(repo, path, t.Branch)
 }
 
 func currentPullRequestHead(ctx context.Context, cfg *config.Config, pr *ticket.GitHubPRInput) (string, error) {

@@ -233,6 +233,9 @@ func writeOffline(ctx context.Context, path string, data []byte, create bool) er
 	})
 }
 
+// ErrPublished means the file is visible but the caller cannot confirm durability.
+var ErrPublished = errors.New("ticket published; inspect it before retrying")
+
 // PublishNew exposes only complete files and never replaces an existing entry.
 // The caller holds board routing admission through publication and registration.
 func PublishNew(path string, data []byte, perm os.FileMode) error {
@@ -258,9 +261,11 @@ func PublishNew(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	dir, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return err
+	if err == nil {
+		err = errors.Join(dir.Sync(), dir.Close())
 	}
-	defer dir.Close()
-	return dir.Sync()
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrPublished, err)
+	}
+	return nil
 }

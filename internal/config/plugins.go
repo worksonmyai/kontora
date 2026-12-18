@@ -11,18 +11,24 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
 const DefaultPluginsDir = "~/.kontora/plugins"
 
 type Plugin struct {
-	Path string          `yaml:"path,omitempty"`
-	With json.RawMessage `yaml:"-" json:"with,omitempty"`
+	Path    string          `yaml:"path,omitempty"`
+	Package string          `yaml:"package,omitempty" json:"package,omitempty"`
+	Grants  []string        `yaml:"grants,omitempty" json:"grants,omitempty"`
+	With    json.RawMessage `yaml:"-" json:"with,omitempty"`
 }
 
 type pluginYAML struct {
-	Path yaml.Node `yaml:"path,omitempty"`
-	With yaml.Node `yaml:"with,omitempty"`
+	Path    yaml.Node `yaml:"path,omitempty"`
+	Package yaml.Node `yaml:"package,omitempty"`
+	Grants  yaml.Node `yaml:"grants,omitempty"`
+	With    yaml.Node `yaml:"with,omitempty"`
 }
 
 func (p *Plugin) UnmarshalYAML(node *yaml.Node) error {
@@ -33,32 +39,102 @@ func (p *Plugin) UnmarshalYAML(node *yaml.Node) error {
 	if err := checkYAMLFields(node, "config.Plugin", pluginFields); err != nil {
 		return err
 	}
-	var path string
-	if !input.Path.IsZero() {
-		value := yamlTarget(&input.Path)
-		if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!str" || value.Value == "" {
-			return fmt.Errorf("line %d: path must be a non-empty string; omit path to use a bundled plugin", input.Path.Line)
+	var plugin Plugin
+	for _, field := range []struct {
+		name string
+		node yaml.Node
+		dest *string
+	}{
+		{"path", input.Path, &plugin.Path},
+		{"package", input.Package, &plugin.Package},
+	} {
+		if field.node.IsZero() {
+			continue
 		}
-		path = value.Value
+		value := yamlTarget(&field.node)
+		if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!str" || strings.TrimSpace(value.Value) == "" {
+			return fmt.Errorf("line %d: %s must be a non-empty string", field.node.Line, field.name)
+		}
+		*field.dest = value.Value
+	}
+	if !input.Grants.IsZero() {
+		grants := yamlTarget(&input.Grants)
+		if grants.Kind != yaml.SequenceNode || grants.ShortTag() != "!!seq" {
+			return fmt.Errorf("line %d: grants must be a list of strings", input.Grants.Line)
+		}
+		plugin.Grants = make([]string, len(grants.Content))
+		for i, item := range grants.Content {
+			value := yamlTarget(item)
+			if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!str" {
+				return fmt.Errorf("line %d: grants must be a list of strings", item.Line)
+			}
+			plugin.Grants[i] = value.Value
+		}
+	}
+	if err := plugin.ValidateSource(); err != nil {
+		return fmt.Errorf("line %d: %w", node.Line, err)
 	}
 	with, err := decodeSettings(input.With)
 	if err != nil {
 		return fmt.Errorf("line %d: %w", input.With.Line, err)
 	}
-	*p = Plugin{Path: path, With: with}
+	plugin.With = with
+	*p = plugin
+	return nil
+}
+
+func (p Plugin) SourcePath() string {
+	if p.Package != "" {
+		return p.Package
+	}
+	return p.Path
+}
+
+func (p Plugin) ValidateSource() error {
+	if p.Package == "" {
+		if p.Grants != nil {
+			return errors.New("grants require package")
+		}
+		return nil
+	}
+	if p.Path != "" {
+		return errors.New("path and package are mutually exclusive")
+	}
+	if strings.TrimSpace(p.Package) == "" || strings.ContainsRune(p.Package, '\x00') || slices.Contains(strings.Split(p.Package, "/"), "..") {
+		return errors.New("package must name a file or directory without parent traversal")
+	}
+	return pluginwire.CheckList("grants", p.Grants, pluginwire.ValidPermission)
+}
+
+func (c *Config) validatePluginSources() error {
+	for _, key := range slices.Sorted(maps.Keys(c.Plugins)) {
+		plugin := c.Plugins[key]
+		if err := plugin.ValidateSource(); err != nil {
+			return &PluginCandidateError{Name: key, Path: plugin.SourcePath(), Err: fmt.Errorf("plugin %q: %w", key, err)}
+		}
+	}
 	return nil
 }
 
 func (p Plugin) MarshalYAML() (any, error) {
-	var path yaml.Node
+	var out pluginYAML
 	if p.Path != "" {
-		path = settingsStringYAML(p.Path)
+		out.Path = settingsStringYAML(p.Path)
+	}
+	if p.Package != "" {
+		out.Package = settingsStringYAML(p.Package)
+	}
+	if p.Grants != nil {
+		if err := out.Grants.Encode(p.Grants); err != nil {
+			return nil, err
+		}
 	}
 	with, err := settingsYAML(p.With)
-	return pluginYAML{Path: path, With: with}, err
+	out.With = with
+	return out, err
 }
 
-var pluginFields = map[string]bool{"path": true, "with": true}
+var pluginFields = map[string]bool{"path": true, "package": true, "grants": true, "with": true}
 
 func checkYAMLFields(node *yaml.Node, typeName string, allowed map[string]bool) error {
 	return checkYAMLFieldKeys(node, typeName, allowed, make(map[*yaml.Node]bool))

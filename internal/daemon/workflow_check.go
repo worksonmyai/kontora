@@ -25,6 +25,7 @@ func (d *Daemon) runCheckNode(ctx context.Context, cfg *config.Config, t *ticket
 		run.OutcomeReason = "persist check launch: " + err.Error()
 		return run
 	}
+	d.bindStageStart(ctx, cfg, t, &params)
 	result, err := d.runTicketLaunch(ctx, t, path, params, ticketLaunchBinding{})
 	preserveWorkflowInterruption(&result, err)
 	run.Result = result

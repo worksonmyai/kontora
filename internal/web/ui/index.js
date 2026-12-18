@@ -20,6 +20,7 @@ import { kontoraBots } from './bots.js';
 import { kontoraBoardFilters } from './board_filters.js';
 import { kontoraBoardQuery } from './board_query.js';
 import { kontoraCreate } from './create.js';
+import { kontoraCreateComposer } from './create_composer.js';
 import { kontoraCompanion } from './companion.js';
 import { kontoraDetail } from './detail.js';
 import { kontoraDetailView } from './detail_view.js';
@@ -28,12 +29,16 @@ import { kontoraDetailMarkup } from './detail_markup.js';
 import { kontoraLifecycle } from './lifecycle.js';
 import { kontoraEpics } from './epics.js';
 import { kontoraFilter } from './filter.js';
+import { kontoraFollowUp } from './follow_up.js';
 import { kontoraMarkdown } from './markdown.js';
 import { kontoraMobile } from './mobile.js';
 import { kontoraNotes } from './notes.js';
 import { kontoraNotify } from './notify.js';
 import { kontoraPalette } from './palette.js';
 import { kontoraPaletteFilters } from './palette_filters.js';
+import { kontoraPluginCommands } from './plugin_commands.js';
+import { pluginForms } from './plugin_forms.js';
+import { kontoraPlugins } from './plugins.js';
 import { kontoraRelations } from './relations.js';
 import { kontoraReviewQueue } from './review_queue.js';
 import { kontoraRunConfirm } from './run_confirm.js';
@@ -77,6 +82,7 @@ function kontora() {
     kontoraTicketLookup(),
     kontoraSources(),
     kontoraCreate(),
+    kontoraCreateComposer(),
     kontoraAgentPicker(),
     kontoraDetail(),
     kontoraDetailView(),
@@ -89,9 +95,13 @@ function kontora() {
     kontoraBoardQuery(),
     kontoraReviewQueue(),
     kontoraFilter(),
+    kontoraFollowUp(),
     kontoraTerminal(),
     kontoraPalette(),
     kontoraPaletteFilters(),
+    kontoraPluginCommands(),
+    pluginForms(),
+    kontoraPlugins(),
     kontoraMarkdown(),
     kontoraNotes(),
     kontoraNotify(),

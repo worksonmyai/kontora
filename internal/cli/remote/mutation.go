@@ -12,17 +12,26 @@ type mutationTransport struct {
 
 // GuardMutations applies a local board guard without changing remote-only clients.
 func (c *Client) GuardMutations(guard func(func() error) error) *Client {
-	base := c.hc.Transport
-	if base == nil {
-		base = http.DefaultTransport
+	wrap := func(hc *http.Client) {
+		base := hc.Transport
+		if base == nil {
+			base = http.DefaultTransport
+		}
+		hc.Transport = mutationTransport{base: base, guard: guard}
 	}
-	c.hc.Transport = mutationTransport{base: base, guard: guard}
+	wrap(c.hc)
+	if c.pluginCommandHTTP != c.hc {
+		wrap(c.pluginCommandHTTP)
+	}
 	return c
 }
 
 func (t mutationTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	lookup := req.Method == http.MethodPost && req.URL.Path == "/api/tickets/lookup"
-	if req.Method == http.MethodGet || lookup || !strings.HasPrefix(req.URL.Path, "/api/tickets") {
+	ticketWrite := strings.HasPrefix(req.URL.Path, "/api/tickets") && req.Method != http.MethodGet && !lookup
+	creation := req.Method == http.MethodPost && req.URL.Path == "/api/templates/create"
+	pluginWrite := req.Method == http.MethodPost && (req.URL.Path == "/api/plugins/run" || req.URL.Path == "/api/plugins/redeliver")
+	if !ticketWrite && !creation && !pluginWrite {
 		return t.base.RoundTrip(req)
 	}
 	var response *http.Response

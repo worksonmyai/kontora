@@ -1,0 +1,261 @@
+package worker
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/worksonmyai/kontora/internal/plugin/lua"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
+)
+
+type bridge func(string, any, any) error
+
+type stateRequest struct {
+	Op, Key        string
+	Data, Previous []byte
+}
+
+type httpRequest struct {
+	Method, URL, Host string
+	Headers           http.Header
+	Body              []byte
+	Deadline          time.Time
+}
+
+func childOptions(opts *lua.Options, call func(op string, input, output any) error) {
+	op := bridge(call)
+	opts.Host = op
+	opts.Env = []string{}
+	opts.HTTPRequest = op.httpRequest
+	opts.LookupEnv = func(key string) string {
+		var value string
+		if err := call("env", key, &value); err != nil {
+			return ""
+		}
+		return value
+	}
+	opts.Credential = func(key string) (string, error) {
+		var value string
+		err := call("credential", key, &value)
+		return value, err
+	}
+	opts.Exec = func(_ context.Context, req lua.ExecRequest) (lua.ExecResult, error) {
+		var result lua.ExecResult
+		err := call("exec", req, &result)
+		return result, err
+	}
+	opts.State = func(_ context.Context, op, key string, data, prev json.RawMessage) (json.RawMessage, error) {
+		var result []byte
+		err := call("state", stateRequest{op, key, data, prev}, &result)
+		return result, err
+	}
+}
+
+func (b bridge) httpRequest(req *http.Request) (lua.HTTPResult, error) {
+	input := httpRequest{Method: req.Method, URL: req.URL.String(), Host: req.Host, Headers: req.Header}
+	input.Deadline, _ = req.Context().Deadline()
+	if req.Body != nil {
+		defer req.Body.Close()
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			return lua.HTTPResult{}, err
+		}
+		input.Body = body
+	}
+	var response lua.HTTPResult
+	err := b("http", input, &response)
+	return response, err
+}
+
+func roundTrip(ctx context.Context, opts lua.Options, allowed map[string]bool, r httpRequest) (lua.HTTPResult, error) {
+	if !r.Deadline.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, r.Deadline)
+		defer cancel()
+	}
+	req, err := http.NewRequestWithContext(ctx, r.Method, r.URL, bytes.NewReader(r.Body))
+	if err != nil || req.URL.User != nil || req.URL.Host == "" || req.URL.Host != r.Host || (req.URL.Scheme != "http" && req.URL.Scheme != "https") || !allowed["http:"+req.URL.Scheme+"://"+req.URL.Host] {
+		return lua.HTTPResult{}, errDenied
+	}
+	req.Header = r.Headers
+	transport := http.DefaultTransport
+	if opts.HTTPClient != nil && opts.HTTPClient.Transport != nil {
+		transport = opts.HTTPClient.Transport
+	}
+	// Never follow a redirect with the original destination's grant.
+	result, err := lua.HTTPRoundTrip(transport, req)
+	if result.Status == http.StatusSwitchingProtocols {
+		return lua.HTTPResult{}, errDenied
+	}
+	return result, err
+}
+
+var errDenied = errors.New("plugin permission denied")
+
+func parentCall(ctx context.Context, opts lua.Options, allowed map[string]bool, op string, input json.RawMessage) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	switch op {
+	case "env", "credential":
+		var name string
+		if json.Unmarshal(input, &name) != nil || name == "" || strings.ContainsAny(name, "=\x00") || !allowed[op+":"+name] {
+			return nil, errDenied
+		}
+		if op == "credential" && opts.Credential != nil {
+			return opts.Credential(name)
+		}
+		lookup := opts.LookupEnv
+		if lookup == nil {
+			lookup = os.Getenv
+		}
+		return lookup(name), nil
+	case "http":
+		var req httpRequest
+		if err := json.Unmarshal(input, &req); err != nil {
+			return nil, err
+		}
+		return roundTrip(ctx, opts, allowed, req)
+	case "exec":
+		var req lua.ExecRequest
+		if json.Unmarshal(input, &req) != nil || len(req.Args) == 0 || req.StdoutTail < 0 || req.StdoutTail > 1<<20 {
+			return nil, errDenied
+		}
+		if !allowed["exec:*"] && (!filepath.IsAbs(req.Args[0]) || !allowed["exec:"+req.Args[0]] || len(req.Env) > 0) {
+			return nil, errDenied
+		}
+		if req.Timeout > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, req.Timeout)
+			defer cancel()
+		}
+		return opts.Execute(ctx, req)
+	case "state":
+		return stateCall(ctx, opts, allowed, input)
+	default:
+		return resourceCall(ctx, opts.Host, allowed, op, input)
+	}
+}
+
+func stateCall(ctx context.Context, opts lua.Options, allowed map[string]bool, input json.RawMessage) (any, error) {
+	var req stateRequest
+	if err := json.Unmarshal(input, &req); err != nil {
+		return nil, err
+	}
+	switch req.Op {
+	case "get":
+		if !allowed["state.read"] {
+			return nil, errDenied
+		}
+	case "set", "update", "delete":
+		if !allowed["state.write"] || (req.Op != "delete" && !json.Valid(req.Data)) {
+			return nil, errDenied
+		}
+	default:
+		return nil, errDenied
+	}
+	data, err := opts.AccessState(ctx, req.Op, req.Key, req.Data, req.Previous)
+	if observer, ok := opts.Host.(interface{ PluginStateChanged() }); ok && req.Op != "get" && err == nil {
+		observer.PluginStateChanged()
+	}
+	return []byte(data), err
+}
+
+func resourceCall(ctx context.Context, host pluginwire.Host, allowed map[string]bool, op string, input json.RawMessage) (any, error) {
+	grant, _ := pluginwire.ResourcePermissions(op)
+	if grant == "" || !allowed[grant] {
+		return nil, &pluginwire.ResourceError{Code: "denied", Message: op + ": permission denied"}
+	}
+	if op == "tickets.create" {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(input, &fields); err != nil || fields == nil {
+			return nil, &pluginwire.ResourceError{Code: "invalid", Message: "expected a ticket object"}
+		}
+		if raw, ok := fields["status"]; ok && !allowed["tickets.run"] {
+			var status string
+			if json.Unmarshal(raw, &status) != nil || (status != "" && status != "open") {
+				return nil, &pluginwire.ResourceError{Code: "denied", Message: "creating a scheduled ticket requires tickets.run"}
+			}
+		}
+		if _, ok := fields["request_id"]; !ok {
+			// Authors that need to retry a creation supply their own stable ID.
+			newID := rand.Text
+			if generator, ok := host.(interface{ NewTicketRequestID() string }); ok {
+				newID = generator.NewTicketRequestID
+			}
+			fields["request_id"], _ = json.Marshal(newID())
+			var err error
+			input, err = json.Marshal(fields)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	if host == nil {
+		return nil, errors.New("daemon unavailable")
+	}
+	switch op {
+	case "tickets.get":
+		var id string
+		if err := json.Unmarshal(input, &id); err != nil {
+			return nil, err
+		}
+		return host.GetTicket(ctx, id)
+	case "tickets.list":
+		var options struct {
+			IncludeHidden bool `json:"include_hidden"`
+		}
+		dec := json.NewDecoder(bytes.NewReader(input))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&options); err != nil {
+			return nil, err
+		}
+		return host.ListTickets(ctx, input)
+	default:
+		if resources, ok := host.(pluginwire.ResourceHost); ok {
+			return resources.Resource(ctx, op, input)
+		}
+		return nil, fmt.Errorf("%s: %w", op, errDenied)
+	}
+}
+
+func (b bridge) Resource(_ context.Context, op string, input json.RawMessage) (json.RawMessage, error) {
+	if grant, _ := pluginwire.ResourcePermissions(op); grant == "" {
+		return nil, errDenied
+	}
+	var out json.RawMessage
+	err := b(op, input, &out)
+	return out, err
+}
+
+func (b bridge) GetTicket(_ context.Context, id string) (json.RawMessage, error) {
+	var out json.RawMessage
+	err := b("tickets.get", id, &out)
+	return out, err
+}
+func (b bridge) ListTickets(_ context.Context, options json.RawMessage) (json.RawMessage, error) {
+	var out json.RawMessage
+	err := b("tickets.list", options, &out)
+	return out, err
+}
+
+// API 1 writes lack revision and request identity checks.
+func (bridge) CreateTicket(context.Context, json.RawMessage) (json.RawMessage, error) {
+	return nil, errDenied
+}
+func (bridge) AddNote(context.Context, string, string) error    { return errDenied }
+func (bridge) MoveTicket(context.Context, string, string) error { return errDenied }
+func (bridge) RunTicket(context.Context, string) error          { return errDenied }
+func (bridge) RunAutomation(context.Context, string, json.RawMessage) (json.RawMessage, error) {
+	return nil, errDenied
+}

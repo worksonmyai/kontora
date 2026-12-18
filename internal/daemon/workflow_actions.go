@@ -34,6 +34,9 @@ func (d *Daemon) workflowActionTicket(repo app.MutationRepository, id string) (*
 
 func (d *Daemon) checkWorkflowActionLocked(t *ticket.Ticket, reconcile bool) error {
 	id := t.ID
+	if err := refuseActionRun(t, "change the workflow of"); err != nil {
+		return err
+	}
 	if !t.Kontora || !d.config().Pipelines[t.Pipeline].IsGraph() || t.IsRunning() || t.Status == ticket.StatusArchived {
 		return fmt.Errorf("%w: workflow controls require an initialized, stopped graph ticket", web.ErrInvalidState)
 	}
@@ -116,6 +119,11 @@ func (d *Daemon) overrideWorkflowStageLocked(cfg *config.Config, repo app.Mutati
 	}
 	if selection.State == nil {
 		return false, nil
+	}
+	if node, ok := graph.Node(selection.Stage); ok && node.Type == "action" {
+		if err := bindActionInputs(cfg, t, selection.State, node, false); err != nil {
+			return false, fmt.Errorf("%w: freeze inputs for action %q: %v", web.ErrInvalidState, node.ID, err)
+		}
 	}
 	populateWorkflowDisplay(selection.State, graph)
 	if err := t.SetField("graph_state", selection.State); err != nil {
@@ -251,6 +259,12 @@ func (d *Daemon) retryTicketRequest(ctx context.Context, id string, explicit boo
 		}
 		if err := d.checkWorkflowActionLocked(t, true); err != nil {
 			return err
+		}
+		if err := validateSavedActionInputs(t, cfg.Pipelines[t.Pipeline].Graph); err != nil {
+			return fmt.Errorf("%w: %w", app.ErrInvalidState, err)
+		}
+		if err := checkSavedActionCheckout(t); err != nil {
+			return fmt.Errorf("%w: %w", app.ErrInvalidState, err)
 		}
 		write.expect(st)
 		return d.prepareWorkflowRunLocked(cfg, scoped, st, true)

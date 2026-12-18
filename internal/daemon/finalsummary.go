@@ -117,7 +117,7 @@ func eligibleFinalSummaryRuns(t *ticket.Ticket) []finalSummaryRun {
 	for _, h := range t.History {
 		run := seen[h.Stage]
 		seen[h.Stage] = run + 1
-		if (h.Summary == "" && h.OutcomeReason == "") || h.Kind == ticket.KindAnnotation {
+		if (h.Summary == "" && h.OutcomeReason == "") || h.Kind == ticket.KindAnnotation || h.Kind == ticket.KindAction {
 			continue
 		}
 		runs = append(runs, finalSummaryRun{

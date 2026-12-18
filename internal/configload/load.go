@@ -16,6 +16,8 @@ import (
 	"github.com/worksonmyai/kontora/internal/plugin/bundled"
 	"github.com/worksonmyai/kontora/internal/plugin/catalog"
 	"github.com/worksonmyai/kontora/internal/plugin/lua"
+	"github.com/worksonmyai/kontora/internal/plugin/packagefs"
+	"github.com/worksonmyai/kontora/internal/plugin/worker"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
@@ -41,7 +43,7 @@ type Loader struct {
 type LoadedPlugin struct {
 	Path       string
 	Descriptor pluginwire.Descriptor
-	Runtime    *lua.Plugin
+	Runtime    pluginwire.Runtime
 }
 
 type Plugins map[string]LoadedPlugin
@@ -97,7 +99,7 @@ func (l Loader) resolver(ctx context.Context, plugins Plugins) config.CatalogRes
 		describe := l.Describe
 		if describe == nil {
 			describe = func(ctx context.Context, name, path string) (pluginwire.Descriptor, error) {
-				plugin, err := LoadScript(ctx, name, path, pluginStateDir(snapshot.PluginsDir, name))
+				plugin, err := LoadConfigured(ctx, name, path, snapshot.Plugins[name], lua.Options{StateDir: pluginStateDir(snapshot.PluginsDir, name)})
 				if err != nil {
 					return pluginwire.Descriptor{}, err
 				}
@@ -111,6 +113,29 @@ func (l Loader) resolver(ctx context.Context, plugins Plugins) config.CatalogRes
 		}
 		return scripts.Describe(ctx, describe)
 	}
+}
+
+// HostVersion is set once by the executable, before loading any config.
+var HostVersion = "dev"
+
+func LoadConfigured(ctx context.Context, name, path string, entry config.Plugin, opts lua.Options) (LoadedPlugin, error) {
+	if entry.Package == "" {
+		return LoadScriptWithOptions(ctx, name, path, opts)
+	}
+	snapshot, err := packagefs.Load(path)
+	if err != nil {
+		return LoadedPlugin{}, err
+	}
+	opts.Name, opts.SourcePath = name, path
+	runtime, desc, err := worker.Load(ctx, snapshot, opts, entry.Grants)
+	if err != nil {
+		return LoadedPlugin{}, err
+	}
+	if err := desc.CheckHost(HostVersion); err != nil {
+		_ = runtime.Close(context.Background())
+		return LoadedPlugin{}, err
+	}
+	return LoadedPlugin{Path: path, Descriptor: desc, Runtime: runtime}, nil
 }
 
 // LoadScript loads a disk script, or the bundled script named by name if path

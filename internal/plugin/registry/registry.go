@@ -17,7 +17,6 @@ import (
 
 	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/metrics"
-	"github.com/worksonmyai/kontora/internal/plugin/lua"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
@@ -48,6 +47,7 @@ type Status struct {
 	Actions       []string `json:"actions,omitempty"`
 	Events        []string `json:"events,omitempty"`
 	EventsDropped int64    `json:"events_dropped"`
+	Grants        []string `json:"grants,omitempty"`
 
 	ActiveRuntime            *RuntimeIdentity `json:"active_runtime,omitempty"`
 	ReloadError              *ReloadError     `json:"reload_error,omitempty"`
@@ -89,17 +89,21 @@ type Spec struct {
 	ConfiguredPath string
 	With           json.RawMessage
 	Descriptor     pluginwire.Descriptor
-	Runtime        *lua.Plugin
+	Runtime        pluginwire.Runtime
+	Grants         []string
 }
 
 func (s Spec) same(next Spec) bool {
-	return s.Path == next.Path && s.ConfiguredPath == next.ConfiguredPath &&
+	return s.Path == next.Path && s.ConfiguredPath == next.ConfiguredPath && slices.Equal(s.Grants, next.Grants) &&
 		bytes.Equal(s.With, next.With) && s.Runtime.ContentHash() == next.Runtime.ContentHash() &&
 		reflect.DeepEqual(s.Descriptor, next.Descriptor)
 }
 
 type counters struct {
-	calls, errors, timeouts, resets, callbackFailures atomic.Int64
+	calls, errors, timeouts, resets, callbackFailures      atomic.Int64
+	workerResets, retries, uncertainCommands, viewFailures atomic.Int64
+	logMu                                                  sync.Mutex
+	logs                                                   []pluginwire.DiagnosticLog
 	// Registry.mu protects queue samples, including those for retired entries.
 	queueDelay    time.Duration
 	hasQueueDelay bool
@@ -107,10 +111,20 @@ type counters struct {
 
 type entry struct {
 	Spec
-	identity RuntimeIdentity
-	counts   *counters
-	running  bool
-	retired  bool
+	identity  RuntimeIdentity
+	packageID string
+	counts    *counters
+	life      context.Context
+	cancel    context.CancelFunc
+	running   int
+	retired   bool
+}
+
+// A replacement must wait for the previous holder of the same slot, even
+// across removal and reinstallation. Background work never holds the workflow slot.
+type callbackSlot struct {
+	name       string
+	background bool
 }
 
 type NotificationRoute struct {
@@ -139,13 +153,12 @@ type Registry struct {
 	notifications        map[string]notification
 	notificationsChanged chan struct{}
 	failures             map[string]Status
-	// Key running calls by plugin name so removal cannot release the next generation early.
-	running  map[string]chan struct{}
-	logFiles map[string]*logFile
-	logLock  *os.File
-	drain    sync.WaitGroup
-	closed   bool
-	done     chan struct{}
+	running              map[callbackSlot]chan struct{}
+	logFiles             map[string]*logFile
+	logLock              *os.File
+	drain                sync.WaitGroup
+	closed               bool
+	done                 chan struct{}
 }
 
 func New(ctx context.Context, instance, version, logsDir string, log *slog.Logger, recorder *metrics.Recorder) *Registry {
@@ -153,7 +166,7 @@ func New(ctx context.Context, instance, version, logsDir string, log *slog.Logge
 	return &Registry{
 		ctx: ctx, cancel: cancel, instance: instance, version: version, logsDir: logsDir, log: log, metrics: recorder,
 		entries: make(map[string]*entry), notificationsChanged: make(chan struct{}),
-		running: make(map[string]chan struct{}), done: make(chan struct{}),
+		running: make(map[callbackSlot]chan struct{}), done: make(chan struct{}),
 	}
 }
 
@@ -238,13 +251,26 @@ func (r *Registry) replacePluginsLocked(next map[string]Spec) bool {
 		if r.hostFactory != nil {
 			spec.Runtime.SetHost(r.hostFactory(name))
 		}
-		spec.Runtime.Attach(r.logger(name), func() { counts.resets.Add(1) })
+		counts.log("runtime installed")
+		spec.Runtime.Attach(r.logger(name), func() {
+			counts.resets.Add(1)
+			if spec.Descriptor.APIVersion == 2 {
+				counts.workerResets.Add(1)
+				counts.log("worker reset")
+				r.metrics.PluginWorkerReset(r.ctx, name)
+			}
+		})
 		r.drain.Add(1)
 		hash := spec.Runtime.ContentHash()
-		r.entries[name] = &entry{Spec: spec, counts: counts, identity: RuntimeIdentity{
+		e := &entry{Spec: spec, counts: counts, life: r.ctx, identity: RuntimeIdentity{
 			InstallID: rand.Text(), Name: spec.Descriptor.Name, Version: spec.Descriptor.Version,
 			SourceSHA256: hex.EncodeToString(hash[:]), APIVersion: spec.Descriptor.APIVersion,
 		}}
+		if spec.Descriptor.APIVersion == 2 {
+			e.packageID = spec.PackageIdentity()
+			e.life, e.cancel = context.WithCancel(r.ctx)
+		}
+		r.entries[name] = e
 		r.metrics.PluginReload(r.ctx, name, "ok")
 		changed = true
 	}
@@ -290,6 +316,9 @@ func (r *Registry) reloadFailed(legacyName, legacyPath, candidateName, candidate
 			next := ReloadError{Message: message, Scope: scope}
 			if diagnostic == nil || *diagnostic != next {
 				diagnostic = &next
+				if e := r.entries[name]; e != nil {
+					e.counts.log("reload failed; previous runtime retained")
+				}
 				changed = true
 			}
 		}
@@ -330,6 +359,7 @@ func (r *Registry) List() []Status {
 		status.Path = e.Path
 		status.Bundled = e.Path == ""
 		status.SetTypes(e.Descriptor)
+		status.Grants = e.effectiveGrants()
 		status.ActiveRuntime = new(e.identity)
 		status.Calls = e.counts.calls.Load()
 		status.Errors = e.counts.errors.Load()
@@ -393,7 +423,22 @@ func (r *Registry) Close(ctx context.Context) error {
 
 func (r *Registry) retire(e *entry) {
 	e.retired = true
-	if !e.running {
+	// Cancel package preparation and wake generation-bound waiters too. Legacy
+	// scripts still finish their active call on reload.
+	if e.cancel != nil {
+		e.cancel()
+	}
+	if worker, ok := e.Runtime.(interface{ Revoke() }); ok {
+		worker.Revoke()
+	}
+	if e.running == 0 {
+		r.closeRuntime(e)
+	}
+}
+
+func (r *Registry) releaseLocked(e *entry) {
+	e.running--
+	if e.running == 0 && e.retired {
 		r.closeRuntime(e)
 	}
 }

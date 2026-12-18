@@ -90,9 +90,9 @@ Open the palette with an empty query to change, remove, or save the active filte
 
 ## Create a draft, then run it
 
-On the web board, select **New ticket**. Choose a configured project or enter a repository path. **Save draft** keeps the ticket Open without starting it. On desktop, open the draft and select **Run…** to review the saved run settings. Select **Run** to start, or **Queue** if a dependency still blocks it. On a phone, use **Queue** on the draft’s board row to run with its saved settings.
+On the web board, select **New ticket**. Type a title, then select **Project** to choose a configured project or enter a repository path. **Save draft** keeps the ticket Open without starting it. On desktop, open the draft and select **Run…** to review the saved run settings. Select **Run** to start, or **Queue** if a dependency still blocks it. On a phone, use **Queue** on the draft’s board row to run with its saved settings.
 
-To queue work at creation on desktop, choose **Queued** and select **Create and queue**. This works even when automatic pickup is off. A scheduled ticket stays Open until its scheduled time, then becomes Queued and follows the automatic pickup setting.
+To queue work at creation, choose **Queue** and select **Queue ticket**. This works even when automatic pickup is off. A scheduled ticket stays Open until its scheduled time, then becomes Queued and follows the automatic pickup setting.
 
 To create a draft from the command line, enter your repository's main checkout in another terminal:
 

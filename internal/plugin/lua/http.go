@@ -15,7 +15,36 @@ import (
 
 const maxHTTPBody = 4 << 20
 
-func (v *vm) httpModule(client *http.Client) *glua.LTable {
+type HTTPResult struct {
+	Status    int
+	Headers   http.Header
+	Body      []byte
+	BodyError string
+}
+
+// HTTPRoundTrip keeps the status even if the body is incomplete. Retrying an accepted request can repeat a write.
+func HTTPRoundTrip(transport http.RoundTripper, req *http.Request) (HTTPResult, error) {
+	resp, err := transport.RoundTrip(req)
+	if err != nil || resp == nil {
+		return HTTPResult{}, err
+	}
+	result := HTTPResult{Status: resp.StatusCode, Headers: resp.Header}
+	if resp.Body == nil {
+		return result, nil
+	}
+	defer resp.Body.Close()
+	// A 101 body is the upgraded stream, not an HTTP response body.
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		result.Body, err = io.ReadAll(io.LimitReader(resp.Body, maxHTTPBody))
+		if err != nil {
+			result.BodyError = httpErrorReason(req.Context(), err, "read failed")
+		}
+	}
+	return result, nil
+}
+
+func (v *vm) httpModule(opts Options) *glua.LTable {
+	client := opts.HTTPClient
 	if client == nil {
 		client = http.DefaultClient
 	}
@@ -73,33 +102,29 @@ func (v *vm) httpModule(client *http.Client) *glua.LTable {
 			}
 		}
 
-		// Client.Do parses Location even when redirects are disabled.
-		resp, err := transport.RoundTrip(req)
-		if err != nil || resp == nil {
+		var response HTTPResult
+		if opts.HTTPRequest != nil {
+			response, err = opts.HTTPRequest(req)
+		} else {
+			// Client.Do parses Location even when redirects are disabled.
+			response, err = HTTPRoundTrip(transport, req)
+		}
+		if err != nil || response.Status == 0 {
 			L.RaiseError("HTTP request before response headers: %s", httpErrorReason(ctx, err, "transport failed"))
 		}
 		if jar != nil {
-			if cookies := resp.Cookies(); len(cookies) > 0 {
+			if cookies := (&http.Response{Header: response.Headers}).Cookies(); len(cookies) > 0 {
 				jar.SetCookies(&cookieURL, cookies)
 			}
 		}
 
 		result := L.CreateTable(0, 4)
-		var data []byte
-		if resp.Body != nil {
-			defer resp.Body.Close()
-			// A 101 body is the upgraded stream, not an HTTP response body.
-			if resp.StatusCode != http.StatusSwitchingProtocols {
-				var readErr error
-				data, readErr = io.ReadAll(io.LimitReader(resp.Body, maxHTTPBody))
-				if readErr != nil {
-					result.RawSetString("body_error", glua.LString(httpErrorReason(ctx, readErr, "read failed")))
-				}
-			}
+		if response.BodyError != "" {
+			result.RawSetString("body_error", glua.LString(response.BodyError))
 		}
-		result.RawSetString("status", glua.LNumber(resp.StatusCode))
-		result.RawSetString("headers", httpResponseHeaders(L, resp.Header))
-		result.RawSetString("body", glua.LString(data))
+		result.RawSetString("status", glua.LNumber(response.Status))
+		result.RawSetString("headers", httpResponseHeaders(L, response.Headers))
+		result.RawSetString("body", glua.LString(response.Body))
 		L.Push(result)
 		return 1
 	}))

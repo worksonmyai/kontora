@@ -54,6 +54,7 @@ type snapshotData[R any] struct {
 	Runs        map[string]R                `json:"runs"`
 	Counters    map[string]uint64           `json:"counters"`
 	Receipts    map[string]receipt          `json:"receipts"`
+	Pending     []pendingCompletion         `json:"pending_completions,omitempty"`
 }
 
 type snapshot = snapshotData[Run]
@@ -64,7 +65,7 @@ type snapshotEncoding = snapshotData[storedRun]
 
 func mapSnapshotRuns[R, S any](st snapshotData[R], convert func(R) S) snapshotData[S] {
 	mapped := snapshotData[S]{Version: st.Version, Scope: st.Scope, Definitions: st.Definitions,
-		Runs: make(map[string]S, len(st.Runs)), Counters: st.Counters, Receipts: st.Receipts}
+		Runs: make(map[string]S, len(st.Runs)), Counters: st.Counters, Receipts: st.Receipts, Pending: st.Pending}
 	for key, run := range st.Runs {
 		mapped.Runs[key] = convert(run)
 	}
@@ -364,7 +365,7 @@ func validateRun(r Run) error {
 	}
 	seen := make(map[string]bool, len(r.TriggerChain))
 	for _, id := range r.TriggerChain {
-		if !validID(id) || id == r.AutomationID || seen[id] {
+		if !validTriggerActor(id) || id == r.AutomationID || seen[id] {
 			return validation("invalid automation trigger chain")
 		}
 		seen[id] = true
@@ -378,6 +379,14 @@ func validateRun(r Run) error {
 		}
 	}
 	return nil
+}
+
+func validTriggerActor(id string) bool {
+	key, plugin := strings.CutPrefix(id, "plugin:")
+	if !plugin {
+		return validID(id)
+	}
+	return key != "" && key != "." && key != ".." && strings.TrimSpace(key) == key && !strings.ContainsAny(key, "/\\\x00")
 }
 
 func validateRunLifecycle(r Run) error {
@@ -450,6 +459,9 @@ func validateSnapshot(st snapshot) error {
 		if ValidateKey(key) != nil {
 			return errors.New("invalid key counter")
 		}
+	}
+	if err := validateCompletions(st); err != nil {
+		return err
 	}
 	return validateReceipts(st)
 }
@@ -590,6 +602,7 @@ func (s *Store) copyState() snapshot {
 	st.Runs = maps.Clone(s.state.Runs)
 	st.Counters = maps.Clone(s.state.Counters)
 	st.Receipts = maps.Clone(s.state.Receipts)
+	st.Pending = slices.Clone(s.state.Pending)
 	return st
 }
 
@@ -926,7 +939,7 @@ func (s *Store) allocate(id, trigger, requestID string, scheduledFor, next, now 
 		decision = Admission{}
 	}
 	st := s.copyState()
-	if err := applyAdmission(st, id, decision, now); err != nil {
+	if err := applyAdmission(&st, id, decision, now, opts.Completion); err != nil {
 		return Run{}, false, err
 	}
 	if st.Version == legacySnapshotVersion {
@@ -937,7 +950,7 @@ func (s *Store) allocate(id, trigger, requestID string, scheduledFor, next, now 
 		}
 	}
 	st.Counters[d.Key] = r.N
-	st.Runs[runKey(id, r.N)] = r
+	storeRun(&st, r, opts.Completion)
 	st.Receipts[receiptKey] = receipt{AutomationID: id, N: r.N, Trigger: trigger, ScheduledFor: r.ScheduledFor}
 	if !next.IsZero() {
 		d.Next = next.UTC()
@@ -1042,7 +1055,7 @@ func lookupAllocationReceipt(receipts map[string]receipt, id, trigger, requestID
 	return key, prior, found && prior.Trigger == trigger
 }
 
-func applyAdmission(st snapshot, id string, decision Admission, now time.Time) error {
+func applyAdmission(st *snapshot, id string, decision Admission, now time.Time, completion CompletionFunc) error {
 	for _, number := range decision.Supersede {
 		key := runKey(id, number)
 		previous, exists := st.Runs[key]
@@ -1051,7 +1064,7 @@ func applyAdmission(st snapshot, id string, decision Admission, now time.Time) e
 		}
 		previous.Phase, previous.Outcome, previous.Result, previous.CompletedAt = "terminal", "skipped", "superseded by a replacement", now.UTC()
 		previous.Revision++
-		st.Runs[key] = previous
+		storeRun(st, previous, completion)
 	}
 	for _, number := range decision.StopQueued {
 		key := runKey(id, number)
@@ -1061,12 +1074,16 @@ func applyAdmission(st snapshot, id string, decision Admission, now time.Time) e
 		}
 		previous.Phase, previous.StopReason = "stopping", "replaced by a newer run"
 		previous.Revision++
-		st.Runs[key] = previous
+		storeRun(st, previous, completion)
 	}
 	return nil
 }
 
 func (s *Store) UpdateRun(id string, n uint64, fn func(*Run) error) (Run, error) {
+	return s.UpdateRunWithCompletion(id, n, fn, nil)
+}
+
+func (s *Store) UpdateRunWithCompletion(id string, n uint64, fn func(*Run) error, completion CompletionFunc) (Run, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.checkSnapshot(true); err != nil {
@@ -1101,7 +1118,7 @@ func (s *Store) UpdateRun(id string, n uint64, fn func(*Run) error) (Run, error)
 	}
 	st := s.copyState()
 	// The callback can retain its argument, so persisted pointers must not share that argument.
-	st.Runs[runKey(id, n)] = cloneRun(r)
+	storeRun(&st, cloneRun(r), completion)
 	if err := s.save(st); err != nil {
 		return Run{}, err
 	}

@@ -1,0 +1,153 @@
+package event
+
+import (
+	"errors"
+	"slices"
+	"time"
+)
+
+func (j *Journal) Wake() <-chan struct{} { return j.wake }
+
+func (j *Journal) signal() {
+	select {
+	case j.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (j *Journal) Snapshot() ([]Delivery, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	var out []Delivery
+	for _, r := range j.records {
+		for _, d := range r.Deliveries {
+			if d.State != "cancelled" {
+				out = append(out, d)
+			}
+		}
+	}
+	return out, j.failure
+}
+
+func (j *Journal) update(i, k int, d Delivery, phase string) error {
+	r := j.records[i]
+	r.Deliveries = slices.Clone(r.Deliveries)
+	r.Deliveries[k] = d
+	if err := j.save(r, phase); err != nil {
+		return err
+	}
+	j.records[i] = r
+	return nil
+}
+
+// Reconcile never moves old work to a new callback, even when the new
+// subscription uses the same public name. An in-flight attempt can still ack.
+func (j *Journal) Reconcile(routes map[string]string) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.failure != nil {
+		return j.failure
+	}
+	for i, r := range j.records {
+		for k, d := range r.Deliveries {
+			if (d.State != "pending" && d.State != "failed") || routes[d.Subscription] == d.Identity || j.active[d.Subscription] == d.Event.ID {
+				continue
+			}
+			d.State, d.Reason = "quarantined", "subscription removed or changed"
+			if err := j.update(i, k, d, "quarantine"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// Claim selects only the first unacknowledged attempt in each subscription.
+// A crash can lose the acknowledgement, so a replay keeps the event ID.
+func (j *Journal) Claim(now time.Time) (Delivery, bool, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.failure != nil {
+		return Delivery{}, false, j.failure
+	}
+	seen := make(map[string]bool)
+	for i, r := range j.records {
+		for k, d := range r.Deliveries {
+			if d.State != "pending" || seen[d.Subscription] || j.active[d.Subscription] != "" {
+				continue
+			}
+			seen[d.Subscription] = true
+			if now.Before(d.Next) {
+				continue
+			}
+			d.Attempts++
+			d.Next = time.Time{}
+			if err := j.update(i, k, d, "attempt"); err != nil {
+				return Delivery{}, false, err
+			}
+			j.active[d.Subscription] = d.Event.ID
+			return d, true, nil
+		}
+	}
+	return Delivery{}, false, nil
+}
+
+type Outcome struct {
+	Failed, Permanent, Stale bool
+	RetryAfter               time.Duration
+}
+
+func (j *Journal) Finish(d Delivery, now time.Time, result Outcome) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.failure != nil {
+		return j.failure
+	}
+	if j.active[d.Subscription] != d.Event.ID {
+		return errors.New("no active plugin delivery")
+	}
+	for i, r := range j.records {
+		for k, saved := range r.Deliveries {
+			if saved.Route != d.Route || saved.Event.ID != d.Event.ID || saved.Attempts != d.Attempts {
+				continue
+			}
+			delete(j.active, d.Subscription)
+			switch {
+			case result.Stale:
+				saved.State, saved.Reason = "quarantined", "subscription removed or changed"
+			case !result.Failed:
+				saved.State, saved.Reason = "acked", ""
+			case result.Permanent || saved.Attempts >= maxAttempts:
+				saved.State, saved.Reason = "failed", "callback failed"
+			default:
+				saved.Reason = "callback failed; retry scheduled"
+				saved.Next = now.Add(max(time.Second<<(saved.Attempts-1), result.RetryAfter))
+			}
+			if err := j.update(i, k, saved, "ack"); err != nil {
+				return err
+			}
+			j.signal()
+			return nil
+		}
+	}
+	return errors.New("plugin delivery attempt not found")
+}
+
+func (j *Journal) Redeliver(route Route, id string) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for i, r := range j.records {
+		for k, d := range r.Deliveries {
+			if d.Route != route || d.Event.ID != id || d.State != "failed" {
+				continue
+			}
+			d.State, d.Reason, d.Attempts, d.Next = "pending", "", 0, time.Time{}
+			if err := j.update(i, k, d, "redeliver"); err != nil {
+				return err
+			}
+			j.signal()
+			return nil
+		}
+	}
+	return ErrNotRedeliverable
+}

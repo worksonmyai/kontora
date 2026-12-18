@@ -315,11 +315,13 @@ func TestWorkflowDeliveryOutputsStayOutOfTicketEventStream(t *testing.T) {
 	require.Len(t, event.Ticket.History, len(history))
 	require.Equal(t, &legacy, event.Ticket.History[0].Outputs)
 	for _, row := range event.Ticket.History[1:] {
-		require.Nil(t, row.Outputs, "omit outputs when only lists were reported")
+		require.Nil(t, row.Outputs, "even the latest run keeps large lists out of the stream")
 	}
 
 	detail, err := client.GetTicket(id)
 	require.NoError(t, err)
+	require.NotEmpty(t, detail.OutputsRevision)
+	require.Equal(t, detail.OutputsRevision, event.Ticket.OutputsRevision)
 	raw, err := json.Marshal(detail)
 	require.NoError(t, err)
 	require.Greater(t, len(raw), 1024*1024, "full detail must exceed the remote SSE line limit")

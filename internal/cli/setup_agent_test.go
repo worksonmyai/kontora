@@ -149,8 +149,10 @@ projects:
 				"Epics never get pipelines; supervisors run standalone",
 				"not to change, clear or replace child pipelines", "stage definitions or project pipeline defaults",
 				"create children without `--pipeline`", "`init`, stage skipping, direct file edits, or pause/retry sequences",
-				"in one kickoff batch", "Only recorded kickoff approval", "open one PR at the approved destination",
-				"Children skip prohibited publication", "ask and wait", "cannot resolve the obstacle", "runtime enforcement",
+				"use `yield`", "`pull_request` decision on the epic page", "`kontora supervisor publish`",
+				"Notes and chat do not authorize publication", "runtime enforcement",
+				"`api_version = 2`", "kontora plugin test PACKAGE FILE.json", "'Plugin workflow inputs'",
+				"implement-test-review", "YOUR_TEST_COMMAND", "--scenario FILE.json",
 				"Ordinary operator commands remain available", "does not authorize commits or publication",
 				"Upgrade all clients and daemon binaries", "Older strict-YAML loaders reject the key",
 				"Do not add the key\nuntil compatible binaries are installed",
@@ -159,6 +161,7 @@ projects:
 				assert.Contains(t, out, want)
 			}
 			assert.NotContains(t, out, "request an operator decision")
+			assert.NotContains(t, out, "kickoff approval")
 			for _, want := range tc.want {
 				assert.Contains(t, out, want)
 			}

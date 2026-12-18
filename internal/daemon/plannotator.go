@@ -117,6 +117,9 @@ func (d *Daemon) observePlannotatorTarget(id string, t *ticket.Ticket) {
 }
 
 func (d *Daemon) plannotatorReviewRefusal(t *ticket.Ticket) error {
+	if err := refuseActionRun(t, "review"); err != nil {
+		return err
+	}
 	if t.Status != ticket.StatusHumanReview {
 		return fmt.Errorf("%w: ticket %s is in status %s, review needs %s", web.ErrInvalidState, t.ID, t.Status, ticket.StatusHumanReview)
 	}
@@ -545,6 +548,7 @@ func (d *Daemon) runReworkStage(ctx, taskCtx context.Context, cfg *config.Config
 	// built-in rework run would be invisible.
 	started := time.Now()
 	logStart := fileSize(capture.LogFile)
+	d.bindStageStart(taskCtx, cfg, t, &capture)
 	result, runnerErr := d.runTicketLaunch(taskCtx, t, filePath, capture, ticketLaunchBinding{})
 	if errors.Is(runnerErr, process.ErrTerminationUncertain) {
 		d.retainUncertainExecution(taskCtx, t, execution)

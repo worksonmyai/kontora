@@ -91,6 +91,14 @@ func classifyCall(call *syntax.CallExpr) Decision {
 		return DecisionRead
 	case verb == "config" && slices.Contains(fields[1:], "edit"):
 		return DecisionWrite
+	case verb == "plugin":
+		return classifyPlugin(fields[1:])
+	case verb == "ls" && slices.ContainsFunc(fields[1:], func(arg string) bool {
+		name, _, _ := strings.Cut(arg, "=")
+		return name == "--tui" || name == "-tui"
+	}):
+		// An interactive session can issue writes after the gate approves the shell command.
+		return DecisionUnknown
 	case verb == "ticket" && len(fields) > 1:
 		switch fields[1] {
 		case "sources", "lookup", "detail":

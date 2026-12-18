@@ -24,8 +24,9 @@ For setup and examples, see the [Configuration reference](https://worksonmyai.gi
 | `tickets_dir` | `~/.kontora/tickets` | Where the ticket markdown files live. |
 | `worktrees_dir` | `~/.kontora/worktrees` | Where git worktrees are created. |
 | `logs_dir` | `~/.kontora/logs` | Where agent logs, assistant chats and plugin logs are stored. |
-| `plugins_dir` | `~/.kontora/plugins` | Base for relative plugin paths and local state. Requires a restart. |
-| `plugins` | none | Named Lua scripts. See Plugins. |
+| `attachments_dir` | `~/.kontora/attachments` | Storage for file inputs. Requires a restart. |
+| `plugins_dir` | `~/.kontora/plugins` | Base for relative plugin paths, installed packages and local state. Requires a restart. |
+| `plugins` | none | Named Lua scripts or packages. See Plugins. |
 | `pocket_id` | none | Private Pocket ID YAML path, absolute or relative to the selected config directory. Enables native sign-in at startup. |
 | `branch_prefix` | `kontora` | Prefix of a ticket's work branch. A project can override it. |
 | `branch_naming` | `mode: slug` | How a ticket with an empty `branch` is named. `off` uses `<prefix>/<id>`. |
@@ -49,6 +50,7 @@ For setup and examples, see the [Configuration reference](https://worksonmyai.gi
 | `hooks` | none | Shell commands at worktree, stage, and ticket events. See hooks. |
 | `automations` | none | Scheduled agent runs without tickets. See automations. |
 | `bots` | none | Named specialists with their own chats and learned notes. See bots. |
+| `templates` | none | Named starting points for new tickets. See Ticket templates. |
 | `agents`, `stages`, `pipelines`, `projects` | none | See their sections. |
 | `notifications`, `web`, `assistant`, `plannotator`, `metrics` | see section | See their sections. |
 
@@ -142,7 +144,7 @@ An `in` list must be nonempty and cannot contain duplicates.
 
 A command condition takes a nonblank shell command and an optional positive
 `timeout` (default `1m`). A fresh execution cannot reach a command condition
-before running an agent or check. Before the first executable, validation
+before running an agent, check or action. Before the first executable, validation
 follows only a loop's `repeat` edge. A command condition is a control node.
 It does not satisfy the executable requirement for cycles. Exit `0` takes
 `"true"`, exit `1` takes `"false"`, and other exits, timeouts, or runner errors
@@ -168,7 +170,7 @@ The ticket's `stage` is a node ID. The daemon stores the execution, revision,
 fingerprint, visits and loop counts in `graph_state`.
 After a definition change, the next pickup continues at the saved node. It
 pauses if the new graph cannot hold the saved node, loop counts or last result,
-or if the workflow waits.
+or if the execution has a saved wait or frozen action inputs.
 `retry` preserves executable identity and loop counts and is refused at `end`.
 At a paused command condition, `retry` preserves producer evidence and reruns
 only the command. For stopped graph tickets, `skip` and `set-stage` require the
@@ -212,12 +214,36 @@ For shared boards, see `kontora skills show config Compatibility`.
 
 `templates:` maps a template ID to `name`, `pipeline`, `title`, `body`, and
 optional `description` and `inputs`. The web UI lists templates in New ticket
-and the command palette. Edit them in `config.yaml`.
+and the command palette, and `kontora template list` prints them. Edit them in
+`config.yaml`.
 
 A workflow can declare `inputs:` and `pushes:`. Put a legacy workflow's step
 list under `stages:` to add either field. An input has an `id`, `label`, `type`
-(`text` or `github_pr`), and optional `required` and `placeholder`. A template
-can add text inputs. `pushes: true` warns before a ticket is queued.
+and optional `required` and `placeholder`. Types are `text`, `textarea`
+(multiline, not allowed in a title), `choice` (needs `options`), `boolean`
+(stores `true` or `false`), `url` (syntax check only), `ticket` (an exact ID
+on the board, no relation), `file` (uploaded on creation, stored under
+`attachments_dir`, a verified copy per run at `.Ticket.Inputs.ID.Path`, never
+unpacked or run; cannot be edited later or claimed from another board),
+`github_pr` (add `mode: reference` for a pull request the workflow reads
+about: forks and merged PRs are allowed, it never selects the checkout, and it
+is rechecked against GitHub before each stage) and `git_branch`. A workflow can declare
+at most one `github_pr` or `git_branch` input. A template can add every type
+except those two. `pushes: true` warns before a ticket is queued.
+
+`group:` lists the template under a heading. `projects:` (project keys)
+limits it to tickets whose resolved path is in one of those projects; the
+daemon checks after any PR or branch lookup. `defaults:` fills inputs a new
+ticket omits (strings, or true/false for a boolean). Settings > templates edits
+each template as YAML.
+
+`sources:` (`ticket`, `commit`, `pull_request`) offers a template as a
+follow-up in ticket details. `modes:` is `linked` (default: an Open draft with
+`follow_up` and a link to the source) and/or `in_place` (one agent in the
+source ticket's checkout; only from Human review or Done with a clean, idle
+recorded checkout; no `github_pr`, `git_branch` or `file` inputs). An in-place
+action sets `action_run` on the ticket, which blocks retry, moves, review,
+archive, deletion and cleanup until it ends, also for offline CLI commands.
 
 For pull request lookups, set the project's `github_repo` to `owner/repo`.
 The project path must be a checkout of that repository, with the same fetch
@@ -453,24 +479,39 @@ plugins:
   slack: {}
 ```
 
-Omit `path` for the bundled `slack` or `github` script. For a custom plugin,
-put the script in `plugins_dir` and set `path`:
+Omit both `path` and `package` for the bundled `slack` or `github` script.
+Use `path` for unversioned or API 1 scripts and `package` for API 2. For
+example, if `dev/flags` is a package that reads and writes its own state:
 
 ```yaml
 plugins_dir: ~/.kontora/plugins
 plugins:
   my-ci:
     path: my-ci.lua
+  flags:
+    package: dev/flags
+    grants: [state.read, state.write]
 ```
 
-If `path` is relative, `plugins_dir` must resolve to an absolute path after `~/`
-expansion. Set `path` on a bundled key to replace its script. Each config key is
-the prefix for its channel types and wait modes. Put script settings in `with`.
-Omit `with` only if no settings are required. `kontora config` masks settings
-marked `sensitive`; do not store credentials in `with`.
+Relative paths need an absolute `plugins_dir` after `~/` expansion. `package`
+selects a single script, a directory with `plugin.lua`, or `packages/<sha256>`
+from an offline install. A key such as `flags` qualifies commands, views,
+channels and modes. Never combine `package` and `path`.
 
-Only enable trusted scripts. They run inside the daemon with its permissions.
-The daemon reloads on config or script saves. Use `kontora plugin reload NAME`
+Only packages accept `grants`. Start with none. Allow only the permissions
+that the package requests and the operator approves. Match strings exactly:
+`http:https://ci.example.org` permits one origin, not redirects or subdomains.
+`credential:CI_TOKEN` and `env:CI_TOKEN` are different grants. `exec:*` gives
+full host trust. See [Plugin grants](https://worksonmyai.github.io/kontora/configuration/#plugin-grants).
+Workers isolate failures, not hostile code. Legacy scripts run inside the daemon.
+
+Put each use's settings in its own `with`: plugin, channel, action or wait.
+Set required fields even when they have defaults. For a credential, supply the
+name, never its value. Web Settings uses the applied API 2 declarations. On a
+save conflict, read the newer file and reapply edits. If the file was saved but
+reload failed, fix it before restarting. The raw YAML is not redacted.
+
+The daemon reloads on config, script or module edits. Use `kontora plugin reload NAME`
 only for a plugin the daemon already knows. An invalid edit leaves the previous
 config and runtimes in place. Check `kontora plugin list` and `kontora doctor`.
 Script logs normally go to
@@ -479,7 +520,8 @@ Script logs normally go to
 For `slack/message`, configure the bot token with `secret_env` or `secret_file`
 and set `with: {channel: C0123ABCD, thread: true}`. `thread` defaults to `true`.
 For `github/checks`, see `kontora skills show pipelines 'Plugin waits'`.
-To write and test a custom script, see `kontora skills show plugins 'Develop a plugin'`.
+For new API 2 code, see `kontora skills show plugins 'Build an API 2 package'`.
+For a complete action, fixture and graph, run `kontora skills show plugins 'Test a workflow action'`.
 
 ## notifications
 
@@ -659,8 +701,10 @@ The daemon's dashboard and HTTP API.
 | `theme` | `system` | Dashboard theme: `system`, `light` or `dark`. |
 
 In legacy shared-token mode, the daemon token protects `/api/*` and `/ws/*`.
-Without a token in that mode, those routes require no credentials. With native
-Pocket ID, the HTTPS board requires a browser session even if no token is set.
+Without a token in that mode most routes need no credentials. Plugin command
+invocation, request lookup, diagnostics, delivery inspection and redelivery
+still require authentication. With native Pocket ID, the HTTPS board requires
+a browser session even if no token is set.
 
 Local commands such as `run` and `changes` require `web.enabled`. The local
 CLI and TUI connect to `web.port` over loopback. They prefer a nonempty literal
@@ -849,9 +893,10 @@ A question that disappears is no longer observed, not proven answered.
 
 ## Reloading
 
-The daemon watches its config file and configured plugin scripts. `SIGHUP`
+The daemon watches its config file, plugin scripts and package files. `SIGHUP`
 reloads them too. `agents`,
-`stages`, `pipelines`, `projects`, `automations`, `bots`, `statuses`, `environment`, `hooks`,
+`stages`, `pipelines`, `templates`, `projects`, `automations`, `bots`, `statuses`, `environment`, `hooks`,
+`instance_color`, `web.theme`,
 `auto_pick_up`, `default_agent`, `default_pipeline`, the branch settings,
 `author`, `system_prompt`, `resume_prompt`, `annotation_prompt`, `summary_model`,
 `summary_effort`, `summary_prompt`, `notifications`, `plugins`, and `assistant` all reload live.
@@ -876,7 +921,7 @@ Disabling the companion stops observation and blocks new companion requests with
 data. An already-running requested turn remains stoppable.
 
 These need a restart: `tickets_dir`, `secondary_tickets_dirs`, `worktrees_dir`,
-`logs_dir`, `plugins_dir`, `instance_name`, `tmux_session`, `plannotator.reviews_dir`,
+`logs_dir`, `attachments_dir`, `plugins_dir`, `instance_name`, `tmux_session`, `plannotator.reviews_dir`,
 the `web` block except for `web.theme`, and the whole `metrics` block. A reload
 keeps the running value and logs a warning naming each ignored field. A file
 that fails to load leaves the running configuration in place.
@@ -896,12 +941,17 @@ directly. Raw Settings saves and config reloads refuse changes to this field.
 - Workflow graphs and durable waits: See `kontora skills show pipelines Compatibility`.
 - Plugins: Upgrade all daemons and CLI binaries that read the config or share the
   ticket store before adding `plugins`, `plugins_dir`, plugin channels, or plugin waits.
+  For API 2, upgrade before using `package`, `grants` or node `inputs`. Resolve
+  pending deliveries before changing a package. See `kontora skills show plugins Compatibility`.
 - Graph conditions: Upgrade the daemon and every CLI that reads the config before
   adding command conditions. Older versions reject `command` on `condition` nodes.
   Versions that support only `equals` also reject `not_equals` and `in`.
 - Custom `running_status`: Upgrade every CLI and daemon sharing the store before enabling the setting.
   Older config loaders reject the key. Older clients treat custom-active tickets as parked work.
   Existing parked tickets are not activated or migrated.
+- Branch inputs: Upgrade every daemon and CLI that reads the config or shares the
+  ticket store before adding a `git_branch` input. Older config loaders reject the
+  type, and older versions read a saved branch input as an empty pull request.
 - Notification defaults and Off: Upgrade all participating clients and daemons.
   Older writers can delete the empty-list marker. Older loaders reject `default_statuses`.
   Tickets whose Off choice was deleted inherit at their next explicit start unless the user selects Off again.

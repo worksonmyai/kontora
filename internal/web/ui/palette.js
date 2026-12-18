@@ -1,5 +1,6 @@
 import { localScheduleText, parseScheduleInput, schedulePresets, timeUntil } from './format.js';
 import { workflowInputs } from './ticket_inputs.js';
+import { templateChoices } from './template_choices.js';
 
 // Ticket rows the command palette renders for one query. The rest are reachable
 // by typing more, and the group hint says how many were left out.
@@ -280,15 +281,17 @@ export function kontoraPalette() {
 
     _paletteTemplateRows(query) {
       const terms = query ? query.split(/\s+/) : [];
-      return (this.configCache?.templates || []).flatMap(template => {
-        const searchable = `${template.name} ${template.pipeline} ${template.id} new ticket template`.toLowerCase();
+      const recent = this.recentTemplateIDs?.() || [];
+      return templateChoices(this.configCache?.templates, { recent }).flatMap(template => {
+        const searchable = `${template.name} ${template.pipeline} ${template.id} ${template.group || ''} ${template.description || ''} new ticket template`.toLowerCase();
         if (!terms.every(term => searchable.includes(term))) return [];
         const inputs = workflowInputs(this.configCache, template.pipeline);
         const hint = inputs.some(input => input.type === 'github_pr') ? 'asks for a pull request' :
+          inputs.some(input => input.type === 'git_branch') ? 'asks for a branch' :
           inputs.length || template.inputs?.length ? 'asks for inputs' : '';
         return [{ ...this._paletteCmdRow({ id: 'template:' + encodeURIComponent(template.id),
           kind: 'template', glyph: '+', title: 'New ticket: ' + template.name }),
-          templateId: template.id, sub: [template.pipeline, hint].filter(Boolean).join(' · ') }];
+          templateId: template.id, sub: [template.choiceGroup, template.pipeline, hint].filter(Boolean).join(' · ') }];
       });
     },
 
@@ -416,6 +419,12 @@ export function kontoraPalette() {
         if (nav.length) groups.push({ label: 'Go to', hint: '', items: nav.map(n => this._paletteNavRow(n)) });
       }
 
+      if (!this.paletteFilterKey && this.paletteScopeKind === 'actions' && this.pluginMenu) {
+        const ticket = scoped || (this.currentView === 'board' && this.selectedTicket);
+        const plugins = this.paletteScope ? [] : this.pluginMenu(null, q);
+        if (ticket) plugins.push(...this.pluginMenu(ticket, q));
+        if (plugins.length) groups.push({ label: 'Plugins', hint: '', items: plugins });
+      }
       var rows = [];
       groups.forEach(g => g.items.forEach(r => rows.push(r)));
       this.paletteGroups = groups;
@@ -720,6 +729,11 @@ export function kontoraPalette() {
         return;
       }
       if (row.kind === 'action') { await this._paletteRunAction(row); return; }
+      if (row.kind === 'plugin-view' || row.kind === 'plugin-command') {
+        const trigger = this._paletteReturnFocus;
+        this.closePalette();
+        return this.pluginChoose(row, trigger);
+      }
       if (row.kind === 'template') {
         this.closePalette();
         return this.openCreateTemplate(row.templateId);

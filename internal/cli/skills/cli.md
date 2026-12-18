@@ -112,14 +112,16 @@ kontora ls --json --status paused
 
 When `KONTORA_TICKET_ID` is set, this process is the agent running that ticket's
 current stage. On your own ticket, `done`, `cancel`, `move`, `pause`, `retry`,
-`skip`, `set-stage`, `schedule`, `workflow-restart`, and `release` are refused. `archive` and deployment `release` are also refused from
-stage-agent context because they are not scoped to one ticket. Kontora owns the
-next status. For unsupervised execution, exit 0 when the stage's work is done and
-non-zero when it is not. Activated epic supervisors
-and their children must also submit an explicit result; exit zero alone cannot
-advance supervised work. Graph agents also report by default: use result v2,
-or v3 with `wake`. Only eligible `completion: exit_code` nodes can use the
-exit-code fallback. See `kontora skills show cli 'kontora result'`.
+`skip`, `set-stage`, `schedule`, `workflow-restart`, and `release` are refused.
+Kontora also refuses `archive` and deployment `release` from stage agents.
+`plugin run` and `plugin redeliver` are unavailable even for another ticket.
+Do not work around the restrictions. Kontora owns the next status.
+
+Follow the run prompt. For unsupervised legacy stages, exit 0 on success and
+non-zero on failure. Graph agents normally require a result (v2, or v3 with
+`wake`). Only eligible `completion: exit_code` nodes allow fallback. Activated
+epic supervisors and their children always require an explicit result. See
+`kontora skills show cli 'kontora result'`.
 
 Use `kontora wait` only when the invocation permits it; publication does not directly change ticket status.
 
@@ -206,7 +208,8 @@ Other outcomes forbid `wait`.
 The limit is 32 KiB of valid UTF-8 JSON. Field names are case-sensitive;
 NULs, invalid Unicode, duplicate/unknown fields and trailing content are rejected.
 
-Only a complete graph agent result (version 2 or 3) can include `outputs`.
+Use `outputs` only on a `complete` result for a graph agent (v2 or v3) or
+an in-place follow-up (v2). Follow-up reports stay separate from the graph.
 Report verified metadata from authorized work. On resume or retry, check for
 existing delivery work before repeating a write. Omit unused kinds and optional
 fields. Use nonblank strings for every field. `commit` and `pull_request` are
@@ -236,8 +239,11 @@ either uppercase `Z` or a numeric offset. Do not use leap seconds.
 
 Use absolute HTTPS URLs with a host and without credentials or query strings.
 Omit signed or secret-bearing links rather than editing them. Use clean,
-slash-separated paths relative to the worktree without traversal. Kontora stores
-only the reference. Use a durable URL if the worktree may be removed.
+slash-separated paths relative to the worktree without traversal. `kontora result`
+copies each reported regular file (up to 100 MiB, 250 MiB per result) before it
+publishes the result, so the file outlives the worktree. A missing path, a
+directory or a file over the limit stays a reference. A declared `sha256` that
+does not match the file rejects the result. Kontora never opens a reported URL.
 
 The daemon saves outputs in `history[].outputs` only after successful
 finalization. The Done badge can use a saved `commit` or `pull_request` from the
@@ -260,7 +266,7 @@ The daemon supplies `KONTORA_RESULT_VERSION` (`1`, `2`, `3`, or `4`), `KONTORA_I
 `KONTORA_RESULT_TICKET`, `KONTORA_RESULT_STAGE`, and absolute `KONTORA_RESULT_FILE`
 after configured environment merging. Graph context also binds `KONTORA_WORKFLOW_EXECUTION_ID`,
 `KONTORA_NODE_VISIT_ID`, `KONTORA_DEFINITION_FINGERPRINT` and JSON `KONTORA_RESULT_VERDICTS`.
-The daemon sets `KONTORA_RESULT_ALLOW_OUTPUTS=1` only for graph agent nodes.
+The daemon sets `KONTORA_RESULT_ALLOW_OUTPUTS=1` for graph agent nodes and in-place follow-ups.
 Version 3 adds positive `KONTORA_WAKE_MAX` and `KONTORA_CHECK_TIMEOUT` (Go duration).
 The daemon sets `KONTORA_EXIT_CODE_COMPLETION=1` for `completion: exit_code`.
 Configure that mode in the workflow definition, not the environment.
@@ -281,7 +287,10 @@ the stage. These report-related pauses do not consume a retry, enter pipeline
 Complete cannot override execution or provider errors, hooks, or epic child checks.
 Do not change your own lifecycle status.
 
-Use `blocked` as a last resort. The user cannot answer a stopped run, and
+For a supervisor turn, use `yield` to wait for children or an operator decision.
+Follow `kontora skills show tickets 'Epic supervision'` instead of waiting in the same invocation.
+
+For other runs, use `blocked` as a last resort. The user cannot answer a stopped run, and
 retrying without a change usually hits the same obstacle. Try permitted fixes
 and finish independent work. If a live reply could unblock required work, ask
 one concrete question before reporting `blocked`. Say what decision, access,
@@ -396,7 +405,7 @@ For a command condition, the daemon exports:
 - `KONTORA_BASE_BRANCH`: ticket base branch, otherwise the detected repository
   default, or empty if detection fails.
 - `KONTORA_WORKFLOW_EXECUTION_ID`: current execution identity.
-- `KONTORA_LAST_NODE`, `KONTORA_LAST_OUTCOME`: latest agent or check node and its outcome.
+- `KONTORA_LAST_NODE`, `KONTORA_LAST_OUTCOME`: latest agent, check or action node and its outcome.
 - `KONTORA_LAST_EXIT_CODE`, `KONTORA_LAST_VERDICT`: that producer's exit code and
   accepted verdict, when available.
 - `KONTORA_LAST_LOG`: expected absolute producer log path. The file may not exist.
@@ -451,7 +460,9 @@ Supported: `ls`, `view`, `new`, `init`, `update`, `delete`, `run`, `schedule`,
 `pause`, `retry`, `cancel`, `done`, `move`, `skip`, `set-stage`, `note`,
 `summary`, `dep`, `undep`, `link`, `unlink`, `logs`, `activity`, `changes`,
 `stats`, `workflow-restart`, `release`, all `ticket` and `automation` children,
-`review`, `annotate`, `config`, `attach`.
+`review`, `annotate`, `config`, `attach`. For `plugin`, the daemon commands are
+`list`, `reload`, `catalog`, `run`, `request`, `inspect`, `permissions`, `logs`,
+`deliveries` and `redeliver`. Other `plugin` commands run locally.
 
 Rejected, because they act on local files: `edit`, `search`, `archive`,
 `estimate-compaction`, `sessions`, `doctor`, `start`, `setup`.
@@ -489,9 +500,9 @@ for the full endpoints and payloads.
 
 ## kontora ls
 
-`kontora ls [flags]` — list tickets. On a terminal with no flags it opens the
-kanban TUI; any filter, `--json`, `--static`, `--closed` or `--archived` makes
-it print a table instead. Prefer `--json` when parsing.
+`kontora ls [flags]` lists tickets. On a local terminal with no flags it opens
+the kanban TUI. Remote mode prints a table unless you pass `--tui`. Do not
+combine `--tui` with filters or output flags. Use `--json` when parsing.
 
 - `--closed` — include done, cancelled and legacy `closed`.
 - `--archived` — include archived.
@@ -649,7 +660,27 @@ on a shared board, or to restore a deleted Off choice.
 - `--after DURATION` — schedule pickup this long from now, e.g. `90m`, `24h`,
   `3d`, `2w`.
 - `--description-file PATH` — read the body from a file, `-` for stdin.
+- `--template ID` — create from a ticket template through the daemon. Takes no
+  title, `--pipeline`, branch, kind, schedule, notify or description flags.
+- `--input ID=VALUE` — template input, repeatable. Booleans are `true` or
+  `false`, a branch is `PROJECT:BRANCH`. A pull request (or reference) is its
+  URL, `PROJECT:BRANCH` for its head branch, or a ticket ID whose saved PR or
+  branch names it. Several matches list their links; pass one.
+- `--input-file ID=PATH` — text or textarea input read whole from a local file.
+- `--file ID=PATH` — attach a regular local file to a `file` input. Preview
+  reads only its size and SHA-256. Creation uploads it; a changed file fails.
 - `--quiet` — print only the new ticket id.
+
+With `--template`, the command previews through the selected daemon and then
+creates with the preview token. Without `--status` the ticket is an `open`
+draft. It never falls back to offline creation and never retries. If the
+daemon refuses with a changed preview, run `kontora template preview` and
+review it. If the result is unknown, check the board before you retry.
+
+```sh
+kontora template show implement-handoff
+kontora new --template implement-handoff --path /absolute/path/to/repo --input feature="Chat settings" --quiet
+```
 
 Use `--description-file` for anything longer than a line. The body is written
 after a generated `# <title>` heading.
@@ -946,6 +977,8 @@ Use `kontora workflow-restart --from NODE --preview TICKET_ID` to print the same
 
 The ticket must have a saved execution. The daemon refuses end nodes,
 conditions and targets with a path to a condition without its required result.
+A path to `delivery.commit` or `previous.outputs` also needs a preceding
+executable in the new execution. Start at or before the report producer.
 `--from` refuses active waits, queued continuations, running probes and pending
 recovery records. Unresolved dependencies block a restart that would run an
 executable node. If the daemon is too old for `--from`, the CLI reports that an
@@ -1044,7 +1077,8 @@ running daemon may still own the execution.
 For graphs, the owning daemon follows `complete` for agents and `pass` for
 checks. It skips an action or condition only if all ports lead to the same
 node. It cannot skip a wait, loop, or end node. The destination must be
-executable or an `end`. Otherwise, use `set-stage` to select an executable node.
+executable or an `end`. You cannot skip to an action that requires
+`delivery.commit` or `previous.outputs`. Run the producer first.
 A skip to an end applies its configured status and keeps the worktree. Both
 graph destinations clear `scheduled_at` and `last_error`.
 
@@ -1060,7 +1094,8 @@ never queues work, but a `todo` ticket remains eligible for pickup. A graph
 selection requires the owning daemon. Only selecting the current executable
 visit is a no-op. Any other selection creates a new visit in the same execution,
 even if the graph visited that node before. Use `kontora view` to find node IDs
-and `kontora retry` to run a paused selection.
+and `kontora retry` to run a paused selection. You cannot start a new visit
+at an action that requires `delivery.commit` or `previous.outputs`.
 
 Both commands are refused on your own ticket. Pause running work or an armed
 workflow wait first. Wait for agents and probes to stop and close active
@@ -1193,6 +1228,23 @@ Archive and restore use the daemon's closed and prior-status rules. Conditional
 unparent refuses a stale parent or an older daemon that cannot enforce the
 condition. A stage agent cannot use these mutations on its own ticket. Dashboard
 assistant auto-approval does not cover them.
+
+## kontora template
+
+Requires the daemon. Local requests verify the selected store; remote requests
+use `--url` and `--token`. Template IDs must be exact.
+
+```sh
+kontora template list --json
+kontora template show --json implement-handoff
+kontora template preview --path /absolute/path/to/repo --input feature="Chat settings" implement-handoff
+```
+
+`show` lists the workflow inputs, then the template inputs, with types and
+whether each is required. `preview` takes the same flags as
+`kontora new --template` and prints the machine, board, workflow, status,
+target, warnings, blockers and rendered brief. It creates nothing. An older
+daemon without template preview makes the command fail.
 
 ## kontora archive
 
@@ -1604,24 +1656,34 @@ outcome defaults to `complete` for zero and `failed` otherwise. Checks route by
 exit code, reject `failed` with zero, and cannot supply a verdict. A successful
 agent must supply a declared verdict if the node declares any. An agent can also
 use `outcome: blocked` without a verdict. The simulation follows the `blocked`
-edge if configured and stops with status `paused` otherwise. Action events
-supply only `node` and an outgoing `port`. Human and deployment wait events use
-`wait: released` or, when configured, `wait: timeout`. Plugin wait events use any outgoing port,
-including `timeout`. Omit completion fields for all wait events. A command
+edge if configured. Without that edge, the simulator rejects the event,
+prints `status=paused` and exits nonzero.
+
+- For an action, supply `node` and `port`, for example `{"node":"package","port":"uploaded"}`.
+- For a wait, use `wait`, not `port`: `{"node":"checks","wait":"pass"}`.
+  Human and deployment waits accept `released`. Plugin waits accept a declared
+  port. Any wait with a timeout also accepts `timeout`.
+- A successful agent, action or non-timeout plugin probe can include `outputs`.
+  Put them on the producer event, not the consumer. A wait's outputs attach to
+  its transition and do not replace the preceding executable's report.
+  See `kontora skills show plugins 'Test a workflow action'` for an example.
+
+Omit `outcome`, `exit_code` and `verdict` on actions and waits. A command
 condition event supplies only `node` and `exit_code`, for example
 `{"node":"has-notes","exit_code":0}`.
 A `when` condition needs no event.
 
-The final line distinguishes end, waiting, missing input, and rejection. Only
-rejection exits nonzero among those stops.
+Inspect `Final:` for the node, stop reason and status. An end, a pause, a wait
+or missing scenario input can all exit zero. Missing required `outputs` can
+pause the consumer before its callback. A rejected transition exits nonzero.
 
-Preflight models normal completions, command condition exits `0` and `1`, and
-declared waits. It shows witness paths for incompatible condition inputs and
-for waits that need a checkout before any agent, check, or action completes. Preflight
-assumes each earlier wait can release or time out. It does not look for a checkout.
+Preflight models graph routes, including action ports, declared waits and
+command condition exits `0` and `1`. It shows paths to incompatible conditions,
+producers that cannot supply a required report, and waits that need a checkout
+before any agent, check or action completes. It does not inspect a real checkout.
 At runtime, an existing checkout can let the wait start; it does not release the wait.
 
-The checkout warning assumes a fresh ticket and exits zero on its own. Rejections
+Preflight warnings alone do not cause a nonzero exit. Rejections
 and inconclusive exploration (more than 4,096 interpreter steps needed) exit
 nonzero. Preflight does not test real execution, suspension, or release authority.
 See the `pipelines` skill for a starter scenario.
@@ -1651,23 +1713,46 @@ accept `--url` and `--token`. `NAME` must be known to the daemon. A CLI-only
 `not_configured` entry does not qualify. If reload times out, check `plugin list`
 before retrying. The daemon may have applied the change.
 
-The other subcommands run locally:
+For commands and views, use `kontora plugin catalog [--ticket ID]` or press
+`x` in the connected TUI. `plugin run PLUGIN/COMMAND` can change tickets or
+contact an external service. Inspect the target, effects and confirmation
+first. Keep the request ID and any revisions `run` prints to stderr.
+After a disconnect, check `plugin request REQUEST_ID` first. For an identical
+retry, reuse the original `--request-id`, `--revision` and, for ticket commands,
+`--target-revision`. See `kontora skills show plugins 'Run a command'`.
+
+Stage agents cannot invoke `plugin run` or `plugin redeliver`.
+Use `plugin inspect [NAME]`, `plugin permissions NAME` and `plugin logs NAME`
+for live diagnostics. Inspect `plugin deliveries` before considering
+`plugin redeliver PLUGIN/SUBSCRIPTION EVENT_ID`. Redelivery can repeat effects.
+
+These subcommands run locally. For new Lua code, read
+`kontora skills show plugins 'Build an API 2 package'` and
+`kontora skills show plugins 'Test a workflow action'`.
 
 | Command | What it does |
 |---------|--------------|
+| `kontora plugin schema [--lua] [NAME\|PATH]` | Print API 2 signatures and permissions, optionally with a local package's declarations, as JSON or Lua. |
+| `kontora plugin test PACKAGE FILE` | Test a local API 2 path with a version 2 JSON fixture. No configured aliases. |
+| `kontora plugin pack PATH --output FILE` | Pack a local package. |
+| `kontora plugin verify FILE [--sha256 DIGEST]` | Check an archive. |
+| `kontora plugin install FILE --sha256 DIGEST` | Install without activating. Use an independently verified digest. Set `--plugins-dir` if the daemon uses a nondefault store. |
+| `kontora plugin rollback DIGEST` | Verify an installed version under `--plugins-dir` and print the setting to restore. |
 | `kontora plugin describe NAME\|PATH` | Print the Lua descriptor as JSON. |
 | `kontora plugin check PATH` | Check the script and descriptor. Warn if `min_poll` is below 10 seconds. |
 | `kontora plugin call NAME\|PATH METHOD` | Run `probe`, `action`, `deliver`, or `doctor`. Add `--fixture FILE` to run offline. `event` requires `--fixture`. |
-| `kontora plugin new [--wait\|--channel\|--action] PATH` | Write a starter `.lua` file. Defaults to a wait plugin. Refuses an existing file. |
+| `kontora plugin new [--wait\|--channel\|--action] PATH` | Write a legacy `.lua` script. Defaults to a wait plugin. Refuses an existing file. |
 
-For `describe` and `call`, use a configured name, a bundled name, or a script
-path. A configured name takes priority over a file with the same name. Use
-`./ci.lua` to select the file directly, including when the config is invalid.
+For `describe` and `call`, use a configured name, bundled name or local path.
+A configured name takes priority over a file with the same name. For `check`,
+`describe` and `call`, pass `./ci` for a directory or `package:./ci.lua` for a
+single API 2 file. A plain `./ci.lua` selects the legacy loader.
 
 Only call scripts you trust. Callbacks can use host modules, including commands
 and HTTP. State is temporary unless you pass `--state-dir PATH`.
 
-With `--fixture FILE`, use a `.lua` file or an embedded plugin name. The call
+For a single offline callback, use `--fixture FILE` with a version 1 fixture
+and an explicit path or bundled name. Prefer `plugin test` for API 2. The call
 ignores config and uses scripted hosts. Do not pass `--config`, `--input`,
 `--state-dir`, `--with`, or `--plugin-with`. See
 `kontora skills show plugins 'Test a callback offline'`.
@@ -1681,6 +1766,7 @@ With `doctor`, use either `--plugin-with` or its alias `--with`.
 and `action`, set `mode` if the script declares more than one choice for that
 method. For `deliver`, set `channel.type` if the script declares more than one
 channel. An action returns a declared `port` and can include `summary` and `output`.
+API 2 actions and completed probes can also return structured `outputs`.
 
 A callback error prints a JSON error and exits 1. Argument, script-load, and
 fixture errors go to stderr and leave stdout empty. If the callback also

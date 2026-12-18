@@ -5,6 +5,9 @@ import (
 	"strings"
 )
 
+// ErrNoFrontmatter means the file does not start with a frontmatter block.
+var ErrNoFrontmatter = errors.New("no frontmatter found: file must start with ---")
+
 // Split splits a markdown file into YAML frontmatter and body.
 // It normalizes YAML line endings but preserves body bytes. Only the first two --- delimiters are considered.
 func Split(data string) (yaml string, body string, err error) {
@@ -13,7 +16,7 @@ func Split(data string) (yaml string, body string, err error) {
 		rest, found = strings.CutPrefix(data, "---\r\n")
 	}
 	if !found {
-		return "", "", errors.New("no frontmatter found: file must start with ---")
+		return "", "", ErrNoFrontmatter
 	}
 
 	end, delimiterLen := strings.Index(rest, "\n---\n"), len("\n---\n")

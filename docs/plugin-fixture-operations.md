@@ -10,9 +10,53 @@ Numbers match the JSON spelling that the host receives. For example, `1.0`
 never matches `1`. Field names are case-sensitive. If Lua rejects arguments
 before reaching a scripted host, the rejected call consumes no entry.
 
-Use synthetic data in fixtures. Fixtures do not run the daemon's ticket or
-automation validation or test persistence or event delivery. Each result is
-independent of the other scripted calls.
+Use synthetic data. Scripted results do not update a real board or exercise the daemon's ticket validation, automation admission or crash recovery.
+
+## Callback sequences
+
+`version` selects the fixture format. Use `kontora plugin call TARGET METHOD --fixture FILE` for one callback with a version 1 fixture. For API 2, use `kontora plugin test PACKAGE FILE` with a version 2 fixture. From the repository root:
+
+```sh
+kontora plugin test docs/examples/plugins/forge-ci docs/examples/plugins/forge-ci/tests/checks.json
+```
+
+The [example](examples/plugins/forge-ci/tests/checks.json) probes a commit, checks the failed queue, refreshes the same commit, then checks that the queue is empty. No service needs to listen on the example URL. A fixture cannot use the daemon, live environment, network or executables. `grants` enables only the requested operations on the fixture hosts.
+
+Set `version` to `2` and supply `steps` (1 to 256). Optional fields are `plugin_with`, `state`, `grants`, `env` and `clock`. The clock starts at the Unix epoch unless you give an RFC 3339 timestamp. Each step runs in a fresh worker with the same in-memory state. `advance` moves the UTC clock forward before a callback, for example `"5s"`. It does not fire schedules automatically.
+
+| `method` | How to select and call it |
+| --- | --- |
+| `probe`, `action`, `deliver`, `doctor`, `event` | Use the same [input as for one call](plugin-development.md#test-a-callback-offline). Select with `input.mode` or `input.channel.type`, never a step `id`. Supply `with` for probe, action or delivery settings. |
+| `command` | Set `id` to the local command ID. Put `request_id`, `args` and, for ticket commands, `ticket_id` and `revision` inside `input`. Set `input.confirmed` if required. See the [command and panel fixture](plugin-development.md#test-the-command-and-panel-together). |
+| `view` | Give the view `id` and `input.tickets` snapshot. Use one primary ticket for a panel or tab. Supply only evidence permitted by the grants. |
+| `hook`, `schedule` | Set `id` to a declared callback. Supply hook context in `input`. The schedule uses the fixture clock. |
+| `subscription` | Supply the subscription `id` and event in `input`. Use an event ID to check duplicate attempts. |
+| `retry` | Use the same subscription `id` and `advance` to the retry time. A permanent failure has no retry. |
+
+Give each step its own ordered `expect` array. Use `result` for an exact JSON comparison or `error` for an expected callback failure, for example `{"contains":"retry later","retry_after":"5s","permanent":false}`. A transcript mismatch still fails the test. Use `state` to check selected keys after the callback and `absent` to check deleted keys. The runner reports the failing step without printing actual host arguments.
+
+API 2 resource operations such as `tickets.query`, `runs.outputs` and `workflows.history` take the Lua options object directly as `request`. Supply the JSON value returned by the host or a structured error, for example `{"code":"conflict","message":"revision changed"}`. See `kontora plugin schema` for the operations and fields. For `tickets.create`, omit `request_id` from the expectation if Lua also omits it. The fixture generates `fixture-N`, where `N` is the expectation number across all steps, starting at 1. The live daemon uses random IDs.
+
+### Script an API 2 write
+
+For the [ticket note callback](plugin-development.md#api-2-permissions-and-resources), request `tickets.write` in Lua and include it in fixture `grants`. If the command receives ticket `demo-1`, revision `r1` and request ID `note-1`, the step's `expect` array is:
+
+```json
+[
+  {
+    "op": "tickets.note",
+    "request": {
+      "id": "demo-1", "source": "primary", "revision": "r1",
+      "request_id": "note-1", "text": "Checked by the release team"
+    },
+    "result": {"id": "demo-1", "source": "primary", "revision": "r2"}
+  }
+]
+```
+
+The fixture does not change a ticket or check revisions. To model a conflict, replace `result` with `"error": {"code":"conflict","message":"revision changed"}`. Check how the callback handles it. To test permission denial, remove the grant and omit the expectation. The worker refuses the call before it reaches the scripted host.
+
+The table below describes the legacy call shapes.
 
 ## Ticket and automation hosts
 
@@ -40,9 +84,11 @@ Use `http.request` for `k.http.request`. Match all of these fields:
 | --- | --- |
 | `method` | Effective method string. The default is `GET`. |
 | `url` | URL string from Go's HTTP request. |
-| `host` | Host from the request URL, including the port if present. A nonempty `Host` header overrides this value. |
-| `headers` | Object of header names to arrays of strings. Use Go's header spelling, such as `Content-Type` and `Etag`. The object excludes `Host` and includes any authorization derived from the URL. Use `{}` for no headers. |
+| `host` | Host from the request URL, including the port if present. Only legacy scripts can override it with a different `Host` header. |
+| `headers` | Object of header names to arrays of strings. Use Go's header spelling, such as `Content-Type` and `Etag`. Omit `Host`. Legacy requests include any authorization derived from the URL. Use `{}` for no headers. |
 | `body` | Body string, or `""` for no body. |
+
+API 2 rejects credentials in the URL. To test a bearer token, supply a synthetic `env.CI_TOKEN` and grant `credential:CI_TOKEN` and the exact HTTP origin. Set `headers = { Authorization = "Bearer " .. k.credentials.get("CI_TOKEN") }` in Lua. For `env.CI_TOKEN` set to `fake`, expect `"headers":{"Authorization":["Bearer fake"]}`.
 
 The fixture uses the normal HTTP response reader. It does not dial or use a
 cookie jar. The `result` object requires an integer `status` (100 to 999), a
@@ -51,8 +97,7 @@ and `""` for empty headers and body. Set an optional `body_error` string to
 simulate a read error after the supplied bytes. The supported values are
 `read failed`, `connection refused`, `network timeout`, `context canceled`, and
 `context deadline exceeded`. Lua sees response header names in Go's spelling
-as well. For status `101`, the response reader ignores `body` and `body_error`.
-Lua receives an empty `body` and no `body_error`.
+as well. For status `101`, the API 2 worker rejects the protocol upgrade. A legacy script receives an empty `body` and no `body_error`.
 
 An `error` string simulates a failure before response headers. Use
 `transport failed` or one of the classified failures above, except `read failed`.
@@ -79,7 +124,7 @@ truncation. Use a nonempty `error` string to raise a Lua error instead.
 
 The optional fixture `env` object maps environment variable names to strings.
 `os.getenv` reads only this object. Missing and empty strings return `nil`.
-The clock and local time zone are unchanged.
+Version 1 leaves the clock and local time zone unchanged.
 
 The optional `state` object sets the initial values of `k.state`. A missing key
 returns `nil`; a key with a JSON `null` value returns `k.json.null`. State changes

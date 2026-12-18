@@ -470,7 +470,7 @@ func TestWorkflowWaitCancelledProbeReservation(t *testing.T) {
 				holder, ok := d.branchHolderLocked(branchKey)
 				require.True(t, ok)
 				require.Equal(t, before.ID, holder)
-				require.True(t, d.workflowWorktreeReserved(before.Path, w.Worktree))
+				require.ErrorContains(t, d.workflowWorktreeHolder(before.Path, w.Worktree), "worktree is reserved by the workflow")
 			}
 			assertReserved(first)
 			second := h.newDaemon(h.cfg, WithWorkflowWaitClock(clock))
@@ -534,7 +534,7 @@ func TestWorkflowWaitCancelledProbeReservation(t *testing.T) {
 				}
 				_, reserved := second.branchHolderLocked(branchKey)
 				require.False(t, reserved)
-				require.False(t, second.workflowWorktreeReserved(before.Path, w.Worktree))
+				require.NoError(t, second.workflowWorktreeHolder(before.Path, w.Worktree))
 			}
 			require.Zero(t, second.sem.used)
 			require.NotContains(t, second.workflowProbes, cancelled.ID)

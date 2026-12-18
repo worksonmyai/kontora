@@ -3,6 +3,23 @@ import assert from 'node:assert/strict';
 import { liveAgent, longID, ready, source, stamp, ticket } from './browser_fixture.mjs';
 
 export async function visible(locator) { await locator.waitFor({ state: 'visible' }); }
+// The New ticket composer picks a template from its searchable picker.
+export async function chooseNewTemplate(form, name) {
+  await form.locator('#new-template').click();
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  await form.getByRole('listbox', { name: 'Templates' }).getByRole('option', { name: new RegExp('^' + escaped + '(?: ·|$)') }).click();
+}
+
+// The Project button searches configured projects; Enter uses the highlighted
+// project or the typed path.
+export async function setNewProject(form, path) {
+  const trigger = form.getByRole('button', { name: /^Project: / });
+  if (await trigger.getAttribute('aria-expanded') !== 'true') await trigger.click();
+  const field = form.getByRole('combobox', { name: 'Project name or repository path', exact: true });
+  await field.fill(path);
+  await field.press('Enter');
+}
+
 export async function inViewport(locator) {
   await visible(locator);
   const box = await locator.boundingBox();

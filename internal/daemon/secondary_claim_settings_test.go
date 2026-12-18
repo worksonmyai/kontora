@@ -166,6 +166,12 @@ base_branch: main
 inputs:
   pull_request: {url: 'https://github.com/example/repo/pull/42', repo: example/repo, number: 42, branch: pr-head, base: main}
 `
+	const linkedBranch = `path: /branch/repo
+branch: work
+base_branch: main
+inputs:
+  target: {type: git_branch, project: repo, branch: work, source: local, base: main}
+`
 	for _, tc := range []struct {
 		name, fields, message string
 		settings              ticket.TransferSettings
@@ -180,6 +186,9 @@ inputs:
 		{name: "pull request path", fields: linkedPR, settings: ticket.TransferSettings{Path: new("/new-path")}, wantErr: web.ErrInvalidState, message: "follow the pull request"},
 		{name: "pull request branch", fields: linkedPR, settings: ticket.TransferSettings{Branch: new("new-branch")}, wantErr: web.ErrInvalidState, message: "follow the pull request"},
 		{name: "pull request base", fields: linkedPR, settings: ticket.TransferSettings{BaseBranch: new("")}, wantErr: web.ErrInvalidState, message: "follow the pull request"},
+		{name: "branch input path", fields: linkedBranch, settings: ticket.TransferSettings{Path: new("/new-path")}, wantErr: web.ErrInvalidState, message: "or branch input"},
+		{name: "branch input branch", fields: linkedBranch, settings: ticket.TransferSettings{Branch: new("other")}, wantErr: web.ErrInvalidState, message: "or branch input"},
+		{name: "branch input base", fields: linkedBranch, settings: ticket.TransferSettings{BaseBranch: new("release")}, wantErr: web.ErrInvalidState, message: "or branch input"},
 		{name: "stale revision", stale: true, settings: ticket.TransferSettings{Pipeline: new("one-stage")}, wantErr: web.ErrInvalidState, message: "revision changed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

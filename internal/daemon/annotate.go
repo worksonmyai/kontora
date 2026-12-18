@@ -176,6 +176,9 @@ const annotateStatus = ticket.StatusOpen
 // An uninitialized ticket is not refused: parkForAnnotation adopts it, the same
 // way a move on the board does.
 func (d *Daemon) annotateRefusal(t *ticket.Ticket) error {
+	if err := refuseActionRun(t, "annotate"); err != nil {
+		return err
+	}
 	if d.isGraphTicket(t) {
 		return fmt.Errorf("%w: automatic ticket annotation is unavailable for graph workflows; edit the ticket manually", web.ErrInvalidState)
 	}
@@ -383,7 +386,7 @@ func (d *Daemon) runAnnotationRun(ctx, taskCtx context.Context, cfg *config.Conf
 
 	var wtPath string
 	var err error
-	if t.PullRequest() != nil {
+	if t.HasCheckoutInput() {
 		var prepared bool
 		_, wtPath, prepared = d.prepareLaunchWorktree(taskCtx, prepareWorktreeParams{
 			cfg: cfg, log: log, t: t, filePath: filePath, ticketID: ticketID,

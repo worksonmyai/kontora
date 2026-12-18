@@ -1,11 +1,275 @@
 package web
 
 import (
+	"context"
+	jsonv2 "encoding/json/v2"
 	"errors"
+	"io"
 	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
+
+type InteractivePluginService interface {
+	PluginCatalog(context.Context, string) (pluginwire.PluginCatalog, error)
+	RunPlugin(context.Context, pluginwire.CommandRequest) (pluginwire.CommandResponse, error)
+	PluginRequest(context.Context, string) (pluginwire.CommandResponse, error)
+	PluginView(context.Context, pluginwire.ViewRequest) (pluginwire.ViewModel, error)
+}
+
+type PluginDiagnosticService interface {
+	PluginDiagnostics(context.Context) (pluginwire.Diagnostics, error)
+}
+
+type PluginDeliveryService interface {
+	PluginDeliveries(context.Context) ([]pluginwire.DeliveryStatus, error)
+	RedeliverPlugin(ctx context.Context, subscription, eventID string) error
+}
+
+func (s *Server) registerPluginRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/plugins", s.handleListPlugins)
+	mux.HandleFunc("POST /api/plugins/{name}/reload", s.handleReloadPlugin)
+
+	mux.HandleFunc("GET /api/plugins/catalog", pluginHandler(s, false, handlePluginCatalog))
+	mux.HandleFunc("POST /api/plugins/view", pluginHandler(s, false, handlePluginView))
+	mux.HandleFunc("POST /api/plugins/run", pluginHandler(s, true, handleRunPlugin))
+	mux.HandleFunc("GET /api/plugins/requests/{id}", pluginHandler(s, true, handlePluginRequest))
+	mux.HandleFunc("GET /api/plugins/diagnostics", pluginHandler(s, true, handlePluginDiagnostics))
+	mux.HandleFunc("GET /api/plugins/deliveries", pluginHandler(s, true, handlePluginDeliveries))
+	mux.HandleFunc("POST /api/plugins/redeliver", pluginHandler(s, true, handleRedeliverPlugin))
+}
+
+func pluginHandler[T any](s *Server, requireAuth bool, handle func(http.ResponseWriter, *http.Request, T)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		// The outer middleware checks credentials in every mode except open access.
+		if requireAuth && s.token == "" && s.pocketID == nil && s.authority == nil {
+			writeJSONError(w, http.StatusUnauthorized, "this plugin operation requires authentication")
+			return
+		}
+		svc, ok := s.svc.(T)
+		if !ok {
+			writeJSONError(w, http.StatusServiceUnavailable, "plugin service unavailable")
+			return
+		}
+		handle(w, r, svc)
+	}
+}
+
+func pluginQuery(r *http.Request, allowTicket bool) (string, bool) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(q["token"]) > 1 || r.Method != http.MethodPost && r.ContentLength != 0 {
+		return "", false
+	}
+	q.Del("token")
+	if len(q) == 0 {
+		return "", true
+	}
+	id := q.Get("ticket")
+	return id, allowTicket && len(q) == 1 && len(q["ticket"]) == 1 && validPluginTicket(id)
+}
+
+func handlePluginCatalog(w http.ResponseWriter, r *http.Request, svc InteractivePluginService) {
+	ticket, ok := pluginQuery(r, true)
+	if !ok {
+		writeJSONError(w, http.StatusBadRequest, "expected at most one primary ticket ID")
+		return
+	}
+	catalog, err := svc.PluginCatalog(r.Context(), ticket)
+	writePluginResponse(w, catalog, err)
+}
+
+func handlePluginRequest(w http.ResponseWriter, r *http.Request, svc InteractivePluginService) {
+	id := r.PathValue("id")
+	if _, ok := pluginQuery(r, false); !ok || !ValidPluginRequestID(id) {
+		writeJSONError(w, http.StatusBadRequest, "invalid plugin request ID")
+		return
+	}
+	result, err := svc.PluginRequest(r.Context(), id)
+	writePluginResponse(w, result, err)
+}
+
+func handlePluginDiagnostics(w http.ResponseWriter, r *http.Request, svc PluginDiagnosticService) {
+	if _, ok := pluginQuery(r, false); !ok {
+		writeJSONError(w, http.StatusBadRequest, "unexpected plugin diagnostics parameters")
+		return
+	}
+	result, err := svc.PluginDiagnostics(r.Context())
+	writePluginResponse(w, result, err)
+}
+
+func handlePluginDeliveries(w http.ResponseWriter, r *http.Request, svc PluginDeliveryService) {
+	if _, ok := pluginQuery(r, false); !ok {
+		writeJSONError(w, http.StatusBadRequest, "unexpected plugin deliveries parameters")
+		return
+	}
+	rows, err := svc.PluginDeliveries(r.Context())
+	if rows == nil {
+		rows = []pluginwire.DeliveryStatus{}
+	}
+	writePluginResponse(w, rows, err)
+}
+
+type PluginRedeliveryRequest struct {
+	Subscription string `json:"subscription"`
+	EventID      string `json:"event_id"`
+}
+
+func (req PluginRedeliveryRequest) Validate() error {
+	if !validQualifiedPluginID(req.Subscription) || !ValidPluginRequestID(req.EventID) {
+		return errors.New("expected PLUGIN/SUBSCRIPTION and a valid event_id")
+	}
+	return nil
+}
+
+func handleRedeliverPlugin(w http.ResponseWriter, r *http.Request, svc PluginDeliveryService) {
+	var req PluginRedeliveryRequest
+	if !decodePluginRequest(w, r, &req) {
+		return
+	}
+	if err := req.Validate(); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// The daemon checks exhaustion and subscription identity atomically with requeueing.
+	if err := svc.RedeliverPlugin(r.Context(), req.Subscription, req.EventID); err != nil {
+		writePluginResponse(w, nil, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func handleRunPlugin(w http.ResponseWriter, r *http.Request, svc InteractivePluginService) {
+	var req pluginwire.CommandRequest
+	if !decodePluginRequest(w, r, &req) {
+		return
+	}
+	if !checkPluginTarget(w, req.Board, req.Revision, req.Source, req.Command) {
+		return
+	}
+	if !ValidPluginRequestID(req.RequestID) {
+		writeJSONError(w, http.StatusBadRequest, "invalid plugin request ID")
+		return
+	}
+	if (req.Ticket != "" || req.TargetRevision != "") && (!validPluginTicket(req.Ticket) || !validPluginIdentity(req.TargetRevision)) {
+		writeJSONError(w, http.StatusBadRequest, "ticket and target_revision must be supplied together")
+		return
+	}
+	if len(req.Args) > 32<<10 || len(req.Args) != 0 && req.Args.Kind() != '{' {
+		writeJSONError(w, http.StatusBadRequest, "args must be a JSON object of at most 32 KiB")
+		return
+	}
+	result, err := svc.RunPlugin(r.Context(), req)
+	writePluginResponse(w, result, err)
+}
+
+func handlePluginView(w http.ResponseWriter, r *http.Request, svc InteractivePluginService) {
+	var req pluginwire.ViewRequest
+	if !decodePluginRequest(w, r, &req) {
+		return
+	}
+	if !checkPluginTarget(w, req.Board, req.Revision, req.Source, req.View) {
+		return
+	}
+	if len(req.Tickets) > 100 || pluginwire.CheckList("tickets", req.Tickets, validPluginTicket) != nil {
+		writeJSONError(w, http.StatusBadRequest, "expected at most 100 distinct primary ticket IDs")
+		return
+	}
+	model, err := svc.PluginView(r.Context(), req)
+	writePluginResponse(w, model, err)
+}
+
+func validPluginIdentity(id string) bool {
+	return id != "" && utf8.ValidString(id) && strings.TrimSpace(id) == id && !strings.ContainsFunc(id, unicode.IsControl)
+}
+
+func validPluginTicket(id string) bool {
+	return validLookupID(id) && validPluginIdentity(id)
+}
+
+var pluginRequestID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
+
+func ValidPluginRequestID(id string) bool { return pluginRequestID.MatchString(id) }
+
+func validQualifiedPluginID(id string) bool {
+	key, local, _ := strings.Cut(id, "/")
+	return validPluginIdentity(key) && key != "." && key != ".." && !strings.Contains(key, "\\") && pluginwire.ValidLocalID(local)
+}
+
+func checkPluginTarget(w http.ResponseWriter, board, revision, source, id string) bool {
+	if !validPluginIdentity(board) || !validPluginIdentity(revision) || source == "" || !validQualifiedPluginID(id) {
+		writeJSONError(w, http.StatusBadRequest, "expected board, revision, source and a qualified plugin ID")
+		return false
+	}
+	if source != "primary" {
+		writeJSONError(w, http.StatusForbidden, "plugin commands and views require the primary source")
+		return false
+	}
+	return true
+}
+
+const pluginRequestMax = 512 << 10
+
+func decodePluginRequest(w http.ResponseWriter, r *http.Request, dst any) bool {
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, pluginRequestMax))
+	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		writeJSONError(w, http.StatusRequestEntityTooLarge, "plugin request exceeds 512 KiB")
+		return false
+	}
+	if _, ok := pluginQuery(r, false); !ok || err != nil || jsonv2.Unmarshal(data, dst, jsonv2.RejectUnknownMembers(true), rejectJSONNull) != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid plugin request")
+		return false
+	}
+	return true
+}
+
+func writePluginResponse(w http.ResponseWriter, result any, err error) {
+	if err == nil {
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
+	if errors.Is(err, registry.ErrUnavailable) {
+		writeJSONError(w, http.StatusServiceUnavailable, "plugin service unavailable")
+		return
+	}
+	failure, ok := errors.AsType[*pluginwire.ResourceError](err)
+	if !ok {
+		writeServiceError(w, err)
+		return
+	}
+	status := http.StatusInternalServerError
+	switch failure.Code {
+	case "invalid":
+		status = http.StatusBadRequest
+	case "denied":
+		status = http.StatusForbidden
+	case "not_found":
+		status = http.StatusNotFound
+	case "conflict":
+		status = http.StatusConflict
+	case "unavailable":
+		status = http.StatusServiceUnavailable
+	case "rate_limited":
+		status = http.StatusTooManyRequests
+	case "timeout":
+		status = http.StatusGatewayTimeout
+	case "cancelled":
+		status = http.StatusRequestTimeout
+	}
+	if failure.RetryAfter > 0 {
+		seconds := 1 + (failure.RetryAfter-1)/time.Second
+		w.Header().Set("Retry-After", strconv.FormatInt(int64(seconds), 10))
+	}
+	writeJSONError(w, status, failure.Error())
+}
 
 func (s *Server) handleListPlugins(w http.ResponseWriter, _ *http.Request) {
 	svc, ok := s.svc.(PluginService)

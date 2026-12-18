@@ -14,7 +14,7 @@ import { NOTIFY_MODES, notifyModeFor } from './notify.js';
 // logs a warning (internal/daemon/reload.go, pinRestartOnly), so a save that
 // touches one must not claim the change took effect.
 const SETTINGS_RESTART_ONLY = [
-  'tickets_dir', 'secondary_tickets_dirs', 'worktrees_dir', 'logs_dir', 'instance_name',
+  'tickets_dir', 'secondary_tickets_dirs', 'worktrees_dir', 'logs_dir', 'attachments_dir', 'instance_name',
   'web.host', 'web.listen_hosts', 'web.port', 'web.token', 'plannotator.reviews_dir',
 ];
 
@@ -119,6 +119,7 @@ const SETTINGS_SECTIONS = [
   { key: 'agents', label: 'agents', blurb: 'The coding-agent commands Kontora can launch. Stages, projects and chats pick one by name.' },
   { key: 'stages', label: 'stages', blurb: 'Prompt templates. Stages in a workflow share one git worktree.' },
   { key: 'pipelines', label: 'workflows', blurb: 'Stages wired to agents, with a routing rule per step.' },
+  { key: 'templates', label: 'templates', blurb: 'Ticket templates for New ticket, the command palette and Continue work.' },
   { key: 'statuses', label: 'statuses', blurb: 'Extra board columns a workflow step can route to.' },
   { key: 'projects', label: 'projects', blurb: 'Defaults a new ticket picks up from the repo it points at.' },
   { key: 'web', label: 'web', blurb: 'Where the daemon listens and how clients authenticate.' },
@@ -132,7 +133,7 @@ const SETTINGS_SECTIONS = [
 // of them, in the order the rail shows them.
 const SETTINGS_NAV_GROUPS = [
   { title: 'runtime', hue: 'indigo', keys: ['general', 'environment', 'web'] },
-  { title: 'orchestration', hue: 'cyan', keys: ['agents', 'stages', 'pipelines', 'statuses', 'projects'] },
+  { title: 'orchestration', hue: 'cyan', keys: ['agents', 'stages', 'pipelines', 'templates', 'statuses', 'projects'] },
   { title: 'human in the loop', hue: 'mauve', keys: ['assistant', 'plannotator', 'notifications'] },
   { title: 'interface', hue: 'green', keys: ['display'] },
 ];
@@ -172,6 +173,7 @@ const SETTINGS_FIELD_LABELS = {
   chat_id: 'Telegram chat ID', channel: 'Mattermost channel', url: 'Webhook URL', method: 'HTTP method',
   type: 'Channel type', enabled: 'Enabled', default: 'Fallback destinations', default_statuses: 'Default notification statuses',
   attempts: 'Delivery attempts', backoff: 'Retry delay', pipeline_badges: 'Workflow badges', agent_meta: 'Agent details',
+  terminal_renderer: 'Terminal renderer',
 };
 
 const SETTINGS_FIELD_HELP = {
@@ -195,6 +197,7 @@ const SETTINGS_FIELD_HELP = {
   'display.theme': 'Saved in config.yaml for browsers connected to this daemon. System follows the device. Press c then t to cycle through the modes.',
   'display.pipeline_badges': 'Show workflow labels on ticket cards in this browser.',
   'display.agent_meta': 'Show agent details on ticket cards in this browser.',
+  'display.terminal_renderer': 'Auto uses WebGL and falls back to DOM if WebGL fails. DOM never uses WebGL. Applies the next time a terminal opens in this browser.',
   'stages.timeout': 'Maximum duration of the stage. Empty or zero leaves the stage without a timer.',
   'stages.prompt': 'Instructions for this stage. Other stages in the workflow share the same worktree.',
   'stages.model': "Overrides the agent's configured model for this stage. One value or exact per-agent overrides.",
@@ -317,6 +320,9 @@ export function kontoraSettings() {
     settingsLoadError: '',
     settingsNewStage: '',
     settingsNewStageOpen: false,
+    // A template is edited as the YAML under templates.<id>.
+    settingsNewTemplateID: '',
+    settingsOpenTemplate: null,
     settingsNewEnvOpen: false,
     settingsNewEnvKey: '',
     settingsNewStatus: '',
@@ -378,6 +384,7 @@ export function kontoraSettings() {
     destroySettingsLifecycle() {
       if (this._settingsBeforeUnload) window.removeEventListener('beforeunload', this._settingsBeforeUnload);
       this._settingsBeforeUnload = null;
+      this.pluginFormsDestroy?.();
       this._settingsCancelRead();
       ++this._settingsRevealSeq;
     },
@@ -413,7 +420,11 @@ export function kontoraSettings() {
     async openSettings() {
       this.currentView = 'settings';
       void this.settingsRefreshTicketCounts();
-      if (this.settingsLoading || (this.settingsConfig && !this.settingsLoadError)) return;
+      if (this.settingsLoading) return;
+      if (this.settingsConfig && !this.settingsLoadError) {
+        if (!this.settingsDirty()) void this.pluginFormsLoad?.();
+        return;
+      }
       await this._settingsRefreshForm(true);
     },
 
@@ -450,8 +461,10 @@ export function kontoraSettings() {
         if (!canApply()) return;
         if (typeof data.content !== 'string') throw new Error('Could not read the current configuration.');
         const text = data.content;
-        if (config && text === this._settingsRawText) this.settingsState = 'ok';
-        else await this._settingsParse(text, canApply);
+        if (config && text === this._settingsRawText) {
+          this.settingsState = 'ok';
+          void this.pluginFormsLoad?.();
+        } else await this._settingsParse(text, canApply);
         if (seq === this._settingsRefreshSeq) this.settingsThemeBaselinePending = false;
       } catch (e) {
         if (!canApply()) return;
@@ -471,9 +484,10 @@ export function kontoraSettings() {
       if (doc.errors && doc.errors.length) throw new Error(doc.errors[0].message);
       this._settingsDoc = doc;
       this._settingsRawText = text;
-      this.settingsConfig = settingsDocumentModel(yaml, doc);
+      this.settingsConfig = settingsDocumentModel(yaml, doc, this.pluginFormsRead);
       this.settingsBaseline = settingsClone(this.settingsConfig);
       this.settingsState = 'ok';
+      void this.pluginFormsLoad?.();
       this.settingsErrors = [];
       this.settingsSavedAt = '';
       this.settingsOpenStage = null;
@@ -488,7 +502,7 @@ export function kontoraSettings() {
     },
 
     _settingsHasDrafts() {
-      return [this.settingsNewStage, this.settingsNewEnvKey, this.settingsNewStatus,
+      return [this.settingsNewStage, this.settingsNewTemplateID, this.settingsNewEnvKey, this.settingsNewStatus,
         this.settingsNewChannelName, ...Object.values(this.settingsNewHeaderKey),
         ...Object.values(this.settingsNewPerAgentKey)].some(value => !!value);
     },
@@ -498,7 +512,8 @@ export function kontoraSettings() {
     settingsChangedPaths() {
       if (!this.settingsConfig || !this.settingsBaseline) return [];
       return settingsChangedPaths(this.settingsConfig, this.settingsBaseline).concat(
-        settingsProjectChanges(this.settingsConfig, this.settingsBaseline).map(settingsProjectChangePath)).sort();
+        settingsProjectChanges(this.settingsConfig, this.settingsBaseline).map(settingsProjectChangePath),
+        settingsPluginChanges(this.settingsConfig).map(settingsPluginPath)).sort();
     },
 
     settingsDirty() {
@@ -518,6 +533,13 @@ export function kontoraSettings() {
         lines: path === 'web.token' ? [{ kind: 'context', text: 'Access token change hidden' }]
           : settingsDiffLines(was[path] ?? '', now[path] ?? ''),
       }));
+      for (const edit of settingsPluginChanges(this.settingsConfig)) {
+        const { key, before, value, order, secret } = edit;
+        fields.push({ path: settingsPluginPath(edit), id: this.settingsFieldIdentity(key),
+          lines: secret ? [{ kind: 'context', text: 'Sensitive change hidden' }]
+            : order ? settingsDiffLines(`${before || 0} items`, `${value.length} items`)
+            : settingsDiffLines(before ?? '', value === null ? '(unset)' : typeof value === 'object' ? JSON.stringify(value) : value) });
+      }
       return fields.concat(settingsProjectChanges(this.settingsConfig, this.settingsBaseline).map(({ id, before, after, key }) => {
         return {
           path: settingsProjectChangePath({ before, after, key }),
@@ -546,6 +568,10 @@ export function kontoraSettings() {
       }
       const wanted = cfg.general.default_agent;
       if (wanted && !Object.hasOwn(cfg.agents, wanted)) add(['default_agent'], `default_agent "${wanted}": not found in agents`);
+      for (const id of Object.keys(cfg.templates || {})) {
+        const problem = this.settingsTemplateIssue(id);
+        if (problem) add(['templates', id], `template "${id}": ${problem}`);
+      }
       const projectNames = new Set();
       const duplicateNames = new Set();
       for (const { name } of Object.values(cfg.projects)) {
@@ -625,6 +651,9 @@ export function kontoraSettings() {
         });
       }
       this._settingsNotificationErrors(add);
+      for (const edit of settingsPluginChanges(cfg)) {
+        if (edit.issue) add(edit.key, `${settingsPluginPath(edit)}: ${edit.issue}`);
+      }
       const durations = [
         [['assistant', 'timeout'], cfg.assistant.timeout],
         [['plannotator', 'timeout'], cfg.plannotator.timeout],
@@ -866,7 +895,8 @@ export function kontoraSettings() {
       settingsAssertNumericCompatibility(yaml, doc);
       const plans = settingsProjectPlans(submission.config, submission.baseline);
       const changes = settingsChangedPaths(submission.config, submission.baseline);
-      if (!plans.length && !changes.length) return submission.raw;
+      const pluginChanges = settingsPluginChanges(submission.config);
+      if (!plans.length && !changes.length && !pluginChanges.length) return submission.raw;
       try {
         const web = settingsWebYAML(yaml, doc);
         const { tokenFile } = settingsWebToken(yaml, doc, web);
@@ -878,10 +908,11 @@ export function kontoraSettings() {
         if (channelEdits && raw?.has('notifications') && !doc.has('notifications')) {
           throw new Error('The notifications mapping is inherited through a YAML merge');
         }
-        const used = plans.length || channelEdits ? settingsUsedAnchors(yaml, doc) : new Set();
+        const used = plans.length || channelEdits || pluginChanges.length ? settingsUsedAnchors(yaml, doc) : new Set();
         const anchors = settingsAnchorShapes(yaml, doc, used);
         settingsApplyProjects(yaml, doc, plans);
         settingsApply(yaml, doc, submission.config, submission.baseline, raw);
+        for (const edit of pluginChanges) settingsApplyPluginEdit(yaml, doc, edit);
         settingsCheckAnchorShapes(doc, anchors, settingsAnchorShapes(yaml, doc, used));
         const content = String(doc);
         const saved = settingsParseYAML(yaml, content);
@@ -919,8 +950,9 @@ export function kontoraSettings() {
       const doc = settingsParseYAML(yaml, content);
       this._settingsRawText = content;
       this._settingsDoc = doc;
-      this.settingsConfig = settingsDocumentModel(yaml, doc);
+      this.settingsConfig = settingsDocumentModel(yaml, doc, this.pluginFormsRead);
       this.settingsBaseline = settingsClone(this.settingsConfig);
+      void this.pluginFormsLoad?.();
       this.settingsOpenProject = Object.keys(this.settingsConfig.projects).find(id => this.settingsConfig.projects[id].name === projectName) ?? null;
     },
 
@@ -929,12 +961,15 @@ export function kontoraSettings() {
       this._settingsCancelRead();
       this.settingsNewStage = '';
       this.settingsNewStageOpen = false;
+      this.settingsNewTemplateID = '';
+      this.settingsOpenTemplate = null;
       this.settingsNewEnvKey = '';
       this.settingsNewEnvOpen = false;
       this.settingsNewStatus = '';
       this.settingsNewStatusOpen = false;
       this.settingsOpenProject = null;
       this.settingsConfig = settingsClone(this.settingsBaseline);
+      this.pluginFormsReset?.();
       this.settingsErrors = [];
       this.settingsDiffOpen = false;
       this.settingsSavedAt = '';
@@ -1087,6 +1122,39 @@ export function kontoraSettings() {
 
     settingsToggleStage(name) {
       this.settingsOpenStage = this.settingsOpenStage === name ? null : name;
+    },
+
+    settingsTemplateIDs() {
+      return Object.keys(this.settingsConfig?.templates || {}).sort();
+    },
+
+    settingsToggleTemplate(id) {
+      this.settingsOpenTemplate = this.settingsOpenTemplate === id ? null : id;
+    },
+
+    // A new template starts with the fields config.Validate requires.
+    settingsAddTemplate() {
+      if (this.settingsSaving || !this.settingsConfig) return;
+      const id = (this.settingsNewTemplateID || '').trim();
+      if (!SETTINGS_TEMPLATE_ID.test(id) || Object.hasOwn(this.settingsConfig.templates, id)) return;
+      const pipeline = this.settingsPipelineNames?.()[0] || '';
+      this.settingsConfig.templates[id] = `name: ${JSON.stringify(id)}\npipeline: ${JSON.stringify(pipeline)}\ntitle: ${JSON.stringify(id)}\nbody: ''\n`;
+      this.settingsOpenTemplate = id;
+      this.settingsNewTemplateID = '';
+    },
+
+    settingsRemoveTemplate(id) {
+      if (this.settingsSaving || !this.settingsConfig || !Object.hasOwn(this.settingsConfig.templates, id)) return;
+      delete this.settingsConfig.templates[id];
+      if (this.settingsOpenTemplate === id) this.settingsOpenTemplate = null;
+    },
+
+    // The first problem with a template's YAML, or ''. The daemon checks the
+    // template itself when the save reaches it.
+    settingsTemplateIssue(id) {
+      const text = this.settingsConfig?.templates?.[id];
+      if (typeof text !== 'string' || !this._settingsYAML) return '';
+      return settingsTemplateProblem(this._settingsYAML, text);
     },
 
     settingsAddStage() {
@@ -1281,7 +1349,10 @@ export function kontoraSettings() {
       type = settingsNotifType(type);
       if (!type.includes('/')) return SETTINGS_NOTIFY_TYPES.find(t => t.key === type);
       const plugin = this.configCache?.channel_types?.find(spec => spec.type === type);
-      if (!plugin) return undefined;
+      if (!plugin) {
+        if (!this.pluginFormsGroups?.().some(group => group.kind === 'channel' && group.id === type)) return undefined;
+        return { fields: [], optionalSecret: true, blurb: 'Edit the plugin fields in General.' };
+      }
       return {
         fields: [], optionalSecret: !plugin.secret,
         secret: plugin.secret ? 'This channel type requires a credential.' : 'A credential is optional for this channel type.',
@@ -1291,10 +1362,12 @@ export function kontoraSettings() {
 
     settingsNotifPluginFieldsText(type) {
       const fields = this.settingsNotifTypeSpec(type)?.pluginFields;
-      if (!fields) return 'Field metadata is not available for this channel type.';
-      return fields.map(field => [field.name + ': ' + field.type, field.required ? 'required' : 'optional',
-        field.sensitive && 'sensitive', field.enum?.length && 'allowed: ' + field.enum.map(value => JSON.stringify(value)).join(', ')].filter(Boolean).join(' · ')).join('\n')
-        || 'This channel type has no settings fields.';
+      const generated = this.pluginFormsGroups?.().some(group => group.kind === 'channel' && group.id === type);
+      if (!fields && !generated) return 'Field metadata is not available for this channel type.';
+      const lines = (fields || []).map(field => [field.name + ': ' + field.type, field.required ? 'required' : 'optional',
+        field.sensitive && 'sensitive', field.enum?.length && 'allowed: ' + field.enum.map(value => JSON.stringify(value)).join(', ')].filter(Boolean).join(' · '));
+      if (generated) lines.push('You can also edit these fields in General under Plugin settings.');
+      return lines.join('\n') || 'This channel type has no settings fields.';
     },
 
     settingsNotifHasField(type, field) {
@@ -1318,6 +1391,10 @@ export function kontoraSettings() {
     settingsNotifRemoveChannel(name) {
       if (this.settingsSaving) return;
       delete this.settingsConfig.notifications.channels[name];
+      for (const [id, edits] of Object.entries(this.settingsConfig.pluginEdits)) {
+        const key = edits[0].key;
+        if (key[0] === 'notifications' && key[2] === name) delete this.settingsConfig.pluginEdits[id];
+      }
       this.settingsConfig.notifications.default = this.settingsConfig.notifications.default.filter(c => c !== name);
       delete this.settingsNewHeaderOpen[name];
       delete this.settingsNewHeaderKey[name];
@@ -1493,7 +1570,7 @@ export function kontoraSettings() {
 
     settingsSectionIcon(key) {
       const icons = { general: 'settings-2', environment: 'braces', web: 'server', agents: 'bot',
-        stages: 'file-text', pipelines: 'workflow', statuses: 'kanban', projects: 'folder',
+        stages: 'file-text', pipelines: 'workflow', templates: 'file-code', statuses: 'kanban', projects: 'folder',
         assistant: 'message-circle', plannotator: 'file-diff', notifications: 'bell', display: 'palette' };
       return '#settings-icon-' + (Object.hasOwn(icons, key) ? icons[key] : 'settings-2');
     },
@@ -1503,9 +1580,10 @@ export function kontoraSettings() {
     },
 
     settingsSectionChanges(key) {
-      return this.settingsChangedPaths().filter(path => key === 'general'
-        ? SETTINGS_GENERAL_FIELDS.some(field => field.key === path) || ['auto_pick_up', 'summary_model', 'summary_effort'].includes(path)
-        : path === key || path.startsWith(key + '.')).length;
+      const paths = this.settingsChangedPaths();
+      if (key !== 'general') return paths.filter(path => path === key || path.startsWith(key + '.')).length;
+      return settingsPluginChanges(this.settingsConfig).length + paths.filter(path =>
+        SETTINGS_GENERAL_FIELDS.some(field => field.key === path) || ['auto_pick_up', 'summary_model', 'summary_effort'].includes(path)).length;
     },
 
     settingsConfigDisplayPath() {
@@ -2002,6 +2080,7 @@ export function kontoraSettings() {
         return [agent ? `default ${agent}` : 'no default', kinds].filter(Boolean).join(' · ');
       }
       if (key === 'stages') return plural(this.settingsStageNames().length, 'prompt template', 'prompt templates');
+      if (key === 'templates') return plural(this.settingsTemplateIDs().length, 'ticket template', 'ticket templates');
       if (key === 'pipelines') {
         const names = this.settingsPipelineNames();
         const graphs = names.filter(p => !Array.isArray(cfg.pipelines[p])).length;
@@ -2057,7 +2136,7 @@ export function kontoraSettings() {
       const add = (section, key, options = {}) => {
         const field = key.at(-1);
         fields.push({ id: this.settingsFieldIdentity(key), key, section,
-          label: section === 'stages' && field === 'prompt' ? 'Prompt' : this.settingsFieldLabel(field),
+          label: section === 'stages' && field === 'prompt' ? 'Prompt' : this.settingsFieldLabel(String(field)),
           help: SETTINGS_FIELD_HELP[key.join('.')] || SETTINGS_FIELD_HELP[section + '.' + field] || '', entity: '',
           configKey: key.join('.'), readonly: false, local: false,
           duration: ['timeout', 'backoff'].includes(field), ...options });
@@ -2086,8 +2165,14 @@ export function kontoraSettings() {
         help: this.settingsNotificationFields.find(field => field.key === key)?.help || SETTINGS_FIELD_HELP['notifications.' + key] || '',
       });
       add('display', ['display', 'theme'], { configKey: 'web.theme' });
-      for (const key of ['pipeline_badges', 'agent_meta']) add('display', ['display', key], { local: true, configKey: '', label: this.settingsFieldLabel(key) });
+      for (const key of ['pipeline_badges', 'agent_meta', 'terminal_renderer']) add('display', ['display', key], { local: true, configKey: '', label: this.settingsFieldLabel(key),
+        ...(key === 'terminal_renderer' ? { aliases: ['WebGL', 'DOM'] } : {}) });
       if (!cfg) return fields;
+      for (const group of this.pluginFormsGroups?.() || []) {
+        for (const row of group.rows) add('general', row.key, {
+          label: row.name, help: row.help, entity: `${group.kind} ${group.label}`, aliases: ['plugin', group.id],
+        });
+      }
       for (const name of Object.keys(cfg.environment)) add('environment', ['environment', name], { label: 'Environment variable', entity: name });
       for (const name of this.settingsAgentNames()) {
         for (const key of ['binary', 'args', 'effort', 'failure_patterns']) add('agents', ['agents', name, key], { entity: name, readonly: key === 'failure_patterns', reveal: { agent: name }, target: this.settingsFieldID(['agents', name, key]) });
@@ -2354,6 +2439,7 @@ export function kontoraSettings() {
       if (key === 'agents') return Object.keys(cfg.agents).length;
       if (key === 'stages') return Object.keys(cfg.stages).length;
       if (key === 'pipelines') return Object.keys(cfg.pipelines).length;
+      if (key === 'templates') return Object.keys(cfg.templates || {}).length;
       if (key === 'projects') return Object.keys(cfg.projects).length;
       if (key === 'notifications') return Object.keys(cfg.notifications.channels).length;
       if (key === 'statuses') return SETTINGS_BUILTIN_STATUSES.length + cfg.statuses.length;
@@ -2416,6 +2502,7 @@ export function kontoraSettings() {
         this.writeHash();
         return true;
       }
+      if (view === 'plugin') { this.currentView = 'plugin'; return true; }
       if (view === 'bots') { this.currentView = 'bots'; return true; }
       if (view === 'assistant' && this.isMobile) {
         this.currentView = 'assistant';
@@ -2505,14 +2592,64 @@ function settingsYAMLStringView(yaml, doc, mapAsMap = false) {
   return strings.toJS({ mapAsMap });
 }
 
-function settingsDocumentModel(yaml, doc) {
+function settingsDocumentModel(yaml, doc, readPluginForms) {
   const raw = doc.toJS() || {};
   const strings = settingsYAMLStringView(yaml, doc) || {};
   const web = settingsWebYAML(yaml, doc);
-  return settingsModel(raw, strings, {
+  const model = settingsModel(raw, strings, {
     listenHosts: settingsWebListenHosts(yaml, doc, web),
     ...settingsWebToken(yaml, doc, web),
   });
+  model.templates = settingsTemplateTexts(yaml, doc, raw);
+  model.pluginEdits = Object.create(null);
+  readPluginForms?.(strings);
+  return model;
+}
+
+const SETTINGS_TEMPLATE_ID = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
+
+// Each template's own YAML, comments included. A template that uses an
+// alias from elsewhere in the file is shown resolved.
+function settingsTemplateTexts(yaml, doc, raw) {
+  const out = Object.create(null);
+  const templates = doc.get('templates', true);
+  if (!yaml.isMap(templates)) return out;
+  for (const pair of templates.items) {
+    const id = settingsYAMLString(yaml, doc, pair.key);
+    if (typeof id !== 'string') continue;
+    let text;
+    try {
+      const part = new yaml.Document();
+      part.contents = pair.value;
+      text = String(part);
+    } catch (_) {
+      text = yaml.stringify(raw.templates?.[id] ?? {});
+    }
+    out[id] = text;
+  }
+  return out;
+}
+
+function settingsTemplateProblem(yaml, text) {
+  const part = yaml.parseDocument(text, { prettyErrors: false });
+  if (part.errors.length) return 'the YAML does not parse: ' + part.errors[0].message.split('\n')[0];
+  if (!yaml.isMap(part.contents)) return 'a template must be a YAML mapping';
+  return '';
+}
+
+// Replaces templates.<id> with the edited YAML, or removes it.
+function settingsApplyTemplate(yaml, doc, id, text) {
+  const templates = doc.get('templates', true);
+  if (text === undefined) {
+    if (yaml.isMap(templates)) templates.delete(id);
+    return;
+  }
+  const problem = settingsTemplateProblem(yaml, text);
+  if (problem) throw new Error(`template ${JSON.stringify(id)}: ${problem}`);
+  const part = yaml.parseDocument(text);
+  if (templates == null || (yaml.isScalar(templates) && templates.value === null)) doc.set('templates', doc.createNode({}));
+  else if (!yaml.isMap(templates)) throw new Error('templates must be a literal YAML mapping');
+  doc.setIn(['templates', id], part.contents);
 }
 
 function settingsYAMLLocation(doc, node) {
@@ -2710,6 +2847,7 @@ function settingsModel(raw, strings, webConnection) {
     agents: Object.create(null),
     stages: Object.create(null),
     pipelines: Object.create(null),
+    templates: Object.create(null),
     projects: Object.create(null),
     statuses: (strings.statuses || []).filter(status => status != null && status !== 'human_review'),
     web: { host: str(raw.web?.host), port: str(raw.web?.port), ...webConnection },
@@ -3108,7 +3246,7 @@ function settingsNotifChannelValue(ch) {
   return out;
 }
 
-// Compare editable fields, including headers; omit read-only with.
+// The generated form tracks changes under with separately.
 function settingsNotifChannelFlat(ch) {
   if (!ch) return '';
   const value = settingsNotifChannelValue(ch);
@@ -3134,6 +3272,7 @@ function settingsFlatten(cfg) {
   out.summary_model = settingsPerAgentFlat(cfg.summary_model);
   out.summary_effort = settingsPerAgentFlat(cfg.summary_effort);
   for (const [k, v] of Object.entries(cfg.environment)) out[`environment.${k}`] = v;
+  for (const [id, text] of Object.entries(cfg.templates || {})) out[`templates.${id}`] = text;
   for (const [name, agent] of Object.entries(cfg.agents)) {
     out[`agents.${name}.binary`] = agent.binary;
     out[`agents.${name}.effort`] = agent.effort;
@@ -3211,6 +3350,11 @@ function settingsDiffLines(before, after) {
 // block and keeps its trailing comment.
 function settingsApply(yaml, doc, cfg, baseline, resolved) {
   for (const path of settingsWritePaths(doc, cfg, baseline)) {
+    if (path.startsWith('templates.')) {
+      const id = path.slice('templates.'.length);
+      settingsApplyTemplate(yaml, doc, id, Object.hasOwn(cfg.templates, id) ? cfg.templates[id] : undefined);
+      continue;
+    }
     if (path === 'secondary_tickets_dirs') {
       settingsApplySecondaryFolders(yaml, doc, path, cfg.general[path], resolved?.get(path));
       continue;
@@ -3232,6 +3376,49 @@ function settingsApply(yaml, doc, cfg, baseline, resolved) {
       settingsOpenPath(yaml, doc, doc, keys);
       settingsApplyMap(yaml, doc, keys, value);
     } else settingsWriteValue(yaml, doc, doc, keys, value);
+  }
+}
+
+function settingsPluginChanges(cfg) {
+  return Object.values(cfg?.pluginEdits || {}).flat();
+}
+
+function settingsPluginPath({ key }) {
+  return key.map((part, i) => typeof part === 'number' ? `[${part}]`
+    : /^[A-Za-z_][\w-]*$/.test(part) ? (i ? '.' : '') + part : `[${JSON.stringify(part)}]`).join('');
+}
+
+function settingsApplyPluginEdit(yaml, doc, edit) {
+  const { key, value, order } = edit;
+  if (edit.issue) throw new Error(edit.issue);
+  // Creating a literal mapping over an inherited one hides every sibling.
+  // Refuse ambiguous paths instead of writing to a different instance.
+  let node = doc.contents;
+  for (const part of key) {
+    if (yaml.isMap(node)) {
+      const pair = settingsYAMLMapping(yaml, doc, node).get(part);
+      if (pair && (!node.items.includes(pair) || pair.key.value !== part)) {
+        throw new Error(`${settingsPluginPath(edit)} needs a literal YAML key`);
+      }
+      node = pair?.value;
+    } else if (yaml.isSeq(node) && typeof part === 'number') node = node.items[part];
+    else if (node == null || (yaml.isScalar(node) && node.value === null)) break;
+    else throw new Error(`Unexpected YAML structure at ${settingsPluginPath(edit)}`);
+    if (yaml.isAlias(node)) throw new Error(`${settingsPluginPath(edit)} uses a YAML alias`);
+  }
+  if (order) {
+    if (!yaml.isSeq(node)) {
+      settingsWriteValue(yaml, doc, doc, key, [], settingsCopyYAMLComments);
+      node = doc.getIn(key, true);
+    }
+    node.items = value.map(i => i == null ? doc.createNode(null) : node.items[i]);
+    return;
+  }
+  settingsWriteValue(yaml, doc, doc, key, value, settingsCopyYAMLComments);
+  // Go also recognizes dates and legacy numbers where the browser sees text.
+  if (typeof value === 'string') {
+    const scalar = doc.getIn(key, true);
+    if (!scalar.type || scalar.type === 'PLAIN') scalar.type = 'QUOTE_DOUBLE';
   }
 }
 

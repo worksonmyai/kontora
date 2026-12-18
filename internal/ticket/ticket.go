@@ -188,12 +188,14 @@ type HistoryEntry struct {
 	DefinitionFingerprint string `yaml:"definition_fingerprint,omitempty" json:"definition_fingerprint,omitempty"`
 	Template              string `yaml:"template,omitempty" json:"template,omitempty"`
 
-	Verdict      string             `yaml:"verdict,omitempty" json:"verdict,omitempty"`
-	NextStep     string             `yaml:"next_step,omitempty" json:"next_step,omitempty"`
-	Wake         *WakeContext       `yaml:"wake,omitempty" json:"wake,omitempty"`
-	Wait         *WorkflowWait      `yaml:"wait,omitempty" json:"wait,omitempty"`
-	Outputs      *runoutput.Outputs `yaml:"outputs,omitempty" json:"outputs,omitempty"`
-	Continuation bool               `yaml:"continuation,omitempty" json:"continuation,omitempty"`
+	Verdict  string             `yaml:"verdict,omitempty" json:"verdict,omitempty"`
+	NextStep string             `yaml:"next_step,omitempty" json:"next_step,omitempty"`
+	Wake     *WakeContext       `yaml:"wake,omitempty" json:"wake,omitempty"`
+	Wait     *WorkflowWait      `yaml:"wait,omitempty" json:"wait,omitempty"`
+	Outputs  *runoutput.Outputs `yaml:"outputs,omitempty" json:"outputs,omitempty"`
+	// Captures are the reported files Kontora copied for this run.
+	Captures     []runoutput.Capture `yaml:"captures,omitempty" json:"captures,omitempty"`
+	Continuation bool                `yaml:"continuation,omitempty" json:"continuation,omitempty"`
 
 	RunOutcome    RunOutcome `yaml:"run_outcome,omitempty" json:"run_outcome,omitempty"`
 	OutcomeReason string     `yaml:"outcome_reason,omitempty" json:"outcome_reason,omitempty"`
@@ -222,6 +224,8 @@ type HistoryEntry struct {
 	// stage's last run left behind. Only an annotation run sets it; on a stage run
 	// it is absent even when the run resumed from a crash record.
 	SessionReused bool `yaml:"session_reused,omitempty"`
+	// Action is set only on a KindAction entry.
+	Action *ActionHistory `yaml:"action,omitempty" json:"action,omitempty"`
 	// SessionKind names the agent runtime that owns SessionRef: "claude" or
 	// "pi". It is recorded rather than derived from Agent because Agent is a
 	// config name, and the config that gave it a kind can change or be gone by
@@ -261,13 +265,17 @@ type Ticket struct {
 	Pipeline      string      `yaml:"pipeline"`
 	Template      string      `yaml:"template,omitempty"`
 	Inputs        InputValues `yaml:"inputs,omitempty"`
-	Path          string      `yaml:"path"`
-	Agent         string      `yaml:"agent"`
-	Stage         string      `yaml:"stage"`
-	Attempt       int         `yaml:"attempt"`
-	StartedAt     *time.Time  `yaml:"started_at"`
-	CompletedAt   *time.Time  `yaml:"completed_at"`
-	Branch        string      `yaml:"branch"`
+	// FollowUp names the ticket and delivery a linked draft continues.
+	FollowUp *FollowUp `yaml:"follow_up,omitempty"`
+	// ActionRun is set while an in-place action reserves this ticket.
+	ActionRun   *ActionRun `yaml:"action_run,omitempty"`
+	Path        string     `yaml:"path"`
+	Agent       string     `yaml:"agent"`
+	Stage       string     `yaml:"stage"`
+	Attempt     int        `yaml:"attempt"`
+	StartedAt   *time.Time `yaml:"started_at"`
+	CompletedAt *time.Time `yaml:"completed_at"`
+	Branch      string     `yaml:"branch"`
 
 	GraphState *GraphState `yaml:"graph_state,omitempty" json:"graph_state,omitempty"`
 	// SupervisorState is daemon-owned turn state for an activated epic.

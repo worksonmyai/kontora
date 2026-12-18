@@ -162,7 +162,8 @@ function integratedApp() {
       const mode = state.detailMode();
       const rendered = mode === 'activity' ? state.activity && !state.activityLoading
         : mode === 'diff' ? state.ticketChanges && !state.ticketChangesLoading
-        : mode === 'logs' ? state.logViewContent !== null && !state.logViewLoading : true;
+        : mode === 'logs' ? state.logViewContent !== null && !state.logViewLoading
+        : mode === 'notes' ? state.notesMounted() : true;
       top = rendered ? value : 0;
     },
   });
@@ -361,6 +362,67 @@ for (const change of ['ticket', 'source', 'mode', 'width', 'reopen', 'destroy'])
     await fixture.flush();
     assert.equal(scroller.scrollTop, 0);
     assert.equal(watches.size, 0);
+  });
+}
+
+for (const mobile of [true, false]) {
+  const layout = mobile ? 'phone' : 'desktop';
+  const select = (state, tab) => mobile ? state.mobileSwitchTab(tab) : state.switchTab(tab);
+  test(`Notes mounts on first access and stays for the ${layout} detail opening`, async () => {
+    const fixture = integratedApp();
+    const { state } = fixture;
+    state.isMobile = mobile;
+    state.detailTab = state.activeTab = 'ticket';
+    assert.equal(state.notesMounted(), false, 'the Ticket tab does not mount the conversation');
+    select(state, 'notes');
+    assert.equal(state.notesMounted(), true);
+    select(state, 'ticket');
+    await fixture.flush();
+    assert.equal(state.notesMounted(), true, 'leaving Notes keeps its drafts and scroll');
+    ++state._ticketDetailSeq;
+    assert.equal(state.notesMounted(), false, 'another ticket starts unmounted');
+    select(state, 'diff');
+    assert.equal(state.notesMounted(), false);
+  });
+
+  test(`a saved ${layout} Notes selection mounts before its scroll is restored`, async () => {
+    const fixture = integratedApp();
+    const { state, scroller } = fixture;
+    state.isMobile = mobile;
+    select(state, 'notes');
+    await fixture.flush();
+    state.rememberDetailView();
+    ++state._ticketDetailSeq;
+    state.selectedTicket = { ...state.selectedTicket, id: 'kon-other' };
+    state.detailTab = state.activeTab = 'ticket';
+    state.selectedTicket = { ...state.selectedTicket, id: 'kon-test' };
+    ++state._ticketDetailSeq;
+    scroller.scrollTop = 0;
+    assert.equal(state.notesMounted(), false);
+    assert.equal(await state.restoreDetailView(), true);
+    assert.equal(state.notesMounted(), true);
+    await fixture.flush();
+    assert.equal(state.detailMode(), 'notes');
+    assert.equal(scroller.scrollTop, 85);
+  });
+
+  test(`resizing from ${layout} keeps the Notes state of the opening`, async () => {
+    for (const visited of [true, false]) {
+      const fixture = integratedApp();
+      const { state } = fixture;
+      state.isMobile = mobile;
+      state.detailTab = state.activeTab = 'ticket';
+      if (visited) { select(state, 'notes'); select(state, 'ticket'); }
+      state.isMobile = !mobile;
+      state._onBreakpointChange();
+      await fixture.flush();
+      assert.equal(state.notesMounted(), visited);
+      assert.equal(state.detailMode(), 'ticket');
+      if (mobile) state.switchTab('notes');
+      else state.mobileSwitchTab('notes');
+      assert.equal(state.notesMounted(), true);
+      assert.equal(state.detailMode(), 'notes');
+    }
   });
 }
 

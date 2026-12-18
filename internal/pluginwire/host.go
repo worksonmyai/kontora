@@ -3,7 +3,20 @@ package pluginwire
 import (
 	"context"
 	"encoding/json"
+	"time"
 )
+
+type ResourceHost interface {
+	Resource(ctx context.Context, op string, input json.RawMessage) (json.RawMessage, error)
+}
+
+type ResourceError struct {
+	Code       string        `json:"code"`
+	Message    string        `json:"message"`
+	RetryAfter time.Duration `json:"retry_after,omitempty"`
+}
+
+func (e *ResourceError) Error() string { return e.Code + ": " + e.Message }
 
 // Host is the daemon API available to plugin callbacks.
 type Host interface {

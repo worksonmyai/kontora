@@ -24,6 +24,7 @@ type RunParams struct {
 	// ReplaceEnv uses only Env, including an empty environment when Env is nil.
 	ReplaceEnv         bool
 	RequireTermination bool
+	OnReady            func() // called once after a successful process start
 }
 
 // TerminationEvidence describes what the runner verified, not just what it signaled.
@@ -76,6 +77,9 @@ func Run(ctx context.Context, params RunParams) (Result, error) {
 	}
 
 	startedAt := time.Now()
+	if params.OnReady != nil {
+		params.OnReady()
+	}
 
 	waitCh := make(chan error, 1)
 	go func() {

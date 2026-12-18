@@ -519,6 +519,7 @@ func TestSystemPrompt(t *testing.T) {
 				"Do not create these files with `echo`, `printf`, or other payload-bearing shell commands",
 				"Never edit a ticket markdown file", "approval rules", "In read-only mode, do not create files",
 				`kontora skills show config "Top-level fields"`, "matching `kontora skills show cli` section",
+				"kontora skills show plugins 'Choose a plugin'", "kontora plugin catalog", "Local descriptors do not prove",
 				"`kontora <verb> -h` if useful and available", "Do not ask the user to switch modes just to look up syntax",
 				`kontora skills show cli "kontora config"`, "Run `kontora config get KEY` only if that section documents it",
 				"kontora config get max_concurrent_agents", "If you cannot confirm support", "non-null JSON scalar",

@@ -4,10 +4,16 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/pipeline"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
+	"github.com/worksonmyai/kontora/internal/runoutput"
+	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
 )
 
@@ -276,28 +282,122 @@ func validateWorkflowWait(t *ticket.Ticket) error {
 	return nil
 }
 
-// ValidateDeliveryWaitEvidence checks what the host must have frozen at entry,
-// regardless of the GitHub plugin's descriptor. Callers still check live workspace identity.
-func ValidateDeliveryWaitEvidence(graph *config.WorkflowGraph, w *ticket.WorkflowWait) error {
-	if w.Kind != "github/checks" {
+// ValidateWorkflowWaitEvidence checks the saved requirements without consulting a replacement plugin.
+// The daemon checks the live checkout separately. During replay, state can be the journal's destination.
+func ValidateWorkflowWaitEvidence(graph *config.WorkflowGraph, t *ticket.Ticket, state *ticket.GraphState) error {
+	w := state.Wait
+	if w == nil || !ticket.IsPluginWaitKind(w.Kind) {
 		return nil
 	}
-	if !w.DeliveryCommitRequired {
-		// Older saved waits only recorded the source in the workflow definition.
-		if graph == nil {
+	if graph == nil {
+		return fmt.Errorf("plugin wait %q requires its workflow definition", w.Kind)
+	}
+	if err := validatePluginWaitInputs(graph, t, state, w); err != nil {
+		return fmt.Errorf("%w; use workflow-restart to arm the wait again", err)
+	}
+	return nil
+}
+
+func validatePluginWaitInputs(graph *config.WorkflowGraph, t *ticket.Ticket, state *ticket.GraphState, w *ticket.WorkflowWait) error {
+	node, ok := graph.Node(w.NodeID)
+	if !ok || node.Mode != w.Kind || w.ExecutionID != state.ExecutionID || w.VisitID != state.VisitID {
+		return fmt.Errorf("invalid plugin wait identity")
+	}
+	repo, err := node.GitHubDeliveryRepo()
+	if err != nil {
+		return err
+	}
+	githubDelivery := w.DeliveryCommitRequired || repo != ""
+	if githubDelivery {
+		if w.RequiredCommit == "" {
+			return fmt.Errorf("GitHub checks in delivery mode require a commit frozen at entry")
+		}
+		if w.Worktree == "" {
+			return fmt.Errorf("GitHub checks in delivery mode require a worktree with branch %q checked out", w.Branch)
+		}
+	}
+	inputs := w.Inputs
+	if len(node.Inputs) != 0 && (inputs == nil || !slices.Equal(inputs.Bindings, node.Inputs)) {
+		return fmt.Errorf("plugin wait %q requires inputs %v frozen at entry", w.Kind, node.Inputs)
+	}
+	if inputs == nil {
+		// Older GitHub waits saved the commit on the wait and the producer only on the graph.
+		if !githubDelivery || w.Repository == "" || state.Visit == 0 {
 			return nil
 		}
-		node, _ := graph.Node(w.NodeID)
-		repo, err := node.GitHubDeliveryRepo()
-		if err != nil || repo == "" {
-			return err
+		inputs = &ticket.WorkflowInputs{Bindings: []string{"delivery.commit"}, Commit: w.RequiredCommit, Repository: w.Repository, Producer: state.LastResult}
+	}
+	return validateFrozenInputs(t, state, w, inputs, repo, len(node.Inputs) != 0)
+}
+
+func validateFrozenInputs(t *ticket.Ticket, state *ticket.GraphState, w *ticket.WorkflowWait, inputs *ticket.WorkflowInputs, repo string, explicit bool) error {
+	if err := pluginwire.CheckList("wait inputs", inputs.Bindings, pluginwire.ValidWorkflowInput); err != nil {
+		return err
+	}
+	delivery := w.DeliveryCommitRequired || repo != "" || slices.Contains(inputs.Bindings, "delivery.commit")
+	commit := delivery || slices.Contains(inputs.Bindings, "commit")
+	if commit && (inputs.Commit == "" || inputs.Commit != w.RequiredCommit) {
+		return fmt.Errorf("plugin wait %q requires a commit frozen at entry", w.Kind)
+	}
+	if (commit || slices.Contains(inputs.Bindings, "worktree")) && (w.Worktree == "" || inputs.Repository == "" || inputs.Repository != w.Repository) {
+		return fmt.Errorf("plugin wait %q requires the worktree and repository frozen at entry", w.Kind)
+	}
+	previous := slices.Contains(inputs.Bindings, "previous.outputs")
+	if !delivery && !previous {
+		return nil
+	}
+	p := inputs.Producer
+	if p == nil || !reflect.DeepEqual(p, state.LastResult) || (explicit && !reflect.DeepEqual(p, state.Producer)) {
+		return fmt.Errorf("plugin wait %q has no matching producer", w.Kind)
+	}
+	outputs := waitProducerOutputs(t, state, p)
+	if outputs == nil || (previous && !inputs.Outputs.Equal(outputs)) {
+		return fmt.Errorf("plugin wait %q requires the preceding executable's accepted outputs", w.Kind)
+	}
+	if err := session.ValidateOutputs(outputs); err != nil {
+		return fmt.Errorf("invalid producer outputs: %w", err)
+	}
+	if !delivery {
+		return nil
+	}
+	return validateWaitDelivery(outputs, inputs, w.Branch, repo, explicit)
+}
+
+func validateWaitDelivery(outputs *runoutput.Outputs, inputs *ticket.WorkflowInputs, branch, repo string, explicit bool) error {
+	pr := outputs.PullRequest
+	if explicit && (pr.URL == "") != (inputs.DeliveryRepository == "") {
+		return fmt.Errorf("delivery pull request repository changed since wait entry")
+	}
+	sha := outputs.Commit.SHA
+	if pr != (runoutput.PullRequest{}) {
+		matches := func(name string) bool {
+			return name == "" || strings.HasPrefix(strings.ToLower(pr.URL), "https://"+strings.ToLower(name)+"/pull/")
 		}
+		if pr.HeadBranch != branch || !matches(repo) || !matches(inputs.DeliveryRepository) {
+			return fmt.Errorf("delivery pull request does not match the wait repository or branch")
+		}
+		sha = pr.HeadSHA
 	}
-	if w.RequiredCommit == "" {
-		return fmt.Errorf("GitHub checks in delivery mode require a commit frozen at entry; use workflow-restart to arm the wait again")
+	if !strings.EqualFold(sha, inputs.Commit) {
+		return fmt.Errorf("delivery.commit does not match the preceding executable's report")
 	}
-	if w.Worktree == "" {
-		return fmt.Errorf("GitHub checks in delivery mode require a worktree with branch %q checked out; use workflow-restart to arm the wait again", w.Branch)
+	return nil
+}
+
+func waitProducerOutputs(t *ticket.Ticket, state *ticket.GraphState, p *ticket.GraphResult) *runoutput.Outputs {
+	if p.Outcome != "complete" || p.ExitCode == nil || *p.ExitCode != 0 || p.NodeID == "" || p.VisitID == "" || p.VisitID != state.VisitID || p.InvocationID == "" {
+		return nil
+	}
+	for i := len(t.History) - 1; i >= 0 && !t.IsImportedHistory(i); i-- {
+		h := &t.History[i]
+		if h.Kind != "" || h.WorkflowExecutionID != state.ExecutionID || h.DefinitionFingerprint != state.DefinitionFingerprint ||
+			h.Stage != p.NodeID || h.NodeVisitID != p.VisitID || h.InvocationID != p.InvocationID {
+			continue
+		}
+		if h.RunOutcome != ticket.RunOutcomeComplete || h.ExitCode != 0 {
+			return nil
+		}
+		return h.Outputs
 	}
 	return nil
 }
@@ -317,7 +417,7 @@ func retryWorkflowWait(cfg *config.Config, t *ticket.Ticket) error {
 	if err := ValidateWorkflowReentry(cfg, identity); err != nil {
 		return err
 	}
-	if err := ValidateDeliveryWaitEvidence(cfg.Pipelines[t.Pipeline].Graph, w); err != nil {
+	if err := ValidateWorkflowWaitEvidence(cfg.Pipelines[t.Pipeline].Graph, t, t.GraphState); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidState, err)
 	}
 	// Pickup may pause after a wait fires but before it binds an invocation.

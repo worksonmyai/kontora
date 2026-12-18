@@ -75,6 +75,12 @@ for topics and ` + "`kontora skills show <topic> [SECTION]`" + ` to read them.
 - For command syntax, read the matching ` + "`kontora skills show cli`" + ` section.
   Use ` + "`kontora <verb> -h`" + ` if useful and available in this chat's mode.
   Do not ask the user to switch modes just to look up syntax.
+- For extension questions, start with ` + "`kontora skills show plugins 'Choose a plugin'`" + `.
+  For a Lua fixture and graph, read ` + "`kontora skills show plugins 'Test a workflow action'`" + `.
+  For graph recipes, read ` + "`kontora skills show pipelines 'Starter graph and offline simulation'`" + `.
+  To check what is active, use ` + "`kontora plugin list` and `kontora plugin catalog`" + `.
+  Local descriptors do not prove what the daemon loaded. Never run a callback,
+  invoke a plugin command or redeliver an event just to inspect it.
 - For the running value, read ` + "`kontora skills show cli \"kontora config\"`" + ` first.
   Run ` + "`kontora config get KEY`" + ` only if that section documents it.
   For Worker limit, the command is ` + "`kontora config get max_concurrent_agents`" + `.

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"io"
+	"iter"
 	"slices"
 	"strconv"
 	"strings"
@@ -59,13 +60,35 @@ func thinSecondaryBoardCard(info web.TicketInfo) web.TicketInfo {
 	return info
 }
 
+// boardCandidate is a visible ticket while the query filters and counts it.
+type boardCandidate struct {
+	info                             web.TicketInfo
+	source, machine, column, project string
+	state                            *ticketState              // primary tickets
+	board                            map[string]web.TicketInfo // the secondary generation the card came from
+	running                          bool
+}
+
+// boardRow is a matching ticket. It keeps only what ordering, grouping,
+// continuation checks and building the returned card need.
 type boardRow struct {
-	info                                              web.TicketInfo
-	column, source, machine, project, group, sortTime string
-	state                                             *ticketState
-	running                                           bool
-	progressRank                                      int
-	progressTime                                      int64
+	id, title, source, column, group, sortTime string
+	state                                      *ticketState
+	board                                      map[string]web.TicketInfo
+	waitingSince, progressTime                 int64
+	statusRank, mergeRank, progressRank        int
+	waiting, waitingDated                      bool
+}
+
+func newBoardRow(c *boardCandidate) boardRow {
+	t := &c.info
+	row := boardRow{id: t.ID, title: t.Title, source: c.source, column: c.column, state: c.state, board: c.board,
+		sortTime: boardSortTime(c), statusRank: boardStatusRank(t.Status), mergeRank: boardMergeRank(t.MergeState),
+		waiting: boardNeedsInput(*t)}
+	if t.WaitingSince != nil {
+		row.waitingSince, row.waitingDated = t.WaitingSince.UnixMilli(), true
+	}
+	return row
 }
 
 func boardColumn(status string) string {
@@ -79,6 +102,18 @@ func boardColumn(status string) string {
 
 func primaryBoardVisible(cfg *config.Config, t *ticket.Ticket) bool {
 	return !t.IsPassiveEpic() && t.Status != ticket.StatusArchived && (cfg.IsBoardStatus(string(t.Status)) || t.IsRunning())
+}
+
+// primaryBoardInventory counts the rows a query can see. Archived history can
+// outnumber them many times over and must not size the row storage.
+func primaryBoardInventory(cfg *config.Config, tickets map[string]*ticketState) int {
+	n := 0
+	for _, ts := range tickets {
+		if primaryBoardVisible(cfg, ts.ticket) {
+			n++
+		}
+	}
+	return n
 }
 
 func boardNeedsInput(t web.TicketInfo) bool {
@@ -178,8 +213,8 @@ func boardMatchesToken(tokens []web.BoardToken, field, folded string, exactCase 
 	})
 }
 
-func boardColumnTime(row boardRow) *time.Time {
-	for _, at := range [...]*time.Time{row.info.FinishedAt, row.info.UpdatedAt, row.info.CreatedAt} {
+func boardColumnTime(t *web.TicketInfo) *time.Time {
+	for _, at := range [...]*time.Time{t.FinishedAt, t.UpdatedAt, t.CreatedAt} {
 		if at != nil {
 			return at
 		}
@@ -187,12 +222,12 @@ func boardColumnTime(row boardRow) *time.Time {
 	return nil
 }
 
-func boardSortTime(row boardRow) string {
-	at := row.info.CreatedAt
-	if row.column == "human_review" {
-		at = boardColumnTime(row)
-	} else if row.info.ExecutionActive && row.info.StartedAt != nil {
-		at = row.info.StartedAt
+func boardSortTime(c *boardCandidate) string {
+	at := c.info.CreatedAt
+	if c.column == "human_review" {
+		at = boardColumnTime(&c.info)
+	} else if c.info.ExecutionActive && c.info.StartedAt != nil {
+		at = c.info.StartedAt
 	}
 	if at == nil {
 		return ""
@@ -225,27 +260,26 @@ func boardMergeRank(state string) int {
 }
 
 func boardIdentityOrder(a, b *boardRow) int {
-	return cmp.Or(strings.Compare(a.source, b.source), strings.Compare(a.info.ID, b.info.ID))
+	return cmp.Or(strings.Compare(a.source, b.source), strings.Compare(a.id, b.id))
 }
 
-func boardWaitingOrder(a, b *web.TicketInfo) int {
-	left, right := boardNeedsInput(*a), boardNeedsInput(*b)
+func boardWaitingOrder(a, b *boardRow) int {
 	switch {
-	case left && !right:
+	case a.waiting && !b.waiting:
 		return -1
-	case right && !left:
+	case b.waiting && !a.waiting:
 		return 1
-	case !left:
+	case !a.waiting:
 		return 0
 	}
 
 	switch {
-	case a.WaitingSince != nil && b.WaitingSince != nil:
+	case a.waitingDated && b.waitingDated:
 		// Match the browser's Date.parse precision before falling back to rank.
-		return cmp.Compare(a.WaitingSince.UnixMilli(), b.WaitingSince.UnixMilli())
-	case a.WaitingSince != nil:
+		return cmp.Compare(a.waitingSince, b.waitingSince)
+	case a.waitingDated:
 		return -1
-	case b.WaitingSince != nil:
+	case b.waitingDated:
 		return 1
 	default:
 		return 0
@@ -255,28 +289,28 @@ func boardWaitingOrder(a, b *web.TicketInfo) int {
 func boardColumnOrder(a, b *boardRow, desktop bool) int {
 	if a.column == "in_progress" {
 		if desktop {
-			if waiting := boardWaitingOrder(&a.info, &b.info); waiting != 0 {
+			if waiting := boardWaitingOrder(a, b); waiting != 0 {
 				return waiting
 			}
 		}
-		if rank := cmp.Compare(boardStatusRank(a.info.Status), boardStatusRank(b.info.Status)); rank != 0 {
+		if rank := cmp.Compare(a.statusRank, b.statusRank); rank != 0 {
 			return rank
 		}
 	}
 	if desktop && a.column == "done" {
-		if rank := cmp.Compare(boardMergeRank(a.info.MergeState), boardMergeRank(b.info.MergeState)); rank != 0 {
+		if rank := cmp.Compare(a.mergeRank, b.mergeRank); rank != 0 {
 			return rank
 		}
 	}
-	return cmp.Or(strings.Compare(b.sortTime, a.sortTime), strings.Compare(a.info.Title, b.info.Title),
-		strings.Compare(a.info.ID, b.info.ID), boardIdentityOrder(a, b))
+	return cmp.Or(strings.Compare(b.sortTime, a.sortTime), strings.Compare(a.title, b.title),
+		strings.Compare(a.id, b.id), boardIdentityOrder(a, b))
 }
 
-func boardGroup(row *boardRow, mode string, today time.Time, loc *time.Location) web.BoardGroup {
+func boardGroup(c *boardCandidate, mode string, today time.Time, loc *time.Location) web.BoardGroup {
 	if mode == "project" {
-		return web.BoardGroup{Key: "project:" + row.project}
+		return web.BoardGroup{Key: "project:" + c.project}
 	}
-	at := boardColumnTime(*row)
+	at := boardColumnTime(&c.info)
 	if at == nil || at.UnixMilli() == 0 {
 		return web.BoardGroup{Key: "undated", Order: -1}
 	}
@@ -289,7 +323,7 @@ func boardGroup(row *boardRow, mode string, today time.Time, loc *time.Location)
 			return web.BoardGroup{Key: edge.key, Order: start.UnixMilli()}
 		}
 	}
-	if row.column == "done" {
+	if c.column == "done" {
 		local := at.In(loc)
 		start := time.Date(local.Year(), local.Month(), 1, 0, 0, 0, 0, loc).UnixMilli()
 		return web.BoardGroup{Key: "month:" + strconv.FormatInt(start, 10), Order: start}
@@ -297,8 +331,7 @@ func boardGroup(row *boardRow, mode string, today time.Time, loc *time.Location)
 	return web.BoardGroup{Key: "older"}
 }
 
-func boardEligible(row *boardRow) bool {
-	t := row.info
+func boardEligible(t *web.TicketInfo) bool {
 	if t.Source != "" || !t.Kontora || !t.CanControl || t.ExecutionActive {
 		return false
 	}
@@ -392,16 +425,20 @@ func (d *Daemon) QueryBoard(ctx context.Context, q web.BoardQueryRequest) web.Bo
 		statusSet[status] = true
 		res.Columns[boardColumn(status)] = web.BoardCount{}
 	}
-	rows := make([]boardRow, 0)
+	type secondaryBoard struct {
+		id, machine string
+		board       map[string]web.TicketInfo
+	}
+	var boards []secondaryBoard
+	visible := 0
+	// A published board map is never written again, so it can be read after
+	// the lock is released, as ticket lookup does.
 	d.secondaryMu.Lock()
 	for id, catalog := range d.secondary {
-		source := catalog.source
-		res.Sources = append(res.Sources, source)
-		if !source.Available {
-			continue
-		}
-		for _, info := range catalog.board {
-			rows = append(rows, boardRow{info: info, source: id, machine: source.Name})
+		res.Sources = append(res.Sources, catalog.source)
+		if catalog.source.Available {
+			boards = append(boards, secondaryBoard{id, catalog.source.Name, catalog.board})
+			visible += len(catalog.board)
 		}
 	}
 	d.secondaryMu.Unlock()
@@ -410,49 +447,70 @@ func (d *Daemon) QueryBoard(ctx context.Context, q web.BoardQueryRequest) web.Bo
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	res.BoardActivity = newBoardActivity(len(d.running))
-	for _, ts := range d.tickets {
-		if !primaryBoardVisible(cfg, ts.ticket) {
-			continue
-		}
-		_, running := d.running[ts.ticket.ID]
-		rows = append(rows, boardRow{info: d.primaryBoardInfo(cfg, ts), source: "primary", machine: name, state: ts, running: running})
-	}
 	if ctx.Err() != nil {
 		return res
 	}
-	filterBoardRows(q, &res, rows, statusSet, cfg.Statuses, func(row *boardRow) web.TicketInfo {
+	visible += primaryBoardInventory(cfg, d.tickets)
+	candidates := func(yield func(*boardCandidate) bool) {
+		var c boardCandidate
+		for _, b := range boards {
+			for _, info := range b.board {
+				c = boardCandidate{info: info, source: b.id, machine: b.machine, board: b.board}
+				if !yield(&c) {
+					return
+				}
+			}
+		}
+		for _, ts := range d.tickets {
+			if !primaryBoardVisible(cfg, ts.ticket) {
+				continue
+			}
+			_, running := d.running[ts.ticket.ID]
+			c = boardCandidate{info: d.primaryBoardInfo(cfg, ts), source: "primary", machine: name, state: ts, running: running}
+			if !yield(&c) {
+				return
+			}
+		}
+	}
+	filterBoardRows(q, &res, visible, candidates, statusSet, cfg.Statuses, func(row *boardRow) web.TicketInfo {
 		if row.state != nil {
 			return d.buildTicketInfo(cfg, row.state, false)
 		}
-		return row.info
+		return row.board[row.id]
 	})
 	return res
 }
 
-func filterBoardRows(q web.BoardQueryRequest, res *web.BoardQueryResponse, rows []boardRow, statuses map[string]bool, custom []string, project func(*boardRow) web.TicketInfo) {
+// filterBoardRows counts every candidate and keeps the matching ones. visible
+// reserves the row storage; it is the number of candidates.
+func filterBoardRows(q web.BoardQueryRequest, res *web.BoardQueryResponse, visible int, candidates iter.Seq[*boardCandidate],
+	statuses map[string]bool, custom []string, project func(*boardRow) web.TicketInfo) {
 	partitions := newBoardPartitions(&q)
 	if q.View == "desktop" {
 		res.ProjectStatus = make(map[string]web.BoardProjectStatus)
 	}
 	filter := boardRowFilter{query: &q, text: archiveLower(q.Text), agentPick: archiveLower(q.AgentPick), today: newBoardTodayFilter(q.Flags)}
-	for i := range rows {
-		row := &rows[i]
-		row.column = boardColumn(row.info.Status)
-		basename := ticketQueryPathBasename(row.info.Path)
-		row.project = row.info.Project
-		if row.project == "" {
-			row.project = basename
+	// Each row is finished before the next append, so a partition's pointer
+	// stays correct even if append moves the storage.
+	rows := make([]boardRow, 0, visible)
+	for c := range candidates {
+		c.column = boardColumn(c.info.Status)
+		basename := ticketQueryPathBasename(c.info.Path)
+		c.project = c.info.Project
+		if c.project == "" {
+			c.project = basename
 		}
-		sourceMatches := q.Source == "" || q.Source == row.source
-		countBoardInventory(res, row, statuses, sourceMatches)
-		if res.ProjectStatus != nil && row.project != "" && row.info.ExecutionActive {
-			status := res.ProjectStatus[row.project]
+		sourceMatches := q.Source == "" || q.Source == c.source
+		countBoardInventory(res, c, statuses, sourceMatches)
+		if res.ProjectStatus != nil && c.project != "" && c.info.ExecutionActive {
+			status := res.ProjectStatus[c.project]
 			status.HasRunning = true
-			res.ProjectStatus[row.project] = status
+			res.ProjectStatus[c.project] = status
 		}
-		input := boardNeedsInput(row.info)
-		if filter.matchAndCountFacets(res, row, basename, input, sourceMatches) {
-			partitions.addMatch(res, row, input)
+		input := boardNeedsInput(c.info)
+		if filter.matchAndCountFacets(res, c, basename, input, sourceMatches) {
+			rows = append(rows, newBoardRow(c))
+			partitions.addMatch(res, c, &rows[len(rows)-1], input)
 		}
 	}
 	slices.Sort(res.Statuses)
@@ -460,7 +518,7 @@ func filterBoardRows(q web.BoardQueryRequest, res *web.BoardQueryResponse, rows 
 	appendBoardWindows(&q, res, &partitions, custom, project)
 }
 
-func countBoardInventory(res *web.BoardQueryResponse, row *boardRow, statuses map[string]bool, sourceMatches bool) {
+func countBoardInventory(res *web.BoardQueryResponse, row *boardCandidate, statuses map[string]bool, sourceMatches bool) {
 	t := row.info
 	if !statuses[t.Status] {
 		statuses[t.Status] = true
@@ -488,7 +546,7 @@ type boardFacetMatch struct {
 	pass      bool
 }
 
-func (f *boardRowFilter) matchAndCountFacets(res *web.BoardQueryResponse, row *boardRow, basename string, input, sourceMatches bool) bool {
+func (f *boardRowFilter) matchAndCountFacets(res *web.BoardQueryResponse, row *boardCandidate, basename string, input, sourceMatches bool) bool {
 	q, t := f.query, row.info
 	epicID := ticketQueryEpicID(t)
 	epic, machine, agent := archiveLower(epicID), archiveLower(row.machine), archiveLower(t.Agent)
@@ -547,7 +605,7 @@ func countBoardActivityFacets(counts map[string]int, ranges map[string]web.Milli
 	}
 }
 
-func (f *boardRowFilter) matchAndCountFlags(counts map[string]int, row *boardRow, count bool) bool {
+func (f *boardRowFilter) matchAndCountFlags(counts map[string]int, row *boardCandidate, count bool) bool {
 	// Only compute Today facets for requested flags, notably to avoid
 	// scanning ticket history whenever the ordinary Board is refreshed.
 	if count {
@@ -629,14 +687,14 @@ func newBoardPartitions(q *web.BoardQueryRequest) boardPartitions {
 	return p
 }
 
-func (p *boardPartitions) addMatch(res *web.BoardQueryResponse, row *boardRow, input bool) {
+func (p *boardPartitions) addMatch(res *web.BoardQueryResponse, c *boardCandidate, row *boardRow, input bool) {
 	count := res.Columns[row.column]
 	count.Total++
-	if row.column == "done" && row.info.MergeState == "unmerged" {
+	if row.column == "done" && c.info.MergeState == "unmerged" {
 		count.Unmerged++
 	}
 	if row.column == "human_review" {
-		if at := boardColumnTime(*row); at != nil && (count.Oldest == nil || at.Before(*count.Oldest)) {
+		if at := boardColumnTime(&c.info); at != nil && (count.Oldest == nil || at.Before(*count.Oldest)) {
 			count.Oldest = at
 		}
 	}
@@ -645,18 +703,17 @@ func (p *boardPartitions) addMatch(res *web.BoardQueryResponse, row *boardRow, i
 	if input {
 		res.NeedsInput++
 	}
-	row.sortTime = boardSortTime(*row)
 	p.columns[row.column] = append(p.columns[row.column], row)
 	switch p.view {
 	case "phone-home":
-		p.addPhoneProgress(res, row, input)
+		p.addPhoneProgress(res, c, row, input)
 	case "phone-column":
-		p.addPhoneGroup(res, row)
+		p.addPhoneGroup(res, c, row)
 	}
 }
 
-func (p *boardPartitions) addPhoneProgress(res *web.BoardQueryResponse, row *boardRow, input bool) {
-	t := row.info
+func (p *boardPartitions) addPhoneProgress(res *web.BoardQueryResponse, c *boardCandidate, row *boardRow, input bool) {
+	t := c.info
 	active := t.Source == "" && t.ExecutionActive
 	if !input && row.column != "in_progress" && !active {
 		return
@@ -680,16 +737,16 @@ func (p *boardPartitions) addPhoneProgress(res *web.BoardQueryResponse, row *boa
 	res.Columns[key] = count
 }
 
-func (p *boardPartitions) addPhoneGroup(res *web.BoardQueryResponse, row *boardRow) {
-	group := boardGroup(row, p.groupBy, p.day, p.loc)
+func (p *boardPartitions) addPhoneGroup(res *web.BoardQueryResponse, c *boardCandidate, row *boardRow) {
+	group := boardGroup(c, p.groupBy, p.day, p.loc)
 	row.group = group.Key
 	group.Count = p.groups[group.Key].Count + 1
 	p.groups[group.Key] = group
-	if boardEligible(row) {
+	if boardEligible(&c.info) {
 		p.columns[":eligible"] = append(p.columns[":eligible"], row)
 		res.Eligible++
 		// Report exclusions without removing rows from the eligible window.
-		if id := row.info.ID; p.excluded[id] {
+		if id := row.id; p.excluded[id] {
 			res.EligibleExcluded = append(res.EligibleExcluded, id)
 		}
 	}
@@ -797,7 +854,7 @@ func boardWindowSnapshot(group string, rows []*boardRow, includeGroups bool) [sh
 	h := sha256.New()
 	_, _ = io.WriteString(h, group+"\x00")
 	for _, row := range rows {
-		_, _ = io.WriteString(h, row.source+"\x00"+row.info.ID+"\x00")
+		_, _ = io.WriteString(h, row.source+"\x00"+row.id+"\x00")
 		if includeGroups {
 			_, _ = io.WriteString(h, row.group+"\x00")
 		}

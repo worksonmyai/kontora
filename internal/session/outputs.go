@@ -2,6 +2,7 @@ package session
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"net/url"
 	"path"
@@ -48,8 +49,21 @@ func validBranchName(name string) bool {
 	return true
 }
 
-// ValidateOutputs checks the shape of a delivery report without verifying its Git or GitHub claims.
+// ValidateOutputs checks the shape and size of a report without verifying its Git or GitHub claims.
 func ValidateOutputs(outputs *runoutput.Outputs) error {
+	if err := validateOutputFields(outputs); err != nil {
+		return err
+	}
+	// Saved reports no longer have the original JSON. Count the compact encoding
+	// without expanding characters such as < and & into HTML escapes.
+	data, err := jsonv2.Marshal(outputs)
+	if err != nil {
+		return err
+	}
+	return checkResultBytes(data)
+}
+
+func validateOutputFields(outputs *runoutput.Outputs) error {
 	if outputs == nil {
 		return fmt.Errorf("outputs requires at least one delivery output")
 	}
@@ -82,6 +96,22 @@ func ValidateOutputs(outputs *runoutput.Outputs) error {
 		return fmt.Errorf("outputs requires at least one delivery output")
 	}
 	return nil
+}
+
+// DecodeOutputs applies the agent report limits to a standalone outputs object.
+// Plugin callbacks return diagnostic text separately from the report.
+func DecodeOutputs(raw []byte) (*runoutput.Outputs, error) {
+	if err := checkResultBytes(raw); err != nil {
+		return nil, fmt.Errorf("outputs: %w", err)
+	}
+	out, err := decodeOutputs(raw)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateOutputFields(out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func decodeOutputs(raw json.RawMessage) (*runoutput.Outputs, error) {

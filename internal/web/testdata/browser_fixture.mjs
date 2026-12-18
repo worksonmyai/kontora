@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { posix } from 'node:path';
 import * as yaml from '../static/vendor/yaml@2.9.1/yaml.mjs';
@@ -173,6 +174,39 @@ notifications:
       secret_env: FIXTURE_BOT_TOKEN
 statuses: [needs_review]
 `;
+
+// A small stand-in for the daemon's template preview. It renders the same
+// references and binds the token to the whole request and the config revision.
+export function templatePreview(config, body) {
+  const template = (config.templates || []).find(item => item.id === body.template);
+  if (!template) return { error: `unknown template "${body.template}"` };
+  const inputs = body.inputs || {};
+  const checkout = Object.values(inputs).find(value => value && typeof value === 'object' && !value.sha256 && !value.head_repo);
+  const prLink = checkout && !checkout.base_sha ? /\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(checkout.url || '') : null;
+  const pr = prLink && { url: checkout.url, repo: prLink[1], number: prLink[2], head: checkout.expected_branch, branch: checkout.expected_branch,
+    base: checkout.base, sha: checkout.head };
+  const render = pattern => (pattern || '').replace(/{{\s*inputs\.([\w-]+)(?:\.([\w-]+))?\s*}}/g, (_, id, ref) => {
+    const value = inputs[id];
+    if (value == null) return '';
+    if (typeof value !== 'object') return ref ? '' : String(value);
+    return String((value.base_sha || value.sha256 ? value : pr)?.[ref] ?? '');
+  });
+  const pipeline = template.pipeline;
+  const status = body.status || 'open';
+  const path = pr ? checkout.expected_path : checkout?.base_sha ? checkout.path : body.path || '';
+  if (!path) return { error: 'path is required when the ticket has no pull request or branch input' };
+  const workflow = (config.pipeline_infos || []).find(info => info.name === pipeline);
+  const warnings = [];
+  if (status === 'todo' && workflow?.pushes) {
+    warnings.push('Queued tickets can start within seconds. ' + (pr ? `${pipeline} pushes to ${pr.head} on ${pr.repo}#${pr.number} without asking again.`
+      : checkout?.base_sha ? `${pipeline} can push ${checkout.branch} to origin without asking again.` : `${pipeline} can push changes without asking again.`));
+  }
+  const preview = { template: template.id, title: render(template.title), body: render(template.body), pipeline, status, path,
+    branch: pr?.head || checkout?.branch || '', base_branch: pr?.base || checkout?.base || '', host: 'fixture-host', instance: config.instance_name,
+    board: config.tickets_dir, config_revision: config.revision, inputs, pushes: !!workflow?.pushes, warnings, blockers: [] };
+  preview.preview_token = 'fixture:' + JSON.stringify([config.revision, body]);
+  return preview;
+}
 
 export function deferred() {
   let resolve;
@@ -384,6 +418,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
     agent: record.agent, saved_agent: record.agent_override ? record.agent : undefined,
     branch: record.branch || record.auto_branch, repo: record.path,
   };
+  const fileUploads = new Map(), attachments = new Map();
   const requests = [], mutations = [], sockets = [], socketRoutes = [], messages = [], terminalInputs = [], violations = [], expectedHTTPFailures = [];
   const descriptionWrites = [], pendingResizes = [], pickupRequests = [], enqueued = [], artifactReads = [];
   const uploads = [], stylesheetRequests = [], authNavigations = [];
@@ -537,10 +572,12 @@ export function fixtures({ base, assets, engine }, options = {}) {
       : path === '/api/stats' ? ['range', 'project', 'pipeline']
       : ['/api/today', '/api/today/briefing'].includes(path) ? ['project']
       : path === '/api/whats-new' ? ['since']
+      : path === '/api/plugins/catalog' ? ['ticket']
       : /\/runs$/.test(path) ? ['offset', 'limit']
       : /\/runs\/\d+\/log$/.test(path) ? ['raw']
       : /^\/api\/(?:assistant\/threads\/[^/]+|bots\/[^/]+\/chat)\/activity$/.test(path) ? ['after']
       : /\/logs$/.test(path) ? ['stage', 'run', 'stage_only']
+      : path === '/api/attachments' ? ['name', 'size', 'sha256', 'media_type']
       : /\/activity$/.test(path) ? ['stage', 'run', 'offset', 'limit', 'after', 'log_tail_bytes'] : [];
     assert.ok([...url.searchParams.keys()].every(k => allowedQuery.includes(k)), `Unexpected query: ${url}`);
     if (method === 'GET') {
@@ -551,6 +588,17 @@ export function fixtures({ base, assets, engine }, options = {}) {
       pocketID?.rejectedAPI.push(`${method} ${path}`);
       expectedHTTPFailures.push(url.href);
       return json(route, { error: 'Fixture authentication required' }, 401);
+    }
+    if (method === 'GET' && path === '/api/plugins/catalog') {
+      const target = url.searchParams.get('ticket');
+      return readResponse(route, path, { board: 'fixture', revision: 'generation-1', commands: [], views: [], forms: [],
+        ...options.pluginCatalog, ...(target && { target_revision: 'ticket-' + target }) });
+    }
+    if (method === 'POST' && path === '/api/plugins/view' && options.pluginView) {
+      return readResponse(route, path, await options.pluginView(request.postDataJSON()));
+    }
+    if (method === 'POST' && path === '/api/plugins/run' && options.pluginRun) {
+      return json(route, await options.pluginRun(request.postDataJSON()));
     }
     if (method === 'POST' && path === boardQueryPath) {
       if (pocketID) assert.equal(await request.headerValue('origin'), base);
@@ -955,6 +1003,72 @@ export function fixtures({ base, assets, engine }, options = {}) {
       // receipt (and records) they need. Failed requests never mutate records.
       expectedHTTPFailures.push(base + path);
       return json(route, { tickets: [], errors: files.map(file => ({ file: file.name, error: 'Fixture import not configured' })) }, 400);
+    }
+    if (method === 'POST' && path === '/api/attachments') {
+      const q = new URL(request.url()).searchParams;
+      const data = request.postDataBuffer() || Buffer.alloc(0);
+      const sha256 = createHash('sha256').update(data).digest('hex');
+      if (request.headers()['content-type'] !== 'application/octet-stream' || String(data.length) !== q.get('size') || sha256 !== q.get('sha256')) {
+        expectedHTTPFailures.push(base + path);
+        return json(route, { error: 'the upload does not match its size and SHA-256' }, 400);
+      }
+      const uploadID = createHash('md5').update('upload:' + fileUploads.size).digest('hex');
+      fileUploads.set(uploadID, { name: q.get('name'), size: data.length, sha256, data });
+      return json(route, { upload_id: uploadID }, 201);
+    }
+    const download = method === 'GET' && /^\/api\/tickets\/([^/]+)\/files\/([0-9a-f]{32})$/.exec(path);
+    if (download) {
+      const file = attachments.get(download[2]);
+      if (!file || file.ticket !== download[1]) {
+        expectedHTTPFailures.push(base + path);
+        return json(route, { error: 'not found' }, 404);
+      }
+      return route.fulfill({ status: 200, headers: { ...authHeaders, 'Content-Disposition': `attachment; filename="${file.name}"` },
+        contentType: 'application/octet-stream', body: file.data });
+    }
+    if (method === 'POST' && (path === '/api/templates/preview' || path === '/api/templates/create')) {
+      const body = request.postDataJSON();
+      const { preview_token: token, ...submitted } = body;
+      // The daemon binds the reviewed metadata; the upload only carries the bytes.
+      const uploadIDs = {};
+      for (const [id, value] of Object.entries(submitted.inputs || {})) {
+        if (value?.upload) {
+          uploadIDs[id] = value.upload;
+          const { upload, ...meta } = value;
+          submitted.inputs = { ...submitted.inputs, [id]: meta };
+        }
+      }
+      const preview = templatePreview(config, submitted);
+      if (preview.error) {
+        expectedHTTPFailures.push(base + path);
+        return json(route, { error: preview.error }, 400);
+      }
+      if (path === '/api/templates/preview') return json(route, preview);
+      if (behavior.createWait) await behavior.createWait;
+      if (token !== preview.preview_token) {
+        expectedHTTPFailures.push(base + path);
+        return json(route, { error: 'the board, configuration, inputs or target changed after the preview; preview the ticket again' }, 409);
+      }
+      const inputs = { ...submitted.inputs };
+      for (const [id, value] of Object.entries(inputs)) {
+        const link = value?.head_repo && /\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(value.url);
+        if (link) inputs[id] = { type: 'github_pr_ref', url: value.url, repo: link[1], number: Number(link[2]), title: '', state: value.state,
+          head_repo: value.head_repo, head_branch: '', head_sha: value.sha, base_branch: '' };
+      }
+      for (const [id, uploadID] of Object.entries(uploadIDs)) {
+        const upload = fileUploads.get(uploadID);
+        assert.ok(upload && upload.sha256 === inputs[id].sha256, 'creation names the reviewed upload');
+        const fileID = createHash('md5').update('file:' + attachments.size).digest('hex');
+        attachments.set(fileID, { ...upload, ticket: `kon-created-${mutations.length}` });
+        inputs[id] = { type: 'file', id: fileID, name: upload.name, size: upload.size, sha256: upload.sha256 };
+      }
+      const created = ticket(`kon-created-${mutations.length}`, preview.title, { template: body.template, pipeline: preview.pipeline,
+        path: preview.path, branch: preview.branch, base_branch: preview.base_branch, status: preview.status, inputs,
+        description: preview.body, description_tail: '', body: preview.body });
+      put(created);
+      if (created.status === 'todo') enqueued.push({ id: created.id, action: 'create' });
+      mutations.push({ method, path, body, ticket: structuredClone(created) });
+      return json(route, created, 201);
     }
     if (method === 'POST' && path === '/api/tickets') {
       if (behavior.createWait) await behavior.createWait;
@@ -1431,7 +1545,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
       [boardQueryPath]: 'POST', [ticketLookupPath]: 'POST', '/api/automations': 'GET',
       '/api/assistant': 'GET', '/api/assistant/companion': 'GET', '/api/whats-new': 'GET',
     };
-    await context.addInitScript(({ base, materializeMultipart, startupMethods, testName }) => {
+    await context.addInitScript(({ base, materializeBodies, startupMethods, testName }) => {
       const nativeFetch = window.fetch;
       const startupReads = new Set();
       let unloading = false;
@@ -1451,12 +1565,18 @@ export function fixtures({ base, assets, engine }, options = {}) {
           headers.set('X-Kontora-Browser-Fixture', testName);
           init = { ...init, headers };
         }
-        if (materializeMultipart && init?.body instanceof FormData) {
+        if (materializeBodies && init?.body instanceof FormData) {
           // WebKit omits file parts from intercepted FormData bodies.
           const body = new Response(init.body);
           const headers = new Headers(init.headers);
           if (!headers.has('Content-Type')) headers.set('Content-Type', body.headers.get('Content-Type'));
           init = { ...init, headers, body: await body.arrayBuffer() };
+        } else if (materializeBodies && init?.body instanceof Blob) {
+          // WebKit also omits Blob bodies. Reading one through a Response would
+          // load its blob: URL, which the route below rejects.
+          const headers = new Headers(init.headers);
+          if (!headers.has('Content-Type') && init.body.type) headers.set('Content-Type', init.body.type);
+          init = { ...init, headers, body: await init.body.arrayBuffer() };
         }
         const request = nativeFetch(input, init);
         if (startupRead) startupReads.add(request);
@@ -1475,7 +1595,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
         }
         return response;
       };
-    }, { base, materializeMultipart: engine === 'webkit', startupMethods, testName: encodeURIComponent(testName) });
+    }, { base, materializeBodies: engine === 'webkit', startupMethods, testName: encodeURIComponent(testName) });
     // Install BOTH interception layers before creating/navigating the page.
     // No catch-all API success, external fallthrough, service worker or live WS.
     await context.route('**/*', async route => {
@@ -1611,7 +1731,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
       };
     }, options.clipboardUnavailable ?? false);
   }
-  return { install, api, config, configWrites, records, definitions, runs, receipts, runReceipts, assistantThreads, botChats, requests, mutations, sockets, socketRoutes, messages, violations, behavior, expectedHTTPFailures, releaseConfig, descriptionWrites, pendingResizes, terminalMarkers, writeTerminalMarker,
+  return { install, api, config, configWrites, records, fileUploads, attachments, definitions, runs, receipts, runReceipts, assistantThreads, botChats, requests, mutations, sockets, socketRoutes, messages, violations, behavior, expectedHTTPFailures, releaseConfig, descriptionWrites, pendingResizes, terminalMarkers, writeTerminalMarker,
     holdSnapshot, holdDetail, holdRead, pendingSnapshot, releaseReads, pickupRequests, enqueued, artifactReads, terminalInputs,
     boardQueries, archiveQueries, ticketLookups, reviewCompletions,
     uploads, stylesheetRequests, authNavigations, rawOutputs,

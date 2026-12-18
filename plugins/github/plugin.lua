@@ -1,10 +1,13 @@
 local k = require("kontora")
+-- Only package workers expose this module during load. Bundled and path scripts keep the legacy descriptor.
+local packaged = k.credentials ~= nil
 
 local function gh_options(plugin, dir, ...)
   return {
     cmd = {plugin.settings.gh or "gh", ...},
     dir = dir,
-    env = {GH_PROMPT_DISABLED = "1", GH_REPO = "", CLICOLOR_FORCE = "0", NO_COLOR = "1"},
+    env = {GH_PROMPT_DISABLED = "1", GH_REPO = "", CLICOLOR_FORCE = "0", NO_COLOR = "1",
+      GH_CONFIG_DIR = packaged and plugin.settings.gh_config_dir or nil},
   }
 end
 
@@ -42,6 +45,15 @@ end
 local function repository(input)
   local configured = input.settings.repo or ""
   local host, name = configured:match("^([^/]+)/([^/]+/[^/]+)$")
+  if packaged then
+    if not valid_host(host) or not valid_name(name) or name:match("/%.%.?$") then
+      error(k.permanent("GitHub checks require with.repo in HOST/OWNER/REPO format"))
+    end
+    if input.delivery_repository and configured:lower() ~= input.delivery_repository:lower() then
+      error(k.permanent("with.repo must match the delivery pull request repository " .. input.delivery_repository))
+    end
+    return {host = host, name = name}
+  end
   if input.settings.commit_source == "delivery" and (not valid_host(host) or not valid_name(name)) then
     error(k.permanent("with.commit_source: delivery requires with.repo in HOST/OWNER/REPO format"))
   end
@@ -263,6 +275,9 @@ local function failure_output(input, repo, failed, budget)
 end
 
 local function probe(input)
+  if packaged and (not input.commit or (#input.commit ~= 40 and #input.commit ~= 64) or not input.commit:match("^%x+$")) then
+    error(k.permanent("Bind commit or delivery.commit to supply a frozen commit ID"))
+  end
   if not input.commit or not input.commit:match("^%x+$") then error("Expected a frozen commit ID") end
   local repo = repository(input)
   local checks = read_checks(input, repo)
@@ -285,9 +300,14 @@ local function probe(input)
     end
   end
   if running > 0 then return {summary = string.format("%d of %d checks running", running, total)} end
-  if #failed == 0 then return {port = "pass", summary = "No failures among non-ignored checks"} end
+  local outputs
+  if packaged and total > 0 then
+    outputs = {ci = {{name = "GitHub checks", sha = input.commit, status = #failed == 0 and "passed" or "failed",
+      url = "https://" .. repo.host .. "/" .. repo.name .. "/commit/" .. input.commit}}}
+  end
+  if #failed == 0 then return {port = "pass", summary = "No failures among non-ignored checks", outputs = outputs} end
   local summary = string.format("%d of %d checks failed", #failed, total)
-  return {port = "fail", summary = summary, output = failure_output(input, repo, failed, output_limit - #summary - 1)}
+  return {port = "fail", summary = summary, outputs = outputs, output = failure_output(input, repo, failed, output_limit - #summary - 1)}
 end
 
 local function doctor(plugin)
@@ -305,7 +325,7 @@ local function doctor(plugin)
   }
 end
 
-return k.plugin {
+local descriptor = {
   name = "github",
   version = "1",
   settings = {{name = "gh", type = "string", default = "gh", doc = "Path to the GitHub CLI"}},
@@ -313,14 +333,9 @@ return k.plugin {
     mode = "checks",
     doc = "Wait for GitHub checks on a commit frozen at entry. Push that commit to the target repository before entering this wait.",
     ports = {"pass", "fail"},
-    needs = {"worktree", "commit"},
     default_poll = "2m",
     min_poll = "30s",
     settings = {
-      {name = "commit_source", type = "string", enum = {"worktree", "delivery"}, default = "worktree",
-        doc = "Freeze worktree HEAD, or select the preceding executable's saved delivery commit. Delivery requires an explicit HOST/OWNER/REPO."},
-      {name = "repo", type = "string",
-        doc = "GitHub repository in [HOST/]OWNER/REPO format. If unset, gh repo view selects a repository from the worktree. Kontora caches the result for this wait. Set repo if you push elsewhere."},
       {name = "ignore", type = "string_list", doc = "Exclude check run names and commit status contexts by exact, case-sensitive match."},
       {name = "no_checks", type = "string", enum = {"wait", "pass", "fail"}, default = "wait",
         doc = "What to do if the result is valid and empty, or GitHub reports the frozen commit missing before returning any valid rows."
@@ -331,3 +346,27 @@ return k.plugin {
   }},
   doctor = doctor,
 }
+
+local checks = descriptor.waits[1]
+if packaged then
+  descriptor.api_version = 2
+  descriptor.required_features = {"workflow_inputs"}
+  -- Configurable executables with environment overrides require full host trust.
+  descriptor.permissions = {"exec:*"}
+  descriptor.settings = {
+    {name = "gh", type = "string", required = true, pattern = "^/", doc = "Absolute path to the GitHub CLI"},
+    {name = "gh_config_dir", type = "string", pattern = "^/", doc = "Absolute path to the authenticated GitHub CLI configuration directory"},
+  }
+  checks.inputs = {"commit", "delivery.commit"}
+  table.insert(checks.settings, 1, {name = "repo", type = "string", required = true,
+    pattern = "^[a-zA-Z0-9.-]+/[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+$",
+    doc = "GitHub repository in HOST/OWNER/REPO format. Bind commit or delivery.commit on the wait."
+      .. " If delivery.commit comes from a pull request, use the pull request's repository."})
+else
+  checks.needs = {"worktree", "commit"}
+  table.insert(checks.settings, 1, {name = "repo", type = "string",
+    doc = "GitHub repository in [HOST/]OWNER/REPO format. If unset, gh repo view selects a repository from the worktree. Kontora caches the result for this wait. Set repo if you push elsewhere."})
+  table.insert(checks.settings, 1, {name = "commit_source", type = "string", enum = {"worktree", "delivery"}, default = "worktree",
+    doc = "Freeze worktree HEAD, or select the preceding executable's saved delivery commit. Delivery requires an explicit HOST/OWNER/REPO."})
+end
+return k.plugin(descriptor)

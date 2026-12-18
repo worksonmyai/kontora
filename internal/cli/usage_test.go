@@ -57,6 +57,14 @@ func TestWriteUsage(t *testing.T) {
 			},
 		},
 		{
+			name: "plugin test",
+			want: []string{"version 2 JSON fixture", "kontora skills show plugins 'Test a workflow action'"},
+		},
+		{
+			name: "plugin call",
+			want: []string{"package:PATH", "kontora skills show plugins 'Test a callback offline'"},
+		},
+		{
 			name:    "not-a-verb",
 			want:    []string{"Usage of not-a-verb:\n  -config string\n"},
 			notWant: []string{"Reference:", "Docs:"},

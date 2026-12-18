@@ -1300,7 +1300,10 @@ test('a scoped workflow command ignores detail-only trace but not a changed exec
     const ticket = { id: 'flow', status: 'todo', graph_execution: graph };
     const a = app({ boardScoped: true, tickets: [] });
     const command = a.lifecycleCommand(ticket, 'move:paused', ticket);
-    const fresh = { ...ticket, graph_execution: { ...graph, revision, transitions: [{ node: 'step' }] } };
+    const fresh = { ...ticket, graph_execution: { ...graph, revision,
+      transitions: [{ node: 'step' }],
+      overrides: [{ kind: 'set-stage', from: 'finish', to: 'step', revision: 1 }],
+    } };
     const calls = [];
     t.mock.method(globalThis, 'fetch', async (url, { method }) => {
       calls.push(url);

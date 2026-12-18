@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -384,6 +385,56 @@ path: ~/repo
 	}
 }
 
+func TestUpdate_ActionReservationHoldsCheckoutFields(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		req     web.UpdateTicketRequest
+		allowed bool
+	}{
+		{name: "agent", req: web.UpdateTicketRequest{Agent: new("")}},
+		{name: "path", req: web.UpdateTicketRequest{Path: new("~/other")}},
+		{name: "branch", req: web.UpdateTicketRequest{Branch: new("other")}},
+		{name: "base branch", req: web.UpdateTicketRequest{BaseBranch: new("develop")}},
+		{name: "pipeline", req: web.UpdateTicketRequest{Pipeline: new("two-stage")}},
+		{name: "body", req: web.UpdateTicketRequest{Body: new("changed\n")}, allowed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			original := `---
+id: tst-act
+status: open
+pipeline: one-stage
+path: ~/repo
+agent: a1
+action_run:
+  id: act-1
+  template: fix
+  agent: a1
+  state: running
+  instance: other
+  invocation: inv-1
+  repository: /r
+  worktree: /w
+  branch: b
+  head: h
+---
+# Body
+`
+			writeTicket(t, dir, "tst-act.md", original)
+			err := Update(updateTestConfig(dir), "tst-act", tc.req)
+			data, readErr := os.ReadFile(filepath.Join(dir, "tst-act.md"))
+			require.NoError(t, readErr)
+			if tc.allowed {
+				require.NoError(t, err)
+				assert.Contains(t, string(data), "changed")
+				return
+			}
+			require.ErrorIs(t, err, ticket.ErrActionReserved)
+			assert.Equal(t, original, string(data))
+		})
+	}
+}
+
 func TestUpdate_AllowsCustomStatus(t *testing.T) {
 	dir := t.TempDir()
 	writeTicket(t, dir, "tst-cs.md", `---
@@ -432,11 +483,14 @@ func TestUpdate_ValidatesPipelineAssignment(t *testing.T) {
 		{"missing legacy cursor", "two-stage", "one-stage", "stage: s2\n", "does not exist in the legacy list", false},
 		{"legacy cursor to standalone", "two-stage", "none", "stage: s2\n", "standalone run", false},
 		{"compatible legacy cursor and schedule", "one-stage", "two-stage", "stage: s1\nscheduled_at: 2090-01-02T03:04:05Z\n", "", false},
+		{"branch ticket to pull request workflow", "one-stage", "review-pr", "branch: feature/x\nbase_branch: main\ninputs:\n  target:\n    type: git_branch\n    project: p\n    branch: feature/x\n    source: local\n    sha: " + strings.Repeat("a", 40) + "\n    base: main\n    base_sha: " + strings.Repeat("b", 40) + "\n", `this ticket follows input "target"`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			cfg := updateTestConfig(dir)
 			cfg.Pipelines["graph"] = config.PipelineDefinition{Graph: &config.WorkflowGraph{Entry: "s1"}}
+			cfg.Pipelines["review-pr"] = config.PipelineDefinition{Legacy: cfg.Pipelines["one-stage"].Legacy,
+				Inputs: []config.InputDefinition{{ID: "pull_request", Type: config.InputGitHubPR}}}
 			text := fmt.Sprintf("---\nid: tst-pipeline\nstatus: open\nkontora: %t\npipeline: %s\n%s---\n# Original\n", !tc.uninitialized, tc.source, tc.saved)
 			writeTicket(t, dir, "tst-pipeline.md", text)
 			path := filepath.Join(dir, "tst-pipeline.md")

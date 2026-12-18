@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Replace the New ticket page with a dialog over the board. Templates move into a searchable picker that shows whether each one may push. Project, workflow, agent and branch become one row of buttons, and the footer chooses Draft, Queue or Schedule. Optional template inputs stay hidden until you add them.
 - Type `filter` in the command palette to set board filters or apply a saved view. Open the palette with an empty query to change, save, or clear active filters. The board filter bar now includes Agent.
 - Filter the desktop board by project from the sidebar. Command-click or Ctrl-click adds or removes a project.
 - Embed a daemon that requires `web.token` in bb Desktop, including a remote daemon over HTTPS. Sign in from the dashboard prompt inside bb.

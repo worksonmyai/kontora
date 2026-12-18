@@ -150,7 +150,7 @@ func (s *Service) previewArchive(opts ArchiveOptions, now time.Time, fingerprint
 		if !ticket.IsSafeID(t.ID) || !ticket.IsCanonicalPath(st.FilePath, t.ID) || !archivableStatuses[t.Status] {
 			continue
 		}
-		if opts.Status != "" && t.Status != opts.Status {
+		if opts.Status != "" && t.Status != opts.Status || t.ActionRun != nil {
 			continue
 		}
 		if wantPath != "" && config.NormalizeRepoPath(t.Path) != wantPath {
@@ -196,6 +196,9 @@ func (s *Service) applyArchive(preview ArchivePreview, now time.Time, fingerprin
 				return fmt.Errorf("archive preview changed for %s; run archive again", id)
 			}
 			if err := ordinary(st); err != nil {
+				return err
+			}
+			if err := refuseAction(t, "archive"); err != nil {
 				return err
 			}
 			if err := setArchiveFields(t, t.Status, now, ArchivedBySweep, ""); err != nil {
@@ -264,6 +267,9 @@ func (s *Service) archiveTicket(id, note, by string, now time.Time) (Result, err
 		}
 
 		t := st.Ticket
+		if err := refuseAction(t, "archive"); err != nil {
+			return Result{}, err
+		}
 		if !archivableStatuses[t.Status] {
 			return Result{}, fmt.Errorf("%w: cannot archive ticket %s in status %s (only %s, %s or %s can be archived)",
 				ErrInvalidState, id, t.Status, ticket.StatusDone, ticket.StatusCancelled, ticket.StatusLegacyClosed)

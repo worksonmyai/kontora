@@ -1152,6 +1152,93 @@ test('terminal history presentation follows parsed buffers and never exposes hid
   }
 });
 
+function countHistoryPublishes(state) {
+  const calls = { count: 0 };
+  const sync = state._syncTerminalHistory;
+  state._syncTerminalHistory = function(term) {
+    calls.count++;
+    return sync.call(this, term);
+  };
+  return calls;
+}
+
+test('terminal history publishes only transitions during an output burst', async () => {
+  for (const mobile of [false, true]) {
+    const { ctx, state } = await openedTerminal({}, { mobile });
+    const term = ctx.termState.term;
+    const calls = countHistoryPublishes(state);
+    for (let line = 1; line <= 5000; line++) {
+      Object.assign(term.buffer.active, { baseY: line, viewportY: line });
+      term.emitHistory('scroll');
+      if (line % 100 === 0) term.emitHistory('parsed');
+    }
+    assert.equal(calls.count, 1, `${mobile}: one publish for the move into history`);
+    assert.deepEqual([state.terminalHasHistory, state.terminalHistoryReviewing], [true, false]);
+    term.buffer.active.viewportY = 4990;
+    term.emitHistory('scroll');
+    term.emitHistory('parsed');
+    assert.equal(calls.count, 2);
+    assert.equal(state.terminalHistoryReviewing, true, 'a scroll publishes before the next event');
+    state.destroy();
+  }
+});
+
+for (const jumpToLive of [false, true]) {
+  test(`a reset in the same task as a history scroll uses the latest review state: jumpToLive=${jumpToLive}`, async () => {
+    const { ctx, state } = await openedTerminal({}, { mobile: true });
+    const { term, ws } = ctx.termState;
+    ws.onopen();
+    term.rows = 24;
+    term.screenHeight = 240;
+    retainedTerminalHistory(term);
+    terminalTouch(term, 'touchstart', [[100, 100]]);
+    terminalTouch(term, 'touchmove', [[100, 140]]);
+    assert.equal(ctx.termState.historyGesture.active, true);
+    if (jumpToLive) {
+      terminalTouch(term, 'touchend');
+      state.scrollLogToEnd();
+    }
+    ws.onmessage({ data: '{"type":"reset","cols":80,"rows":24}' });
+    assert.equal(ctx.termState.historyGesture, null);
+    assert.equal(state.terminalHistoryNotice, jumpToLive ? '' : 'Terminal view refreshed. Local history was replaced.');
+    await flushMicrotasks();
+    assert.deepEqual([state.terminalHasHistory, state.terminalHistoryReviewing], [false, false]);
+    state.destroy();
+  });
+}
+
+test('terminal history republishes after reset, close and terminal replacement', async () => {
+  const { ctx, state } = await openedTerminal();
+  const term = ctx.termState.term;
+  const calls = countHistoryPublishes(state);
+  ctx.termState.ws.onopen();
+  ctx.termState.ws.onmessage({ data: '{"type":"reset","cols":80,"rows":24}' });
+  await flushMicrotasks();
+  assert.equal(calls.count, 1, 'an applied reset publishes an unchanged state');
+  assert.equal(state.terminalBufferType, 'normal');
+
+  state.closeTerminal();
+  assert.equal(state.terminalBufferType, null);
+  term.emitHistory('parsed');
+  assert.equal(calls.count, 1, 'a closed terminal does not publish');
+  await state.openTerminal();
+  await flushMicrotasks();
+  assert.equal(ctx.termState.term, term);
+  assert.equal(state.terminalBufferType, 'normal', 'reopening republishes the retained terminal');
+
+  const host = term.element.parentNode;
+  state._destroyTerminal();
+  assert.equal(state.terminalBufferType, null);
+  state._createTerminal(host);
+  assert.notEqual(ctx.termState.term, term);
+  assert.equal(state.terminalBufferType, 'normal', 'a replacement terminal publishes its first state');
+  const published = calls.count;
+  term.buffer.active.baseY = 50;
+  term.emitHistory('parsed');
+  assert.equal(calls.count, published, 'the replaced terminal no longer publishes');
+  state.destroy();
+});
+
 for (const mouseTrackingMode of ['none', 'vt200']) {
   test(`read-only vertical touch scrolls local rows without input: mouse=${mouseTrackingMode}`, async () => {
     const { ctx, state } = await openedTerminal({}, { mobile: true });
@@ -1874,6 +1961,71 @@ test("a lost webgl context is retried once before falling back", async () => {
   assert.equal(ctx.termState.webgl, null, "second loss falls back to the DOM renderer");
 });
 
+function rendererStorage(initial = {}) {
+  const values = { ...initial };
+  return { values, getItem: key => values[key] ?? null, setItem: (key, value) => { values[key] = String(value); } };
+}
+
+test('the terminal renderer preference is browser-local and applies on the next open', async () => {
+  const localStorage = rendererStorage();
+  const { ctx, state } = await openedTerminal({ localStorage });
+  assert.equal(state.terminalRenderer, 'auto');
+  const term = ctx.termState.term;
+  const webgl = ctx.termState.webgl;
+  assert.ok(webgl, 'Auto starts with WebGL');
+  const ws = ctx.termState.ws;
+
+  state.setTerminalRenderer('dom');
+  state.setTerminalRenderer('invalid');
+  assert.deepEqual(localStorage.values, { 'kontora-terminal-renderer': 'dom' });
+  assert.equal(state.terminalRenderer, 'dom');
+  assert.equal(ctx.termState.webgl, webgl, 'an open terminal keeps its renderer');
+  assert.equal(ctx.termState.ws, ws);
+
+  state.closeTerminal();
+  await state.openTerminal();
+  assert.equal(ctx.termState.term, term, 'the retained terminal is reused');
+  assert.equal(webgl.disposed, true, 'DOM releases the WebGL context');
+  assert.equal(ctx.termState.webgl, null);
+  state.closeTerminal();
+  await state.openTerminal();
+  assert.equal(ctx.termState.webgl, null, 'an unchanged DOM preference does not rebuild');
+
+  state.setTerminalRenderer('auto');
+  state.closeTerminal();
+  await state.openTerminal();
+  const restored = ctx.termState.webgl;
+  assert.ok(restored && restored !== webgl, 'Auto loads WebGL again');
+  state.closeTerminal();
+  await state.openTerminal();
+  assert.equal(ctx.termState.webgl, restored, 'an unchanged Auto preference keeps the context');
+  restored.loseContext();
+  const retried = ctx.termState.webgl;
+  assert.ok(retried, 'Auto still retries a lost context once');
+  retried.loseContext();
+  assert.equal(ctx.termState.webgl, null);
+  assert.equal(ctx.termState.term.unicode.activeVersion, '11', 'the DOM fallback keeps Unicode 11');
+  state.destroy();
+});
+
+test('a stored DOM preference never creates a WebGL addon', async () => {
+  let created = 0;
+  const localStorage = rendererStorage({ 'kontora-terminal-renderer': 'dom' });
+  const { ctx, state } = await openedTerminal({ localStorage });
+  const Addon = ctx.termState.WebglAddon;
+  ctx.termState.WebglAddon = class extends Addon { constructor() { super(); created++; } };
+  assert.equal(state.terminalRenderer, 'dom');
+  assert.equal(ctx.termState.webgl, null);
+  const host = ctx.termState.term.element.parentNode;
+  state._destroyTerminal();
+  state._createTerminal(host);
+  state.closeTerminal();
+  await state.openTerminal();
+  assert.equal(created, 0);
+  assert.equal(ctx.termState.webgl, null);
+  state.destroy();
+});
+
 test("the cursor stops blinking when the next stream is read-only", async () => {
   const { ctx, state } = await liveTerminal();
   state.toggleTerminalRW();
@@ -1955,28 +2107,94 @@ test("desktop ticket sessions send Escape to the agent without releasing control
   }
 });
 
-test("a read-write toggle racing the first connect leaves one socket", async () => {
-  // _connectTerminal builds the terminal now and connects a frame later, so the
-  // read-write button is live for a frame before the first socket exists.
-  const frames = [];
-  const { ctx, state } = await openedTerminal({
-    requestAnimationFrame(callback) {
-      frames.push(callback);
-      return frames.length;
-    },
+for (const delivered of [false, true]) {
+  test(`a read-write toggle racing the first connect opens one socket: delivered=${delivered}`, async () => {
+    // _connectTerminal builds the terminal now and connects a frame later, so the
+    // read-write button is live for a frame before the first socket exists.
+    const frames = [];
+    const sockets = [];
+    const { ctx, state } = await openedTerminal({
+      requestAnimationFrame(callback) {
+        frames.push(callback);
+        return frames.length;
+      },
+    });
+    const Socket = ctx.WebSocket;
+    ctx.WebSocket = class extends Socket {
+      constructor(url) {
+        super(url);
+        sockets.push(this);
+      }
+    };
+    assert.equal(ctx.termState.ws, null, "the connect is still queued");
+
+    state.toggleTerminalRW();
+    const raced = ctx.termState.ws;
+    assert.ok(raced, "the toggle opened a stream of its own");
+    assert.match(raced.url, /rw=1/);
+    const { term, fit } = ctx.termState;
+    fit.dimensions = { cols: 120, rows: 40 };
+    if (delivered) {
+      raced.onopen();
+      raced.onmessage({ data: '{"type":"reset","cols":100,"rows":30}' });
+      await flushMicrotasks();
+    }
+    const fits = fit.fits;
+
+    frames.splice(0).forEach((frame) => frame());
+
+    assert.equal(sockets.length, 1, "the frame does not replace the writable stream");
+    assert.equal(ctx.termState.ws, raced);
+    assert.equal(raced.closed, false);
+    assert.equal(fit.fits, delivered ? fits : fits + 1, "a grid supplied by the stream is kept");
+    assert.deepEqual([term.cols, term.rows], delivered ? [100, 30] : [120, 40]);
+    state.destroy();
   });
-  assert.equal(ctx.termState.ws, null, "the connect is still queued");
+}
 
-  state.toggleTerminalRW();
-  const raced = ctx.termState.ws;
-  assert.ok(raced, "the toggle opened a stream of its own");
+for (const mobile of [false, true]) {
+  test(`a reconnect requests the host size instead of a peer grid: mobile=${mobile}`, async () => {
+    const frames = [];
+    const { ctx, state } = await openedTerminal({ requestAnimationFrame: callback => { frames.push(callback); return frames.length; } }, { mobile });
+    frames.shift()();
+    const { term, fit, ws } = ctx.termState;
+    fit.dimensions = { cols: 120, rows: 40 };
+    ws.onopen();
+    assert.deepEqual(ws.sent, [{ type: 'resize', cols: 120, rows: 40 }]);
+    ws.onmessage({ data: '{"type":"reset","cols":120,"rows":40}' });
+    await flushMicrotasks();
+    frames.splice(0).forEach(frame => frame());
+    // A peer takes the shared pane to its own size.
+    ws.onmessage({ data: '{"type":"reset","cols":40,"rows":25}' });
+    await flushMicrotasks();
+    frames.splice(0).forEach(frame => frame());
+    assert.deepEqual([term.cols, term.rows], [40, 25]);
+    assert.equal(ws.sent.length, 1, 'a stationary viewer does not answer a peer resize');
 
-  frames.forEach((frame) => frame());
+    state.toggleTerminalRW();
+    const next = ctx.termState.ws;
+    assert.notEqual(next, ws);
+    assert.match(next.url, /cols=120&rows=40/, 'the reconnect asks for the measurable host size');
+    next.onopen();
+    assert.deepEqual(next.sent, [], 'an unchanged size is not requested again on open');
 
-  assert.equal(raced.closed, true, "no orphaned kontora-view session");
-  assert.notEqual(ctx.termState.ws, raced);
-  assert.equal(ctx.termState.ws.closed, false);
-});
+    term.element.clientWidth = 0;
+    state._connectWs(state._terminalSeq);
+    const unmeasured = ctx.termState.ws;
+    assert.match(unmeasured.url, /cols=40&rows=25/, 'an unmeasurable host falls back to the current grid');
+    unmeasured.onopen();
+    assert.deepEqual(unmeasured.sent, []);
+    term.element.clientWidth = 800;
+    fit.dimensions = { cols: 90, rows: 30 };
+    state._connectWs(state._terminalSeq);
+    const moved = ctx.termState.ws;
+    assert.match(moved.url, /cols=90&rows=30/);
+    fit.dimensions = { cols: 95, rows: 30 };
+    moved.onopen();
+    assert.deepEqual(moved.sent, [{ type: 'resize', cols: 95, rows: 30 }], 'open rechecks a host that changed while connecting');
+    state.destroy();
+  });
+}
 
 test("a terminal with no container closes instead of stranding the tab", async () => {
   const { ctx, state } = await liveTerminal();
@@ -4755,7 +4973,7 @@ test('mobile rows keep their identity, content, and action hooks', () => {
   assert.match(row, /:class="\{ 'is-selected': mobileSelecting && mobileIsSelected\(ticket\) \}"/);
   assert.match(row, /class="mobile-ios-selection-circle"[^>]*x-text="mobileIsSelected\(ticket\) \? '✓' : ''"/);
   assert.match(row, /class="mobile-card-row mobile-ios-meta"/);
-  const title = row.slice(row.indexOf('<span class="mobile-card-title"'), row.indexOf('<span class="mobile-card-row'));
+  const title = row.match(/<span class="mobile-card-title"[^>]*>[^<]*<\/span>/)[0];
   assert.doesNotMatch(title, /class="title-tag"/);
   assert.match(title, /<span\b[^>]*x-text="parseTitleTag\(ticket\)\.rest \|\| ticket\.id"/);
   assert.doesNotMatch(title, /x-html=|x-text="ticket\.title"/);
@@ -5033,7 +5251,7 @@ test("desktop and mobile empty states distinguish no tickets from no matches", (
   const boardArea = elementAt(html, html.indexOf(':inert="!!selectedTicket || !!selectedEpic"'));
   assert.ok(boardArea.includes('id="board-cols"'), "panel and columns share the board area");
 
-  const boardView = elementAt(html, html.indexOf(`x-show="!loading && currentView === 'board'"`));
+  const boardView = elementAt(html, html.indexOf(`x-show="!loading && (currentView === 'board' || currentView === 'new')"`));
   assert.ok(boardView.includes('id="board-empty-desktop"'), "desktop panel sits under the !loading board view");
   const mobileView = elementAt(html, html.indexOf('class="mobile-board-layer"'));
   assert.match(mobileView, /^<div x-show="!loading && currentView === 'board'"/);
@@ -7172,7 +7390,7 @@ test("create and init pipeline choices keep preview strings separate from reques
     }
   }
   const html = fs.readFileSync(htmlPath, 'utf8');
-  assert.equal((html.match(/chooseCreateWorkflow\(item\.value\)/g) || []).length, 1, 'desktop and mobile share the workflow picker');
+  assert.equal((html.match(/createChooseWorkflow\(item\.value\)/g) || []).length, 1, 'desktop and mobile share the workflow picker');
   assert.match(html, /x-model="initForm.pipelineChoice" @change="onInitPipelineChange\(\)"/);
 });
 
@@ -9846,7 +10064,7 @@ test("index.html renders every settings section the rail lists", () => {
   const html = fs.readFileSync(htmlPath, "utf8");
   const rail = [...loadKontoraState().settingsSections].map(section => section.key);
   assert.deepEqual(rail, [
-    "general", "environment", "agents", "stages", "pipelines", "statuses",
+    "general", "environment", "agents", "stages", "pipelines", "templates", "statuses",
     "projects", "web", "assistant", "plannotator", "notifications", "display",
   ]);
   for (const key of rail) {
@@ -9930,6 +10148,7 @@ test("the rail summarizes each section from the loaded config", async () => {
       agents: "default claude · 1 claude, 1 pi",
       stages: "3 prompt templates",
       pipelines: "1 workflow",
+      templates: "0 ticket templates",
       projects: "1 repository",
       web: "127.0.0.1:8080 · YAML token unset",
       assistant: "disabled",
@@ -11292,7 +11511,7 @@ test("agent picker keyboard movement wraps and scrolls with list scrollTop", () 
 });
 
 for (const [host, selector] of [
-  ['create', '#new-view .new-form'],
+  ['create', '#new-view .nt-layer'],
   ['automations', '#automations-view .automations-editor-layout'],
 ]) {
   test(`agent picker follows its visible trigger in the ${host} form`, () => {
@@ -14707,8 +14926,10 @@ test('phone Output retains activity controls, shared scroller, selectors and fou
   assert.doesNotMatch(pane, /<select|selectOutputRun|openActivity/);
   assert.equal((html.match(/id="activity-scroll"/g) || []).length, 2);
 
-  const tabs = html.split('<nav class="mobile-detail-tabs" aria-label="Ticket panels">')[1].split('</nav>')[0];
-  const buttons = [...tabs.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)];
+  const tabs = html.split('<nav class="mobile-detail-tabs" aria-label="Ticket panels"')[1].split('</nav>')[0];
+  const [primary, extra] = tabs.split('<template x-for="view in pluginTabs()"');
+  assert.match(extra, /view\.label/);
+  const buttons = [...primary.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)];
   assert.deepEqual(buttons.map(button => button[2].replace(/<[^>]+>/g, '').trim()), ['Ticket', 'Output', 'Notes', 'Changes']);
   for (const [index, tab] of ['ticket', 'output', 'notes', 'changes'].entries()) {
     assert.ok(buttons[index][1].includes(`@click="mobileSwitchPanel('${tab}')"`));
@@ -15678,6 +15899,37 @@ test("the notes feed interleaves lifecycle rows, sorts ascending and nests repli
   assert.equal(rows[1].detail, "runner exit 0");
 });
 
+test("the notes feed keeps reply order and shows a reply whose parent is gone", () => {
+  const note = (id, minute, extra = {}) => ({ id, at: `2026-08-08T11:${minute}:00Z`, author: "alexander", author_kind: "human", text: id, ...extra });
+  const notes = [
+    note("late-reply", 50, { parent_id: "first" }),
+    note("first", 10),
+    note("orphan", 20, { parent_id: "deleted" }),
+    note("second", 40),
+    note("early-reply", 15, { parent_id: "first" }),
+    note("second-reply", 45, { parent_id: "second" }),
+  ];
+  const state = pageState({ ...NOTES_TICKET, history: [], notes });
+  const feed = state.notesFeed();
+  assert.deepEqual(vmValue(feed.map((i) => [i.key, i.replies?.map((r) => r.id)])), [
+    ["n:first", ["late-reply", "early-reply"]],
+    ["n:orphan", []],
+    ["e:review", null],
+    ["n:second", ["second-reply"]],
+  ]);
+  assert.equal(feed.find((i) => i.key === "n:orphan").note.parent_id, "deleted");
+});
+
+test("board Notes hosts mount on first access and keep x-show inside, Archive keeps its own host", () => {
+  const html = fs.readFileSync(htmlPath, "utf8");
+  const hosts = html.match(/^.*x-html="detailNotesMarkup".*$/gm);
+  assert.deepEqual(hosts.map((line) => line.trim()), [
+    `<template x-if="notesMounted()"><div x-show="activeTab === 'notes'" class="h-full min-h-0" x-html="detailNotesMarkup"></div></template>`,
+    `<template x-if="notesMounted()"><div x-show="mobilePanel() === 'notes'" class="flex-1 min-h-0" x-html="detailNotesMarkup"></div></template>`,
+  ]);
+  assert.match(ARCHIVE_DETAIL, /<template x-if="selectedTicket\?\.notes\?\.length"><div class="h-full" x-html="detailNotesMarkup"><\/div><\/template>/);
+});
+
 test("a ticket with no notes draws no lifecycle rows", () => {
   const state = pageState({ ...NOTES_TICKET, notes: [] });
   assert.deepEqual(vmValue(state.notesFeed()), []);
@@ -15770,7 +16022,9 @@ test("the notes tab is always present and its composer is never gated on status"
   assert.match(pane, /class="detail-notes-dock[\s\S]*class="detail-note-recovery"[\s\S]*class="detail-notes-composer/);
   // Every textarea, including edit-reply, swallows Escape rather than closing
   // the ticket. Each retains the keyboard submit shortcut and an owned draft.
-  assert.equal((pane.match(/<textarea/g) || []).length, 4);
+  assert.equal((pane.match(/<textarea(?! readonly)/g) || []).length, 4);
+  // The Copy Markdown fallback is read-only and holds the note source.
+  assert.equal((pane.match(/<textarea readonly[^>]*data-note-copy-source/g) || []).length, 2);
   assert.equal((pane.match(/@keydown\.escape\.stop/g) || []).length, 4);
   assert.equal((pane.match(/\$event\.metaKey \|\| \$event\.ctrlKey/g) || []).length, 4);
   for (const label of ['Edit note', 'Edit reply', 'Reply', 'Add a note']) assert.ok(pane.includes(`aria-label="${label}"`), label);
@@ -17920,6 +18174,120 @@ test('only the desktop In progress sort puts the oldest wait first', () => {
   }
 });
 
+// A desktop scoped board with 50 loaded cards in each of four columns, its
+// signature checks counted per column. The board query is the test's to answer.
+function scopedDesktopBoard({ parent } = {}) {
+  const keys = ['open', 'in_progress', 'human_review', 'done'];
+  const board = fakeBoard([...keys, 'cancelled']);
+  const state = loadKontoraState({ document: board.document });
+  state._nodeFromHTML = html => board.nodesFromHTML(html)[0];
+  state._cardNode = t => board.node(t.id);
+  state.boardScoped = true;
+  state._boardInit = true;
+  state.invalidateBoardQuery = () => {};
+  state.ticketLookupRefresh = () => {};
+  state.fetchTicketCost = () => {};
+  const status = { open: 'open', in_progress: 'todo', human_review: 'human_review', done: 'done' };
+  const rows = Object.fromEntries(keys.map(key => [key, Array.from({ length: 50 }, (_, i) => ({
+    id: `${key}-${i}`, title: `Card ${i}`, status: status[key], kontora: true, created_at: new Date(Date.UTC(2026, 0, 1, 0, 50 - i)).toISOString(),
+    ...(parent && i === 0 && { parent: { id: parent } }),
+  }))]));
+  const serve = () => {
+    state._scopedBoardPages = Object.fromEntries(keys.map(key => [key, { column: key, tickets: rows[key].map(t => ({ ...t })) }]));
+  };
+  serve();
+  state._renderScopedColumns();
+  const checks = {};
+  const sig = state._cardSig;
+  state._cardSig = function (ticket, col) {
+    checks[col.key] = (checks[col.key] || 0) + 1;
+    return sig.call(this, ticket, col);
+  };
+  const total = () => Object.values(checks).reduce((n, c) => n + c, 0);
+  const reset = () => { for (const key of Object.keys(checks)) delete checks[key]; board.ops.length = 0; };
+  // The accepted board query repaints from the server's rows.
+  const answer = () => { serve(); state._renderScopedColumns(); };
+  board.ops.length = 0;
+  return { board, state, rows, checks, total, reset, answer };
+}
+
+test('a scoped title change repaints its column now and every column when the query returns, within 250 checks', () => {
+  const { board, state, rows, checks, total, answer } = scopedDesktopBoard();
+  state._boardRaf = 1;
+  rows.open[3].title = 'Renamed';
+  state.queueTicketUpdate({ ...rows.open[3] });
+  state.flushTicketUpdates();
+  assert.deepEqual({ ...checks }, { open: 50 });
+  assert.deepEqual(board.ops, ['replace:open-3']);
+  answer();
+  assert.ok(total() <= 250, `${total()} signature checks`);
+  assert.deepEqual({ ...checks }, { open: 100, in_progress: 50, human_review: 50, done: 50 });
+  assert.deepEqual(board.ops, ['replace:open-3'], 'the query found nothing else to repaint');
+});
+
+test('a burst of scoped changes across columns repaints only those columns before the query returns', () => {
+  const { board, state, rows, checks, reset, answer } = scopedDesktopBoard();
+  state._boardRaf = 1;
+  for (const [key, i] of [['open', 1], ['done', 7], ['open', 9], ['human_review', 0]]) {
+    rows[key][i].title = `Renamed ${key} ${i}`;
+    state.queueTicketUpdate({ ...rows[key][i] });
+  }
+  state.flushTicketUpdates();
+  assert.deepEqual({ ...checks }, { open: 50, human_review: 50, done: 50 });
+  assert.deepEqual(board.ops.sort(), ['replace:done-7', 'replace:human_review-0', 'replace:open-1', 'replace:open-9']);
+  reset();
+  // Any other flush repaints every column.
+  state.scheduleBoardFlush();
+  state.flushTicketUpdates();
+  assert.deepEqual({ ...checks }, { open: 50, in_progress: 50, human_review: 50, done: 50 });
+  reset();
+  answer();
+  assert.deepEqual(board.ops, []);
+});
+
+test('an update during a drag waits for the drop, then repaints the held columns', () => {
+  const { board, state, rows, checks, answer } = scopedDesktopBoard();
+  state._boardRaf = 1;
+  state._dragging = true;
+  rows.done[2].title = 'Renamed during the drag';
+  state.queueTicketUpdate({ ...rows.done[2] });
+  state.flushTicketUpdates();
+  answer();
+  assert.deepEqual(board.ops, [], 'Sortable owns the cards until the drop');
+  assert.deepEqual({ ...checks }, {});
+  assert.equal(state._boardDirty, true);
+  state._dragging = false;
+  state.flushTicketUpdates();
+  assert.deepEqual(board.ops, ['replace:done-2']);
+  assert.deepEqual({ ...checks }, { open: 50, in_progress: 50, human_review: 50, done: 50 }, 'the held query render covers every column');
+});
+
+test('the epic lookup repaints cards only when a breadcrumb changes', () => {
+  const { board, state, checks, reset } = scopedDesktopBoard({ parent: 'epic-1' });
+  state.currentView = 'board';
+  let counts = { done: 1, open: 2 };
+  let epics = [{ id: 'epic-1', title: 'Epic one' }, { id: 'epic-2', title: 'Epic two' }];
+  state.ticketLookupRun = (_name, _request, { apply }) => apply({ epics: epics.map(ticket => ({ ticket, counts: { ...counts }, children: [] })) });
+  state.epicRefreshLookup();
+  assert.deepEqual(board.ops.sort(), ['replace:done-0', 'replace:human_review-0', 'replace:in_progress-0', 'replace:open-0'], 'the breadcrumbs appeared');
+  reset();
+  state.epicRefreshLookup();
+  assert.deepEqual({ ...checks }, {}, 'same breadcrumbs, no card pass');
+  assert.equal(state.epics.length, 2, 'the rail still updates');
+  counts = { done: 2, open: 1 };
+  state.epicRefreshLookup();
+  assert.deepEqual(board.ops.sort(), ['replace:done-0', 'replace:human_review-0', 'replace:in_progress-0', 'replace:open-0'], 'a sibling finished');
+  reset();
+  epics = [{ id: 'epic-1', title: 'Epic renamed' }, epics[1]];
+  state.epicRefreshLookup();
+  assert.equal(board.ops.length, 4, 'the title changed');
+  reset();
+  epics = [epics[0]];
+  state.epicRefreshLookup();
+  assert.equal(Object.values(checks).reduce((n, c) => n + c, 0), 200, "an epic that disappears still repaints");
+  assert.deepEqual(board.ops, []);
+});
+
 test('loaded scoped cards reorder when a ticket starts or stops waiting', () => {
   const state = loadKontoraState();
   const older = waitingTicket({ id: 'older', waiting_since: '2026-05-19T10:30:00Z' });
@@ -19625,14 +19993,14 @@ test("Full New shares its schedule markup and submit path at both widths", async
   assert.match(page, /@submit\.prevent="submitCreateTicket\(\)"/);
   assert.match(page, /<fieldset\b[^>]*:disabled="createSubmitting"/);
   assert.match(page, /:aria-busy="createSubmitting"/);
-  assert.match(page, /@click="setCreateScheduleMode\(m\)"/);
+  assert.match(page, /@click="setCreateStartMode\(mode\.value\)"/);
   assert.match(page, /createSchedulePresets\(\)/);
   assert.match(page, /createScheduleEcho\(\)/);
   const input = elementWithId(page, "new-scheduled-at");
   assert.match(input, /x-model="createForm\.scheduled_at"/);
   assert.match(input, /type="text"/);
-  assert.match(elementWithId(page, 'new-path'), /:readonly="!!createPRDetails\(\)"/);
-  assert.match(elementWithId(page, 'new-project-options'), /createSetRepoField\('path', project.path\)/);
+  assert.match(elementWithId(page, 'new-path'), /:readonly="createCheckoutLocked\(\)"/);
+  assert.match(elementWithId(page, 'new-project-options'), /createChooseProject\(option\.path\)/);
 
   for (const entry of ["desktop", "mobile"]) {
     for (const value of [SCHED_LOCAL, "24h", "", "2099-09-01"]) {
@@ -20882,6 +21250,150 @@ function supervisorClock() {
     },
   };
 }
+
+const suspendDelay = 60000;
+const suspendTimers = clock => [...clock.timers].filter(([, timer]) => timer.ms === suspendDelay).map(([id]) => id);
+
+async function suspensionTerminal({ mobile = false } = {}) {
+  const clock = supervisorClock();
+  const sockets = [];
+  class Socket {
+    static OPEN = 1;
+    constructor(url) { Object.assign(this, { url, readyState: 1, closed: false, sent: [] }); sockets.push(this); }
+    send(data) { this.sent.push(JSON.parse(data)); }
+    close() { this.closed = true; this.readyState = 3; }
+  }
+  const { ctx, state } = await openedTerminal({ ...clock.overrides, WebSocket: Socket }, { mobile });
+  ctx.termState.ws.onopen();
+  return { ctx, state, clock, sockets };
+}
+
+test('a brief Session tab switch keeps the stream and shows output received while hidden', async () => {
+  const { ctx, state, clock, sockets } = await suspensionTerminal();
+  const { term, ws } = ctx.termState;
+  state.switchTab('ticket');
+  assert.equal(suspendTimers(clock).length, 1);
+  state.switchTab('notes');
+  assert.equal(suspendTimers(clock).length, 1, 'moving between other tabs keeps one timer');
+  ws.onmessage({ data: new TextEncoder().encode('hidden output').buffer });
+  await flushMicrotasks();
+  state.switchTab('session');
+  await flushMicrotasks();
+  assert.deepEqual(suspendTimers(clock), []);
+  assert.equal(ctx.termState.ws, ws);
+  assert.equal(ws.closed, false);
+  assert.equal(ctx.termState.term, term);
+  assert.equal(sockets.length, 1);
+  assert.ok(term.operations.some(([type, data]) => type === 'write' && data === 'hidden output'));
+  state.destroy();
+});
+
+test('an eligible hidden Session closes its stream after the grace period and reopens once', async () => {
+  const { ctx, state, clock, sockets } = await suspensionTerminal();
+  const { term, ws } = ctx.termState;
+  state.switchTab('ticket');
+  await clock.tick(suspendTimers(clock)[0]);
+  assert.equal(ws.closed, true);
+  assert.equal(ctx.termState.ws, null);
+  assert.equal(state.terminalOpen, false);
+  assert.equal(ctx.termState.term, term, 'xterm is retained');
+  assert.equal(term.disposed, false);
+  assert.equal(state.terminalError, null, 'a suspension is not a disconnect');
+  state.switchTab('ticket');
+  assert.equal(sockets.length, 1);
+  state.switchTab('session');
+  await flushMicrotasks();
+  assert.equal(sockets.length, 2, 'returning opens one replacement stream');
+  assert.equal(ctx.termState.ws, sockets[1]);
+  assert.equal(ctx.termState.term, term);
+  state.destroy();
+});
+
+for (const tc of [
+  { name: 'writable', setup: ({ state, ctx }) => { state.setTerminalRW(true); ctx.termState.ws.onopen(); } },
+  { name: 'history review', setup: ({ ctx }) => retainedTerminalHistory(ctx.termState.term, { baseY: 100, viewportY: 40 }) },
+  { name: 'pending input', setup: ({ state }) => { state.terminalGuardedComposePending = true; } },
+  { name: 'live question', setup: ({ state }) => Object.assign(state.selectedTicket, { kontora: true, waiting_for_input: true }) },
+  { name: 'connecting', setup: ({ state }) => { state.terminalConnected = false; } },
+  { name: 'mobile', mobile: true },
+]) {
+  test(`an ineligible Session viewer is not suspended: ${tc.name}`, async () => {
+    const handles = await suspensionTerminal({ mobile: tc.mobile });
+    const { ctx, state, clock } = handles;
+    tc.setup?.(handles);
+    const ws = ctx.termState.ws;
+    state.switchTab('ticket');
+    assert.deepEqual(suspendTimers(clock), []);
+    assert.equal(ws.closed, false);
+    assert.equal(ctx.termState.ws, ws);
+    state.destroy();
+  });
+}
+
+for (const change of ['live question', 'writable', 'disconnect', 'replacement', 'subject', 'return and leave', 'teardown']) {
+  test(`a hidden Session timer is harmless after ${change}`, async () => {
+    const { ctx, state, clock, sockets } = await suspensionTerminal();
+    const ws = ctx.termState.ws;
+    state.switchTab('ticket');
+    const [id] = suspendTimers(clock);
+    const { fn } = clock.timers.get(id);
+    switch (change) {
+      case 'live question': Object.assign(state.selectedTicket, { kontora: true, waiting_for_input: true }); break;
+      case 'writable': state.terminalRW = true; break;
+      case 'disconnect': ws.onclose(); break;
+      case 'replacement': state._connectWs(state._terminalSeq); ctx.termState.ws.onopen(); break;
+      case 'subject':
+        await state.selectTicket({ id: 'tst-002', status: 'in_progress' });
+        await flushMicrotasks();
+        assert.match(ctx.termState.ws.url, /tst-002/);
+        break;
+      case 'return and leave': state.switchTab('session'); state.switchTab('ticket'); break;
+      case 'teardown': state.closeDetail(); break;
+    }
+    const current = ctx.termState.ws;
+    const error = state.terminalError;
+    const opened = sockets.length;
+    fn();
+    await flushMicrotasks();
+    assert.equal(ctx.termState.ws, current, 'the old timer leaves the current stream alone');
+    if (current) assert.equal(current.closed, false);
+    assert.equal(sockets.length, opened, 'the old timer never reconnects');
+    assert.equal(state.terminalError, error);
+    if (change === 'live question' || change === 'writable') assert.equal(ws.closed, false, 'expiry rechecks eligibility');
+    if (change === 'return and leave') assert.equal(suspendTimers(clock).length, 1, 'only the newest departure has a timer');
+    else if (change !== 'live question' && change !== 'writable') assert.deepEqual(suspendTimers(clock), [], 'the change cancels the timer');
+    state.destroy();
+  });
+}
+
+test('supervisor Session shares the suspension timer and reopens on return', async () => {
+  const clock = supervisorClock();
+  const { state, ctx, epic, sockets } = epicSupervisorUI({ overrides: clock.overrides });
+  await state.openEpic(epic.id);
+  state.epicWatchAgent();
+  await flushMicrotasks();
+  const first = sockets[0];
+  first.onopen();
+  const term = ctx.termState.term;
+  state.epicSwitchTab('activity');
+  await flushMicrotasks();
+  assert.equal(suspendTimers(clock).length, 1);
+  state.epicSwitchTab('session');
+  await flushMicrotasks();
+  assert.deepEqual(suspendTimers(clock), []);
+  assert.equal(first.closed, false);
+  state.epicSwitchTab('activity');
+  await flushMicrotasks();
+  await clock.tick(suspendTimers(clock)[0]);
+  assert.equal(first.closed, true);
+  assert.equal(ctx.termState.term, term);
+  state.epicSwitchTab('session');
+  await flushMicrotasks();
+  assert.equal(sockets.length, 2);
+  assert.equal(ctx.termState.ws, sockets[1]);
+  assert.equal(ctx.termState.term, term);
+  state.destroy();
+});
 
 for (const mobile of [false, true]) {
   test(`embedded epic watch keeps the epic, route and brief draft: mobile=${mobile}`, async () => {
@@ -22951,7 +23463,7 @@ for (const delayed of ['response', 'json']) {
         opening = state.loadCreateConfig();
       } else if (older === 'startup') {
         for (const name of ['initMobile', 'setupSettingsLifecycle', 'setupSettingsHistory', '_bindGlobalEvents',
-          'setupAgentPicker', 'automationsRefresh', 'initAssistant', 'companionInit', 'applyRoute', '_mountBoard']) state[name] = () => {};
+          'setupAgentPicker', 'automationsRefresh', 'initAssistant', 'companionInit', 'pluginFormsInit', 'applyRoute', '_mountBoard']) state[name] = () => {};
         state.$watch = () => {};
         state.$nextTick = callback => { callback?.(); return Promise.resolve(); };
         opening = state.init();

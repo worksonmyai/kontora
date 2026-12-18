@@ -18,15 +18,14 @@ import (
 
 type stateStore func(ctx context.Context, op, key string, data, previous json.RawMessage) (json.RawMessage, error)
 
-func (v *vm) stateModule(dir string, memory *MemoryState) *glua.LTable {
-	var access stateStore = func(ctx context.Context, op, key string, data, previous json.RawMessage) (json.RawMessage, error) {
-		return stateAccess(ctx, dir, op, key, data, previous)
-	}
+func (v *vm) stateModule(opts Options) *glua.LTable {
+	access := opts.State
 	location := "memory state"
-	if memory != nil {
-		access = memory.access
-	} else if dir != "" {
-		location = fmt.Sprintf("state file %q", stateFilePath(dir))
+	if access == nil {
+		access = opts.AccessState
+		if opts.MemoryState == nil && opts.StateDir != "" {
+			location = fmt.Sprintf("state file %q", stateFilePath(opts.StateDir))
+		}
 	}
 	mod := v.L.NewTable()
 	for _, op := range []string{"get", "set", "delete"} {
@@ -88,7 +87,9 @@ func (v *vm) decodeStateValue(state *glua.LState, data json.RawMessage, location
 }
 
 var (
-	errStateChanged = errors.New("state changed during update")
+	// ErrStateChanged must survive the package worker round trip so the Lua
+	// updater can retry with the current value, without holding a lock across Lua.
+	ErrStateChanged = errors.New("state changed during update")
 	errCorruptState = errors.New("corrupt plugin state")
 )
 
@@ -112,7 +113,7 @@ func (v *vm) updateState(state *glua.LState, access stateStore, location, key st
 		}
 		data := v.encodeStateValue(state, value, "update")
 		_, err = access(ctx, "update", key, data, previous)
-		if !errors.Is(err, errStateChanged) {
+		if !errors.Is(err, ErrStateChanged) {
 			break
 		}
 	}
@@ -243,7 +244,7 @@ func stateTransaction(ctx context.Context, path, op, key string, data, previous 
 		return values[key], nil
 	case "update":
 		if !bytes.Equal(values[key], previous) {
-			return nil, errStateChanged
+			return nil, ErrStateChanged
 		}
 		fallthrough
 	case "set":

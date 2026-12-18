@@ -18,8 +18,10 @@ import (
 	"github.com/worksonmyai/kontora/internal/configload"
 	"github.com/worksonmyai/kontora/internal/plugin/bundled"
 	"github.com/worksonmyai/kontora/internal/plugin/catalog"
+	"github.com/worksonmyai/kontora/internal/plugin/lua"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
+	"github.com/worksonmyai/kontora/internal/runoutput"
 )
 
 func WritePluginList(ctx context.Context, w io.Writer, plugins []registry.Status) error {
@@ -49,11 +51,25 @@ func DescribePlugin(ctx context.Context, w io.Writer, configPath, target string)
 		return err
 	}
 	defer func() { _ = spec.Runtime.Close(context.Background()) }()
+	if spec.Descriptor.APIVersion == 2 {
+		return writePluginJSON(w, publicPluginDescriptor(spec.Descriptor, nil))
+	}
 	return writePluginJSON(w, spec.Descriptor)
 }
 
+func localPluginPath(target string) (string, config.Plugin) {
+	path, explicit := strings.CutPrefix(target, "package:")
+	path = config.ExpandTilde(path)
+	installed := filepath.Base(filepath.Dir(path)) == "packages" && len(filepath.Base(path)) == 64
+	if info, err := os.Stat(path); explicit || installed || (err == nil && info.IsDir()) {
+		return path, config.Plugin{Package: path}
+	}
+	return path, config.Plugin{Path: path}
+}
+
 func CheckPlugin(ctx context.Context, w io.Writer, path string) error {
-	plugin, err := configload.LoadScript(ctx, "", config.ExpandTilde(path), "")
+	file, entry := localPluginPath(path)
+	plugin, err := configload.LoadConfigured(ctx, "", file, entry, lua.Options{})
 	if err != nil {
 		return err
 	}
@@ -71,9 +87,9 @@ func CheckPlugin(ctx context.Context, w io.Writer, path string) error {
 
 func loadPluginTarget(ctx context.Context, configPath, target, stateDir string) (string, registry.Spec, error) {
 	var name, path string
-	var settings json.RawMessage
-	if filepath.IsAbs(target) || strings.ContainsAny(target, `/\`) {
-		path = config.ExpandTilde(target)
+	var configured config.Plugin
+	if filepath.IsAbs(target) || strings.ContainsAny(target, `/\`) || strings.HasPrefix(target, "package:") {
+		path, configured = localPluginPath(target)
 	} else {
 		cfg, err := configload.LoadPluginConfig(configPath)
 		if err != nil && !errors.Is(err, config.ErrNotFound) {
@@ -86,7 +102,7 @@ func loadPluginTarget(ctx context.Context, configPath, target, stateDir string) 
 				if err != nil {
 					return "", registry.Spec{}, err
 				}
-				settings = entry.With
+				configured = entry
 			}
 		}
 		if name == "" {
@@ -97,14 +113,14 @@ func loadPluginTarget(ctx context.Context, configPath, target, stateDir string) 
 			}
 		}
 	}
-	plugin, err := configload.LoadScript(ctx, name, path, stateDir)
+	plugin, err := configload.LoadConfigured(ctx, name, path, configured, lua.Options{StateDir: stateDir})
 	if err != nil {
 		return "", registry.Spec{}, err
 	}
 	if name == "" {
 		name = plugin.Descriptor.Name
 	}
-	return name, registry.Spec{Path: path, Descriptor: plugin.Descriptor, Runtime: plugin.Runtime, With: settings}, nil
+	return name, registry.Spec{Path: path, Descriptor: plugin.Descriptor, Runtime: plugin.Runtime, With: configured.With, Grants: configured.Grants}, nil
 }
 
 type PluginCallOptions struct {
@@ -251,11 +267,12 @@ func localPluginRegistry(ctx context.Context, stderr io.Writer, name, version st
 
 func formatProbeResult(probe pluginwire.ProbeResult) any {
 	return struct {
-		Port       string `json:"port,omitempty"`
-		Summary    string `json:"summary,omitempty"`
-		Output     string `json:"output,omitempty"`
-		RetryAfter string `json:"retry_after,omitempty"`
-	}{probe.Port, probe.Summary, probe.Output, durationString(probe.RetryAfter)}
+		Port       string             `json:"port,omitempty"`
+		Summary    string             `json:"summary,omitempty"`
+		Output     string             `json:"output,omitempty"`
+		Outputs    *runoutput.Outputs `json:"outputs,omitempty"`
+		RetryAfter string             `json:"retry_after,omitempty"`
+	}{probe.Port, probe.Summary, probe.Output, probe.Outputs, durationString(probe.RetryAfter)}
 }
 
 func writePluginCallResult(w io.Writer, result any, callErr error) (bool, error) {

@@ -851,6 +851,58 @@ func TestWorkflowRunAfterOperatorMove(t *testing.T) {
 	}
 }
 
+func TestWorkflowRunAfterPreparationPause(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		// setup saves the ticket and returns a function that removes the obstacle.
+		setup func(t *testing.T, h *testHarness) func()
+	}{
+		{name: "branch checked out elsewhere", reason: "outside this ticket's worktree", setup: func(t *testing.T, h *testHarness) func() {
+			configureBranchLaunch(h, "graph")
+			addBranchOrigin(t, h.repoDir)
+			storeBranchLaunch(t, h, "graph")
+			other := filepath.Join(t.TempDir(), "other")
+			mustGit(t, h.repoDir, "worktree", "add", other, testInputBranch)
+			return func() { mustGit(t, h.repoDir, "worktree", "remove", other) }
+		}},
+		{name: "worktree_created hook failure", reason: "worktree_created[0]: exited with code 1", setup: func(_ *testing.T, h *testHarness) func() {
+			h.cfg.Hooks = config.Hooks{config.HookWorktreeCreated: {{Run: "exit 1"}}}
+			h.writeTicket(branchLaunchID+".md", h.taskMD(branchLaunchID, "todo", "graph"))
+			return func() { h.cfg.Hooks = nil }
+		}},
+	} {
+		for _, action := range []string{"retry", "restart"} {
+			t.Run(tc.name+"/"+action, func(t *testing.T) {
+				h := newHarness(t)
+				h.cfg.Pipelines["graph"] = config.PipelineDefinition{Graph: workflowTestGraph()}
+				fix := tc.setup(t, h)
+				calls := 0
+				d := h.newDaemon(h.cfg, WithRunner(func(context.Context, RunnerParams) (process.Result, error) {
+					calls++
+					return process.Result{}, nil
+				}))
+				d.tickets[branchLaunchID] = newTicketState(h.readTask(branchLaunchID+".md"), filepath.Join(h.tasksDir, branchLaunchID+".md"))
+				d.runTicket(context.Background(), branchLaunchID)
+				paused := h.readTask(branchLaunchID + ".md")
+				require.Equal(t, ticket.StatusPaused, paused.Status)
+				require.Contains(t, paused.LastError, tc.reason)
+				require.Zero(t, calls)
+
+				fix()
+				if action == "retry" {
+					require.NoError(t, d.RetryTicket(branchLaunchID))
+				} else {
+					require.NoError(t, d.WorkflowRestart(branchLaunchID))
+				}
+				got := h.readTask(branchLaunchID + ".md")
+				require.Equal(t, ticket.StatusTodo, got.Status)
+				require.Empty(t, got.InvocationID)
+				require.NoFileExists(t, executionPath(h.cfg, got.ID))
+			})
+		}
+	}
+}
+
 func TestWorkflowFinalizationMetrics(t *testing.T) {
 	for _, kind := range []string{"agent", "check"} {
 		for _, mode := range []string{"replay", "hook failure replay", "shutdown replay", "stale exit"} {

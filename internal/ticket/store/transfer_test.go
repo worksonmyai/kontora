@@ -294,6 +294,8 @@ func TestTransferRefusalsLeaveSourceUntouched(t *testing.T) {
 		{name: "null ownership", fields: "managed: null\n"},
 		{name: "invalid custom alias", fields: "custom: &cycle {self: *cycle}\n"},
 		{name: "serialized custom type changes", fields: "custom: [2026-01-01T00:00:00Z]\n"},
+		{name: "attached files", fields: "inputs:\n  handoff: {type: file, id: 0123456789abcdef0123456789abcdef, name: a.zip, size: 3, sha256: " + strings.Repeat("ab", 32) + "}\n"},
+		{name: "action run", fields: "action_run: {id: act-1, template: fix, agent: claude, state: running, instance: other, invocation: inv-1, repository: /r, worktree: /w, branch: b, head: h}\n"},
 		{name: "stale markdown", setup: func(t *testing.T, req *TransferRequest) {
 			require.NoError(t, os.WriteFile(filepath.Join(req.SourceDir, req.ID+".md"), []byte("---\nid: "+req.ID+"\n---\n# Changed\n"), 0o644))
 		}},
@@ -349,6 +351,12 @@ func TestTransferRefusalsLeaveSourceUntouched(t *testing.T) {
 			require.Error(t, err)
 			if tc.name == "serialized custom type changes" {
 				require.ErrorContains(t, err, "normalized ticket changed preserved fields")
+			}
+			if tc.name == "attached files" {
+				require.ErrorContains(t, err, "attached files")
+			}
+			if tc.name == "action run" {
+				require.ErrorIs(t, err, ticket.ErrActionReserved)
 			}
 			_, err = os.Stat(filepath.Join(req.SourceDir, captureDirectory))
 			assert.ErrorIs(t, err, os.ErrNotExist)

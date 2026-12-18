@@ -246,6 +246,13 @@ All 49 scenes passed the full check. The full repeat run hit the 25-minute
 limit. The 17 approved scenes passed ten comparisons each in the pinned
 renderer in 11 minutes 42 seconds.
 
+On December 18, 2026, Alexander Akhmetov approved the New ticket dialog
+baselines: updates to `new-ticket-desktop-dark` and `new-ticket-mobile-dark`,
+and the new `new-ticket-picker-desktop-light` scene. All 50 scenes passed the
+full check. The full repeat run hit the 25-minute limit. The three approved
+scenes passed ten comparisons each in the pinned renderer in 2 minutes
+48 seconds.
+
 ## Read failures
 
 - Screenshot mismatches save actual, expected, and diff PNGs in `test-results/visual/`.

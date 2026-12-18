@@ -413,7 +413,7 @@ pipelines:
 | `branch_naming` | no | `mode: slug` | How the daemon names a ticket with an empty `branch` field (see [branch naming](#branch-naming)). |
 | `worktrees_dir` | no | `~/.kontora/worktrees` | Where git worktrees are created. |
 | `logs_dir` | no | `~/.kontora/logs` | Where agent output and plugin logs are stored. |
-| `plugins_dir` | no | `~/.kontora/plugins` | Base for relative plugin paths and local plugin state. Requires a restart. |
+| `plugins_dir` | no | `~/.kontora/plugins` | Base for relative plugin paths, installed packages and local plugin state. Requires a restart. |
 | `plugins` | no | `{}` | Named Lua plugins. See [plugin fields](#plugin-fields). |
 | `editor` | no | `$EDITOR` or `vi` | Editor for `kontora edit`. Falls back to `$EDITOR`, then `vi`. |
 | `pager` | no | none | Pager for `kontora view`, `logs` and `activity`, split on whitespace. Used only when stdout is a terminal. `$KONTORA_PAGER`, `$TICKET_PAGER` and `$PAGER` all outrank it, and it has no effect in remote mode, which reads no config. |
@@ -514,8 +514,11 @@ If any address in `listen_hosts` cannot bind, the daemon continues without the
 web server. Run `kontora doctor` to check the addresses. Edit `listen_hosts`
 in `config.yaml`, then restart the daemon.
 
-In legacy shared-token mode, `/api/*` and `/ws/*` need no credentials if no
-token is set. Host and origin checks still apply. With a token, those routes
+In legacy shared-token mode, most `/api/*` and `/ws/*` routes need no credentials
+if no token is set. [Plugin commands](api.md#plugin-commands), request lookup,
+diagnostics, [delivery inspection and redelivery](api.md#plugin-deliveries) require
+authentication even on loopback. Catalog and view requests follow normal board
+access rules. Host and origin checks still apply. With a token, those routes
 require `Authorization: Bearer`, a `kontora_token` cookie, or a `token` query
 parameter. For [native Pocket ID sign-in](#pocket-id-config-file), see the
 session and loopback rules below. `GET /health` and the static UI stay public.
@@ -1080,11 +1083,11 @@ If a launched submission fails or lacks acknowledgement, read the ticket before 
 
 ### The stage brief
 
-Every stage agent is also given a short brief, appended to its own system prompt with `--append-system-prompt`. The stage prompt says what to do; the brief says who is in charge of the ticket.
+Kontora appends a short brief to the system prompt of Claude and Pi stage agents. The stage prompt describes the work. The brief tells the agent to follow the run's result instructions and the shared [handoff instructions](#stage-handoffs).
 
-Kontora decides the ticket's next status from the execution and, for supervised work, its explicit result and final validation. Exit zero alone cannot advance supervised work. An agent that sets the status itself is not signalling an outcome, it is overriding one: the daemon reads any such write as a human's, kills the run and discards the exit, so the step's `on_success` never applies and no final summary is written. An owned supervised run may still record a failed cancellation history entry. The built-in brief states that, points the agent at the shared [handoff instructions](#stage-handoffs), and names the verbs the CLI refuses.
+Kontora decides the ticket's next status. Exit zero alone cannot replace a required result. Graph agents require a result by default. Supervised runs also require a result and final validation. If an agent changes its own status, the daemon treats the change as a human override. It stops the run and discards the exit. The step's `on_success` never applies and no final summary is written. An owned supervised run may still record a failed cancellation history entry.
 
-Those refusals are real, not advice. The daemon exports `KONTORA_TICKET_ID` to the agent, and `done`, `cancel`, `move`, `pause`, `retry`, `skip`, `set-stage` and `schedule` aimed at that ticket are rejected before anything is written, as is `archive`, which sweeps the whole store. A prefix counts: `kontora done kon-q` is refused while `kon-q88f` is running. Everything else, `note` and `summary` included, is untouched, and the same commands work normally against any other ticket and from any shell outside a run.
+With `KONTORA_TICKET_ID` set, the CLI refuses `done`, `cancel`, `move`, `pause`, `retry`, `skip`, `set-stage`, `schedule`, `workflow-restart` and `release` on that ticket. A matching prefix also counts. The CLI refuses `archive`, deployment receipts, `plugin run` and `plugin redeliver` from stage agents regardless of target. Agents can still use `note` and `summary`.
 
 Set `system_prompt:` to replace the whole built-in brief. Kontora uses the replacement as literal text, not a template. A replacement that needs the ticket ID must state the rule without naming it. Only `claude` and `pi` agents take the flag; every other agent receives no brief either way. An empty or whitespace-only value keeps the built-in brief.
 
@@ -1319,9 +1322,9 @@ Budget exhaustion still goes to `inspect`, an end node where Retry is refused.
 |-------------|--------|-------------------------|
 | `agent` | `stage` names a prompt template; `agent` names a configured agent. Optional `completion: exit_code` allows exit-code completion without a report. Optional `verdicts` declares allowed result strings; `wake` permits suspension; `handoff: previous` supplies predecessor evidence; `final_outcome: true` uses the agent's summary when the node ends the pipeline successfully. | `complete` |
 | `wait` | Built-in `mode: human` or `deployment`; deployment requires `environment`. Optional positive `timeout`. | `released`; also `timeout` when a timeout is configured |
-| `wait` | Plugin `mode: <plugin-key>/<mode>`. Set a positive `timeout`. Use `poll` to override the default and `with` to supply mode settings, including any required fields. See [plugin waits](#plugin-waits). | Each port declared by the plugin, plus `timeout` |
+| `wait` | Plugin `mode: <plugin-key>/<mode>`. Set a positive `timeout`. Use `poll` to override the default and `with` to supply mode settings, including any required fields. See [plugin waits](#plugin-waits) and [workflow inputs](#plugin-workflow-inputs). | Each port declared by the plugin, plus `timeout` |
 | `check` | `command` runs in the worktree; `timeout` must be positive. | `pass` (exit zero) |
-| `action` | `mode: <plugin-key>/<action>` selects a [plugin action](#plugin-actions). Optional positive `timeout` defaults to `60s`. Use `with` for action settings. | Each port declared by the plugin |
+| `action` | `mode: <plugin-key>/<action>` selects a [plugin action](#plugin-actions). Optional positive `timeout` defaults to `60s`. Use `with` for action settings and `inputs` for [workflow inputs](#plugin-workflow-inputs). | Each port declared by the plugin |
 | `condition` | Exactly one of `when` (compare the latest result) or a nonblank `command`. Only `command` accepts an optional positive `timeout`; the default is `1m`. | `true`, `false` |
 | `loop` | Positive `max`, the total allowance of `repeat` transitions for this loop in one execution. | `repeat`, `exhausted` |
 | `end` | `status`: `done`, `human_review`, `paused`, or a declared custom parked status. | None |
@@ -1421,8 +1424,10 @@ a new invocation of the same visit.
 The ticket's `stage` is a node ID, not a template name or list position.
 Execution identity, visit identity, loop counts and definition fingerprint are
 stored in `graph_state`; history retains provenance across retries and restarts.
-A changed effective graph, stage, agent or relevant execution configuration
-pauses an existing execution rather than silently adopting the new definition.
+When the fingerprint changes, the next pickup can adopt the new definition if
+it accepts the saved node, loop counts and last result. A saved wait or frozen
+action inputs prevent adoption. If Kontora pauses the execution, restore the
+matching definition or inspect earlier effects before restarting.
 Changing `summary_prompt` or `final_outcome` does not change the fingerprint.
 Use [workflow controls](cli.md#kontora-workflow-restart-ticket_id) after inspection.
 `retry` keeps the same executable visit and loop counts, or repeats a paused
@@ -1484,7 +1489,7 @@ edges:
 
 Add exactly one edge per declared port. There is no automatic `timeout` edge.
 A callback error or timeout pauses the ticket at the action without taking an
-edge. An action runs in the daemon and uses one worker slot. It can change
+edge. An action uses one worker slot. It can change
 external state, so use only trusted scripts. Inspect the action's effects before
 retrying. Retry only if repeating the action is safe. If the daemon stops before
 it records that the action stopped, Kontora keeps the launch reserved unless it
@@ -1492,6 +1497,53 @@ can confirm termination. Retry and Restart cannot override that reservation.
 
 To simulate an action, supply `{"node":"package","port":"uploaded"}`. Preflight
 explores every port without running the plugin action.
+
+### Plugin workflow inputs
+
+An API 2 action or wait declares which inputs it supports. On the graph node,
+select the ones this visit needs. Omit `inputs` for none. Otherwise use a
+nonempty list without duplicates. These are separate from ticket template
+inputs, `with` settings and agent handoffs.
+
+For example, with [Forge CI](#plugin-fields) configured as `ci`, put this wait
+after an agent or action that reports the commit it published. Add edges for
+`pass`, `fail` and `timeout`:
+
+```yaml
+- id: checks
+  type: wait
+  mode: ci/checks
+  inputs: [delivery.commit]
+  timeout: 1h
+```
+
+| Binding | What the callback receives |
+|---------|----------------------------|
+| `worktree` | `worktree`, the ticket checkout path. This does not freeze the files or grant permission to execute commands. |
+| `commit` | `commit`, the checkout's HEAD at entry. |
+| `delivery.commit` | `commit`, the preceding executable's reported PR head or commit SHA. Kontora checks the repository, branch and commit, including that the SHA is HEAD or an ancestor. |
+| `previous.outputs` | `previous_outputs`, the preceding executable's accepted structured report. This binding alone needs no checkout. |
+
+Choose at most one commit source. The first three bindings need a checkout;
+request `worktree` separately if the callback also needs its path. A binding
+that needs a report cannot start a fresh execution. Kontora matches the exact
+execution, graph fingerprint, node, visit and invocation. A wait or condition
+does not replace the producer. A later executable with no report does. Missing
+or inconsistent evidence pauses the workflow before the callback. Kontora does
+not search older runs or fall back to HEAD.
+
+Kontora saves the evidence for that visit or wait across retries, reloads and
+restarts. Changing the bindings changes the graph fingerprint. An armed wait
+keeps its saved requirements, including on timeout, retry and manual release.
+For the bundled `github/checks`, keep existing waits unchanged. Its delivery
+mode uses `with.commit_source: delivery` with `with.repo: HOST/OWNER/REPO`.
+
+An accepted action saves `outputs` in run history. A completed probe saves
+its `outputs` on the accepted wait transition. `output` is diagnostic text.
+Pending or late probes and manual releases publish no outputs. Reports never
+authorize a push or deployment. To test a binding offline, supply `outputs` on
+the producing event in a simulation. Preflight can flag paths without a suitable
+producer, but cannot verify the actual checkout or report.
 
 ### Command conditions
 
@@ -1566,8 +1618,10 @@ Conditions, loops, and declared waits do not replace the producer. A check
 supplies its exit code and exact invocation log reference, plus a UTF-8 excerpt
 of the first 16 KiB at most. The prompt distinguishes unavailable, empty, and
 truncated output. Kontora never substitutes another attempt's visit log. A
-successful agent supplies the validated result summary and any declared verdict,
-not transcript text. An agent that takes a `blocked` edge supplies the validated
+successful agent with an explicit result supplies its validated summary and
+any declared verdict. Success through `completion: exit_code` without a report
+supplies no summary, verdict or delivery outputs. Require an explicit result
+if another node needs them. An agent that takes a `blocked` edge supplies the validated
 summary and next step. An ordinary agent failure identifies the producer but
 has no accepted summary or verdict. An accepted plugin action supplies its
 summary but no verdict or check output. Suspension, interruption, a rejected
@@ -1670,7 +1724,7 @@ minimum. Put mode settings in `with`. Omit `with` only if the mode has no requir
 Do not set `environment` or `wake.check_timeout` on a plugin wait node.
 
 Add one edge for each port the mode declares and one for `timeout`. Plugin probes
-run in the daemon, without a worker slot. At the deadline the daemon takes `timeout`
+use no agent slot. At the deadline the daemon takes `timeout`
 only if the last recorded probe finished before the deadline and returned without
 error. Otherwise it pauses the ticket. Inspect `probe_error` and the deadline.
 `retry` can rearm an eligible wait with the same graph definition. After the
@@ -1680,8 +1734,10 @@ was recorded or the last probe returned an error, retry cannot rearm the wait.
 `workflow-restart` starts at entry and can repeat earlier actions. See the
 [GitHub checks example](plugins.md#wait-for-github-checks).
 
-Changing a node's `mode`, `timeout`, `poll`, or `with` changes the graph
-fingerprint. Editing the script or plugin-level settings does not. See
+Changing a node's `mode`, `timeout`, `poll`, `inputs` or `with` changes the graph
+fingerprint. A wait alone does not include script contents or plugin-level
+settings in the fingerprint. If the graph also uses an action from that plugin,
+its plugin configuration counts too. See
 [reload and troubleshoot](plugins.md#reload-and-troubleshoot) for the effect
 of a reload on an armed wait.
 
@@ -1710,8 +1766,11 @@ Plannotator rework and do not support custom running columns (`running_status`).
 ## Ticket templates
 
 A template selects a workflow and fills in the ticket title and body. Define
-`templates` in `config.yaml`. New ticket and the command palette list them but
-do not edit them.
+`templates` in `config.yaml`, or edit each template's YAML under **Settings >
+templates**. New ticket, the command palette, Continue work and
+[`kontora template`](cli.md#kontora-template-command) list them. The daemon
+renders every template ticket, so the web form and `kontora new --template`
+show the same preview for the same inputs.
 
 This example adds a template that asks an agent to inspect an existing pull request:
 
@@ -1748,18 +1807,197 @@ templates:
       Review {{ inputs.pull_request.url }}. Do not commit or push.
 ```
 
-A workflow can declare `text` and `github_pr` inputs. Use `id`, `label`, `type`,
-`required`, and an optional `placeholder`. To add inputs to a legacy workflow,
-put its existing step list under `stages:` and add `inputs:` alongside it. A template can add its own `text`
-inputs for use in its title and body. Reference text with `{{ inputs.ID }}`.
-For a pull request input, use fields such as `{{ inputs.pull_request.url }}`
-and `{{ inputs.pull_request.branch }}`. The pull request title is for display
-only and cannot be used in a template.
+A workflow or template can declare these inputs. Use `id`, `label`, `type`,
+`required`, an optional `placeholder`, and `options` for a `choice`:
+
+| Type | Stored value | Rule |
+|---|---|---|
+| `text` | String | One line in the web form. |
+| `textarea` | String | Keeps newlines and indentation. A title cannot use it. |
+| `choice` | String | One of the input's `options`. |
+| `boolean` | `true` or `false` | Keeps an explicit `false`. With `required`, the user must choose. |
+| `url` | String | An `http` or `https` URL. Kontora checks the syntax and never fetches it. |
+| `ticket` | Ticket ID | An exact ID on the daemon's board. It adds no parent, dependency or link. |
+| `file` | File | A file uploaded on creation. Kontora keeps a verified copy. See [file inputs](#file-inputs). |
+| `github_pr` | Pull request | Workflow only. Sets the ticket's path and branches. With `mode: reference`, see [pull request references](#pull-request-references). |
+| `git_branch` | Branch | Workflow only. Sets the ticket's path and branches. |
+
+```yaml
+inputs:
+  - {id: priority, label: Priority, type: choice, options: [low, high], required: true}
+  - {id: dry_run, label: Dry run, type: boolean}
+  - {id: example, label: Example, type: textarea}
+```
+
+A workflow can declare at most one `github_pr` or `git_branch` input, because
+that input sets the ticket's path and branches. A pull request reference does
+not count. A template can add every other type, including references. To add inputs to a legacy workflow, put its existing step list under
+`stages:` and add `inputs:` alongside it. Reference a value with
+`{{ inputs.ID }}`. A boolean renders as `true` or `false`, and an omitted input
+renders as an empty string. A file input has `{{ inputs.ID.name }}`,
+`{{ inputs.ID.size }}` and `{{ inputs.ID.sha256 }}`. For a pull request input, use fields such as
+`{{ inputs.pull_request.url }}` and `{{ inputs.pull_request.branch }}`. The pull
+request title is for display only and cannot be used in a template.
+
+The daemon applies the same rules when you preview, create, edit inputs,
+switch workflows and launch a run. If a later config change makes a stored
+value invalid, for example by removing a choice option, the launch stops.
 
 Stage prompts read workflow inputs through `.Ticket.Inputs`. For example,
 `{{ .Ticket.Inputs.pull_request.URL }}` gives the PR link. The other PR fields
-are `Repo`, `Number`, `Branch`, `Base`, and `SHA`. Inputs added by a template
-are not available to stage prompts.
+are `Repo`, `Number`, `Branch`, `Base`, and `SHA`. A boolean is a Go `bool`,
+so `{{ if .Ticket.Inputs.dry_run }}` works. Inputs added by a template are not
+available to stage prompts.
+
+Upgrade every daemon and CLI that shares the ticket directory before you add a
+`boolean`, `file` or reference input. Older versions cannot read these stored
+values.
+
+### Pull request inputs
+
+A user can name the pull request by its link, as `PROJECT:BRANCH` for the pull
+request whose head is exactly that branch in the project's `github_repo`, or
+by the ID of a ticket on the board. For a ticket, Kontora uses its saved pull
+request input or reference, then the pull request its current workflow
+execution delivered, then its project and branch. It never reads links from
+notes or the description. When several pull requests match, the user chooses
+one.
+
+Before a ticket with a pull request or branch input can be queued, the daemon
+checks that the project's `origin` names the repository, that no other
+worktree has the branch checked out and that no other ticket is queued,
+active or running on it. These checks read local state only. A blocked ticket
+can still be saved as a draft. Pickup checks the daemon's reservations again
+before it creates the worktree or runs a hook.
+
+### Pull request references
+
+A `github_pr` input with `mode: reference` names a pull request the workflow
+reads about, for example an upstream fix to port. It never selects the
+checkout: the ticket runs in the trusted project checkout at its own `path`
+and branch. A reference can name a fork, a closed or a merged pull request.
+Its base repository must be a configured project.
+
+```yaml
+inputs:
+  - {id: upstream, label: Upstream fix, type: github_pr, mode: reference, required: true}
+```
+
+The ticket stores `type: github_pr_ref` with `url`, `repo`, `number`, `title`,
+`state`, `head_repo`, `head_branch`, `head_sha` and `base_branch`. Templates
+can use `{{ inputs.ID.number }}`, `url`, `repo`, `head_repo`, `head`, `base`,
+`sha` and `state`. Stage prompts read `.Ticket.Inputs.ID` with `URL`, `Repo`,
+`Number`, `Title`, `State`, `HeadRepo`, `Fork`, `Branch`, `Base` and `SHA`.
+Treat the title and the fork's content as untrusted.
+
+Before each stage, before any hook runs, the daemon asks GitHub about each
+reference the workflow declares. If its head commit or head repository
+changed, or GitHub no longer names the head repository, the ticket pauses.
+Edit the input to review the new commit. A reference that only the template
+declares is checked at creation and not again: stage prompts cannot read it,
+and the title and description keep the values it had then. A reference cannot satisfy a workflow's checkout input, so a
+workflow switch that needs a `github_pr` checkout asks for one.
+
+### File inputs
+
+A `file` input keeps a file with the ticket, for example a design handoff ZIP.
+The user selects it when creating the ticket, in the web form or with
+[`kontora new --file`](cli.md#attached-files). The preview reads only the name,
+size and SHA-256. Creation uploads the bytes to the daemon that will run the
+ticket. The daemon refuses the creation if the bytes do not match.
+
+```yaml
+attachments_dir: ~/.kontora/attachments
+```
+
+The daemon stores the files under `attachments_dir`, in a private directory for
+each board. Keep it outside the board and every Git checkout. Limits are 100 MiB
+for a file, 250 MiB for a ticket and 2 GiB for a board. An upload that no
+ticket uses expires after an hour.
+
+Each run of a workflow that declares the input gets a fresh copy under
+`<logs_dir>/<ticket>/files/`. A stage prompt reads its path as
+`{{ .Ticket.Inputs.ID.Path }}`, with `Name`, `Size`, `SHA256` and `MediaType`
+beside it. Kontora checks the copy against the stored digest, and never unpacks
+or runs it. If the stored bytes are missing or changed, the ticket pauses before
+any hook runs. A template-only file input is kept but not copied for runs.
+
+Only the owning ticket's detail view can download the file, and only while that
+ticket exists. Archiving keeps the file. Deleting the ticket removes it and
+the copies made for runs, whether you use the web UI or `kontora delete`. A new ticket that reuses the ID
+cannot read the old file. A file input cannot be changed or removed after creation. A
+ticket with files cannot be claimed from another board. Create it on the
+destination board instead.
+
+### Branch inputs
+
+A `git_branch` input starts the ticket worktree on an existing branch, with no
+pull request lookup. Use it for work on a branch that is not published, such as
+resolving merge conflicts locally. A branch input and a pull request input are
+separate types. Opening a pull request for the branch later does not change
+the input.
+
+```yaml
+stages:
+  resolve:
+    prompt: '{{ .Ticket.Description }}'
+pipelines:
+  resolve-branch:
+    version: 2
+    inputs:
+      - {id: target, label: Branch, type: git_branch, required: true}
+    entry: resolve
+    nodes:
+      - {id: resolve, type: agent, stage: resolve, agent: claude}
+      - {id: review, type: end, status: human_review}
+    edges:
+      - {from: {node: resolve, port: complete}, to: review}
+templates:
+  resolve-branch:
+    name: Resolve a branch locally
+    pipeline: resolve-branch
+    title: 'Resolve {{ inputs.target.branch }}'
+    body: |
+      Merge {{ inputs.target.base_sha }} (origin/{{ inputs.target.base }}) into
+      {{ inputs.target.branch }}. The checkout starts at {{ inputs.target.sha }}.
+      Do not push.
+```
+
+The user picks a configured project and names the branch. The base is optional
+and defaults to the default branch of `origin`. The daemon looks up both
+branches in that project:
+
+- If only the local branch exists, the ticket starts at the local tip, with any
+  commits that are not on `origin`.
+- If only `origin` has the branch, Kontora creates the local branch at the
+  `origin` commit. It does not change `origin` or the project's main checkout.
+- If both exist, the local tip must contain the `origin` tip.
+
+The lookup reads refs and never fetches. If the checkout lacks the `origin`
+commit, the lookup reports `unknown` until you run `git fetch origin` in the
+project. The lookup refuses a branch that is missing, behind or diverged from `origin`,
+already checked out in another worktree, or that names `main`, `master`, the
+default branch or the base. A Done ticket's checkout that the new ticket can
+[take over](tickets.md#take-over-the-checkout-of-a-done-ticket) does not count as
+another worktree. It also refuses a symbolic branch, locally or on
+`origin`, and a name that differs from a local branch only in letter case. The
+base must exist on `origin`, and `origin` must be reachable. Kontora does not
+fall back to a local base.
+
+Kontora does not update `origin/BASE`, so that ref can be stale or missing in
+the worktree. Merge `base_sha`. Kontora keeps that commit available while the
+ticket worktree exists and fetches it again before a retry if it was pruned.
+
+Template fields are `project`, `branch`, `source` (`local` or `origin`), `sha`
+(the starting commit), `origin_sha` (empty when `origin` has no such branch),
+`base` and `base_sha`. Stage prompts read the same values as
+`{{ .Ticket.Inputs.target.Project }}`, `Branch`, `Source`, `SHA`, `OriginSHA`,
+`Base` and `BaseSHA`.
+
+Upgrade every daemon and CLI that reads the config or shares the ticket
+directory before you add a `git_branch` input to the config. Older config
+loaders reject the input type. Older versions also read a stored branch value
+as an empty pull request and cannot run the ticket.
 
 Set `pushes: true` on workflows that push. This shows a warning when a user
 queues a ticket. It does not configure Git permissions or make the workflow push.
@@ -1768,6 +2006,69 @@ For pull request lookup, configure the GitHub repository under the matching
 project and sign in to `gh` on the daemon host. That project's `origin` must
 point to the same GitHub repository. Kontora accepts open pull requests whose
 head branch is in that repository. It does not support forks.
+
+### Scope, groups and defaults
+
+These optional template fields decide where a template is offered and what a
+new ticket gets when the user leaves an input empty:
+
+```yaml
+templates:
+  inspect-pr:
+    # ...
+    group: Review
+    projects: [widget-api]
+    defaults: {scope: 'every comment', dry_run: true}
+```
+
+| Field | Meaning |
+|---|---|
+| `group` | A heading. New ticket, the command palette and Continue work list templates by group, with the browser's recent templates first. |
+| `projects` | Project keys from `projects:`. The daemon refuses the template for a ticket whose path, after any pull request or branch lookup, is not in one of them, and so does `POST /api/tickets`. The browser hides it when the chosen path is in another project. Without `projects`, the template works for every path. |
+| `defaults` | Values by input ID, for `text`, `textarea`, `choice`, `url` and `ticket` inputs (a string) and `boolean` inputs (`true` or `false`). The daemon fills only inputs a new ticket omits. An explicit value, including `false`, is kept. Editing inputs or switching workflows later does not apply defaults. |
+
+The browser keeps the IDs of the last five templates used, per board, in local
+storage. It never stores input values.
+
+Settings edits a template as YAML. A save is refused if `config.yaml` changed
+since Settings read it; reload and redo the edit.
+
+### Follow-ups
+
+A template with `sources` continues work from an existing ticket. Ticket
+details offer it beside the ticket and beside each commit or pull request a
+run reported. `modes` says how it runs:
+
+```yaml
+templates:
+  fix-review:
+    name: Fix review findings
+    pipeline: code-review
+    title: 'Fix {{ inputs.finding }}'
+    body: 'Fix {{ inputs.finding }} in the reviewed change.'
+    inputs:
+      - {id: finding, label: Finding, type: text, required: true}
+    sources: [ticket, commit, pull_request]
+    modes: [linked, in_place]
+```
+
+| Field | Values | Meaning |
+|---|---|---|
+| `sources` | `ticket`, `commit`, `pull_request` | What the follow-up can start from. Without `sources`, the template is not offered as a follow-up. |
+| `modes` | `linked`, `in_place` | `linked` creates an Open draft linked to the source. `in_place` runs one agent in the source ticket's checkout. Defaults to `linked`. |
+
+A linked draft records the source and the selected delivery in its
+`follow_up` field and is linked to the source. It runs in its own checkout.
+
+An in-place action runs the template's first agent step with the rendered
+title and body as its prompt. It does not run the workflow's stages or hooks.
+It needs a ticket in Human review or Done whose recorded checkout still
+exists, is on the ticket's branch, has no local changes and is not used by
+another run. A template with `in_place` cannot declare a `github_pr`,
+`git_branch` or `file` input. While the action runs, the ticket cannot be
+retried, moved, reviewed, archived, deleted or cleaned up. When it ends, the
+ticket returns to Human review with a separate history entry. The checkout and
+the earlier outcome stay. See [follow-ups](tickets.md#continue-work-from-a-ticket).
 
 ## projects
 
@@ -1940,12 +2241,12 @@ projects:
 
 | Event | When it runs |
 |-------|--------------|
-| `worktree_created` | After the daemon creates a worktree, before the stage's agent starts. It does not run when a stage reuses a worktree that is already there, unless an earlier run left that worktree half-prepared (see [failure](#failure)). |
+| `worktree_created` | After the daemon creates a worktree, before the stage's agent starts. It also runs when a ticket [takes over](tickets.md#take-over-the-checkout-of-a-done-ticket) a Done ticket's checkout. It does not run when a stage reuses a worktree that is already there, unless an earlier run left that worktree half-prepared (see [failure](#failure)). |
 | `stage_start` | Before a stage agent, graph check, or graph action starts. |
 | `stage_end` | When the daemon finalizes a stage agent, graph check, or graph action, before the pipeline decides what happens next. |
 | `ticket_created` | When the daemon first sees a new primary ticket, whether an API request or a file write created it. |
 | `status_changed` | When the daemon sees a primary ticket move to a different status, including from an edit to the ticket file. Separate changes in secondary folders update the board without triggering lifecycle hooks, plugins, or automations. |
-| `worktree_removed` | After the daemon successfully removes a ticket's worktree. It does not run when cleanup keeps a dirty worktree or when you remove the worktree yourself. |
+| `worktree_removed` | After the daemon successfully removes a ticket's worktree. It does not run when cleanup keeps a dirty worktree, when another ticket takes over the worktree, or when you remove the worktree yourself. |
 
 `ticket_created`, `status_changed`, and `worktree_removed` run in the background.
 Startup scan and recovery do not run these hooks. The daemon keeps up to 64
@@ -1985,12 +2286,19 @@ first. A repository that matches no project runs the top-level hooks alone.
 Hooks for an event run one at a time in the order you list them. Background hooks
 do not delay ticket updates or stage execution.
 
+For `worktree_created`, `stage_start` and `stage_end`, [API 2 packages](#plugin-fields)
+can declare synchronous Lua hooks. They run after the global and project shell
+hooks, sorted by plugin key and then in declaration order. The default failure
+policy is `pause` for the first two and `warn` for `stage_end`. A `stage_start`
+refusal under `pause` prevents launch. Background subscriptions cannot make
+this decision. Lua hooks use the package's grants, not the shell environment.
+
 ### Environment
 
 `worktree_created`, `stage_start`, and `stage_end` run in the worktree.
 Background hooks run in the repository named by the ticket's `path`. If the
 ticket has no `path`, they run in `tickets_dir`.
-Every hook receives the daemon's environment plus:
+Every shell hook receives the daemon's environment plus:
 
 | Variable | Value |
 |----------|-------|
@@ -2389,14 +2697,135 @@ answered. Missing source identifiers can also limit question tracking.
 
 ## Plugin fields
 
-`plugins` maps each config key to a bundled or local Lua script. The key is the
-prefix for its channel types and wait modes. Enable only scripts you trust with
-the daemon's permissions. See [Plugins](plugins.md) for examples and diagnostics.
+`plugins` maps each config key to a Lua script or package. The key qualifies
+its names, for example `ci/checks` and `ci/refresh`. Enable only code you trust.
+Unversioned and API 1 scripts run in the daemon. API 2 packages use a separate
+worker from the first evaluation, including config validation. Workers limit
+failures; they do not make untrusted code safe.
 
 | Field | Description |
 |-------|-------------|
-| `path` | Omit for a bundled script with the same key. Set a path to a `.lua` file to load it instead. If `path` is relative, `plugins_dir` must resolve to an absolute path after `~/` expansion. |
-| `with` | Map of settings declared by the script. Omit only if the script has no required settings. A descriptor default does not replace a required setting. |
+| `path` | A `.lua` file for an unversioned or API 1 script. Omit both `path` and `package` for the bundled script with the same key. |
+| `package` | An API 2 script, development directory or installed `packages/<sha256>` archive. Cannot be combined with `path`. |
+| `grants` | List of distinct [permissions](#plugin-grants) for a `package` only. Defaults to none. |
+| `with` | Map of settings declared by the plugin. A default does not replace a required setting. |
+
+Relative paths use `plugins_dir`, which must then resolve to an absolute path
+after `~/` expansion. A development directory contains `plugin.lua`, optional
+Lua modules under `lib/` and optional fixtures under `tests/`. Keep package
+sources separate from per-key state under `plugins_dir`. Do not use `..` in a
+package path or symlinks inside a package.
+
+For example, copy the [Forge CI package](https://github.com/worksonmyai/kontora/tree/main/docs/examples/plugins/forge-ci)
+to `~/.kontora/plugins/dev/ci` on a scratch daemon. This config keeps the
+bundled Slack plugin and gives Forge CI access to a local test service:
+
+```yaml
+plugins_dir: ~/.kontora/plugins
+plugins:
+  slack: {}
+  ci:
+    package: dev/ci
+    grants:
+      - tickets.read
+      - runs.read
+      - workflows.read
+      - state.read
+      - state.write
+      - http:http://127.0.0.1:8081
+    with:
+      endpoint: http://127.0.0.1:8081
+```
+
+### Plugin grants
+
+The parent allows a host call only if the package requests the permission in
+`permissions`, the operator lists the same string in `grants` and the callback
+allows it. Grant only what the integration needs. A grant does not bypass
+ownership, revision or workflow checks. Secondary sources remain read-only.
+
+| Grant | Allows |
+|-------|--------|
+| `tickets.read` | Read and query tickets. Required for ticket views, badges, queues and board filters. |
+| `tickets.write` | Create drafts, edit tickets and relations, add notes and pause work. |
+| `tickets.run` | Run, schedule, retry or complete an inspected review. Creating a non-draft also needs `tickets.write`. |
+| `runs.read`, `workflows.read` | Read run evidence and costs, or graph state, waits and history, respectively. |
+| `workflows.release` | Release an inspected wait. |
+| `automations.read`, `automations.run` | Read automations and history, or start and stop runs, respectively. |
+| `config.read` | List project, pipeline and agent summaries. |
+| `state.read`, `state.write` | Read or change this plugin's stored state. |
+| `env:NAME`, `credential:NAME` | Read one named environment variable with `os.getenv` or one named credential with `k.credentials.get`, respectively. The daemon looks up credentials by environment variable name. |
+| `http:https://host[:port]` | Send requests to an exact HTTP or HTTPS origin, including any explicit port. No path, trailing slash or wildcard. Requests do not follow redirects. |
+| `exec:/absolute/path` | Run that executable with plugin-supplied arguments, without custom environment overrides. Review what the executable itself can do. |
+| `exec:*` | Unrestricted execution. Treat this as full trust in the plugin on the daemon host. |
+
+Workers do not inherit the daemon environment. A view can only read its
+snapshot and, with `state.read`, plugin state. It cannot run commands, make
+network requests, read credentials or write. Use an authenticated command,
+schedule or subscription to refresh external data. See [Plugins](plugins.md).
+
+### Plugin settings
+
+Put plugin settings in `plugins.<key>.with`, channel settings in
+`notifications.channels.<name>.with` and action or wait settings in the
+corresponding graph node's `with`. Use the declared types, including nested
+objects and lists. Unknown fields, duplicate keys and YAML merge keys in
+`with` are invalid. For a `credential` field, enter the **name**, not the
+secret. For example, `with: {token: CI_TOKEN}` needs a declared `token` field
+and `credential:CI_TOKEN` to read the value. `sensitive` masks displays, not
+the on-disk YAML or the raw config API.
+
+Web Settings builds forms for configured uses from the [applied catalog](api.md#plugin-catalog).
+A save conflict means another writer changed the file. Reload it and reapply
+your edits. A saved config that failed to reload is different: fix the file
+before restarting, since the daemon still serves the previous configuration.
+
+### Plugin event delivery
+
+A package declares subscriptions, synchronous [hooks](#scope-and-order) and
+schedules in Lua, not in the plugin's YAML. `on` handlers and subscriptions
+without `durable = true` are best effort. Durable subscriptions use a private
+journal per daemon and board beside the daemon lock. For matching ticket writes
+the daemon records intent before replacing the file. For external edits and Git
+changes, durability starts when the daemon records the observation. It can miss
+intermediate edits. This journal does not cover notification channels or SSE.
+
+Pending deliveries run in order per subscription. Temporary failures retry
+with doubling delays starting at one second, or longer if requested. Permanent
+failure or six failed attempts stop retries. A crash before acknowledgement can
+repeat an effect. Deduplicate by subscription and event ID, not attempt number.
+Inspect [deliveries](api.md#plugin-deliveries) before redelivering a failed event.
+A changed or removed subscription or an ambiguous write can leave quarantined
+work. Compare ticket and provider state instead of replaying it blindly.
+
+The journal prunes completed records, not failures. At 4,096 deliveries in
+unfinished records it refuses new durable work, which can block matching ticket
+writes. Resolve failures before the backlog fills. If journal storage fails,
+repair storage and restart the daemon. Keep the journal and the board's
+`.plugin-requests` and `.plugin-schedules` directories private and intact.
+
+Schedules use automation schedule and timezone rules without launching an
+agent. The daemon records the next slot before invoking the callback. It skips
+overlapping slots and slots over one minute late. It does not retry an admitted
+slot after a restart, even if it stopped before the callback ran.
+
+### Plugin upgrades and rollback
+
+Upgrade all daemons and clients that read the config or ticket store first.
+Keep legacy entries unchanged and migrate one plugin at a time. Review the
+package and verify its SHA-256 against an independent source. Installing it
+does not activate it. Set `package` to the returned `packages/<sha256>` path,
+review grants and reload. An unsupported host requirement or invalid module
+leaves the running config, catalog and subscriptions unchanged.
+
+Before replacing a package, changing its settings or grants, or removing it,
+check active workflows and drain pending deliveries. Those changes can give a
+subscription a new identity and quarantine old work. To roll back, restore the
+previous verified package path, grants and settings and reload. This does not
+undo external effects or restore plugin state. Before downgrading the binary,
+finish workflows that depend on API 2 and restore a compatible config without
+API 2 packages, grants, node inputs or references to their modes and channels.
+Do not discard receipts or edit a parked wait to force a downgrade.
 
 ## notifications
 
@@ -2488,9 +2917,9 @@ What the credential is depends on the type: for `telegram` it is the bot token,
 for `mattermost` the whole incoming-webhook URL, and for `webhook` an optional
 bearer token. Mattermost takes the URL here rather than in `url:` because for an
 incoming webhook the URL is the credential. For a plugin channel, the script
-sets the credential requirement. Settings displays the raw plugin channel `with`
-values as read-only YAML. Edit those values in the config file. Local
-`kontora config` masks plugin, channel, and wait settings marked `sensitive`.
+sets the credential requirement. For an API 2 channel with declared fields,
+use the [plugin settings](#plugin-settings) form. For a legacy channel, edit
+`with` in the config file. Local `kontora config` masks plugin, channel, and wait settings marked `sensitive`.
 
 A credential cannot be written into the config. `secret:` is rejected by name at
 load, and what `secret_env` or `secret_file` points at is read by the daemon at
@@ -2541,8 +2970,9 @@ transport errors, `429` and `5xx` responses with doubling backoff, within
 use the script's error classification. A script can request a delay longer
 than the configured backoff.
 
-Each channel has its own worker and a queue of up to 64 events. Calls to the
-same plugin, even from different channels or waits, run one at a time. A
+Each channel has its own worker and a queue of up to 64 events. Channel calls
+and probes for the same plugin run one at a time. API 2 views and background
+subscriptions and schedules have separate slots. A
 notification that fails every attempt, that arrives when its channel's queue is
 full, or that is still queued when the daemon stops, is logged and dropped.
 Nothing is persisted and nothing is replayed, so this is not at-least-once
@@ -2790,7 +3220,7 @@ daemon names an existing ticket whose branch is still empty.
 
 ### What needs a restart
 
-`tickets_dir`, `secondary_tickets_dirs`, `worktrees_dir`, `logs_dir`, `plugins_dir`,
+`tickets_dir`, `secondary_tickets_dirs`, `worktrees_dir`, `logs_dir`, `attachments_dir`, `plugins_dir`,
 `instance_name`, `tmux_session`, `plannotator.reviews_dir`, the rest of `web` (everything except
 `web.theme`), and the whole `metrics` block (`metrics.enabled`,
 `metrics.endpoint`, `metrics.insecure`, `metrics.interval`, `metrics.headers`).
@@ -2827,8 +3257,9 @@ setting that a flag overrides has no effect and logs no restart warning.
   symlink also reloads. Other files in the same directory (the daemon lock file,
   the `.kontora-config-*.tmp` files an atomic save creates and renames away)
   trigger nothing.
-- Save a configured plugin script, or run `kontora plugin reload NAME` for a
-  plugin the daemon already knows. The command reloads the full config.
+- Save a configured plugin script or add, edit or remove a module in a
+  development package. `kontora plugin reload NAME` for a plugin the daemon
+  already knows reloads the full config.
 - Save through `kontora config edit --url ...` or the web Settings view.
   The daemon writes the file and reloads it before the request returns.
   If the config path is a symlink, the save writes to its target and keeps the link.

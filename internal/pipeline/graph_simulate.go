@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/runoutput"
 	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
 )
@@ -17,12 +18,13 @@ import (
 // GraphScenarioEvent supplies synthetic input to an executable, command
 // condition, or declared wait.
 type GraphScenarioEvent struct {
-	Node     string `json:"node"`
-	Outcome  string `json:"outcome,omitempty"`
-	ExitCode *int   `json:"exit_code,omitempty"`
-	Verdict  string `json:"verdict,omitempty"`
-	Wait     string `json:"wait,omitempty"`
-	Port     string `json:"port,omitempty"`
+	Node     string             `json:"node"`
+	Outcome  string             `json:"outcome,omitempty"`
+	ExitCode *int               `json:"exit_code,omitempty"`
+	Verdict  string             `json:"verdict,omitempty"`
+	Wait     string             `json:"wait,omitempty"`
+	Port     string             `json:"port,omitempty"`
+	Outputs  *runoutput.Outputs `json:"outputs,omitempty"`
 
 	hasOutcomeOrVerdict bool
 	hasExitCode         bool
@@ -69,6 +71,16 @@ func (e *GraphScenarioEvent) UnmarshalJSON(data []byte) error {
 			dest, event.hasWait = &event.Wait, true
 		case "port":
 			dest, event.hasPort = &event.Port, true
+		case "outputs":
+			var raw json.RawMessage
+			if err := dec.Decode(&raw); err != nil {
+				return fmt.Errorf("outputs: %w", err)
+			}
+			event.Outputs, err = session.DecodeOutputs(raw)
+			if err != nil {
+				return err
+			}
+			continue
 		default:
 			return fmt.Errorf("unknown field %q", name)
 		}
@@ -89,6 +101,13 @@ type GraphScenarioResult struct {
 	Stop        string // end, paused, waiting, missing input, or rejected
 	Reason      string
 	Transitions []ticket.GraphTransition
+	Bindings    []GraphScenarioBinding
+}
+
+// Offline scenarios can resolve reported commits, but they never inspect a checkout.
+type GraphScenarioBinding struct {
+	Node   string
+	Inputs ticket.WorkflowInputs
 }
 
 // SimulateGraph feeds the scenario to the same interpreter used by the daemon.
@@ -96,7 +115,16 @@ type GraphScenarioResult struct {
 func SimulateGraph(graph *config.WorkflowGraph, events []GraphScenarioEvent) GraphScenarioResult {
 	a := simulationEntry(graph)
 	var result GraphScenarioResult
+	var report simulationReport
 	for i := 0; ; i++ {
+		if node := simulationInputNode(a); node != nil {
+			inputs, reason := report.bind(node, a.State.Producer)
+			if reason != "" {
+				a.Status, a.Reason, a.PausedInPlace = ticket.StatusPaused, reason, true
+			} else {
+				result.Bindings = append(result.Bindings, GraphScenarioBinding{Node: node.ID, Inputs: inputs})
+			}
+		}
 		result.Transitions = append(result.Transitions, a.Edges...)
 		result.Cursor, result.Status, result.Reason = a.Stage, a.Status, a.Reason
 		switch {
@@ -127,9 +155,58 @@ func SimulateGraph(graph *config.WorkflowGraph, events []GraphScenarioEvent) Gra
 			}
 			return result
 		default:
+			if a.Next != nil {
+				// A run without outputs also replaces the preceding report. Waits and conditions do not.
+				report = simulationReport{a.Stage, a.State.VisitID, simulationInvocation(a.State), events[i].Outputs}
+			}
 			a = simulationStep(graph, a, events[i])
 		}
 	}
+}
+
+func simulationInputNode(a GraphAdvance) *config.WorkflowNode {
+	node := a.Next
+	if node == nil {
+		node = a.Wait
+	}
+	if node == nil || len(node.Inputs) == 0 {
+		return nil
+	}
+	return node
+}
+
+func simulationInvocation(s *ticket.GraphState) string {
+	return fmt.Sprintf("run-%d", s.Revision)
+}
+
+type simulationReport struct {
+	node, visit, invocation string
+	outputs                 *runoutput.Outputs
+}
+
+func (r simulationReport) bind(node *config.WorkflowNode, producer *ticket.GraphResult) (ticket.WorkflowInputs, string) {
+	inputs := ticket.WorkflowInputs{Bindings: slices.Clone(node.Inputs), Producer: producer.Clone()}
+	binding := node.PreviousInput()
+	if binding == "" {
+		return inputs, ""
+	}
+	if producer == nil || producer.NodeID != r.node || producer.VisitID != r.visit || producer.InvocationID != r.invocation || r.outputs == nil {
+		return inputs, fmt.Sprintf("%s requires outputs from the preceding executable", binding)
+	}
+	if binding == "delivery.commit" {
+		sha := r.outputs.PullRequest.HeadSHA
+		if sha == "" {
+			sha = r.outputs.Commit.SHA
+		}
+		if sha == "" {
+			return inputs, "delivery.commit requires a commit or pull request from the preceding executable"
+		}
+		inputs.Commit = strings.ToLower(sha)
+	}
+	if slices.Contains(node.Inputs, "previous.outputs") {
+		inputs.Outputs = r.outputs.Clone()
+	}
+	return inputs, ""
 }
 
 func simulationEntry(graph *config.WorkflowGraph) GraphAdvance {
@@ -143,6 +220,9 @@ func simulationStep(graph *config.WorkflowGraph, a GraphAdvance, event GraphScen
 		return a.pause(fmt.Sprintf("expected node %q, got %q", a.Stage, event.Node))
 	}
 	s := a.State
+	if reason := event.outputsError(a); reason != "" {
+		return a.pause(reason)
+	}
 	hasOutcomeOrVerdict := event.hasOutcomeOrVerdict || event.Outcome != "" || event.Verdict != ""
 	hasWait := event.hasWait || event.Wait != ""
 	if (event.hasPort || event.Port != "") && (a.Next == nil || a.Next.Type != "action") {
@@ -157,35 +237,13 @@ func simulationStep(graph *config.WorkflowGraph, a GraphAdvance, event GraphScen
 		}))
 	}
 	if a.Wait != nil {
-		if hasWait && event.Wait == "" {
-			return a.pause(`"wait" must be a non-empty string`)
-		}
-		if !hasWait || hasOutcomeOrVerdict || event.hasExitCode || event.ExitCode != nil {
-			if ticket.IsPluginWaitKind(a.Wait.Mode) {
-				return a.pause("Set `wait` to an outgoing port and omit `outcome`, `verdict`, and `exit_code`.")
-			}
-			return a.pause("expected a wait outcome (released or timeout) without completion fields")
-		}
-		if _, ok := graph.Target(a.Stage, event.Wait); !ok {
-			ports := simulationWaitPorts(graph, a.Stage)
-			slices.Sort(ports)
-			for i, port := range ports {
-				ports[i] = strconv.Quote(port)
-			}
-			return a.pause(fmt.Sprintf("wait %q: unknown port %q; available ports: %s", a.Stage, event.Wait, strings.Join(ports, ", ")))
-		}
-		state := *s
-		state.Wait = &ticket.WorkflowWait{
-			ID: fmt.Sprintf("wait-%d", s.Revision), ExecutionID: s.ExecutionID,
-			NodeID: a.Stage, VisitID: s.VisitID, Kind: a.Wait.Mode, Environment: a.Wait.Environment,
-		}
-		return trimSimulationHistory(ReleaseGraphWait(graph, a.Stage, &state, event.Wait))
+		return simulationWaitStep(graph, a, event, hasOutcomeOrVerdict, hasWait)
 	}
 	if reason := event.completionError(a.Next.Type, hasOutcomeOrVerdict, hasWait); reason != "" {
 		return a.pause(reason)
 	}
 	completion := &GraphCompletion{
-		NodeID: a.Stage, VisitID: s.VisitID, InvocationID: fmt.Sprintf("run-%d", s.Revision),
+		NodeID: a.Stage, VisitID: s.VisitID, InvocationID: simulationInvocation(s),
 		Outcome: event.Outcome, Verdict: event.Verdict, Port: event.Port,
 	}
 	if event.ExitCode != nil {
@@ -201,6 +259,51 @@ func simulationStep(graph *config.WorkflowGraph, a GraphAdvance, event GraphScen
 		}
 	}
 	return trimSimulationHistory(AdvanceGraph(graph, a.Stage, s, completion))
+}
+
+func simulationWaitStep(graph *config.WorkflowGraph, a GraphAdvance, event GraphScenarioEvent, hasOutcomeOrVerdict, hasWait bool) GraphAdvance {
+	if hasWait && event.Wait == "" {
+		return a.pause(`"wait" must be a non-empty string`)
+	}
+	if !hasWait || hasOutcomeOrVerdict || event.hasExitCode || event.ExitCode != nil {
+		if ticket.IsPluginWaitKind(a.Wait.Mode) {
+			return a.pause("Set `wait` to an outgoing port and omit `outcome`, `verdict`, and `exit_code`.")
+		}
+		return a.pause("expected a wait outcome (released or timeout) without completion fields")
+	}
+	if _, ok := graph.Target(a.Stage, event.Wait); !ok {
+		ports := simulationWaitPorts(graph, a.Stage)
+		slices.Sort(ports)
+		for i, port := range ports {
+			ports[i] = strconv.Quote(port)
+		}
+		return a.pause(fmt.Sprintf("wait %q: unknown port %q; available ports: %s", a.Stage, event.Wait, strings.Join(ports, ", ")))
+	}
+	state := *a.State
+	state.Wait = &ticket.WorkflowWait{
+		ID: fmt.Sprintf("wait-%d", state.Revision), ExecutionID: state.ExecutionID,
+		NodeID: a.Stage, VisitID: state.VisitID, Kind: a.Wait.Mode, Environment: a.Wait.Environment,
+	}
+	next := trimSimulationHistory(ReleaseGraphWait(graph, a.Stage, &state, event.Wait))
+	if !next.Rejected && len(next.Edges) != 0 {
+		next.Edges[0].Outputs = event.Outputs.Clone()
+	}
+	return next
+}
+
+func (e GraphScenarioEvent) outputsError(a GraphAdvance) string {
+	if e.Outputs == nil {
+		return ""
+	}
+	executable := a.Next != nil && a.Next.Type != "check" && (e.Outcome == "" || e.Outcome == "complete") && (e.ExitCode == nil || *e.ExitCode == 0)
+	probe := a.Wait != nil && ticket.IsPluginWaitKind(a.Wait.Mode) && e.Wait != "timeout"
+	if !executable && !probe {
+		return "outputs require a completed agent, action or plugin probe"
+	}
+	if err := session.ValidateOutputs(e.Outputs); err != nil {
+		return err.Error()
+	}
+	return ""
 }
 
 func (e GraphScenarioEvent) completionError(nodeType string, hasOutcomeOrVerdict, hasWait bool) string {
@@ -298,6 +401,20 @@ func PreflightGraph(graph *config.WorkflowGraph, catalog config.Catalog, limit i
 		if a.Next == nil && a.Wait == nil && a.Condition == nil {
 			return
 		}
+		if node := simulationInputNode(a); node != nil && node.PreviousInput() != "" {
+			producer := a.State.Producer
+			if reason := preflightInputWarning(graph, node, producer); reason != "" {
+				key := [3]string{a.Stage, reason, ""}
+				if !reported[key] {
+					reported[key] = true
+					result.Diagnostics = append(result.Diagnostics, GraphPreflightDiagnostic{
+						Node: a.Stage, Warning: true, Reason: reason, Producer: producer,
+						path: &preflightPath{parent: parent, edges: a.Edges},
+					})
+				}
+				return
+			}
+		}
 		// Every synthetic executable outcome produces a checkout before routing.
 		hasCheckout = hasCheckout || a.Next != nil
 		key := cursorKey{preflightCursorKey(a), hasCheckout}
@@ -306,7 +423,7 @@ func PreflightGraph(graph *config.WorkflowGraph, catalog config.Catalog, limit i
 		}
 		seen[key] = true
 		path := &preflightPath{parent: parent, edges: a.Edges}
-		if a.Wait != nil && !hasCheckout && !checkoutWarnings[a.Stage] && preflightWaitNeedsCheckout(a.Wait.Mode, catalog) {
+		if a.Wait != nil && !hasCheckout && !checkoutWarnings[a.Stage] && preflightWaitNeedsCheckout(a.Wait, catalog) {
 			checkoutWarnings[a.Stage] = true
 			result.Diagnostics = append(result.Diagnostics, GraphPreflightDiagnostic{
 				Node: a.Stage, Warning: true, path: path,
@@ -349,8 +466,20 @@ func PreflightGraph(graph *config.WorkflowGraph, catalog config.Catalog, limit i
 	return result
 }
 
-func preflightWaitNeedsCheckout(mode string, catalog config.Catalog) bool {
-	if mode == "deployment" {
+func preflightInputWarning(graph *config.WorkflowGraph, node *config.WorkflowNode, producer *ticket.GraphResult) string {
+	if producer == nil {
+		return fmt.Sprintf("%s requires a preceding executable", node.PreviousInput())
+	}
+	source, _ := graph.Node(producer.NodeID)
+	if source.Type == "check" || producer.Outcome != "complete" || producer.ExitCode == nil || *producer.ExitCode != 0 {
+		return fmt.Sprintf("%s requires outputs, but %s %q cannot report them on this path", node.PreviousInput(), source.Type, source.ID)
+	}
+	return ""
+}
+
+func preflightWaitNeedsCheckout(node *config.WorkflowNode, catalog config.Catalog) bool {
+	mode := node.Mode
+	if mode == "deployment" || slices.Contains(node.Inputs, "worktree") || slices.Contains(node.Inputs, "commit") || slices.Contains(node.Inputs, "delivery.commit") {
 		return true
 	}
 	if catalog == nil || !ticket.IsPluginWaitKind(mode) {

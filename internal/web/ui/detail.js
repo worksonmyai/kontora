@@ -4,7 +4,7 @@ import { termState } from './terminal.js';
 import { parseBotsRoute } from './bots.js';
 import { ownCardMenuPlacement } from './board.js';
 
-const SETTINGS_ROUTE_KEYS = ['general', 'environment', 'agents', 'stages', 'pipelines', 'projects',
+const SETTINGS_ROUTE_KEYS = ['general', 'environment', 'agents', 'stages', 'pipelines', 'templates', 'projects',
   'web', 'assistant', 'plannotator', 'notifications', 'statuses', 'display'];
 const HISTORY_KEY = '__kontoraHistory';
 const HISTORY_DESTINATION = Symbol('settings history destination');
@@ -686,23 +686,29 @@ export function kontoraDetail() {
         tab = 'activity';
       }
       var changed = tab !== this.activeTab;
+      var leftSession = changed && this.activeTab === 'session';
       if (changed) {
         this.rememberDetailView();
         this._invalidateStageLogs();
         this._invalidateRawLog();
       }
+      if (tab === 'notes') this._activateNotes();
       this.activeTab = tab;
       // Leaving the session tab keeps the stream and the terminal: the tab
       // content is x-show, so the container survives, and output that arrives
       // while it is hidden is already in the buffer on return. Only the fit is
-      // owed, because a hidden container measures zero.
+      // owed, because a hidden container measures zero. An eligible read-only
+      // stream closes after scheduleTerminalSuspend's grace period.
       if (tab === 'session') {
+        this.cancelTerminalSuspend?.();
         if (this.terminalOpen) {
           var self = this;
           requestAnimationFrame(function() { self.refitTerminal(); });
         } else {
           this.openTerminal();
         }
+      } else if (leftSession && !this.isMobile) {
+        this.scheduleTerminalSuspend?.();
       }
       if (tab !== 'activity') {
         this._activityLoadSeq++;
@@ -820,6 +826,10 @@ export function kontoraDetail() {
         try { id = decodeURIComponent(raw); } catch (e) { id = raw; }
         return { view: 'board', ticketId: id };
       }
+      const pluginRoute = h.match(/^\/plugins\/([^/?#]+)$/);
+      if (pluginRoute) {
+        try { return { view: 'plugin', pluginPage: decodeURIComponent(pluginRoute[1]) }; } catch {}
+      }
       const botsRoute = parseBotsRoute(h);
       if (botsRoute) return botsRoute;
       const automationsRoute = h.match(/^\/automations(?:\/([^/?]+)(\/edit)?)?(?:\?(.*))?$/);
@@ -864,6 +874,7 @@ export function kontoraDetail() {
 
     // Serialize the current view back to a hash. Inverse of parseHash.
     routeHash() {
+      if (this.currentView === 'plugin') return '#/plugins/' + encodeURIComponent(this.pluginPage);
       if (this.currentView === 'bots') return this.botsHash();
       if (this.currentView === 'assistant') {
         const t = this.mobileAssistantContext;
@@ -1272,6 +1283,7 @@ export function kontoraDetail() {
           leaveList();
           return mine();
         }
+        if (r.view === 'plugin') this.pluginPage = r.pluginPage;
         if (r.view === 'bots') {
           if (this.selectedTicket) this.closeDetail(false);
           leaveList();

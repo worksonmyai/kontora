@@ -1,7 +1,14 @@
 package daemon
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"log/slog"
+	"maps"
+	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -9,17 +16,25 @@ import (
 )
 
 func TestBoardContinuationAfterWindowChange(t *testing.T) {
-	row := func(id string) boardRow {
-		return boardRow{source: "primary", info: web.TicketInfo{ID: id, Title: id, Status: "open", Kontora: true, CanControl: true}}
+	row := func(id string) boardCandidate {
+		return boardCandidate{source: "primary", info: web.TicketInfo{ID: id, Title: id, Status: "open", Kontora: true, CanControl: true}}
 	}
 	q := web.BoardQueryRequest{View: "phone-column", Column: "open", GroupBy: "project",
 		Windows: []web.BoardWindow{{Column: ":eligible", Limit: 1}}, Excluded: []string{"a", "b", "nonmatching"}}
-	query := func(rows ...boardRow) web.BoardQueryResponse {
+	query := func(rows ...boardCandidate) web.BoardQueryResponse {
 		res := web.BoardQueryResponse{
 			Columns: map[string]web.BoardCount{}, SourceCounts: map[string]int{}, BoardActivity: newBoardActivity(0),
 			Facets: map[string]map[string]int{"project": {}, "agent": {}, "machine": {}, "epic": {}, "is": {}, "project_pick": {}},
 		}
-		filterBoardRows(q, &res, rows, map[string]bool{"open": true, "human_review": true}, nil, func(r *boardRow) web.TicketInfo { return r.info })
+		candidates := func(yield func(*boardCandidate) bool) {
+			for i := range rows {
+				if !yield(&rows[i]) {
+					return
+				}
+			}
+		}
+		filterBoardRows(q, &res, len(rows), candidates, map[string]bool{"open": true, "human_review": true}, nil,
+			func(r *boardRow) web.TicketInfo { return web.TicketInfo{ID: r.id} })
 		return res
 	}
 
@@ -37,11 +52,11 @@ func TestBoardContinuationAfterWindowChange(t *testing.T) {
 
 	for _, tc := range []struct {
 		name string
-		rows []boardRow
+		rows []boardCandidate
 	}{
-		{"removed before offset", []boardRow{row("b")}},
-		{"same count, different membership", []boardRow{row("b"), row("c")}},
-		{"added before offset", []boardRow{row("0"), row("a"), row("b")}},
+		{"removed before offset", []boardCandidate{row("b")}},
+		{"same count, different membership", []boardCandidate{row("b"), row("c")}},
+		{"added before offset", []boardCandidate{row("0"), row("a"), row("b")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) { assert.True(t, query(tc.rows...).Stale) })
 	}
@@ -65,8 +80,95 @@ func TestBoardContinuationAfterWindowChange(t *testing.T) {
 	assert.True(t, query(a, b).Stale)
 
 	q = web.BoardQueryRequest{View: "phone-home", Text: "custom runner", Windows: []web.BoardWindow{{Column: ":results", Limit: 1}}}
-	runner := boardRow{source: "primary", info: web.TicketInfo{ID: "runner", Title: "Custom runner", Status: "custom", Kontora: true, ExecutionActive: true}}
+	runner := boardCandidate{source: "primary", info: web.TicketInfo{ID: "runner", Title: "Custom runner", Status: "custom", Kontora: true, ExecutionActive: true}}
 	home := query(row("a"), runner)
 	assert.Equal(t, 1, home.Columns[":progress"].Total)
 	assert.Zero(t, home.Columns["in_progress"].Total)
+}
+
+func TestBoardQueryMixedSourcePagingAndInvalidation(t *testing.T) {
+	d := boardQueryFixture(40, 20)
+	team := d.secondary["team"]
+	cfg := d.config()
+	q := web.BoardQueryRequest{View: "desktop", Windows: []web.BoardWindow{{Column: "open", Limit: 100}}}
+	all := d.QueryBoard(t.Context(), q)
+	require.Len(t, all.Windows, 1)
+	key := func(row web.TicketInfo) string { return row.Source + "/" + row.ID }
+	var want []string
+	for _, row := range all.Windows[0].Tickets {
+		want = append(want, key(row))
+		if row.Source == "team" {
+			assert.Equal(t, team.board[row.ID], row, "a secondary card comes from the captured generation")
+		} else {
+			assert.Equal(t, d.buildTicketInfo(cfg, d.tickets[row.ID], false), row, "a primary card is built from the ticket")
+		}
+	}
+	require.Len(t, want, 11)
+	assert.Contains(t, want, "team/team-000000")
+
+	page := func(cursor string) web.BoardPage {
+		q := web.BoardQueryRequest{View: "desktop", Windows: []web.BoardWindow{{Column: "open", Limit: 4, Continue: cursor}}}
+		require.NoError(t, q.Validate())
+		res := d.QueryBoard(t.Context(), q)
+		require.False(t, res.Stale)
+		return res.Windows[0]
+	}
+	var got []string
+	var cursors []string
+	for cursor := ""; ; {
+		p := page(cursor)
+		for _, row := range p.Tickets {
+			got = append(got, key(row))
+		}
+		if p.Continue == "" {
+			break
+		}
+		cursor = p.Continue
+		cursors = append(cursors, cursor)
+	}
+	assert.Equal(t, want, got, "paged results match one large page")
+
+	srv, err := web.New(d, web.NewSSEBroker(), "127.0.0.1", 0, "", nil, "", slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	require.NoError(t, srv.Start())
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+	stale := func(cursor string) bool {
+		body, err := json.Marshal(web.BoardQueryRequest{View: "desktop", Windows: []web.BoardWindow{{Column: "open", Limit: 4, Continue: cursor}}})
+		require.NoError(t, err)
+		resp, err := http.Post("http://"+srv.Addr()+"/api/board/query", "application/json", bytes.NewReader(body))
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		require.Contains(t, []int{http.StatusOK, http.StatusConflict}, resp.StatusCode)
+		return resp.StatusCode == http.StatusConflict
+	}
+	// A change that keeps every identity and position keeps the cursor valid.
+	d.mu.Lock()
+	d.tickets["kon-000000"].ticket.Agent = "claude"
+	d.mu.Unlock()
+	assert.False(t, stale(cursors[0]))
+
+	original := team.board
+	next := maps.Clone(original)
+	newest := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	next["team-new"] = web.TicketInfo{ID: "team-new", Source: "team", Title: "New", Status: "open", CreatedAt: &newest}
+	d.secondaryMu.Lock()
+	team.board = next
+	d.secondaryMu.Unlock()
+	assert.True(t, stale(cursors[0]), "a new secondary generation reorders identities")
+
+	d.secondaryMu.Lock()
+	team.board = original
+	d.secondaryMu.Unlock()
+	assert.False(t, stale(cursors[0]))
+	d.mu.Lock()
+	delete(d.tickets, "kon-000000")
+	d.mu.Unlock()
+	assert.True(t, stale(cursors[0]), "a removed primary ticket reorders identities")
+}
+
+func TestBoardRowStorageIgnoresArchive(t *testing.T) {
+	for _, archived := range []int{0, 400} {
+		d := boardQueryFixture(100, archived)
+		assert.Equal(t, 100, primaryBoardInventory(d.config(), d.tickets))
+	}
 }

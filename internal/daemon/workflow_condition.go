@@ -92,7 +92,7 @@ func removeWorkflowCondition(cfg *config.Config, id string) error {
 func (d *Daemon) runGraphCondition(root, task context.Context, cfg *config.Config, log *slog.Logger, t *ticket.Ticket, path string, node config.WorkflowNode) {
 	repoPath := expandTilde(t.Path)
 	var wtPath string
-	if t.PullRequest() != nil {
+	if t.HasCheckoutInput() {
 		var prepared bool
 		repoPath, wtPath, prepared = d.prepareLaunchWorktree(task, prepareWorktreeParams{
 			cfg: cfg, log: log, t: t, filePath: path, ticketID: t.ID,

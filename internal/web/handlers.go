@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/worksonmyai/kontora/internal/attachments"
 	"github.com/worksonmyai/kontora/internal/companion"
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/session"
@@ -1044,7 +1045,13 @@ func writeServiceError(w http.ResponseWriter, err error) {
 		writePRLookupError(w, lookupErr)
 		return
 	}
+	if lookupErr, ok := errors.AsType[*BranchLookupError](err); ok {
+		writeBranchLookupError(w, lookupErr)
+		return
+	}
 	switch {
+	case errors.Is(err, attachments.ErrTooLarge):
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": err.Error()})
 	case errors.Is(err, ErrTicketNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 	case errors.Is(err, ErrLogNotFound):

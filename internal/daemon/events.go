@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/automation"
@@ -23,13 +24,23 @@ func (d *Daemon) initEvents() {
 	d.events = event.New(event.Options{
 		Log: d.log,
 		OnResult: func(consumer, result string, count int64) {
-			d.metrics.LifecycleEvents(context.Background(), consumer, result, count)
+			ctx := context.Background()
+			d.metrics.LifecycleEvents(ctx, consumer, result, count)
+			if result == "dropped" {
+				if name, ok := strings.CutPrefix(consumer, "plugin:"); ok {
+					d.metrics.PluginEventsDropped(ctx, name, count)
+				} else if id, ok := strings.CutPrefix(consumer, "subscription:"); ok {
+					name, _, _ := strings.CutLast(id, "/")
+					d.metrics.PluginEventsDropped(ctx, name, count)
+				}
+			}
 		},
 	})
 }
 
 func (d *Daemon) applyEventConsumers(cfg *config.Config) {
 	consumers := []event.Consumer{d.lifecycleHookConsumer(cfg), d.automationEventConsumer()}
+	consumers = append(consumers, d.bestEffortSubscriptions()...)
 	if plugins := d.plugins(); plugins != nil {
 		for _, plugin := range plugins.List() {
 			if len(plugin.Events) == 0 {
@@ -42,9 +53,11 @@ func (d *Daemon) applyEventConsumers(cfg *config.Config) {
 			consumers = append(consumers, event.Consumer{
 				Name: "plugin:" + plugin.Name,
 				Accept: func(e event.Event) bool {
-					return e.Plugin != plugin.Name && slices.Contains(plugin.Events, string(e.Kind))
+					return acceptsPluginEvent(plugin.Name, e) && slices.Contains(plugin.Events, string(e.Kind))
 				},
-				Handle: handle,
+				Handle: func(ctx context.Context, e event.Event) error {
+					return handle(subscriptionContext(ctx, plugin.Name, e), e)
+				},
 			})
 		}
 	}
@@ -141,9 +154,7 @@ func (d *Daemon) lifecycleHookConsumer(cfg *config.Config) event.Consumer {
 	return event.Consumer{
 		Name: "hooks",
 		Accept: func(e event.Event) bool {
-			switch e.Kind {
-			case event.TicketCreated, event.StatusChanged, event.WorktreeRemoved:
-			default:
+			if e.Kind != event.TicketCreated && e.Kind != event.StatusChanged && e.Kind != event.WorktreeRemoved {
 				return false
 			}
 			kind := string(e.Kind)
@@ -180,14 +191,17 @@ func (d *Daemon) lifecycleHookConsumer(cfg *config.Config) event.Consumer {
 }
 
 func (d *Daemon) removeTicketWorktree(cfg *config.Config, t *ticket.Ticket, repoPath string, checkout worktree.Checkout) (bool, error) {
-	if t.PullRequest() != nil && checkout.Path != d.pullRequestCheckoutPath(filepath.Base(repoPath), t.ID) {
-		return false, fmt.Errorf("%w: recorded pull request checkout is outside the ticket worktree", worktree.ErrRecoveryRequired)
+	if t.HasCheckoutInput() && checkout.Path != d.pullRequestCheckoutPath(filepath.Base(repoPath), t.ID) {
+		return false, fmt.Errorf("%w: recorded pull request or branch checkout is outside the ticket worktree", worktree.ErrRecoveryRequired)
 	}
 	removed, err := d.worktrees.TryRemoveCheckout(repoPath, checkout)
 	if removed {
 		e := ticketLifecycleEvent(cfg, t, repoPath)
 		e.Kind, e.Worktree, e.Branch = event.WorktreeRemoved, checkout.Path, checkout.Branch
-		d.events.Publish(e)
+		e.TriggerChain = t.RunTriggerChain()
+		if recordErr := d.publishPluginObservation(e); recordErr != nil {
+			d.log.Error("recording worktree removal", "err", recordErr)
+		}
 	}
 	return removed, err
 }

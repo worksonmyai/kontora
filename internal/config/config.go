@@ -107,6 +107,7 @@ type Config struct {
 	BranchNaming                 BranchNaming                  `yaml:"branch_naming"`
 	WorktreesDir                 string                        `yaml:"worktrees_dir"`
 	LogsDir                      string                        `yaml:"logs_dir"`
+	AttachmentsDir               string                        `yaml:"attachments_dir,omitempty"`
 	PluginsDir                   string                        `yaml:"plugins_dir,omitempty"`
 	Plugins                      map[string]Plugin             `yaml:"plugins,omitempty"`
 	Editor                       string                        `yaml:"editor"`
@@ -959,6 +960,9 @@ func (c *Config) applyCoreDefaults() {
 	if c.LogsDir == "" {
 		c.LogsDir = "~/.kontora/logs"
 	}
+	if c.AttachmentsDir == "" {
+		c.AttachmentsDir = "~/.kontora/attachments"
+	}
 	if c.PluginsDir == "" {
 		c.PluginsDir = DefaultPluginsDir
 	}
@@ -1221,7 +1225,7 @@ func (c *Config) Validate() error {
 		return err
 	}
 
-	for _, validate := range []func() error{c.validatePluginSettings, c.validateMetrics, c.validateNotifications, c.validateAssistant, c.validateStages, c.validateSummaryAgentKeys} {
+	for _, validate := range []func() error{c.validatePluginSources, c.validatePluginSettings, c.validateMetrics, c.validateNotifications, c.validateAssistant, c.validateStages, c.validateSummaryAgentKeys} {
 		if err := validate(); err != nil {
 			return err
 		}

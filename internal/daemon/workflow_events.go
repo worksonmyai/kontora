@@ -268,7 +268,7 @@ func (d *Daemon) releaseApplication(t *ticket.Ticket, path string, receipt *tick
 	plugin := ticket.IsPluginWaitKind(w.Kind)
 	cfg := d.config()
 	graph := cfg.Pipelines[t.Pipeline].Graph
-	if err := app.ValidateDeliveryWaitEvidence(graph, w); err != nil {
+	if err := app.ValidateWorkflowWaitEvidence(graph, t, s); err != nil {
 		return nil, workflowReleaseConflict(err.Error())
 	}
 	if !plugin {
@@ -322,11 +322,13 @@ func (d *Daemon) releaseApplication(t *ticket.Ticket, path string, receipt *tick
 	return &workflowEventApplication{workflowReleaseSource: source, After: after}, nil
 }
 
-func (d *Daemon) prepareReleaseDestination(t *ticket.Ticket, after *pipeline.GraphAdvance, freeze bool) error {
+func (d *Daemon) prepareReleaseDestination(t *ticket.Ticket, after *pipeline.GraphAdvance, freezeWait bool) error {
 	if after.Wait == nil {
+		// Replay can run after HEAD moves. Save the action inputs with the accepted release.
+		prepareActionAdvance(d.config(), t, after, false)
 		return nil
 	}
-	if freeze {
+	if freezeWait {
 		return d.prepareControlWait(t, after)
 	}
 	// Human and deployment destinations freeze their wait evidence at application.
@@ -757,7 +759,7 @@ func (d *Daemon) applyWorkflowEvent(event *workflowEvent, application *workflowE
 		if current.Status != ticket.StatusPaused || w.Disarmed || w.Phase != "pending" {
 			return errExecutionChanged
 		}
-		if err := app.ValidateDeliveryWaitEvidence(graph, w); err != nil {
+		if err := app.ValidateWorkflowWaitEvidence(graph, current, current.GraphState); err != nil {
 			return err
 		}
 		if err := validateReleaseWorkspace(current, w); err != nil {
@@ -767,13 +769,16 @@ func (d *Daemon) applyWorkflowEvent(event *workflowEvent, application *workflowE
 		after.State = after.State.Clone()
 		// An already disarmed destination records an arming failure, not a usable checkout.
 		if w := after.State.Wait; after.Wait != nil && w != nil && !w.Disarmed {
+			if err := app.ValidateWorkflowWaitEvidence(graph, current, after.State); err != nil {
+				return fmt.Errorf("arm workflow wait %q: %w", w.NodeID, err)
+			}
 			if err := validateWaitWorkspaceProgress(current, w); err != nil {
 				return fmt.Errorf("arm workflow wait %q: %w", w.NodeID, err)
 			}
 		}
 		// Register the next control wait / completion cleanup marker inside the
 		// same fresh ticket mutation, never after enqueueing or acknowledging it.
-		return d.finishControlAdvance(current, after)
+		return d.installControlAdvance(current, after)
 	})
 	if err != nil {
 		return err

@@ -1,5 +1,4 @@
-// Package hook runs the shell commands a user configures at a ticket's
-// lifecycle boundaries.
+// Package hook runs commands and callbacks at a ticket's lifecycle boundaries.
 package hook
 
 import (
@@ -14,7 +13,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/process"
 )
 
-// Spec is one command to run at a lifecycle event.
+// Spec is one step to run at a lifecycle event.
 type Spec struct {
 	// Name labels the hook in logs and errors. A hook without one is labelled
 	// by its event and position in the sequence.
@@ -24,6 +23,11 @@ type Spec struct {
 	// Fatal marks a hook whose failure stops the sequence: the resolved
 	// on_failure policy is pause rather than warn.
 	Fatal bool
+	// Callback runs instead of a shell command. It owns child cleanup and
+	// reports process.ErrTerminationUncertain if shutdown cannot be verified.
+	Callback func(context.Context, Context) error `json:"-"`
+	// Frozen automation launches must not run a replacement package's hook.
+	PluginIdentity string `json:"plugin_identity,omitempty"`
 }
 
 // Context supplies the hook environment and working directory.
@@ -98,7 +102,8 @@ func run(ctx context.Context, specs []Spec, hc Context, out io.Writer, onWarn fu
 			continue
 		}
 		err = fmt.Errorf("hook %s: %w", name, err)
-		if spec.Fatal || ctx.Err() != nil || (hc.RequireTermination && errors.Is(err, process.ErrTerminationUncertain)) {
+		strict := hc.RequireTermination || spec.Callback != nil
+		if spec.Fatal || ctx.Err() != nil || (strict && errors.Is(err, process.ErrTerminationUncertain)) {
 			return err
 		}
 		if onWarn != nil {
@@ -119,6 +124,11 @@ func runOne(ctx context.Context, spec Spec, hc Context, env []string, out io.Wri
 		var cancel context.CancelFunc
 		runCtx, cancel = context.WithTimeout(ctx, spec.Timeout)
 		defer cancel()
+	}
+
+	if spec.Callback != nil {
+		err := spec.Callback(runCtx, hc)
+		return withContextError(ctx.Err(), runCtx.Err(), spec.Timeout, err)
 	}
 
 	// The timeout is left to runCtx rather than process.RunParams.Timeout so
@@ -146,19 +156,29 @@ func executionError(ctxErr, runCtxErr error, timeout time.Duration, result proce
 			evidence = errors.Join(evidence, process.ErrTerminationUncertain)
 		}
 	}
-	switch {
-	case ctxErr != nil:
-		return errors.Join(ctxErr, evidence)
-	case errors.Is(runCtxErr, context.DeadlineExceeded):
-		return errors.Join(fmt.Errorf("timed out after %s: %w", timeout, context.DeadlineExceeded), evidence)
-	case evidence != nil:
-		return evidence
-	case err != nil:
-		return err
-	case result.ExitCode != 0:
+	if failure := withContextError(ctxErr, runCtxErr, timeout, evidence); failure != nil {
+		return failure
+	}
+	if err == nil && result.ExitCode != 0 {
 		return fmt.Errorf("exited with code %d", result.ExitCode)
 	}
-	return nil
+	return err
+}
+
+func withContextError(ctxErr, runCtxErr error, timeout time.Duration, evidence error) error {
+	if ctxErr != nil {
+		if errors.Is(evidence, ctxErr) {
+			return evidence
+		}
+		return errors.Join(ctxErr, evidence)
+	}
+	if errors.Is(runCtxErr, context.DeadlineExceeded) {
+		if !errors.Is(evidence, context.DeadlineExceeded) {
+			evidence = errors.Join(context.DeadlineExceeded, evidence)
+		}
+		return fmt.Errorf("timed out after %s: %w", timeout, evidence)
+	}
+	return evidence
 }
 
 // label identifies a hook in logs and errors. A hook that omits its name is

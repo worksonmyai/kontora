@@ -78,6 +78,7 @@ type executionRecord struct {
 	RestartRecovery      bool                        `json:"restart_recovery,omitempty"`
 	ContinuationPending  bool                        `json:"continuation_pending,omitempty"`
 	Continuation         bool                        `json:"continuation,omitempty"`
+	Inputs               string                      `json:"inputs,omitempty"` // Input fingerprint at launch; empty in older records.
 }
 
 type executionTransition struct {
@@ -227,7 +228,7 @@ func (d *Daemon) bindExecution(t *ticket.Ticket, p spawnAgentParams, params *Run
 	rec := &executionRecord{Invocation: inv, EpicID: epicID, Instance: d.instanceName,
 		Worktree: p.wtPath, Pipeline: t.Pipeline, TicketStage: t.Stage, Attempt: t.Attempt,
 		Branch: t.Branch, RepoPath: t.Path, RepoCommonDir: commonDir, Phase: "preparing", Agent: p.agentName, Run: p.run,
-		Status: t.Status, RunningStatus: t.RunningStatus}
+		Status: t.Status, RunningStatus: t.RunningStatus, Inputs: resumeInputFingerprint(t)}
 	if graph {
 		bindGraphInvocation(rec, t, p, node)
 	}
@@ -373,6 +374,9 @@ func bindGraphInvocation(rec *executionRecord, t *ticket.Ticket, p spawnAgentPar
 	}
 	rec.Invocation.ExitCodeCompletion = node.Completion == config.WorkflowCompletionExitCode
 	rec.Invocation.AllowOutputs = node.Type == "agent"
+	if rec.Invocation.AllowOutputs {
+		rec.Invocation.Worktree = rec.Worktree
+	}
 	rec.Invocation.Verdicts = slices.Clone(node.Verdicts)
 	rec.Invocation.WorkflowExecutionID = rec.GraphBefore.ExecutionID
 	rec.Invocation.NodeVisitID = rec.GraphBefore.VisitID
@@ -460,7 +464,7 @@ func classifyGraphExecution(rec *executionRecord, run *agentRun, failure string)
 	report, reported, err := readGraphReport(rec.Invocation)
 	run.Reported = reported
 	run.Verdict = ""
-	run.Outputs = nil
+	run.Outputs, run.Captures = nil, nil
 	if err == nil {
 		run.ResultSummary, run.NextStep = report.Summary, report.NextStep
 	}
@@ -482,6 +486,8 @@ func classifyGraphExecution(rec *executionRecord, run *agentRun, failure string)
 	default:
 		run.Outcome, run.OutcomeReason, run.Verdict = "complete", report.Summary, report.Verdict
 		run.Outputs = report.Outputs
+		// A capture that does not match the accepted outputs stays unbound; the paths remain references.
+		run.Captures, _ = session.ReadCaptures(rec.Invocation, report.Outputs)
 	}
 }
 
@@ -550,7 +556,8 @@ func executionGraphMatches(t *ticket.Ticket, rec *executionRecord) bool {
 
 func executionLifecycleMatches(t *ticket.Ticket, rec *executionRecord) bool {
 	return executionGraphMatches(t, rec) && t.Stage == rec.TicketStage && t.Pipeline == rec.Pipeline && t.Attempt == rec.Attempt &&
-		t.Branch == rec.Branch && t.Path == rec.RepoPath && !t.HasOwnershipMetadata()
+		t.Branch == rec.Branch && t.Path == rec.RepoPath && !t.HasOwnershipMetadata() &&
+		(rec.Inputs == "" || rec.Inputs == resumeInputFingerprint(t))
 }
 
 // Missing active-state fields identify journals written before custom-active runs.
@@ -686,6 +693,7 @@ func newRunHistory(t *ticket.Ticket, run agentRun, agent, stage string, index in
 	h.Verdict, h.NextStep, h.Wait = run.Verdict, run.NextStep, run.WaitState.Clone()
 	if run.Outcome == "complete" && !run.ForcePause {
 		h.Outputs = run.Outputs.Clone()
+		h.Captures = slices.Clone(run.Captures)
 	}
 	setGraphHistoryProvenance(&h, run.Execution)
 	return &h
@@ -912,7 +920,7 @@ func (d *Daemon) pauseMissingGraphExecutionLocked(cfg *config.Config, t *ticket.
 		NodeVisitID: t.GraphState.VisitID, DefinitionFingerprint: t.GraphState.DefinitionFingerprint},
 		Instance: d.instanceName, Pipeline: t.Pipeline, TicketStage: t.Stage, Attempt: t.Attempt,
 		Branch: t.Branch, RepoPath: t.Path, GraphBefore: t.GraphState.Clone(), Status: t.Status, RunningStatus: t.RunningStatus,
-		HookTermination: "pending"}
+		HookTermination: "pending", Inputs: resumeInputFingerprint(t)}
 	d.pauseGraphRecoveryLocked(t, path, rec, "workflow recovery: missing journal; effects are unknown; inspect before Retry", true)
 }
 
@@ -1399,6 +1407,9 @@ func (d *Daemon) branchHolderLocked(key string) (string, bool) {
 			return id, true
 		}
 		if w := supervisorReservation(ts.ticket); w != nil && w.Repository+"\x00"+w.Branch == key {
+			return id, true
+		}
+		if a := ts.ticket.ActionRun; a != nil && a.Repository+"\x00"+a.Branch == key {
 			return id, true
 		}
 	}

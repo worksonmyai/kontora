@@ -35,7 +35,7 @@ See [Shell completions](configuration.md#shell-completions) for ticket ID sugges
 | `TICKETS_DIR` | the same commands | Compatibility alias for the standalone `ticket` CLI. Read only when `KONTORA_TICKETS_DIR` is unset or blank. |
 | `KONTORA_AGENT` | `kontora note` | The configured name of the agent the run belongs to. The daemon exports it to the agents it spawns, so an agent's own note is signed with the name it runs as. `--author` outranks it. |
 | `KONTORA_STAGE` | agents and hooks | The stage the run belongs to. |
-| `KONTORA_TICKET_ID` | stage agents and lifecycle commands | Current ticket; blocks `done`, `cancel`, `move`, `pause`, `retry`, `skip`, `set-stage`, `schedule`, `workflow-restart`, and `release` on that ticket. Stage agents also cannot run `archive` or publish deployment receipts with `release`. |
+| `KONTORA_TICKET_ID` | stage agents and lifecycle commands | Current ticket; blocks `done`, `cancel`, `move`, `pause`, `retry`, `skip`, `set-stage`, `schedule`, `workflow-restart`, and `release` on that ticket. Stage agents also cannot run `archive`, `plugin run`, `plugin redeliver` or publish deployment receipts with `release`. |
 | `KONTORA_RESULT_VERSION` | `result`, `wait` | Bound protocol: `1` for legacy supervised runs, `2` for graph agents, `3` for wake-enabled graph agents. |
 | `KONTORA_WAKE_MAX` | `result`, `wait` | Captured positive wake allowance for version 3. |
 | `KONTORA_CHECK_TIMEOUT` | `result`, `wait` | Captured positive probe timeout as a Go duration for version 3. |
@@ -43,12 +43,13 @@ See [Shell completions](configuration.md#shell-completions) for ticket ID sugges
 | `KONTORA_NODE_VISIT_ID` | graph results | Current executable visit identity, retained on retry. |
 | `KONTORA_DEFINITION_FINGERPRINT` | graph results | Bound effective workflow definition fingerprint. |
 | `KONTORA_RESULT_VERDICTS` | graph results | JSON array of this node's declared verdicts. |
-| `KONTORA_RESULT_ALLOW_OUTPUTS` | graph results and Pi | The daemon sets `1` for graph agent nodes. Do not set it in agent or check configuration. |
+| `KONTORA_RESULT_ALLOW_OUTPUTS` | `result` and Pi | The daemon sets `1` for graph agent nodes and in-place follow-ups. Do not set it in agent or check configuration. |
 | `KONTORA_EXIT_CODE_COMPLETION` | graph results and Pi | The daemon sets `1` for an invocation bound to `completion: exit_code`. Set the mode in the workflow definition, not the environment. |
 | `KONTORA_INVOCATION_ID` | `result` | Identity of this physical invocation; changes on retry and resume-to-fresh fallback. |
 | `KONTORA_RESULT_TICKET` | `result` | Exact ticket identity bound to this invocation. |
 | `KONTORA_RESULT_STAGE` | `result` | Stage identity bound to this invocation. |
 | `KONTORA_RESULT_FILE` | `result` | Absolute path to the immutable per-invocation result artifact. |
+| `KONTORA_RESULT_WORKTREE` | `result` | The daemon sets the invocation's worktree for graph agent nodes and in-place actions. `result` copies reported files from inside it. Do not set it in agent or check configuration. |
 | `KONTORA_PAGER` | `view`, `logs`, `activity` | Pager command, split on whitespace the way `$EDITOR` is. Used only when stdout is a terminal, so a redirect or a pipe is never paged. Set but blank turns paging off. |
 | `TICKET_PAGER` | the same commands | Read when `KONTORA_PAGER` is unset, so a `ticket` user's setting carries over. |
 | `PAGER` | the same commands | The last fallback before the config's `pager`. |
@@ -61,7 +62,7 @@ The ticket directory environment variables override the config file. A stray exp
 
 The daemon sets `KONTORA_WORKFLOW_EXECUTION_ID` and the following variables for
 [command conditions](configuration.md#command-conditions). The `KONTORA_LAST_*`
-values refer to the latest agent or check result, not a prior condition evaluation.
+values refer to the latest agent, check or plugin action result. A condition evaluation does not replace that result.
 Unavailable `KONTORA_LAST_*` values are empty strings.
 
 | Variable | Value |
@@ -100,7 +101,7 @@ Forwarded client IP headers do not make a connection local.
 
 ### `kontora ls`
 
-Lists tickets. On a terminal with no flags it opens the kanban TUI; any filter, `--json`, `--static`, `--closed` or `--archived` makes it print instead. Done, cancelled and legacy `closed` tickets are hidden unless `--closed` is given; archived ones need `--archived`.
+Lists tickets. On a local terminal with no flags it opens the kanban TUI. Remote mode prints a table unless you pass `--tui`. Filters, `--json`, `--static`, `--closed` and `--archived` select printed output and conflict with `--tui`. Done, cancelled and legacy `closed` tickets are hidden unless `--closed` is given; archived ones need `--archived`.
 
 | Flag | Description |
 |------|-------------|
@@ -115,6 +116,7 @@ Lists tickets. On a terminal with no flags it opens the kanban TUI; any filter, 
 | `--limit N` | Print at most N tickets. |
 | `--json` | Print JSON instead of a table. |
 | `--static` | Print the static table even on a terminal. |
+| `--tui` | Open the interactive board on a terminal. Press `x` for plugin views and commands when connected. The file fallback cannot run commands. |
 
 `--ready` and `--blocked` select opposite sets and cannot be combined; passing both exits non-zero. Both follow scheduler order, oldest `created` first. Every other listing keeps the board's order: by status, then most recently touched.
 
@@ -197,6 +199,10 @@ Creates a ticket and prints its ID. Locally, omitting `--path` with `--parent EP
 | `--at TIME` | Schedule pickup for an instant: RFC 3339 (`2099-09-01T09:00:00+02:00`) or a local wall time (`"2099-09-01 09:00"`). |
 | `--after DURATION` | Schedule pickup this long from now, e.g. `90m`, `24h`, `3d`, `2w`. |
 | `--description-file PATH` | Read the markdown that follows the generated `# <title>` heading from a file, or `-` for stdin. |
+| `--template ID` | Create from a [ticket template](configuration.md#ticket-templates) through the daemon. Takes no title. |
+| `--input ID=VALUE` | Template input. Repeat for each input. |
+| `--input-file ID=PATH` | Template `text` or `textarea` input read whole from a local file. |
+| `--file ID=PATH` | Attach a local file to a template `file` input. See [attached files](#attached-files). |
 | `--quiet` | Print only the new ticket ID. |
 
 The ticket file is written once, complete. A ticket created with `--status open` is therefore never visible as `todo`, so a daemon with `auto_pick_up: true` watching the directory cannot claim it before you finish editing it. `--status open` also skips the repository check creation normally runs, because an open ticket is not ready to run.
@@ -220,6 +226,62 @@ for start operations, compatibility, and Pi-only `waiting`.
 `--kind epic` creates a passive epic in `open` and skips the repository check. It accepts `--agent` without starting it. It cannot be combined with a pipeline, `--parent`, `--at`, `--after` or `--status todo`. Creation never starts a supervisor. The daemon derives passive status from children. Use `kontora run EPIC_ID` to activate a supervisor; see [Epics](tickets.md#epics).
 
 `--at` and `--after` create the ticket `open` with a [`scheduled_at`](tickets.md#scheduled-pickup) stamp, in the same single write. An explicit empty value is an error. They cannot be combined with each other, or with `--status todo`: the schedule is what moves the ticket to `todo`. An `--at` already in the past is refused, and a scheduled ticket has its repository checked at creation the way a `todo` one does, because nobody is watching when it starts.
+
+#### Create from a template
+
+```sh
+kontora new --template implement-handoff --path ~/projects/astra-l --input feature="Chat settings" --input dry_run=false --status open
+```
+
+`--template` always goes through the selected daemon: the local daemon for this
+config, after the [board check](#local-daemon-connections), or the remote one.
+Without a daemon the command fails. It does not fall back to a local write.
+Ordinary `kontora new TITLE` still works offline.
+
+The command runs the same [preview](#kontora-template-command) first, then
+creates the ticket with the preview's token. Without `--status`, the ticket is
+an `open` draft. The daemon refuses the creation if the board, the config, the
+inputs or the target changed in between. The command does not retry. If the
+daemon cannot be reached during creation, the command reports an unknown result:
+check the board before you run it again.
+
+The template sets the title, description and workflow, and its checkout input
+sets the branches. A title or `--pipeline`, `--branch`, `--base-branch`,
+`--kind`, `--at`, `--after`, `--notify`, `--notify-channels` or
+`--description-file` is an error. An unknown input ID or one given twice is an
+error too. Write booleans as `true` or `false` and a branch as
+`PROJECT:BRANCH`. Write a pull request, or a pull request reference, as its
+URL, as `PROJECT:BRANCH` for the pull request whose head is that branch, or as
+the ID of a ticket whose saved pull request or branch names it. When several
+pull requests match, the command lists their links and stops; pass one of them.
+The CLI looks up pull requests and branches through the daemon the way the web
+form does. A preview with `--status todo` reports a checkout that is checked
+out elsewhere or held by another ticket as a blocker; save a draft instead. In local mode, a template without a
+checkout input uses the current git root when `--path` is omitted. Remote mode
+needs `--path` on the daemon host. `--quiet` prints only the ID. Warnings go to
+stderr.
+
+#### Attached files
+
+```sh
+kontora new --template implement-handoff --path ~/projects/astra-l --file handoff=~/Downloads/chat-settings.zip
+```
+
+`--file ID=PATH` fills a `file` input from a regular file on the machine that
+runs the command. Links and special files are refused. The preview reads only
+the file's name, size and SHA-256. Creation then streams the bytes to the daemon,
+which keeps them only if they match. If the file changed after the preview, the
+creation fails and no ticket is written. A file can be at most 100 MiB.
+
+The daemon keeps the bytes in its private `attachments_dir`, outside the board
+and every Git checkout. Each run of a workflow that declares the input gets a
+fresh verified copy under the ticket's log directory. Its path is
+`{{ .Ticket.Inputs.ID.Path }}` in the prompt. Kontora never unpacks or runs the
+file. If the stored bytes are missing or changed, the ticket pauses before any
+hook runs. Archiving keeps the files. Deleting the ticket, with `kontora delete`
+or in the web UI, removes them and their copies. A file input cannot be changed
+or removed after creation, and a ticket with files cannot be claimed from
+another board.
 
 ### `kontora view TICKET_ID`
 
@@ -477,7 +539,9 @@ to pass.
 
 The ticket must have a saved execution. The target can be an agent, check,
 action, loop or wait. The daemon refuses any target that can reach a condition
-without producing the result it needs. Unlike a restart at entry, `--from`
+without producing the result it needs. A path to a node that binds `delivery.commit`
+or `previous.outputs` also needs a preceding executable in the new execution.
+Start at or before the producer. Unlike a restart at entry, `--from`
 does not cancel a wait or clear recovery records. An active wait, queued
 continuation, running probe or pending recovery record blocks the request.
 Unresolved dependencies block a restart that would run an executable node.
@@ -577,7 +641,8 @@ For graphs, the owning daemon follows the `complete` port for an agent or the
 `pass` port for a check. The daemon can skip an action or condition only if all
 its ports lead to the same node. It cannot skip a wait, loop, or end node.
 The destination must be executable or an `end`. Otherwise, use `set-stage` to
-choose an executable node.
+choose an executable node. You cannot skip to an action that requires
+`delivery.commit` or `previous.outputs`. Run the producer first.
 
 A skip to an executable node queues dependency-ready work even with automatic
 pickup off. A skip to an end applies its configured status and keeps the
@@ -593,7 +658,8 @@ Selects a named legacy stage or an executable graph node ID. It preserves status
 For graphs, only selecting the current executable visit is a no-op. Any other
 selection creates a new visit in the same execution, even if the graph visited
 that node before. The target does not need an incoming edge from the current
-node. Use `kontora view TICKET_ID` to find node IDs and `kontora retry TICKET_ID`
+node. You cannot select a new visit at an action that requires `delivery.commit`
+or `previous.outputs`. Use `kontora view TICKET_ID` to find node IDs and `kontora retry TICKET_ID`
 to run a selection on a paused ticket.
 
 Before `skip` or `set-stage`, pause running work or an armed workflow wait.
@@ -701,6 +767,24 @@ kontora ticket unparent --source primary --expected-parent EPIC_ID TICKET_ID
 - `reparent` and `unparent` affect primary membership. A stale `--expected-parent` fails without clearing the newer parent. Older daemons without conditional unparent support cannot clear the parent through this command.
 
 A stage agent cannot use these mutations on its own ticket. Dashboard assistant auto-approval does not cover them.
+
+### `kontora template COMMAND`
+
+These commands read [ticket templates](configuration.md#ticket-templates) from
+the daemon. In local mode they verify that the daemon serves the selected ticket
+store. Pass `--url` and `--token` for a remote daemon. Template IDs must be exact.
+
+```sh
+kontora template list --json
+kontora template show --json implement-handoff
+kontora template preview --path ~/projects/astra-l --input feature="Chat settings" implement-handoff
+```
+
+- `list` prints each template's ID, name, workflow and description.
+- `show` prints the template with its inputs. The workflow's inputs come first, then the template's own. It also prints the template's group, its allowed projects and each input's default. `--json` prints them as `group`, `projects`, `defaults`, `workflow_inputs` and `template_inputs`.
+- `preview` prints the ticket the template would create: the machine and board, workflow, status, target, warnings, blockers and the rendered brief. It takes the same `--path`, `--input`, `--input-file`, `--file`, `--status`, `--agent` and `--parent` flags as [`kontora new --template`](#create-from-a-template). It creates no ticket, checkout, upload or queue entry. `--json` prints the [preview response](api.md#template-tickets).
+
+An older daemon without template preview makes the command fail. It does not fall back to ordinary creation.
 
 ### `kontora archive --days N`
 
@@ -1083,7 +1167,9 @@ markers, and phase checkpoints are not terminal results.
 
 #### Delivery outputs
 
-Only a complete graph agent result (version 2 or 3) can include `outputs`.
+A `complete` result can include `outputs` for a graph agent (version 2 or 3)
+or an in-place follow-up (version 2). Kontora records follow-up reports separately.
+They cannot supply [workflow inputs](configuration.md#plugin-workflow-inputs).
 Omit `outputs` if there is nothing verified to report. Use a single object for
 `commit` and `pull_request`. Each other kind is a nonempty ordered list of
 objects. Omit unused kinds and optional fields. All entry fields are nonblank
@@ -1150,8 +1236,25 @@ URLs can point to any provider unless the field requires a GitHub pull request.
 Use absolute HTTPS URLs with a host and without credentials or query strings.
 Omit signed or secret-bearing links rather than editing them. Local `path`
 values must be clean, slash-separated paths relative to the worktree without
-traversal. Kontora does not open links, copy files, or keep the worktree for a
-reference. Use a durable URL if the reference must survive worktree removal.
+traversal. Kontora never opens a reported URL.
+
+`kontora result` copies each `artifacts` or `documents` entry that names a
+regular file inside the worktree before it publishes the result, so the file
+stays available after the worktree is removed. The worktree is the one
+`KONTORA_RESULT_WORKTREE` names. A copy is at most 100 MiB, and one result
+keeps at most 250 MiB. There is no limit for a ticket or a board; deleting the
+ticket removes its copies. A missing path, a directory, a symbolic link that
+leaves the worktree or a file over the limit stays a reference only. If an
+artifact declares `sha256` and the file's bytes differ, the whole result is
+rejected. The captured bytes come from the agent: the agent runs the command
+and controls its environment, and a hard link can name a file outside the
+worktree. Kontora checks only that the bytes it serves are the bytes that were
+copied, not where they came from or whether they are safe. The copy sits next to the result file under `logs_dir`, so the
+command still needs no daemon. The acknowledgement then includes
+`captured_files`. Resubmitting the same result keeps the first copy. When the
+daemon accepts the result, it checks each copy again and lists it in the run's
+`history[].captures`. A daemon older than this version passes no worktree and
+nothing is copied.
 
 Kontora records outputs in `history[].outputs` in ticket detail and
 `kontora view --json` only after successful finalization. Outputs belong to the
@@ -1182,6 +1285,13 @@ its outputs for the displayed execution. For active tickets on phones, open
 Select a shortened SHA to copy the full value. If copying fails, select the value
 in the **Full SHA** field. Pull request links open GitHub. The web UI does not
 check GitHub for updates.
+
+Deliverables also lists `artifacts` and `documents`, newest run first; an item
+from an earlier workflow execution says so. A captured image (PNG, JPEG, GIF,
+WebP) or video (MP4, WebM) shows a preview, and every captured file has a
+**Download** link. A path without a capture is shown as text and never read. A
+reported URL is a link you open yourself; the page never requests it. Imported
+history and tickets from a secondary folder show no previews or downloads.
 
 Activated epic supervisor turns and their children, including rework, must report.
 Non-graph passive-epic children and unrelated tickets, annotations, and
@@ -1390,10 +1500,12 @@ Field names match regardless of case. Each field can appear only once per event.
   if the node declares any. An agent event with `outcome: blocked` must omit
   `verdict`. It takes the `blocked` edge if configured. Otherwise the simulation
   stops at that node with status `paused` and exits nonzero.
-- Action events supply only `node` and an outgoing `port`.
-- Human and deployment wait events use `wait: released` or, when configured,
-  `wait: timeout`. Plugin wait events use any outgoing port, including `timeout`.
-  Omit completion fields for all wait events.
+- Action events use `node` and an outgoing `port`, for example `{"node":"package","port":"uploaded"}`.
+- Wait events use `wait`, not `port`. For a plugin wait, supply a declared port,
+  for example `{"node":"checks","wait":"pass"}`. For a human or deployment wait,
+  use `released`. Any wait with a timeout also accepts `timeout`.
+- Omit `outcome`, `exit_code` and `verdict` for actions and waits. A successful
+  agent, action or non-timeout plugin probe can include [delivery outputs](#delivery-outputs).
 
 A command condition event supplies only `node` and `exit_code`, for example
 `{"node":"has-notes","exit_code":0}`. Do not supply `outcome`, `verdict`, or
@@ -1412,10 +1524,26 @@ For example, save this as `scenario.json` to try one repair and a human release:
 ]
 ```
 
-The trace prints ordered transitions and the final cursor. An end, an ordinary
-failure that pauses for lack of a failure edge, and a node missing its next
-event exit zero. A rejected transition, including an unexpected node or extra
-event after a pause or end, exits nonzero.
+For a plugin action followed by a wait that binds `delivery.commit`, supply the
+report on the action. The trace names the producer and the selected commit:
+
+```json
+[
+  {"node":"package", "port":"uploaded", "outputs":{
+    "commit":{"sha":"0123456789abcdef0123456789abcdef01234567", "subject":"Build package"}}},
+  {"node":"checks", "wait":"pass"}
+]
+```
+
+A probe's outputs belong to the wait transition. They do not replace the
+preceding executable's report. To test missing evidence, omit `outputs` and
+stop the scenario after `package`. The graph pauses at `checks` before the probe.
+For a complete example, run `kontora skills show plugins 'Test a workflow action'`.
+
+Read the `Final:` line. An end, a wait, missing scenario input and a pause for
+missing evidence or an ordinary failure without a failure edge all exit zero.
+A rejected transition, including an unexpected node or extra event after a
+pause or end, exits nonzero.
 
 Preflight explores agent verdicts that can fit in a result file, ordinary agent
 failures, and configured `blocked` edges. It explores representative check exits
@@ -1427,7 +1555,9 @@ of its branches.
 
 For a fresh ticket, preflight assumes there is no checkout until an agent, check,
 or action completes. It warns with a witness path if a deployment wait or a plugin wait that
-needs `worktree` or `commit` can be reached before then. Preflight assumes each
+needs `worktree`, `commit` or `delivery.commit` can be reached before then.
+It can warn about a producer that cannot supply a required report, but cannot
+verify a real report or Git ancestry. Preflight assumes each
 earlier wait can release or time out. It does not look for a checkout. At runtime,
 an existing checkout can let the wait start; it does not release the wait.
 
@@ -1450,6 +1580,9 @@ Pass `--run-plugin-doctor` only if you trust the config and its scripts. The fla
 
 ### `kontora plugin`
 
+For new extensions, start with the [API 2 guide](plugin-development.md#choose-an-extension).
+Use `plugin test` to execute Lua offline and `workflow-simulate` to check graph routing separately.
+
 | Command | What it does |
 |---------|--------------|
 | `kontora plugin list` | Print live plugin status, errors, and counters as JSON. Includes unconfigured bundled plugins. |
@@ -1457,18 +1590,48 @@ Pass `--run-plugin-doctor` only if you trust the config and its scripts. The fla
 | `kontora plugin describe NAME\|PATH` | Print the Lua descriptor as JSON. |
 | `kontora plugin check PATH` | Check the script and descriptor. Warn if a wait mode has `min_poll` below 10 seconds. |
 | `kontora plugin call NAME\|PATH METHOD` | Run `probe`, `action`, `deliver`, or `doctor` locally. Add `--fixture FILE` to run offline. `event` requires `--fixture`. |
-| `kontora plugin new [--wait\|--channel\|--action] PATH` | Write a starter `.lua` file. Defaults to a wait plugin. Refuses an existing file. |
+| `kontora plugin new [--wait\|--channel\|--action] PATH` | Write a legacy `.lua` script. Defaults to a wait plugin. Refuses an existing file. |
+| `kontora plugin test PACKAGE FILE` | Run an offline [callback sequence](plugin-fixture-operations.md#callback-sequences) from a version 2 JSON fixture. |
+| `kontora plugin schema [--lua] [NAME\|PATH]` | Print the API 2 schema or Lua language server definitions. Optionally include a package's public fields. |
+| `kontora plugin pack PATH --output FILE` | Write a new archive and print its SHA-256. |
+| `kontora plugin verify FILE [--sha256 DIGEST]` | Check an archive and print its digest. |
+| `kontora plugin install FILE --sha256 DIGEST` | Install with an independently obtained digest. Set `--plugins-dir` to the daemon's absolute plugin directory if it differs from the default. |
+| `kontora plugin rollback DIGEST` | Verify a previously installed archive under `--plugins-dir`. Like `install`, this prints the `package` setting without changing config. |
 
-`plugin list` and `plugin reload` require a reachable daemon web API. Both
-support `--url` and `--token`. The other subcommands run locally. If `plugin list` shows `status: error`, read `last_error`.
+### Daemon plugin commands
+
+Use `--url` and `--token` or a local daemon connection for `list`, `reload` and the commands below. Set up authentication before running commands, recovering results or inspecting diagnostics and deliveries. An anonymous connection to an open board is insufficient.
+
+| Command | What it does |
+|---------|--------------|
+| `kontora plugin catalog [--ticket ID]` | Show the applied command, view and settings catalog. Include the exact primary ticket ID to get its revision. |
+| `kontora plugin run PLUGIN/COMMAND [--ticket ID] [--args JSON]` | Submit a command with an argument object. Check the effects before using `--confirm`. |
+| `kontora plugin request REQUEST_ID` | Read a saved outcome without dispatching the command again. |
+| `kontora plugin inspect [NAME]` | Show applied versions, permissions, grants, worker resets, dropped events, queue age, retries, uncertain commands and view failures. |
+| `kontora plugin permissions NAME` | Compare the package's permission requests and effective grants. |
+| `kontora plugin logs NAME` | Show recent host diagnostics. These omit Lua output and raw callback errors. |
+| `kontora plugin deliveries` | List durable events with attempt counts and delivery states. |
+| `kontora plugin redeliver PLUGIN/SUBSCRIPTION EVENT_ID` | Retry an exhausted delivery. Check external effects first. |
+
+Stage agents cannot invoke `plugin run` or `plugin redeliver`, even for another ticket.
+
+Use `--revision` and `--target-revision` to require the catalog and ticket revisions you inspected. Omit `--target-revision` for board commands. To supply your own request ID, pass `--request-id ID`. Before dispatch, `run` prints the request ID and any revisions you omitted to stderr.
+
+After a disconnect, use `kontora plugin request REQUEST_ID` first. An `uncertain` result means the provider might already have applied the effect. Check the provider before issuing a new request.
+
+For an identical retry, pass the original `--request-id`, `--revision` and, for ticket commands, `--target-revision`. Keep the command, ticket, arguments and confirmation unchanged. The daemon returns the saved outcome even after a ticket edit or plugin removal. If the daemon has no receipt, it rejects stale revisions. Inspect the catalog and ticket again before starting a new request.
+
+If `plugin list` shows `status: error`, read `last_error`.
 The daemon can still be serving the previous runtime. If a reload request times
 out, check `plugin list` before retrying. The daemon may have applied the change.
 
-For `describe` and `call`, use a configured name, a bundled name, or a script path. A configured name takes priority over a file with the same name. Use `./ci.lua` to select the file directly, including when the config is invalid.
+### Local plugin calls
+
+For `describe` and `call`, use a configured name, a bundled name, a package directory, or a script path. For single-file API 2 packages, pass `package:./ci.lua` to `check`, `describe` and `call`. A plain `.lua` path selects the trusted legacy loader. A configured name takes priority over a file with the same name. Use `./ci.lua` to select the file directly, including when the config is invalid.
 
 Only call scripts you trust. Callbacks can use host modules, including commands and HTTP. State is temporary unless you pass `--state-dir PATH`.
 
-For an offline call, pass `--fixture FILE` and name an embedded plugin or a `.lua` file. Fixture mode does not read config or resolve configured aliases. Do not combine `--fixture` with `--config`, `--input`, `--state-dir`, `--with`, or `--plugin-with`. See [Test a callback offline](plugin-development.md#test-a-callback-offline) for the fixture format.
+For one offline call, pass `--fixture FILE` with a version 1 fixture and an explicit path or bundled plugin name. For API 2 callbacks that need grants, use `plugin test`. Fixture mode does not read config or resolve configured aliases. Do not combine `--fixture` with `--config`, `--input`, `--state-dir`, `--with`, or `--plugin-with`. See [Test a callback offline](plugin-development.md#test-a-callback-offline) for the fixture format.
 
 For an ordinary `plugin call`, `--plugin-with JSON` replaces the configured plugin-level settings. Descriptor defaults still apply. Use `--with JSON` for wait, action, or channel settings. With `doctor`, use either `--plugin-with` or its alias `--with`.
 
@@ -1479,7 +1642,7 @@ kontora plugin new --action ./example-action.lua
 kontora plugin call ./example-action.lua action
 ```
 
-An action returns a declared `port` and can include `summary` and `output`.
+An action returns a declared `port` and can include `summary` and `output`. API 2 actions and completed probes can also return structured `outputs`.
 
 A callback error prints a JSON error and exits 1. Argument, script-load, and
 fixture errors go to stderr and leave stdout empty. If the callback also
@@ -1546,7 +1709,8 @@ kontora skills list                 # the topics, one line each
 kontora skills list cli             # that topic's section headings
 kontora skills show tickets         # the whole topic as markdown
 kontora skills show cli "kontora new"   # one section of it
-kontora skills show plugins             # plugin setup, authoring, and examples
+kontora skills show plugins 'Choose a plugin'
+kontora skills show plugins 'Test a workflow action'
 ```
 
 The section argument matches a `##` or `###` heading: exactly first, then as a unique case-insensitive substring, so `show cli "kontora new"` prints `## kontora new`. An ambiguous name prints the candidates and exits 1, as does an unknown topic. A bare `new` is ambiguous because it also matches `kontora automation new`.
@@ -1585,7 +1749,7 @@ The HTTPS board hostname in native Pocket ID mode is for browsers. A daemon
 bearer token does not authenticate CLI requests there. Use the
 [local daemon connection](#local-daemon-connections) instead.
 
-Supported: `ls`, `view`, `new`, `init`, `update`, `delete`, `run`, `schedule`, `pause`, `retry`, `workflow-restart`, `release`, `cancel`, `done`, `move`, `skip`, `set-stage`, `note`, `summary`, `dep`, `undep`, `link`, `unlink`, `logs`, `activity`, `changes`, `stats`, all `ticket` and `automation` children, `review`, `annotate`, `config`, `attach`.
+Supported: `ls`, `view`, `new`, `init`, `update`, `delete`, `run`, `schedule`, `pause`, `retry`, `workflow-restart`, `release`, `cancel`, `done`, `move`, `skip`, `set-stage`, `note`, `summary`, `dep`, `undep`, `link`, `unlink`, `logs`, `activity`, `changes`, `stats`, all `ticket` and `automation` children, `review`, `annotate`, `config`, `attach` and [daemon plugin commands](#daemon-plugin-commands), including `plugin list` and `plugin reload`. Other `plugin` commands run locally.
 
 Rejected, because they act on local files: `edit`, `search`, `archive`, `estimate-compaction`, `sessions`, `doctor`, `start`, `setup`.
 

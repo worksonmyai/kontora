@@ -26,6 +26,29 @@ func actionGraph() *config.WorkflowGraph {
 	}
 }
 
+func TestGraphOverrideCannotSupplyActionProducer(t *testing.T) {
+	for _, binding := range []string{"delivery.commit", "previous.outputs"} {
+		t.Run(binding, func(t *testing.T) {
+			graph := actionGraph()
+			graph.Entry = "build"
+			graph.Nodes = append(graph.Nodes, config.WorkflowNode{ID: "build", Type: "agent"})
+			graph.Nodes[0].Inputs = []string{binding}
+			graph.Edges = append(graph.Edges, graphEdge("build", "complete", "package"))
+			start := AdvanceGraph(graph, "", freshGraphState(), nil)
+			_, err := SelectGraphNode(graph, start.Stage, start.State, "package")
+			require.ErrorContains(t, err, binding)
+			_, err = SkipGraphNode(graph, start.Stage, start.State)
+			require.ErrorContains(t, err, binding)
+
+			entered := AdvanceGraph(graph, start.Stage, start.State, completeGraphNode(start))
+			require.NotNil(t, entered.State.Producer)
+			same, err := SelectGraphNode(graph, entered.Stage, entered.State, "package")
+			require.NoError(t, err)
+			require.Nil(t, same.State)
+		})
+	}
+}
+
 func TestAdvanceGraphActionRoutesAndPreservesSummary(t *testing.T) {
 	graph := actionGraph()
 	graph.Nodes = append(graph.Nodes, config.WorkflowNode{ID: "review", Type: "agent", Handoff: config.WorkflowHandoffPrevious})

@@ -3,7 +3,9 @@
 In legacy shared-token mode, `/api/*` and `/ws/*` require the daemon token
 when one is configured. Send it in `Authorization: Bearer`. Browser clients
 can use the `kontora_token` cookie or `token` query parameter. Without a token
-in legacy mode, those routes require no credentials.
+in legacy mode, most routes require no credentials. Plugin diagnostics,
+[commands](#plugin-commands) and [durable deliveries](#plugin-deliveries),
+including their status reads, require authentication even on loopback.
 
 With native Pocket ID, the HTTPS board hostname requires a browser session.
 Kontora accepts a daemon bearer token only over a real loopback connection
@@ -60,6 +62,13 @@ When the web server is enabled, the following endpoints are exposed:
 | `GET /api/config/raw` | Read the full on-disk YAML configuration as JSON `content`, without redaction. See [Raw configuration](#raw-configuration). |
 | `PUT /api/config/raw` | Validate, replace, and reload the configuration using `content` and optional `expected_content`. See [Raw configuration](#raw-configuration). |
 | `GET /api/plugins` | List plugin runtime status and counters. See [Plugins](#plugins). |
+| `GET /api/plugins/catalog` | Discover applied commands, views and settings forms. Add `?ticket=ID` for a ticket revision. See [Plugin catalog](#plugin-catalog). |
+| `POST /api/plugins/view` | Render a [read-only view](#plugin-views) over a primary board snapshot. |
+| `POST /api/plugins/run` | Invoke a [plugin command](#plugin-commands). Requires authentication. |
+| `GET /api/plugins/requests/{id}` | Read a [command receipt](#plugin-commands) without repeating the command. Requires authentication. |
+| `GET /api/plugins/diagnostics` | Inspect applied versions, permissions, grants and counters. Requires authentication. |
+| `GET /api/plugins/deliveries` | Inspect [durable subscription deliveries](#plugin-deliveries). Requires authentication. |
+| `POST /api/plugins/redeliver` | Requeue one [failed delivery](#plugin-deliveries). Requires authentication. |
 | `POST /api/plugins/{name}/reload` | Reload the config and scripts for the running daemon. See [Plugins](#plugins). |
 | `GET /api/tickets/{id}/logs` | Get uncapped raw logs, optionally by `stage` or by exact `stage` and `run`. |
 | `GET /api/tickets/{id}/activity` | Get structured stage activity or plaintext fallback. Supports `stage`, `run`, `after`, and `log_tail_bytes`. |
@@ -188,18 +197,15 @@ them from the applied config:
 | Field | Entry |
 |-------|-------|
 | `channel_types` | `{type, plugin, secret, fields}`. `secret` says whether the type requires a credential. |
-| `wait_modes` | `{mode, plugin, fields, ports, needs, default_poll, min_poll}`. `needs` may be absent. `ports` lists only the script's ports. The graph must also define an edge for `timeout`. |
-| `action_modes` | `{mode, plugin, fields, ports}`. `ports` lists the outcomes declared by the action. |
+| `wait_modes` | `{mode, plugin, fields, ports, needs, inputs, default_poll, min_poll}`. Legacy `needs` and API 2 `inputs` are optional. The graph must add an edge for `timeout` to the declared ports. |
+| `action_modes` | `{mode, plugin, fields, ports, inputs}`. `ports` lists the outcomes declared by the action. `inputs` is optional. |
 | `web_views` | `{plugin, id, kind, label}`. `id` is local to the configured plugin. The supported `kind` is `human_review_queue`. Render `label` as text. |
 
-`type` and `mode` are qualified names. `plugin` is the config key. Each `fields`
-entry lists `name`, `type`, and optional `required`, `enum`, and `sensitive`.
-These entries do not include configured values or credentials.
-
-Use `web_views` from `GET /api/config` to discover views. Refetch the config on
-`config_reloaded`. A successful reload can add, change, or remove views. A rejected
-reload leaves the previous views active. `GET /api/plugins` reports runtime status,
-not the view catalog. See [web view declarations](plugin-development.md#add-a-human-review-queue).
+`type` and `mode` are qualified names. `plugin` is the config key. `inputs`
+lists the [workflow inputs](configuration.md#plugin-workflow-inputs) the mode
+supports, not the ones selected on a particular node. See [Plugin catalog](#plugin-catalog)
+for the field schema and API 2 views. The [Human review queue](plugin-development.md#add-a-human-review-queue)
+still uses `web_views` from `GET /api/config`.
 
 `GET /api/plugins` returns an array of status objects. Each includes `name`
 (the config key), `bundled`, and `status` (`loaded` or `error`). An entry may
@@ -210,7 +216,7 @@ without the plugin name as a prefix.
 
 | Field | Meaning |
 |-------|---------|
-| `active_runtime` | The runtime selected for new calls. Contains an opaque `install_id`, the script's declared `name` and `version`, the hex `source_sha256` of the Lua source, and `api_version` if declared. The install ID changes when Kontora replaces the runtime. An unchanged or failed reload or a Lua VM reset keeps the ID. A callback can still be running on the previous runtime. A failed install with no prior runtime omits this field. |
+| `active_runtime` | The runtime selected for new calls. Contains an opaque `install_id`, the script's declared `name` and `version`, the hex `source_sha256` of the script or package, and `api_version` if declared. The install ID changes when Kontora replaces the runtime. An unchanged or failed reload or a Lua VM reset keeps the ID. A callback can still be running on the previous runtime. A failed install with no prior runtime omits this field. |
 | `reload_error` | The last reload failure affecting this entry, with `message` and `scope`. The scope is `plugin` for a named candidate or `config` for a config-wide failure. A config-wide failure does not add a row when no plugin is installed. A successful reload clears the error. A draft rejected before saving does not set it. |
 | `calls`, `errors`, `timeouts` | Registry attempts and their errors or deadlines, including timeouts while waiting for a slot. Unavailable calls do not increment these counters. |
 | `callback_failures` | Calls that reached the Lua handler and returned an error. This includes invalid callback results and deadlines after the handler starts. |
@@ -242,6 +248,137 @@ name returns `404`. The daemon returns `409` if it rejects the reload and keeps
 the previous config, runtimes, and event subscriptions. Both endpoints return
 `503` if the plugin service is unavailable. After a transport failure, check
 plugin status before retrying: the reload can finish after the client disconnects.
+
+#### Plugin catalog
+
+`GET /api/plugins/catalog` returns the applied API 2 declarations, not the
+contents of a draft config. The response has opaque strings `board` and
+`revision`, plus three arrays (possibly empty):
+
+| Array | Entry |
+|-------|-------|
+| `commands` | `id`, `label`, `scope` (`board` or `ticket`), argument `fields` and `result` fields. Optional `effects` (strings), `confirmation` (text) and `timeout` (duration string). |
+| `views` | `id`, `label`, `kind` and optional `commands` (allowed command IDs). |
+| `forms` | `kind` (`plugin`, `channel`, `action` or `wait`), `id` and `fields` for a `with` map. Only declarations with settings have forms. |
+
+IDs use the configured key, for example `ci/refresh`. A `plugin` form uses the
+key alone. Match other forms by channel `type` or node `mode`, not the channel
+name or node ID. Fields have `name`, `type` and optional `doc`, `required`,
+`default`, `enum`, `sensitive`, `min`, `max`, `min_length`, `max_length`,
+`pattern`, `min_items` and `max_items`. Objects have `fields`; lists have an
+`items` schema. The catalog omits configured values and sensitive defaults.
+Edit the corresponding `with` in [raw configuration](#raw-configuration) with
+`expected_content`. The catalog revision cannot guard a config save.
+
+Add `?ticket=t-1` for the exact primary ticket's `target_revision`. Copy these
+identifiers unchanged into requests. Refetch the catalog after a reload or
+reconnect. A rejected reload leaves the previous catalog active.
+
+The catalog and view routes follow normal board access rules. The run, request
+lookup, diagnostics, deliveries and redeliver routes return `401` on a legacy
+board with no token. Configure authentication first. Bot, supervisor and worker
+credentials do not grant operator access. With Pocket ID, browser POSTs need
+the board's exact `Origin`.
+
+These routes send `Cache-Control: no-store`. The `run`, `view` and `redeliver`
+POSTs accept up to 512 KiB of JSON (`413` above that). Unknown fields, duplicate
+keys and unexpected parameters return `400`. Commands and views require
+`source: "primary"` (`403` for another source).
+
+#### Plugin diagnostics
+
+`GET /api/plugins/diagnostics` returns `plugins`, an array keyed by configured
+`name`. Compare `declared_name`, `version`, `api_version`, `source_sha256` and
+`install_id` with the release you expected. `permissions` lists what the
+package requested. `grants` lists what it can use, subject to callback scope.
+
+`calls`, `errors`, `timeouts`, `worker_resets`, `events_dropped`, `retries`,
+`uncertain_commands` and `view_failures` are runtime counters. They do not
+replace request lookup after a restart. `logs` contains up to 32 recent
+host summaries with UTC timestamps, without Lua output or raw callback errors.
+`pending`, `failed`, `quarantined` and `queue_age_seconds` come from the
+delivery journal. Age measures the time since the oldest pending event,
+including work in progress or waiting for a retry.
+
+#### Plugin commands
+
+Inspect the command, effects and target first. If `confirmation` is present,
+show that text and send `confirmed: true` only after approval. For example,
+`POST /api/plugins/run` for a ticket command takes:
+
+```json
+{
+  "board": "<board>", "revision": "<catalog revision>", "source": "primary",
+  "command": "ci/refresh", "ticket": "t-1", "target_revision": "<ticket revision>",
+  "request_id": "refresh-92f1", "args": {}, "confirmed": true
+}
+```
+
+Omit both `ticket` and `target_revision` for a board command. `args` defaults
+to `{}` and must be an object of at most 32 KiB. Choose a fresh `request_id`
+per operation on this board (1–128 ASCII letters, digits, `_` or `-`). Keep it
+before sending. The daemon checks the revisions again after waiting for the
+plugin. A stale request can return `409` before admission or a recorded
+`failed` result with `error.code: "conflict"` after admission. Inspect the new
+catalog and ticket before confirming a new request.
+
+Both `run` and `GET /api/plugins/requests/{id}` return `200` with `request_id`
+and `status`. Check `status` even on HTTP success:
+
+- `complete`: `result` contains the validated public result fields.
+- `failed`: `error` includes `code` and `message`. Inspect effects before retrying.
+- `uncertain`: no reliable result yet. The operation may still be running or
+  may have taken effect. Check the receipt again and inspect the target and
+  provider before doing anything that might repeat the effect.
+
+A disconnect does not cancel an admitted command. Look up the original ID on
+that board (`404` if no receipt exists). Repeating the identical request returns
+the stored outcome, even after a ticket edit or plugin removal. Reusing the ID
+with changed input returns `409`. Never issue a new ID just to recover a response.
+
+#### Plugin views
+
+`POST /api/plugins/view` takes the catalog identity and a qualified view ID:
+
+```json
+{"board":"<board>","revision":"<catalog revision>","source":"primary","view":"ci/badge","tickets":["t-1","t-2"]}
+```
+
+| `kind` | `tickets` |
+|--------|-----------|
+| `card_badge` | Batch 1–100 distinct visible primary ticket IDs. Match components by `ticket`, not position. |
+| `ticket_panel`, `ticket_tab`, `workflow_evidence` | Exactly one primary ticket ID. |
+| `page`, `board_filter`, `queue`, `today_widget`, `settings`, `command_menu` | Omit. |
+
+The response is `{"components":[...]}`. Render `text`, `badge`, `stat`,
+`key_value`, `table`, `ticket_list`, `progress`, `link`, `button` and `form`
+with client controls. Treat strings as text, never HTML or terminal commands.
+A button or form names a command; rendering it does not invoke that command.
+Views read snapshots, not live provider data. On `409`, discard the stale
+response and refresh the catalog and view. Ignore responses for a ticket or
+view the user has left.
+
+#### Plugin deliveries
+
+`GET /api/plugins/deliveries` returns one row per retained durable subscription
+delivery, not one per attempt. It excludes notification sends. Each row has `subscription`
+(`PLUGIN/SUBSCRIPTION`), `event_id`, `kind`, `state`, `attempts`, `created` and
+optional `reason` and `next` (retry time). Times use RFC 3339. The event payload
+is not included. `pending` includes in-flight attempts and scheduled retries.
+`acked` means the daemon recorded success. `failed` means automatic retries
+stopped. `quarantined` means the write was ambiguous or the subscription changed.
+
+After checking for an existing external effect and fixing the cause, send the
+exact pair from a `failed` row to `POST /api/plugins/redeliver`:
+
+```json
+{"subscription":"ci/index","event_id":"evt-1"}
+```
+
+`204` means requeued, not delivered. The attempt count resets and the event ID
+stays the same. `409` means the pair is not failed under the same subscription
+identity. Refetch the list after a conflict or disconnect. Quarantined rows
+cannot be requeued this way. See [delivery recovery](configuration.md#plugin-event-delivery).
 
 ### Raw configuration
 
@@ -504,6 +641,11 @@ Clients send JSON text messages:
 
 - `{"type":"resize","cols":200,"rows":50}` requests a new size for the shared pane.
   The most recent viewer to request a size controls that pane's dimensions.
+  The browser requests a size only when its own terminal host changes size.
+  A reset from another viewer's resize does not cause a request. When the browser
+  reconnects, the URL contains the current size of its terminal host instead of the
+  last shared grid. On open, the browser requests a size only if the host changed
+  while the socket connected.
 - `{"type":"input","data":"hello\n"}` sends UTF-8 input only with `rw=1`.
   Read-only pane streams discard input messages.
 
@@ -532,6 +674,33 @@ The browser cancels any history gesture and reports a refreshed view if the rese
 interrupts history review. Replacement snapshots are not appended to local
 history. Reconnecting or opening another subject also replaces the local buffer.
 Scrollback is not durable history and does not bound the browser's total memory.
+
+On desktop, leaving a ticket or supervisor Session tab for another detail tab keeps
+the stream open for 60 seconds. If you return within that time, the same socket and
+terminal show the output that arrived while the tab was hidden. After 60 seconds,
+the browser closes a read-only stream that is connected and idle. The browser keeps
+xterm.js, and the daemon removes the tmux viewer. When you return to Session, the
+browser opens one new stream. Its reset replaces the local history and reading
+position. Its size request can resize the shared pane for other viewers. The browser
+keeps the stream open for writable sessions, history review, input that is still
+being sent and live questions. It checks these conditions again when the 60 seconds
+end. A disconnect, a new stream or another subject cancels the timer. After a real
+disconnect, Retry is still necessary. Phone layouts, automation terminals and
+background browser tabs do not use this timer.
+
+Appearance settings include a Terminal renderer choice for the browser. The
+browser stores it in `localStorage` under `kontora-terminal-renderer`. It never
+writes the choice to `config.yaml` and other browsers do not see it.
+
+- Auto, the default, uses the WebGL renderer. If WebGL cannot load, the terminal
+  uses the DOM renderer. After a lost WebGL context, the browser tries WebGL one
+  more time. If the context is lost again, the terminal uses the DOM renderer
+  until the browser builds a new terminal or the choice changes. The socket stays
+  connected and Unicode 11 widths remain.
+- DOM uses the DOM renderer and never requests a WebGL context.
+
+A changed choice applies the next time a terminal opens. A retained terminal keeps
+its buffer and changes only its renderer.
 
 Snapshots cannot restore the current text attributes, saved cursor, character sets
 or custom tab stops from tmux.
@@ -648,12 +817,19 @@ clients clear the previous position.
 
 Graph history adds `workflow_execution_id`,
 `node_visit_id`, `definition_fingerprint`, and agent `template` provenance.
-A history row can include `outputs` from a successfully finalized graph agent
-invocation. The API returns single objects for `commit` and `pull_request` and
-ordered lists of objects for the other kinds. It omits unreported kinds and
-optional fields. `kontora view --json` exposes the same data. The
-`ticket_updated` event includes `commit` and `pull_request` only. Fetch
-`GET /api/tickets/{id}` for the output lists.
+A history row can include `outputs` from an accepted graph agent or plugin
+action. An accepted plugin probe reports `outputs` on the wait transition in
+`graph_execution.transitions[]`, not a new run. Pending or late probes and
+manual releases do not publish outputs. The API returns single objects for
+`commit` and `pull_request` and ordered lists of objects for the other kinds.
+It omits unreported kinds and optional fields. `kontora view --json` exposes
+the same data.
+
+`ticket_updated` omits captures, output lists, transition outputs and the
+outputs nested in wait inputs. It can include run `commit` and `pull_request`
+summaries within a shared 32 KiB budget, newest first. Refetch
+`GET /api/tickets/{id}` when `outputs_revision` changes or disappears, even if
+the run count is unchanged.
 
 | Key | Fields per object | Optional fields |
 | --- | --- | --- |
@@ -689,9 +865,26 @@ Example `history[].outputs`:
 }
 ```
 
-Outputs are read-only references from that invocation. A path can stop working
-when Kontora removes the worktree. A deployment output is neither a live status
-check nor a workflow receipt. See the [result contract](cli.md#delivery-outputs)
+Outputs are read-only references from that invocation. A deployment output is
+neither a live status check nor a workflow receipt.
+
+A reported path that `kontora result` copied is listed in `history[].captures`
+with `id` (such as `artifacts-0`), `output`, `index`, `path`, `size`, `sha256`
+and `media_type`. Other paths are references only and can stop working when
+Kontora removes the worktree.
+
+| Endpoint | Description |
+|----------|-------------|
+| `GET /api/tickets/{id}/runs/{invocation}/files/{capture}` | Download a captured file. Add `?view=1` to show a PNG, JPEG, GIF, WebP, MP4 or WebM file inline. |
+
+The daemon serves a capture only if the ticket is on its primary board, a local
+(not imported) complete history entry with that `invocation_id` lists it, and
+the bytes still match its size and SHA-256. Otherwise it returns `404`. The
+bytes, not the reported media type, decide whether `?view=1` is inline; every
+other file is `application/octet-stream` with `Content-Disposition:
+attachment`. Responses carry `Content-Security-Policy: default-src 'none';
+sandbox`, `Cache-Control: no-store` and `X-Kontora-SHA256`. The route needs the
+web token. See the [result contract](cli.md#delivery-outputs)
 for validation rules and upgrade and rollback instructions.
 
 Wait-capable `graph_execution` also exposes `wait`, `wake`, `wake_count`, and
@@ -701,6 +894,9 @@ The wait includes its ID, kind, phase, absolute times, poll count, output,
 For plugin waits, `graph_execution.wait.poll` is the effective interval in integer
 nanoseconds. The API omits this field when the effective interval is zero. The
 wait can also include `next_poll`, `probe_summary`, and `probe_error`.
+`graph_execution.wait.inputs` can show the frozen `bindings`, `producer`,
+`repository`, `commit` and `outputs`. Do not substitute the current checkout
+or a newer run for that evidence when inspecting a wait.
 An armed plugin wait that matches the active workflow can include `plugin_release` on the ticket if this daemon owns the wait.
 Its `config_revision` matches `/api/config`, and `remaining_ms` measures time to the deadline on the daemon clock.
 This projection is for CLI guidance. The daemon still checks release requests when it receives them.
@@ -1452,9 +1648,10 @@ change log. `ticket_updated` carries the changed ticket's projection;
 `ticket_deleted` removes that ticket. Secondary ticket events include `source`
 and must be keyed by `(source, id)`, independently of primary tickets. An
 unchanged secondary observation emits no secondary ticket updates.
-`plugins_updated` has the empty object `{}` as its data. It signals a change to
-plugin runtime status on reload, including failures. Refetch `GET /api/plugins`
-for the status. `config_reloaded` signals a new config snapshot.
+`plugins_updated` has the empty object `{}` as its data. It signals plugin
+state writes or a reload, including failures. Invalidate plugin views and
+refetch `GET /api/plugins` for status. `config_reloaded` signals a new config
+snapshot. Refresh `GET /api/config` and `GET /api/plugins/catalog`.
 
 Ticket update events omit `body`, `description`, and `description_tail`.
 Fetch `GET /api/tickets/{id}` for primary detail or
@@ -1534,10 +1731,34 @@ Browser editors change only `description` and show the protected tail read-only.
 
 ## Pull request inputs
 
-`GET /api/pr-lookup?url=...` looks up a GitHub pull request from the daemon.
+`GET /api/pr-lookup` looks up a GitHub pull request from the daemon. Name it
+with exactly one of:
+
+| Query | Finds |
+|-------|-------|
+| `url=LINK` | The pull request at that link. |
+| `project=NAME&branch=BRANCH` | Pull requests of the project's `github_repo` whose head is exactly `BRANCH` in that repository. |
+| `source=TICKET` | The pull request a ticket on this board saved: its pull request input or reference, then the pull request its current workflow execution delivered, then its project and branch. Notes and descriptions are never searched for links. |
+
+Add `mode=reference` for a [reference](configuration.md#pull-request-references)
+lookup, which also accepts forks, closed and merged pull requests. Add
+`ticket=ID` when you edit that ticket's input, so its own checkout does not
+count as a conflict.
+
 `status: found` includes a `pr` object with the PR link, repository, number,
-head branch, base branch, commit SHA, and matching project path. For a lookup
-that cannot be used, read `status` and `error`.
+head branch, base branch, commit SHA, state and matching project path. A
+reference lookup adds `head_repo`, and `fork` when the head repository differs.
+`source` says how the pull request was found: `link`, `branch`, `input` or
+`delivery`. When several pull requests match, `status` is `ambiguous` and
+`matches` lists them, newest first. Look one up by its link. For a checkout
+lookup, `blocker` explains why the checkout cannot start now, for example
+because the branch is checked out elsewhere or another ticket holds it. Such a
+ticket can only be saved as a draft. A Done ticket's checkout that the new
+ticket can [take over](tickets.md#take-over-the-checkout-of-a-done-ticket) is not a
+blocker. The template preview adds a warning that names that checkout
+instead. For a lookup that cannot be used, read
+`status` and `error`. `unverifiable` means GitHub no longer names the head
+repository.
 
 To create a ticket with a pull request input, send that input's ID and the
 link, commit SHA, and base branch from the lookup:
@@ -1570,10 +1791,193 @@ commit or base changed since lookup, the daemon returns `409` with
 `expected_path` to also detect changes to the head branch and project path.
 Review the new values before resending.
 
+Creating a ticket as `todo`, queueing a draft with `POST /api/tickets/{id}/run`
+or a move to `todo`, changing the pull request or branch of a `todo` ticket,
+and a template preview with `status: todo` check the checkout again. They
+return `409`, or a preview blocker, when the origin URL does not match the
+repository, the branch is checked out in another worktree that the ticket
+cannot take over, or another ticket is queued, active or running on it. Pickup
+checks the daemon's reservations again before it creates the worktree or runs
+a hook.
+
+A reference input takes the link and the reviewed `sha` from a reference
+lookup, plus optional `head_repo` and `state`. The daemon stores it as
+`type: github_pr_ref`. It never sets `path`, `branch` or `base_branch`:
+
+```json
+{"upstream": {"url": "https://github.com/example-org/widget-api/pull/7",
+  "sha": "1234567890abcdef1234567890abcdef12345678", "head_repo": "someone/widget-api", "state": "merged"}}
+```
+
+If the reference's head commit, head repository or state changed since the
+lookup, or the lookup fails, the daemon returns the lookup result with `input`
+set to the reference's input ID, so a client can show it in that input.
+
+## Branch inputs
+
+`GET /api/branch-lookup?project=NAME&branch=BRANCH&base=BASE` looks up a branch
+in a configured project. `project` is a key under `projects:` in the config,
+not a path. `base` is optional; without it the daemon uses the default branch
+of `origin`. When you edit a saved ticket's input, add `ticket=ID`: that
+ticket's own worktree of the branch then does not count as `occupied`. A
+completed lookup returns HTTP 200. Read `status`:
+
+| `status` | Meaning |
+|----------|---------|
+| `found` | `branch` holds `project`, `path`, `branch`, `source`, `sha`, `origin_sha`, `base` and `base_sha`. |
+| `invalid` | The branch or base is not a valid branch name, or the project path is not the root of a Git checkout. |
+| `unsafe` | The branch is `main`, `master`, the default branch or the base, is a symbolic ref locally or on `origin`, or differs from a local branch only in letter case. |
+| `missing` | The branch is not local or on `origin`, or the base is not on `origin`. |
+| `behind`, `diverged` | The local branch does not contain the `origin` branch. |
+| `occupied` | The branch is checked out in another worktree, and it is not a Done ticket's checkout that the new ticket can take over. |
+| `unknown` | `origin` has commits the checkout has not fetched, so Kontora cannot compare them with the local branch. The lookup never fetches. Run `git fetch origin` in the project and look up again. |
+| `unconfigured` | No project has that name. |
+| `network` | `origin` could not be read. Retry. |
+
+To create a ticket with a branch input, send the `branch` object from the
+lookup as the input value:
+
+```json
+{
+  "template": "resolve-branch",
+  "status": "open",
+  "inputs": {
+    "target": {
+      "project": "widget-api",
+      "path": "~/projects/widget-api",
+      "branch": "feature/widget",
+      "source": "local",
+      "sha": "1234567890abcdef1234567890abcdef12345678",
+      "origin_sha": "",
+      "base": "main",
+      "base_sha": "abcdef1234567890abcdef1234567890abcdef12"
+    }
+  }
+}
+```
+
+The daemon repeats the lookup and sets `path`, `branch` and `base_branch` from
+it. If any value changed since the lookup, it returns `409` with
+`status: changed` and the current `branch`. Other lookup failures return `409`
+with the same body as the lookup, or `400` for `invalid`. Review the new values
+before resending. Use the same input shape with `PUT /api/tickets/{id}`. On a
+`PUT`, the ticket's own recorded worktree of the branch is not `occupied`.
+
+A saved ticket stores the input with `type: git_branch` and without `path`.
+Its `path`, `branch` and `base_branch` follow the input. The daemon refuses a
+direct change to them, and a workflow switch or transfer that would detach or
+replace the input, with `400` or `409`. A refused request changes nothing.
+
 `GET /api/config` lists available `templates` and includes `inputs` and
 `pushes` in workflow entries under `pipeline_infos`. For a legacy workflow,
 `stage_agents` lists the configured agent for each entry in `stages`, in the
 same order.
+
+## Template tickets
+
+Two routes preview and create a ticket from a template. The web form and
+`kontora new --template` use them, so both show the same result for the same
+inputs. Older clients can still send `template` to `POST /api/tickets`.
+
+| Endpoint | Description |
+|----------|-------------|
+| `POST /api/templates/preview` | Resolve the ticket without creating it. Returns `200` with the preview. |
+| `POST /api/templates/create` | Create the previewed ticket. Requires `preview_token`. Returns `201` with the ticket. |
+
+Both take `template` and the optional `path`, `pipeline`, `agent`, `status`,
+`parent` and `inputs`. A `pipeline` must name the template's workflow. The
+template renders the title and description, so `title`, `body`, `description`,
+`kind`, `branch`, `base_branch` and `scheduled_at` return `400`. So do unknown
+fields, a key that occurs twice anywhere in the body, and an unknown or invalid
+input. Input values use the same JSON as `POST /api/tickets`: a string for
+text, `textarea`, `choice`, `url` and `ticket` inputs, `true` or `false` for a
+`boolean`, and the lookup objects above for pull request and branch inputs. A
+`file` input is `{"name", "size", "sha256"}` in the preview. On creation, add
+the `upload` ID from [`POST /api/attachments`](#attached-files). A client cannot
+send an attachment `id`.
+
+```json
+{
+  "template": "implement-handoff",
+  "path": "~/projects/astra-l",
+  "inputs": {"feature": "Chat settings", "dry_run": false}
+}
+```
+
+The preview has `title`, `body`, `pipeline`, `agent`, `status`, `path`,
+`project`, `branch`, `base_branch`, `parent`, `checkout` (the input that selects
+the checkout, if any), `host`, `instance`, `board`, `config_revision`, the
+normalized `inputs`, `pushes`, `warnings`, `blockers` and `preview_token`.
+Without an explicit `status`, the ticket is an `open` draft. A preview does not
+generate an ID, write a ticket, create a checkout or queue anything.
+
+`blockers` lists what prevents creation at the requested status, for example a
+path that is not a Git repository when `status` is `todo`. While a blocker
+remains, the preview has no `preview_token` and creation returns `409`. A
+draft skips the repository check.
+
+The token covers the board, the configuration revision and every resolved field
+of the preview. Creation resolves the ticket again and returns `409` if the
+result differs, for example after a config reload, an input change or a new
+pull request head. Preview again and review the result. The token is a
+stale-state check. It grants no permission. A client must not retry a creation
+whose result it did not receive. It must check the board first.
+
+## Follow-ups
+
+| Endpoint | Description |
+|----------|-------------|
+| `POST /api/follow-ups/preview` | Resolve a follow-up without creating a ticket, reserving a checkout or starting an agent. |
+| `POST /api/follow-ups/start` | Start the previewed follow-up. Requires `preview_token`. |
+| `POST /api/tickets/{id}/actions/{action}/stop` | Stop an in-place action this daemon runs. |
+| `POST /api/tickets/{id}/actions/{action}/release` | Settle an action whose termination is unknown. Body `{"confirm_stopped": true}`. |
+| `GET /api/tickets/{id}/actions/{action}/log` | The end of the action's agent log, as plain text. |
+
+The request has `source` (a ticket ID), `mode` (`linked` or `in_place`),
+`template`, and the optional `delivery`, `agent` and `inputs`. `delivery` names
+one report of the source: `{"kind": "commit", "invocation", "sha"}` or
+`{"kind": "pull_request", "invocation", "url"}`, where `invocation` is the
+history entry's `invocation_id`. The template and the source decide the title,
+body, path, status and branches, so `title`, `body`, `description`, `path`,
+`pipeline`, `status`, `parent`, `branch` and `base_branch` return `400`, as do
+unknown fields and repeated keys. A delivery that the source no longer records
+returns `409`; the daemon never substitutes another one.
+
+The preview is the [template preview](#template-tickets) plus `mode`,
+`source`, `delivery`, and for `in_place` the `worktree` and `head` it would run
+in. A blocked in-place preview lists `alternatives`, which is `["linked"]` when
+the checkout is missing. The token also covers the whole source ticket except
+its `links`, so any other change to it after the preview returns `409`.
+
+A linked start returns `201` with `{"mode": "linked", "id", "status"}`. If the
+reciprocal link fails, the draft exists and `link_error` says why. Linking the
+two tickets again repairs it. A retry with the same token returns `200`,
+`"existing": true` and the same draft. An in-place start returns `200` with
+`{"mode": "in_place", "id", "status", "action"}`. The source shows the
+reservation in `action_run` and, after the action, a history entry with
+`"kind": "action"` and `action` (`id`, `worktree`, `branch`, `head`,
+`result_head`, `dirty`). A follow-up's detail has `follow_up_link_missing`
+while the link is incomplete.
+
+## Attached files
+
+| Endpoint | Description |
+|----------|-------------|
+| `POST /api/attachments?name=&size=&sha256=` | Upload the bytes for a `file` input. Optional `media_type`. Returns `201` with `upload_id`. |
+| `GET /api/tickets/{id}/files/{attachment}` | Download a file of the ticket. |
+
+The upload body is the raw file with `Content-Type: application/octet-stream`
+and a `Content-Length` equal to `size`. The daemon keeps the bytes only if the
+size and SHA-256 match, and returns `400` otherwise. It returns `413` when a
+file, ticket or board limit is reached. An upload expires after an hour unless a
+creation uses it. Uploading creates no ticket.
+
+A download returns the stored bytes as `application/octet-stream` with
+`Content-Disposition: attachment` and an `X-Kontora-SHA256` header. It returns
+`404` unless the ticket exists on this daemon's primary board, names that
+attachment and is the same ticket the file was created for. A deleted ticket,
+another board and a new ticket that reuses the ID get no bytes. Stored bytes
+that fail verification are never served. Both routes need the web token.
 
 ## Ticket branch fields
 

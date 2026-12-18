@@ -1,0 +1,23 @@
+agents: {claude: {binary: claude}}
+plugins:
+  ci:
+    path: legacy_v1_ci.lua
+    with: {project: warehouse}
+  alerts: {path: legacy_v1_unversioned.lua}
+notifications:
+  channels:
+    builds: {type: alerts/chat, with: {room: builds}}
+pipelines:
+  build:
+    version: 2
+    entry: submit
+    nodes:
+      - {id: submit, type: action, mode: ci/submit, with: {job: lint}}
+      - {id: check, type: wait, mode: ci/checks, with: {job: lint}, timeout: 1h}
+      - {id: finish, type: end, status: done}
+      - {id: review, type: end, status: paused}
+    edges:
+      - {from: {node: submit, port: queued}, to: check}
+      - {from: {node: check, port: pass}, to: finish}
+      - {from: {node: check, port: fail}, to: review}
+      - {from: {node: check, port: timeout}, to: review}

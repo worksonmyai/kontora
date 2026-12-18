@@ -729,6 +729,8 @@ func secondaryClaimRefusal(t *ticket.Ticket) error {
 		return fmt.Errorf("ticket has an invocation marker")
 	case t.AnnotationReturnStatus != "":
 		return fmt.Errorf("ticket has pending annotations")
+	case t.ActionRun != nil:
+		return ticket.RefuseActionRun(t, "claim")
 	case t.HasOwnershipMetadata():
 		return ticket.ErrManaged
 	default:
@@ -1040,8 +1042,12 @@ func validateClaimSettings(cfg *config.Config, t *ticket.Ticket, settings ticket
 	}
 	// Transfer discards the old cursor. Required inputs can be filled before queueing.
 	if settings.Pipeline != nil && *settings.Pipeline != "" {
-		if _, ok := cfg.Pipelines[*settings.Pipeline]; !ok {
+		pipeline, ok := cfg.Pipelines[*settings.Pipeline]
+		if !ok {
 			return fmt.Errorf("%w %q", web.ErrUnknownPipeline, *settings.Pipeline)
+		}
+		if err := checkoutDeclarationConflict(pipeline.Inputs, t.Inputs); err != nil {
+			return err
 		}
 	}
 	if settings.Agent != nil && *settings.Agent != "" {

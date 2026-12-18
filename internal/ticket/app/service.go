@@ -124,6 +124,9 @@ func ReviewRevision(t *ticket.Ticket) (string, error) {
 	case t.InvocationID != "" || t.GraphState != nil && t.GraphState.Continuation:
 		return "", fmt.Errorf("%w: execution or a workflow wait owns ticket %s", ErrInvalidState, t.ID)
 	}
+	if err := refuseAction(t, "complete the review of"); err != nil {
+		return "", err
+	}
 	if err := validateStatusMove(t, t.ID, ticket.StatusDone); err != nil {
 		return "", err
 	}
@@ -177,8 +180,19 @@ func (s *Service) CompleteReview(id, expected string, checkExecution func(*ticke
 	})
 }
 
+// refuseAction blocks lifecycle changes while an in-place action holds the ticket.
+func refuseAction(t *ticket.Ticket, verb string) error {
+	if err := ticket.RefuseActionRun(t, verb); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidState, err)
+	}
+	return nil
+}
+
 func validateStatusMove(t *ticket.Ticket, resolved string, status ticket.Status) error {
 	if err := refuseEpic(t, resolved, "move"); err != nil {
+		return err
+	}
+	if err := refuseAction(t, "move"); err != nil {
 		return err
 	}
 
@@ -331,6 +345,9 @@ func validateRetry(t *ticket.Ticket, resolved string) error {
 	if err := refuseEpic(t, resolved, "retry"); err != nil {
 		return err
 	}
+	if err := refuseAction(t, "retry"); err != nil {
+		return err
+	}
 	if t.IsRunning() || t.Status == ticket.StatusTodo || t.Status == ticket.StatusArchived {
 		return fmt.Errorf("%w: cannot retry ticket in status %s", ErrInvalidState, t.Status)
 	}
@@ -475,6 +492,9 @@ func (s *Service) skip(id string) (Result, error) {
 }
 
 func (s *Service) stageChangePipeline(t *ticket.Ticket) (config.Pipeline, error) {
+	if err := refuseAction(t, "change the stage of"); err != nil {
+		return nil, err
+	}
 	if t.GraphState != nil || s.cfg().Pipelines[t.Pipeline].IsGraph() {
 		return nil, fmt.Errorf("%w: skip and set-stage for graph workflows require the owning daemon", ErrInvalidState)
 	}
@@ -533,8 +553,14 @@ func (s *Service) SetStage(id, stage string) (Result, error) {
 // project default fills a field instead of replacing a value the ticket chose.
 // "none" is how a caller asks for the field to be cleared.
 func (s *Service) resolveInitFields(cfg *config.Config, t *ticket.Ticket, req InitRequest) (pipeline, agent string, err error) {
-	if t.PullRequest() != nil && (req.Path != "" && req.Path != t.Path || req.Branch != "" && req.Branch != t.Branch) {
-		return "", "", fmt.Errorf("%w: path and branch follow the pull request; edit the pull request input", ErrInvalidState)
+	nonEmpty := func(s string) *string {
+		if s == "" {
+			return nil
+		}
+		return &s
+	}
+	if err := ValidateCheckoutFields(t, nonEmpty(req.Path), nonEmpty(req.Branch), nil); err != nil {
+		return "", "", err
 	}
 	// The project is keyed by the path the ticket ends up with, which req.Path
 	// overrides when set.
@@ -561,6 +587,9 @@ func (s *Service) resolveInitFields(cfg *config.Config, t *ticket.Ticket, req In
 	if pipeline != "" {
 		if steps, ok := cfg.Pipelines[pipeline]; !ok || (!steps.IsGraph() && len(steps.Legacy) == 0) {
 			return "", "", fmt.Errorf("%w: unknown pipeline %q", ErrInvalidState, pipeline)
+		}
+		if reason := CheckoutDeclarationConflict(cfg.Pipelines[pipeline].Inputs, t.Inputs); reason != "" {
+			return "", "", fmt.Errorf("%w: %s", ErrInvalidState, reason)
 		}
 	}
 	// Init validates what it writes. An agent the ticket already carries is
@@ -794,4 +823,39 @@ func stageIndex(pipeline config.Pipeline, stageName string) int {
 		}
 	}
 	return -1
+}
+
+// CheckoutDeclarationConflict explains why a workflow that declares a different
+// pull request or branch input from the one the ticket holds cannot run it.
+// The ticket keeps following its own input, so the declared one could never
+// be filled. It returns "" when there is no conflict.
+func CheckoutDeclarationConflict(defs []config.InputDefinition, values ticket.InputValues) string {
+	id := values.CheckoutInputID()
+	if id == "" {
+		return ""
+	}
+	var kind string
+	switch values[id].(type) {
+	case ticket.GitHubPRInput, *ticket.GitHubPRInput:
+		kind = config.InputGitHubPR
+	case ticket.GitBranchInput, *ticket.GitBranchInput:
+		kind = config.InputGitBranch
+	}
+	for _, def := range defs {
+		if config.IsCheckoutInput(def.Type) && (def.ID != id || def.Type != kind) {
+			return fmt.Sprintf("the workflow declares %s input %q, but this ticket follows input %q; create a new ticket", def.Type, def.ID, id)
+		}
+	}
+	return ""
+}
+
+// ValidateCheckoutFields refuses direct path, branch and base branch changes on
+// a ticket whose pull request or branch input selects its checkout. A nil
+// field is not changed.
+func ValidateCheckoutFields(t *ticket.Ticket, path, branch, baseBranch *string) error {
+	changed := func(field *string, current string) bool { return field != nil && *field != current }
+	if t.HasCheckoutInput() && (changed(path, t.Path) || changed(branch, t.Branch) || changed(baseBranch, t.BaseBranch)) {
+		return fmt.Errorf("%w: path, branch and base branch follow the pull request or branch input; edit that input", ErrInvalidState)
+	}
+	return nil
 }

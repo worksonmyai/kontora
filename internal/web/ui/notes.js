@@ -48,6 +48,8 @@ export function kontoraNotes() {
     noteEditSubmitting: false,
     noteDeleteTarget: null,
     noteDeleteSubmitting: false,
+    // The note whose Markdown the clipboard refused; its source is shown for manual selection.
+    noteCopyFailed: null,
     // The pool the add-reaction button cycles. A picker would be the real
     // affordance; this is what the design ships with.
     noteEmojiPool: ['👍', '👀', '🎉', '🙏'],
@@ -59,6 +61,15 @@ export function kontoraNotes() {
     // own notes apart from everyone else's.
     noteMe() {
       return this.configCache?.author || '';
+    },
+
+    // Copies the note's own Markdown: no byline, no rendered HTML, and no
+    // request to the daemon, so it works on read-only tickets too.
+    async noteCopyMarkdown(n) {
+      if (!n?.text) return;
+      const id = n.id ?? null;
+      const copied = await this.workflowCopy(n.text, 'Markdown');
+      this.noteCopyFailed = copied ? null : id;
     },
 
     noteIsMine(n) {
@@ -118,18 +129,23 @@ export function kontoraNotes() {
     // note never disappears without being deleted.
     notesFeed() {
       var notes = this.selectedTicket?.notes || [];
-      var byID = {};
-      notes.forEach(function (n) { byID[n.id] = n; });
+      var ids = new Set(notes.map(n => n.id));
+      var replies = new Map();
+      notes.forEach(function (n) {
+        if (!n.parent_id) return;
+        if (!replies.has(n.parent_id)) replies.set(n.parent_id, []);
+        replies.get(n.parent_id).push(n);
+      });
 
       var items = [];
       notes.forEach((n) => {
-        if (n.parent_id && byID[n.parent_id]) return;
+        if (n.parent_id && ids.has(n.parent_id)) return;
         items.push({
           kind: 'note',
           key: 'n:' + n.id,
           at: n.at || '',
           note: n,
-          replies: notes.filter(function (r) { return r.parent_id === n.id; }),
+          replies: replies.get(n.id) || [],
         });
       });
       // A question from the live session is not a saved note. Its reply

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/cli/remote"
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/logfmt"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
 	"github.com/worksonmyai/kontora/internal/ticket/store"
@@ -90,16 +92,36 @@ func (s *apiSource) AttachmentAvailable() bool {
 }
 
 func (s *apiSource) Diagnostic() string {
+	if s.localConfig == nil {
+		return pluginHost(s.client) + " · local attachment disabled"
+	}
 	s.mu.RLock()
 	changed := s.boardChanged
 	s.mu.RUnlock()
 	if changed {
-		return "daemon board identity changed; attachment disabled until the TUI restarts"
+		return "daemon board identity changed; attachment disabled and plugin commands unavailable until the TUI restarts"
 	}
 	if s.AttachmentAvailable() {
 		return ""
 	}
 	return "attachment disabled: a verified board and its local launch journal are required"
+}
+
+func pluginHost(client *remote.Client) string {
+	if u, err := url.Parse(client.Base()); err == nil && u.Host != "" {
+		return pluginText(u.Host)
+	}
+	return "remote board"
+}
+
+func (s *apiSource) runPlugin(req pluginwire.CommandRequest) (pluginwire.CommandResponse, error) {
+	// The daemon at the local address can change while the confirmation is open.
+	if s.localConfig != nil {
+		if _, err := s.FetchConfig(); err != nil {
+			return pluginwire.CommandResponse{}, fmt.Errorf("cannot verify the board: %w", err)
+		}
+	}
+	return s.client.RunPlugin(req)
 }
 
 func (s *apiSource) FetchTickets() ([]web.TicketInfo, int, error) {
@@ -139,6 +161,9 @@ func (s *apiSource) RestartWorkflow(id string) error {
 func (s *apiSource) FetchConfig() (web.ConfigInfo, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
+	if s.localConfig == nil {
+		return s.client.ConfigContext(ctx)
+	}
 	s.mu.Lock()
 	s.configSeq++
 	seq := s.configSeq
@@ -146,7 +171,7 @@ func (s *apiSource) FetchConfig() (web.ConfigInfo, error) {
 	cfg, err := s.client.ConfigContext(ctx)
 	changed := false
 	if err == nil {
-		if s.localConfig == nil || !filepath.IsAbs(cfg.TicketsDir) {
+		if !filepath.IsAbs(cfg.TicketsDir) {
 			err = fmt.Errorf("daemon directory identity missing")
 		} else if matches, compareErr := config.SameDirectory(s.localConfig.TicketsDir, cfg.TicketsDir); compareErr != nil {
 			err = fmt.Errorf("cannot compare daemon board identity: %w", compareErr)

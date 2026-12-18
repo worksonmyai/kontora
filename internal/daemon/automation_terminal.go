@@ -8,6 +8,8 @@ import (
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
+var _ web.VerifiedAutomationTerminalService = (*Daemon)(nil)
+
 func (d *Daemon) AutomationRunningAgents() int { return int(d.automationActive.Load()) }
 
 func (d *Daemon) AutomationTerminal(id string, n uint64) (web.AutomationTerminalTarget, error) {
@@ -54,6 +56,13 @@ func (d *Daemon) AutomationTerminal(id string, n uint64) (web.AutomationTerminal
 		return web.AutomationTerminalTarget{}, fmt.Errorf("%w: run terminal identity changed", automation.ErrUnavailable)
 	}
 	return web.AutomationTerminalTarget{Session: run.Session, Window: run.Window, Identity: identity}, nil
+}
+
+// AutomationTerminalCurrent lets the web viewer recheck a target with the one
+// tmux inspection that AutomationTerminal already performs.
+func (d *Daemon) AutomationTerminalCurrent(id string, n uint64, target web.AutomationTerminalTarget) bool {
+	current, err := d.AutomationTerminal(id, n)
+	return err == nil && current == target
 }
 
 func automationHasTerminal(run automation.Run) bool {

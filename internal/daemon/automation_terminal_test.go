@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,14 +13,16 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/worksonmyai/kontora/internal/automation"
 	"github.com/worksonmyai/kontora/internal/tmux"
+	"github.com/worksonmyai/kontora/internal/web"
 )
 
-func terminalInspectionStub(t *testing.T, present, blocked bool) (tmux.WindowIdentity, string, string) {
+// The stub appends one line to the returned inspections file per tmux call.
+func terminalInspectionStub(t *testing.T, present, blocked bool) (tmux.WindowIdentity, string, string, string) {
 	t.Helper()
 	dir := t.TempDir()
 	id := tmux.WindowIdentity{SocketPath: "/tmp/terminal-test-socket", ServerPID: os.Getpid(), ServerStartedAt: 123, SessionID: "$1", WindowID: "@1"}
-	queried, release := filepath.Join(dir, "queried"), filepath.Join(dir, "release")
-	script := "#!/bin/sh\n"
+	queried, release, inspections := filepath.Join(dir, "queried"), filepath.Join(dir, "release"), filepath.Join(dir, "inspections")
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$*\" >> '%s'\n", inspections)
 	if blocked {
 		script += fmt.Sprintf(": > '%s'\nwhile [ ! -f '%s' ]; do /bin/sleep 0.01; done\n", queried, release)
 	}
@@ -29,7 +32,17 @@ func terminalInspectionStub(t *testing.T, present, blocked bool) (tmux.WindowIde
 	}
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "tmux"), []byte(script), 0o755))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return id, queried, release
+	return id, queried, release, inspections
+}
+
+func inspectionCount(t *testing.T, path string) int {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return 0
+	}
+	require.NoError(t, err)
+	return strings.Count(string(data), "\n")
 }
 
 func TestAutoTerminalRefusal(t *testing.T) {
@@ -51,7 +64,7 @@ func TestAutoTerminalRefusal(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, d, def, _ := automationFixture(t)
 			run := recoveryAllocate(t, d, def.ID, "terminal", tc.phase)
-			id, _, _ := terminalInspectionStub(t, tc.present, false)
+			id, _, _, _ := terminalInspectionStub(t, tc.present, false)
 			run = recoveryArtifact(t, d, run, id)
 			path := filepath.Join(automationRunDir(d.config(), run), "terminal.json")
 			switch tc.artifact {
@@ -79,40 +92,90 @@ func TestAutoTerminalRefusal(t *testing.T) {
 	}
 }
 
-func TestAutoTerminalRace(t *testing.T) {
-	for _, mutation := range []string{"terminal phase", "new window", "changed artifact"} {
-		t.Run(mutation, func(t *testing.T) {
+func TestAutoTerminalCurrent(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		present bool
+		change  func(*web.AutomationTerminalTarget)
+		want    bool
+	}{
+		{name: "unchanged", present: true, want: true},
+		{name: "window gone", present: false},
+		{name: "other identity", present: true, change: func(target *web.AutomationTerminalTarget) { target.Identity.WindowID = "@2" }},
+		{name: "other window name", present: true, change: func(target *web.AutomationTerminalTarget) { target.Window = "other" }},
+		{name: "other session", present: true, change: func(target *web.AutomationTerminalTarget) { target.Session = "other" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			_, d, def, _ := automationFixture(t)
-			id, queried, release := terminalInspectionStub(t, true, true)
+			id, _, _, inspections := terminalInspectionStub(t, true, false)
 			run := recoveryArtifact(t, d, recoveryAllocate(t, d, def.ID, "terminal", "running"), id)
-			done := make(chan error, 1)
-			go func() { _, err := d.AutomationTerminal(def.ID, run.N); done <- err }()
-			require.Eventually(t, func() bool { _, err := os.Stat(queried); return err == nil }, time.Second, 10*time.Millisecond)
-			want := automation.ErrNotFound
-			if mutation == "changed artifact" {
-				id.ServerStartedAt++
-				b, err := json.Marshal(id)
-				require.NoError(t, err)
-				require.NoError(t, os.WriteFile(filepath.Join(automationRunDir(d.config(), run), "terminal.json"), b, 0o600))
-				want = automation.ErrUnavailable
-			} else {
-				_, err := d.automationStore.UpdateRun(def.ID, run.N, func(r *automation.Run) error {
-					if mutation == "terminal phase" {
-						r.Phase, r.Outcome, r.CompletedAt = "terminal", "failed", time.Now()
-					} else {
-						r.WindowID = "@2"
-					}
-					return nil
-				})
-				require.NoError(t, err)
+			target, err := d.AutomationTerminal(def.ID, run.N)
+			require.NoError(t, err)
+			if !tc.present {
+				_, _, _, inspections = terminalInspectionStub(t, false, false)
 			}
-			require.NoError(t, os.WriteFile(release, nil, 0o600))
-			select {
-			case err := <-done:
-				require.ErrorIs(t, err, want)
-			case <-time.After(5 * time.Second):
-				t.Fatal("terminal lookup did not finish")
+			if tc.change != nil {
+				tc.change(&target)
 			}
+			before := inspectionCount(t, inspections)
+			assert.Equal(t, tc.want, d.AutomationTerminalCurrent(def.ID, run.N, target))
+			assert.Equal(t, before+1, inspectionCount(t, inspections), "one tmux inspection per poll")
 		})
+	}
+}
+
+func TestAutoTerminalRace(t *testing.T) {
+	for _, current := range []bool{false, true} {
+		for _, mutation := range []string{"terminal phase", "new window", "changed artifact"} {
+			t.Run(fmt.Sprintf("%s/current=%v", mutation, current), func(t *testing.T) {
+				_, d, def, _ := automationFixture(t)
+				id, _, _, _ := terminalInspectionStub(t, true, false)
+				run := recoveryArtifact(t, d, recoveryAllocate(t, d, def.ID, "terminal", "running"), id)
+				target, err := d.AutomationTerminal(def.ID, run.N)
+				require.NoError(t, err)
+				id, queried, release, _ := terminalInspectionStub(t, true, true)
+				done := make(chan error, 1)
+				go func() {
+					if current {
+						if d.AutomationTerminalCurrent(def.ID, run.N, target) {
+							done <- nil
+						} else {
+							done <- automation.ErrNotFound
+						}
+						return
+					}
+					_, err := d.AutomationTerminal(def.ID, run.N)
+					done <- err
+				}()
+				require.Eventually(t, func() bool { _, err := os.Stat(queried); return err == nil }, time.Second, 10*time.Millisecond)
+				want := automation.ErrNotFound
+				if mutation == "changed artifact" {
+					id.ServerStartedAt++
+					b, err := json.Marshal(id)
+					require.NoError(t, err)
+					require.NoError(t, os.WriteFile(filepath.Join(automationRunDir(d.config(), run), "terminal.json"), b, 0o600))
+					if !current {
+						want = automation.ErrUnavailable
+					}
+				} else {
+					_, err := d.automationStore.UpdateRun(def.ID, run.N, func(r *automation.Run) error {
+						if mutation == "terminal phase" {
+							r.Phase, r.Outcome, r.CompletedAt = "terminal", "failed", time.Now()
+						} else {
+							r.WindowID = "@2"
+						}
+						return nil
+					})
+					require.NoError(t, err)
+				}
+				require.NoError(t, os.WriteFile(release, nil, 0o600))
+				select {
+				case err := <-done:
+					require.ErrorIs(t, err, want)
+				case <-time.After(5 * time.Second):
+					t.Fatal("terminal lookup did not finish")
+				}
+			})
+		}
 	}
 }

@@ -97,6 +97,16 @@ func WriteUsage(fs *flag.FlagSet) {
 		fmt.Fprintf(w, "\nFlags:\n")
 		fs.PrintDefaults()
 	}
+	switch name {
+	case "plugin", "plugin new", "plugin check", "plugin describe", "plugin schema", "plugin test":
+		fmt.Fprintln(w, "\nOffline example: kontora skills show plugins 'Test a workflow action'")
+	case "plugin call":
+		fmt.Fprintln(w, "\nUse package:PATH for a single API 2 file. For commands and views, use plugin test instead.")
+		fmt.Fprintln(w, "Fixtures: kontora skills show plugins 'Test a callback offline'")
+	case "workflow-simulate":
+		fmt.Fprintln(w, "\nExample: kontora workflow-simulate --recipe implement-test-review --preflight")
+		fmt.Fprintln(w, "Scenarios: kontora skills show pipelines 'Starter graph and offline simulation'")
+	}
 	WriteUsageFooter(w, name)
 	refuseOwnTicket := cmd.RefuseOwnTicket
 	switch name {
@@ -104,7 +114,7 @@ func WriteUsage(fs *flag.FlagSet) {
 		refuseOwnTicket = true
 	case "release":
 		fmt.Fprintln(w, "\nA stage agent cannot release its own wait or publish deployment receipts.")
-	case "archive":
+	case "archive", "plugin run", "plugin redeliver":
 		fmt.Fprintln(w, "\nThis command is not available to stage agents.")
 	}
 	if refuseOwnTicket {
@@ -137,7 +147,7 @@ func commandDocsURL(verb, sub string) string {
 		return docsBaseURL + "/automations/"
 	case "plugin":
 		switch sub {
-		case "new", "check", "call", "describe":
+		case "new", "check", "call", "describe", "schema", "test":
 			return docsBaseURL + "/plugin-development/"
 		default:
 			return docsBaseURL + "/plugins/"

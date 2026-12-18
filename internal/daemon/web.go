@@ -26,7 +26,6 @@ import (
 	"github.com/worksonmyai/kontora/internal/logfmt"
 	"github.com/worksonmyai/kontora/internal/notify"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
-	"github.com/worksonmyai/kontora/internal/runoutput"
 	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
@@ -94,7 +93,7 @@ func (d *Daemon) startWebServer(cfg config.Web, pocketID *web.PocketID) (func(),
 func (d *Daemon) RunningAgents() int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return len(d.running) + int(d.automationActive.Load())
+	return len(d.running) + len(d.actionRuns) + len(d.retainedActionSlots) + int(d.automationActive.Load())
 }
 
 // ListTickets returns info for all tracked tickets.
@@ -151,6 +150,10 @@ func (d *Daemon) getTicket(id string, exactDetail bool) (web.TicketInfo, error) 
 	}
 	info := d.buildTicketDetailLocked(cfg, ts)
 	info.ReviewRevision = revision
+	if f := ts.ticket.FollowUp; f != nil {
+		source := d.tickets[f.Ticket]
+		info.FollowUpLinkMissing = source != nil && (!slices.Contains(ts.ticket.Links, f.Ticket) || !slices.Contains(source.ticket.Links, id))
+	}
 	snapshot := runPreviewSnapshot(ts.ticket)
 	path := ts.filePath
 	d.mu.Unlock()
@@ -200,24 +203,92 @@ func (d *Daemon) createTicket(ctx context.Context, req web.CreateTicketRequest) 
 	}
 	defer release()
 	cfg := d.config()
+	plan, err := planTicketCreation(ctx, cfg, req, d.findBranchHandover(cfg, ""))
+	if err != nil {
+		return web.TicketInfo{}, err
+	}
+	if err := plan.resolved.CheckRepository(); err != nil {
+		return web.TicketInfo{}, fmt.Errorf("creating ticket: %w", mapAppError(err))
+	}
+	if blocker := d.queuedCheckoutBlocker(ctx, plan); blocker != "" {
+		return web.TicketInfo{}, fmt.Errorf("%w: %s Save the ticket as a draft", web.ErrInvalidState, strings.TrimSuffix(blocker, "."))
+	}
+	return d.publishTicketCreation(ctx, plan)
+}
+
+// queueCheckoutCheck refuses to queue a draft whose pull request or branch
+// checkout is taken. Pickup and launch check again.
+func (d *Daemon) queueCheckoutCheck(ctx context.Context, cfg *config.Config, id string) error {
+	if err := lockWithContext(ctx, &d.mu); err != nil {
+		return err
+	}
+	var t *ticket.Ticket
+	if ts, ok := d.tickets[id]; ok && ts.ticket != nil && ts.ticket.Status == ticket.StatusOpen && ts.ticket.HasCheckoutInput() {
+		t = ts.ticket.Clone()
+	}
+	d.mu.Unlock()
+	if t == nil {
+		return nil
+	}
+	if invalid := validateWorkflowLaunchInputs(cfg, t); invalid != nil {
+		return nil //nolint:nilerr // The queue transition reports an invalid input with its own error.
+	}
+	if blocker := d.checkoutPreflight(ctx, cfg, t.Inputs, t.Path, id); blocker != "" {
+		return checkoutQueueRefusal{fmt.Errorf("%w: cannot queue ticket %s: %s", web.ErrInvalidState, id, blocker)}
+	}
+	return nil
+}
+
+// checkoutQueueRefusal marks a queue attempt that the checkout preflight
+// refused, so a move does not fall back to a retry that skips the check.
+type checkoutQueueRefusal struct{ err error }
+
+func (r checkoutQueueRefusal) Error() string { return r.err.Error() }
+func (r checkoutQueueRefusal) Unwrap() error { return r.err }
+
+// queuedCheckoutBlocker checks the checkout of a ticket created as todo.
+// A draft may name an occupied checkout; queueing it checks again.
+func (d *Daemon) queuedCheckoutBlocker(ctx context.Context, plan *ticketCreationPlan) string {
+	opts := plan.resolved.Opts()
+	if opts.Status != string(ticket.StatusTodo) {
+		return ""
+	}
+	return d.checkoutPreflight(ctx, plan.cfg, plan.inputs, opts.Path, "")
+}
+
+// ticketCreationPlan is a checked creation request before ID generation.
+// Building it reads the board, config and lookups but writes nothing.
+type ticketCreationPlan struct {
+	cfg      *config.Config
+	req      web.CreateTicketRequest
+	inputs   ticket.InputValues
+	uploads  map[string]string
+	resolved cli.ResolvedNewTicket
+	// followUp is written to the new ticket. precheck runs under the
+	// creation lock, before publication.
+	followUp *ticket.FollowUp
+	precheck func(app.MutationRepository) error
+}
+
+func planTicketCreation(ctx context.Context, cfg *config.Config, req web.CreateTicketRequest, handover branchHandover) (*ticketCreationPlan, error) {
 	// "none" is the opt-out sentinel, not a pipeline or agent name.
 	// Checking here keeps the API answering 400 instead of 500.
 	if req.Pipeline != "" && req.Pipeline != config.NoneSentinel {
 		if _, ok := cfg.Pipelines[req.Pipeline]; !ok {
-			return web.TicketInfo{}, fmt.Errorf("%w %q", web.ErrUnknownPipeline, req.Pipeline)
+			return nil, fmt.Errorf("%w %q", web.ErrUnknownPipeline, req.Pipeline)
 		}
 	}
 	if req.Agent != "" && req.Agent != config.NoneSentinel {
 		if _, ok := cfg.Agents[req.Agent]; !ok {
-			return web.TicketInfo{}, fmt.Errorf("%w %q", web.ErrUnknownAgent, req.Agent)
+			return nil, fmt.Errorf("%w %q", web.ErrUnknownAgent, req.Agent)
 		}
 	}
 
-	inputs, err := prepareCreateTicketInputs(ctx, cfg, &req)
+	inputs, uploads, err := prepareCreateTicketInputs(ctx, cfg, &req, handover)
 	if err != nil {
-		return web.TicketInfo{}, err
+		return nil, err
 	}
-	prepared, err := cli.PrepareNewTicket(cfg, cli.NewOpts{
+	resolved, err := cli.ResolveNewTicket(cfg, cli.NewOpts{
 		Path:           req.Path,
 		Pipeline:       req.Pipeline,
 		Agent:          req.Agent,
@@ -226,7 +297,7 @@ func (d *Daemon) createTicket(ctx context.Context, req web.CreateTicketRequest) 
 		Body:           req.Body,
 		Branch:         req.Branch,
 		BaseBranch:     req.BaseBranch,
-		RemoteBase:     inputs.PullRequest() != nil,
+		RemoteBase:     inputs.HasCheckoutInput(),
 		ScheduledAt:    req.ScheduledAt,
 		Kind:           req.Kind,
 		Parent:         req.Parent,
@@ -234,18 +305,50 @@ func (d *Daemon) createTicket(ctx context.Context, req web.CreateTicketRequest) 
 		NotifyChannels: req.NotifyChannels,
 	})
 	if err != nil {
+		return nil, fmt.Errorf("creating ticket: %w", mapAppError(err))
+	}
+	if err := validateRequiredInputs(cfg.Pipelines[resolved.Opts().Pipeline].Inputs, inputs); err != nil {
+		return nil, err
+	}
+	if req.Template != "" {
+		if err := checkTemplateProject(cfg, req.Template, resolved.Opts().Path); err != nil {
+			return nil, err
+		}
+	}
+	return &ticketCreationPlan{cfg: cfg, req: req, inputs: inputs, uploads: uploads, resolved: resolved}, nil
+}
+
+func (d *Daemon) publishTicketCreation(ctx context.Context, plan *ticketCreationPlan) (web.TicketInfo, error) {
+	cfg, req, inputs := plan.cfg, plan.req, plan.inputs
+	prepared, err := plan.resolved.Prepare(cfg)
+	if err != nil {
 		return web.TicketInfo{}, fmt.Errorf("creating ticket: %w", mapAppError(err))
 	}
 	t, err := ticket.ParseBytes(prepared.Data)
 	if err != nil {
 		return web.TicketInfo{}, fmt.Errorf("parsing prepared ticket: %w", err)
 	}
-	if err := validateRequiredInputs(cfg.Pipelines[t.Pipeline].Inputs, inputs); err != nil {
+	inputs, revokeFiles, err := d.publishTicketFiles(cfg, t, inputs, plan.uploads)
+	if err != nil {
 		return web.TicketInfo{}, err
 	}
+	published := false
+	defer func() {
+		if !published {
+			revokeFiles()
+		}
+	}()
 	chain := botTriggerChain(ctx)
 	if err := applyTicketCreationFields(t, req.Template, inputs, chain, &prepared); err != nil {
 		return web.TicketInfo{}, err
+	}
+	if plan.followUp != nil {
+		if err := t.SetField("follow_up", plan.followUp); err != nil {
+			return web.TicketInfo{}, err
+		}
+		if prepared.Data, err = t.Marshal(); err != nil {
+			return web.TicketInfo{}, fmt.Errorf("serializing ticket: %w", err)
+		}
 	}
 	path := filepath.Join(config.ExpandTilde(cfg.TicketsDir), prepared.ID+".md")
 	var write event.PluginWrite
@@ -257,6 +360,11 @@ func (d *Daemon) createTicket(ctx context.Context, req web.CreateTicketRequest) 
 		if (req.Template != "" || len(inputs) > 0) && d.config() != cfg {
 			return fmt.Errorf("%w: configuration changed during ticket creation; retry", web.ErrInvalidState)
 		}
+		if plan.precheck != nil {
+			if err := plan.precheck(repo); err != nil {
+				return err
+			}
+		}
 		if t.Parent != "" {
 			parent, err := repo.Get(t.Parent)
 			if err != nil {
@@ -267,6 +375,7 @@ func (d *Daemon) createTicket(ctx context.Context, req web.CreateTicketRequest) 
 			}
 		}
 		ts, err := d.publishNewTicketLocked(ctx, t, path, prepared.Data, notify.OriginObserved, write)
+		published = err == nil || errors.Is(err, ticket.ErrPublished)
 		if err != nil {
 			return err
 		}
@@ -283,6 +392,10 @@ func (d *Daemon) createTicket(ctx context.Context, req web.CreateTicketRequest) 
 			d.rederiveParentEpicLocked(t, change)
 		}
 		info = d.buildTicketInfo(cfg, ts, false)
+		if ctx.Value(pluginTicketWriteKey{}) != nil {
+			// Capture the creation revision before a queued run can claim the ticket.
+			info.Revision = pluginTicketRevision(ts.ticket)
+		}
 		d.broadcastTicketUpdate(t.ID)
 		d.signalSchedule()
 		return nil
@@ -295,8 +408,14 @@ func (d *Daemon) createTicket(ctx context.Context, req web.CreateTicketRequest) 
 
 func applyTicketCreationFields(t *ticket.Ticket, template string, inputs ticket.InputValues, chain []string, prepared *cli.PreparedNewTicket) error {
 	at, scheduled := t.Schedule()
-	if template == "" && len(inputs) == 0 && (!scheduled || len(chain) == 0) {
+	queued := t.Status == ticket.StatusTodo && len(chain) > 0
+	if template == "" && len(inputs) == 0 && !queued && (!scheduled || len(chain) == 0) {
 		return nil
+	}
+	if queued {
+		if err := setTicketRunTrigger(t, chain); err != nil {
+			return err
+		}
 	}
 	if scheduled && len(chain) > 0 {
 		if err := t.SetScheduleWithTriggerChain(at, chain); err != nil {
@@ -369,7 +488,7 @@ func (d *Daemon) UploadTicket(content []byte) (web.TicketInfo, error) {
 		return web.TicketInfo{}, fmt.Errorf("clearing %s: %w", ticket.FieldScheduledAt, err)
 	}
 
-	for _, field := range []string{"graph_state", "stage", "attempt", "started_at", "completed_at", "claimed_by", "invocation_id", "last_log", "last_error", "annotation_return_status", "running_status", "supervisor_state"} {
+	for _, field := range []string{"graph_state", "stage", "attempt", "started_at", "completed_at", "claimed_by", "invocation_id", "last_log", "last_error", "annotation_return_status", "running_status", "supervisor_state", ticket.FieldRunTrigger} {
 		if err := t.DeleteField(field); err != nil {
 			return web.TicketInfo{}, fmt.Errorf("clearing %s: %w", field, err)
 		}
@@ -439,14 +558,21 @@ func (d *Daemon) publishNewTicketLocked(ctx context.Context, t *ticket.Ticket, p
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	d.recordSelfWrite(path, data)
-	if err := ticket.PublishNew(path, data, 0o644); err != nil {
-		d.forgetSelfWrite(path)
+	attribution := ticketWrite{plugin: write, triggerChain: botTriggerChain(ctx)}
+	deltas, err := d.replacePluginTicket(t, path, data, true, attribution, func() error {
+		d.recordSelfWrite(path, data)
+		err := ticket.PublishNew(path, data, 0o644)
+		if err != nil {
+			d.forgetSelfWrite(path)
+		}
+		return err
+	})
+	if err != nil {
 		return nil, err
 	}
 	ts := newTicketState(t, path)
 	d.tickets[t.ID] = ts
-	d.observeTicket(t, origin, ticketWrite{plugin: write, triggerChain: botTriggerChain(ctx)})
+	d.observeTicket(t, origin, attribution, deltas)
 	return ts, nil
 }
 
@@ -771,6 +897,9 @@ func (d *Daemon) deleteTicket(ctx context.Context, id string) error {
 		} else if !errors.Is(err, app.ErrNotFound) {
 			return err
 		}
+		if err := errors.Join(refuseActionRun(ts.ticket, "delete"), refuseActionRun(current, "delete")); err != nil {
+			return err
+		}
 		if ts.ticket.HasWorkflowWaitAuthority() || current.HasWorkflowWaitAuthority() || d.workflowProbeActiveLocked(id) {
 			return fmt.Errorf("%w: cancel the active workflow wait before deleting ticket %s", web.ErrInvalidState, id)
 		}
@@ -810,6 +939,7 @@ func (d *Daemon) deleteTicket(ctx context.Context, id string) error {
 		if err := os.Remove(sidecar); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+		d.revokeTicketFiles(d.config(), id)
 		return nil
 	})
 	if errors.Is(err, ticket.ErrManaged) {
@@ -994,6 +1124,9 @@ func (d *Daemon) runTicketRequest(ctx context.Context, id string) error {
 	}
 	defer release()
 	initialCfg := d.config()
+	if err := d.queueCheckoutCheck(ctx, initialCfg, id); err != nil {
+		return err
+	}
 	// Resolve Git identities outside the mutation lock. Validate the snapshot
 	// inside the lock before retargeting children.
 	svc := d.buildServiceContext(ctx)
@@ -1045,21 +1178,9 @@ func (d *Daemon) runTicketRequest(ctx context.Context, id string) error {
 				return err
 			}
 		}
-		changed, err := app.ApplyNotifyDefaults(cfg, t)
+		changed, err := applyTicketRunRequest(cfg, t, botTriggerChain(ctx))
 		if err != nil {
 			return err
-		}
-		if t.Status == ticket.StatusOpen || t.ScheduledAt != "" {
-			changed = true
-			if err := t.SetField("status", string(ticket.StatusTodo)); err != nil {
-				return err
-			}
-			if err := t.SetField("last_error", ""); err != nil {
-				return err
-			}
-			if err := t.ClearSchedule(); err != nil {
-				return err
-			}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -1091,6 +1212,31 @@ func (d *Daemon) runTicketRequest(ctx context.Context, id string) error {
 	d.broadcastTicketUpdateLocking(id)
 	d.signalSchedule()
 	return nil
+}
+
+func applyTicketRunRequest(cfg *config.Config, t *ticket.Ticket, chain []string) (bool, error) {
+	changed, err := app.ApplyNotifyDefaults(cfg, t)
+	if err != nil {
+		return false, err
+	}
+	// An explicit plugin run can claim an already queued ticket without
+	// changing its status. Save its ancestry before the scheduler sees it.
+	if t.Status == ticket.StatusTodo && len(chain) != 0 {
+		if err := setTicketRunTrigger(t, chain); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+	if t.Status != ticket.StatusOpen && t.ScheduledAt == "" {
+		return changed, nil
+	}
+	if err := t.SetField("status", string(ticket.StatusTodo)); err != nil {
+		return false, err
+	}
+	if err := t.SetField("last_error", ""); err != nil {
+		return false, err
+	}
+	return true, t.ClearSchedule()
 }
 
 func validateTicketRunRequest(cfg *config.Config, t *ticket.Ticket) error {
@@ -1741,6 +1887,11 @@ func (d *Daemon) updateTicketWithinMutation(ctx context.Context, id string, req 
 		if !t.IsPassiveEpic() && (t.IsRunning() || !liveCfg.StatusAllowsEdit(string(t.Status))) {
 			return fmt.Errorf("%w: cannot edit ticket %s in status %s", web.ErrInvalidState, id, t.Status)
 		}
+		if req.Pipeline != nil || req.Path != nil || req.Agent != nil || req.Branch != nil || req.BaseBranch != nil || req.Inputs != nil {
+			if err := refuseActionRun(t, "change the workflow, checkout or inputs of"); err != nil {
+				return err
+			}
+		}
 		if (inputUpdate != nil || req.Pipeline != nil) && liveCfg != cfg {
 			return fmt.Errorf("%w: configuration changed during ticket edit; retry", web.ErrInvalidState)
 		}
@@ -1793,7 +1944,7 @@ func (d *Daemon) prepareTicketUpdate(ctx context.Context, cfg *config.Config, id
 	if err != nil {
 		return nil, nil, err
 	}
-	inputUpdate, err := prepareInputUpdate(ctx, cfg, before, req)
+	inputUpdate, err := prepareInputUpdate(ctx, cfg, before, req, d.findBranchHandover(cfg, before.ID))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1803,6 +1954,12 @@ func (d *Daemon) prepareTicketUpdate(ctx context.Context, cfg *config.Config, id
 	proposal := before.Clone()
 	if err := inputUpdate.apply(cfg, proposal, req); err != nil {
 		return nil, nil, mapAppError(err)
+	}
+	// A queued ticket keeps the queue's promise: its checkout is free.
+	if before.Status == ticket.StatusTodo && proposal.HasCheckoutInput() {
+		if blocker := d.checkoutPreflight(ctx, cfg, proposal.Inputs, proposal.Path, id); blocker != "" {
+			return nil, nil, fmt.Errorf("%w: ticket %s is queued: %s Move it to open before you change its checkout", web.ErrInvalidState, id, blocker)
+		}
 	}
 	prepared, err := d.buildServiceContext(ctx).PrepareExecutionSettings(proposal)
 	return prepared, inputUpdate, mapAppError(err)
@@ -1822,6 +1979,9 @@ func applyTicketUpdate(cfg *config.Config, t2 *ticket.Ticket, req web.UpdateTick
 		pipeline := config.ClearNone(*req.Pipeline)
 		if pipeline != t2.Pipeline {
 			if err := app.ValidatePipelineEdit(cfg, t2, pipeline); err != nil {
+				return err
+			}
+			if err := checkoutDeclarationConflict(cfg.Pipelines[pipeline].Inputs, t2.Inputs); err != nil {
 				return err
 			}
 			if err := validateRequiredInputs(cfg.Pipelines[pipeline].Inputs, t2.Inputs); err != nil {
@@ -1872,9 +2032,8 @@ func applyTicketUpdate(cfg *config.Config, t2 *ticket.Ticket, req web.UpdateTick
 }
 
 func validatePullRequestSettings(t *ticket.Ticket, path, branch, baseBranch *string) error {
-	if t.PullRequest() != nil && (path != nil && *path != t.Path ||
-		branch != nil && *branch != t.Branch || baseBranch != nil && *baseBranch != t.BaseBranch) {
-		return fmt.Errorf("%w: path, branch and base branch follow the pull request; edit the pull request input", web.ErrInvalidState)
+	if app.ValidateCheckoutFields(t, path, branch, baseBranch) != nil {
+		return fmt.Errorf("%w: path, branch and base branch follow the pull request or branch input; edit that input", web.ErrInvalidState)
 	}
 	return nil
 }
@@ -2492,6 +2651,7 @@ func (d *Daemon) broadcastTicketUpdate(id string) {
 }
 
 func (d *Daemon) publishTicketSnapshotLocked(id string) {
+	d.pluginViews.invalidateTicket(id)
 	if d.broker == nil {
 		return
 	}
@@ -2505,16 +2665,6 @@ func (d *Daemon) publishTicketSnapshotLocked(id string) {
 	info.Body = ""
 	info.Description = nil
 	info.DescriptionTail = nil
-	// The remote CLI reads each event on one line with a 1 MiB limit.
-	for i := range info.History {
-		if out := info.History[i].Outputs; out != nil {
-			legacy := runoutput.Outputs{Commit: out.Commit, PullRequest: out.PullRequest}
-			info.History[i].Outputs = nil
-			if !legacy.Empty() {
-				info.History[i].Outputs = &legacy
-			}
-		}
-	}
 	d.broker.Broadcast(web.TicketEvent{Type: "ticket_updated", Ticket: info})
 }
 
@@ -2543,6 +2693,9 @@ func (d *Daemon) broadcastTicketRestored(id string) {
 // broadcastTicketDeleted sends a ticket_deleted event for the given ticket.
 // Must be called with d.mu held.
 func (d *Daemon) broadcastTicketDeleted(ts *ticketState) {
+	if ts != nil {
+		d.pluginViews.invalidateTicket(ts.ticket.ID)
+	}
 	d.signalAutomations()
 	d.wakeCompanion()
 	if d.broker == nil || ts == nil {

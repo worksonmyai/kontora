@@ -140,7 +140,7 @@ func FindWorktreeForBranch(repoPath, branch string) (string, error) {
 
 type branchCheckout struct {
 	path, ref, lockReason string
-	prunable              bool
+	locked, prunable      bool
 }
 
 func findBranchCheckout(repoPath, branch string) (branchCheckout, error) {
@@ -157,7 +157,7 @@ func findBranchCheckout(repoPath, branch string) (branchCheckout, error) {
 		case "branch":
 			entry.ref = value
 		case "locked":
-			entry.lockReason = value
+			entry.locked, entry.lockReason = true, value
 		case "prunable":
 			entry.prunable = true
 		case "":
@@ -229,6 +229,12 @@ type CreateOpts struct {
 	// target branch. The checkout starts from the PR head instead.
 	Base        string
 	PullRequest *PullRequestCheckout
+	// ExistingBranch starts the checkout on Branch as saved by a git_branch
+	// input. Base names the origin branch it merges from.
+	ExistingBranch *BranchCheckout
+	// Handover names another ticket's checkout of Branch that a pull request
+	// or branch checkout may move to its own path instead of adding one.
+	Handover *Handover
 	// BeforeAdd records preparation for a new checkout before Git can register it.
 	// It is not called when reusing an existing checkout.
 	BeforeAdd func(path string) error
@@ -239,10 +245,18 @@ func (m *Manager) Create(opts CreateOpts) (string, bool, error) {
 }
 
 func (m *Manager) CreateContext(ctx context.Context, opts CreateOpts) (wtPath string, created bool, err error) {
-	if opts.PullRequest != nil {
+	if opts.PullRequest != nil && opts.ExistingBranch != nil {
+		return "", false, fmt.Errorf("a checkout can follow a pull request or a branch input, not both")
+	}
+	if opts.PullRequest != nil || opts.ExistingBranch != nil {
 		if err := ValidatePullRequestBranches(opts.Branch, opts.Base); err != nil {
 			return "", false, err
 		}
+	} else if opts.Handover != nil {
+		return "", false, fmt.Errorf("only a pull request or branch checkout can take over another checkout")
+	}
+	if opts.ExistingBranch != nil && (opts.ExistingBranch.Base != opts.Base || strings.EqualFold(opts.Branch, "main") || strings.EqualFold(opts.Branch, "master")) {
+		return "", false, fmt.Errorf("branch input %q cannot start a ticket checkout on base %q", opts.Branch, opts.Base)
 	}
 	err = withBranchOwnership(opts.RepoPath, func(leasePath string, leases map[string]BranchOwnership) error {
 		if err := ctx.Err(); err != nil {
@@ -254,14 +268,26 @@ func (m *Manager) CreateContext(ctx context.Context, opts CreateOpts) (wtPath st
 		if err := checkWorktreeOwnership(opts.RepoPath, m.Path(opts.RepoName, opts.TaskID), leases); err != nil {
 			return err
 		}
-		var createErr error
-		if opts.PullRequest != nil {
-			common := filepath.Dir(filepath.Dir(leasePath))
-			wtPath, created, createErr = m.createPullRequest(ctx, opts, common)
-		} else {
-			wtPath, created, createErr = m.create(opts, leases)
+		if opts.Handover != nil {
+			if err := checkWorktreeOwnership(opts.RepoPath, opts.Handover.From.Path, leases); err != nil {
+				return err
+			}
 		}
-		return createErr
+		var createErr error
+		common := filepath.Dir(filepath.Dir(leasePath))
+		switch {
+		case opts.PullRequest != nil:
+			wtPath, created, createErr = m.createPullRequest(ctx, opts, common)
+		case opts.ExistingBranch != nil:
+			wtPath, created, createErr = m.createExistingBranch(ctx, opts, common)
+		default:
+			wtPath, created, createErr = m.create(opts, leases)
+			return createErr
+		}
+		if createErr != nil {
+			return createErr
+		}
+		return markInputCheckout(wtPath)
 	})
 	return wtPath, created, err
 }
@@ -294,6 +320,9 @@ func (m *Manager) create(opts CreateOpts, leases map[string]BranchOwnership) (wt
 		}
 		if existing.lockReason == "initializing" {
 			return "", false, fmt.Errorf("%w: Git checkout %s is still marked initializing", ErrRecoveryRequired, existing.path)
+		}
+		if err := m.refuseOtherInputCheckout(opts, existing.path); err != nil {
+			return "", false, err
 		}
 		if err := CheckBranch(opts.RepoPath, existing.path, opts.Branch); err != nil {
 			return "", false, err
@@ -526,6 +555,7 @@ func (m *Manager) removeAt(repoPath, wtPath, ref string) (bool, error) {
 			return false, fmt.Errorf("%w: checkout %s no longer has HEAD at %s", ErrRecoveryRequired, wtPath, ref)
 		}
 	}
+	keepRef, _ := baseKeepRef(wtPath)
 	cmd := exec.Command("git", "-c", "core.fsmonitor=false", "worktree", "remove", "--", wtPath)
 	cmd.Dir = repoPath
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -533,6 +563,10 @@ func (m *Manager) removeAt(repoPath, wtPath, ref string) (bool, error) {
 			return false, nil
 		}
 		return false, fmt.Errorf("git worktree remove: %s: %w", strings.TrimSpace(string(out)), err)
+	}
+	if keepRef != "" {
+		// A leftover ref only keeps an old base commit reachable.
+		_, _ = gitOutput(repoPath, "update-ref", "--no-deref", "-d", keepRef)
 	}
 
 	return true, nil

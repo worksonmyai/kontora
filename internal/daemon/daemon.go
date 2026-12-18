@@ -83,27 +83,26 @@ const defaultResumePrompt = "Your previous run on ticket {{ .Ticket.ID }} — {{
 	"Re-read the ticket and check the worktree to see how far you got, then finish the stage you were working on. " +
 	"Do not start it over and do not undo work that is already there."
 
-// defaultStageBrief is appended to a stage agent's own system prompt. It states
-// what the stage prompt cannot: the daemon decides the ticket's next status
-// from the exit code, so an agent that closes its own ticket is read as a human
-// override and the step's on_success is thrown away. The verbs it names are the
-// ones rejectSelfMove refuses, said here in the same terms so the refusal is not
-// a surprise the agent argues with.
+// defaultStageBrief is appended to a stage agent's own system prompt. The
+// daemon treats a status change as a human override and discards the stage
+// outcome, even when the agent made the change itself.
 var defaultStageBrief = template.Must(template.New("stage-brief").Parse(
 	`You are running as stage "{{ .Stage }}" of Kontora ticket {{ .Ticket }}, in a
 git worktree Kontora created for it.
 
-Kontora decides the ticket's next status when you exit. Exit 0 when the stage's
-work is done and non-zero when it is not; the pipeline reads that and moves the
-ticket itself.
+Kontora decides the ticket's next status. Follow the result instructions in
+the run prompt before exiting. A zero exit, note or final message cannot replace a required result.
+If the run has no result instructions, exit 0 on success and non-zero on failure.
 
-Do not set the status yourself. The kontora verbs done, cancel, move, pause,
-retry, skip, set-stage and schedule are refused on {{ .Ticket }} while you are
-its stage, and editing the ticket file by hand races the daemon, which owns it.
+Do not set the status yourself. Kontora refuses done, cancel, move, pause,
+retry, skip, set-stage, schedule, workflow-restart and release on {{ .Ticket }}.
+Do not edit the ticket file by hand unless this run explicitly asks you to
+revise its body. The daemon owns the frontmatter. Stage agents cannot run
+archive, publish deployment receipts, or use plugin run or plugin redeliver.
 
 Record what you did using the shared handoff instructions in the run prompt.
-Run "kontora skills list" for the reference topics and
-"kontora skills show <topic>" for one.`))
+Use "kontora skills list" for topics and "kontora skills show <topic> [SECTION]"
+for the installed reference.`))
 
 // stageBrief renders the brief one run is given. An override replaces it whole
 // and is used verbatim: a user who writes their own brief has said what they
@@ -131,6 +130,10 @@ func (d *Daemon) renderTicketPrompt(cfg *config.Config, tmpl string, t *ticket.T
 	for i, input := range inputs {
 		inputIDs[i] = input.ID
 	}
+	files, err := d.materializeTicketFiles(cfg, t)
+	if err != nil {
+		return "", err
+	}
 	rendered, err := prompt.RenderWithOptions(tmpl, prompt.Data{
 		Wake: wake,
 		Ticket: prompt.TicketData{
@@ -138,7 +141,7 @@ func (d *Daemon) renderTicketPrompt(cfg *config.Config, tmpl string, t *ticket.T
 			Title:       t.Title(),
 			Description: t.Body,
 			FilePath:    filePath,
-			Inputs:      prompt.WorkflowInputs(t.Inputs, inputIDs),
+			Inputs:      prompt.WorkflowInputs(t.Inputs, inputIDs, files),
 		},
 	}, wtPath, opts)
 	if err != nil {
@@ -225,6 +228,7 @@ func DirectRunner(ctx context.Context, p RunnerParams) (process.Result, error) {
 		Env:                envPairs(env),
 		ReplaceEnv:         p.ReplaceEnv,
 		RequireTermination: p.RequireTermination,
+		OnReady:            p.OnReady,
 	})
 }
 
@@ -500,9 +504,11 @@ type Daemon struct {
 	// notifierPinned marks one passed to WithNotifier, which outranks the
 	// config the same way an injected meter provider does: a test that hands in
 	// a recorder must see its own, not a dispatcher New would build.
-	notifier       Notifier
-	notifierPinned bool
-	events         *event.Bus
+	notifier            Notifier
+	notifierPinned      bool
+	events              *event.Bus
+	pluginJournal       *event.Journal
+	pluginSubscriptions atomic.Pointer[pluginSubscriptions]
 
 	// queueDepth mirrors len(d.queue). It exists so the queue-depth gauge can
 	// be read from the exporter's collect path without taking d.mu:
@@ -520,6 +526,7 @@ type Daemon struct {
 
 	startupPlugins configload.Plugins
 	pluginRuntime  atomic.Pointer[registry.Registry]
+	pluginViews    pluginViewCache
 	pluginOverride registry.Caller
 
 	// reloadMu serializes reloads from SIGHUP, the watcher, config saves, and
@@ -549,7 +556,16 @@ type Daemon struct {
 	pendingOverrideCleanup map[string]terminalCleanupRequest
 	sem                    *slotPool
 	epicSem                *slotPool
-	managedDispatch        *managedDispatch
+	// actionRuns holds the in-place actions this process runs, by ticket ID.
+	actionRuns map[string]*ticketActionExecution
+	// retainedActionSlots keeps the agent slot of an action whose
+	// termination is unconfirmed, by action ID, until the operator releases it.
+	retainedActionSlots map[string]string
+	// actionLifetime is the daemon run context that in-place actions use.
+	actionLifetime atomic.Pointer[context.Context]
+	// linkFollowUp replaces LinkTickets for a new follow-up in tests.
+	linkFollowUp    func(id string, related []string) error
+	managedDispatch *managedDispatch
 	// waiting holds, per ticket, the question its running agent is blocked on,
 	// as the run's marker poller last read it. Only a live run has an entry.
 	waiting map[string]waitingState
@@ -646,9 +662,10 @@ type Daemon struct {
 }
 
 type ticketState struct {
-	ticket   *ticket.Ticket
-	filePath string
-	modTime  time.Time
+	triggerChain []string
+	ticket       *ticket.Ticket
+	filePath     string
+	modTime      time.Time
 }
 
 // liveRun addresses the agent invocation a ticket is running right now, so a
@@ -689,6 +706,9 @@ func (d *Daemon) clearLiveRun(ticketID string) {
 // cached modtime is fresh.
 func newTicketState(t *ticket.Ticket, filePath string) *ticketState {
 	ts := &ticketState{ticket: t, filePath: filePath}
+	if continuesTicketRun(t) {
+		ts.triggerChain = t.RunTriggerChain()
+	}
 	if st, err := os.Stat(filePath); err == nil {
 		ts.modTime = st.ModTime()
 	}
@@ -868,6 +888,7 @@ func (d *Daemon) run(ctx context.Context, ready chan<- struct{}) error {
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	d.actionLifetime.Store(&ctx)
 
 	// Flush metrics after the workers finish and the plugin registry closes or reaches its shutdown deadline.
 	stopMetrics := d.startMetrics(ctx, cfg)
@@ -880,6 +901,9 @@ func (d *Daemon) run(ctx context.Context, ready chan<- struct{}) error {
 	}
 	startupPlugins = nil
 	defer stopPlugins()
+	if err := d.openPluginJournal(tasksDir); err != nil {
+		return fmt.Errorf("reconcile plugin delivery journal: %w", err)
+	}
 
 	stopConfigWatch := d.openConfigWatcher()
 	defer stopConfigWatch()
@@ -937,6 +961,7 @@ func (d *Daemon) run(ctx context.Context, ready chan<- struct{}) error {
 	stopAutomations := d.startAutomations(expandTilde(d.configuredTicketsDir))
 	defer stopAutomations()
 	d.recoverAutomationRuns()
+	d.recoverTicketActions()
 
 	d.applyEventConsumers(cfg)
 	d.events.Start(ctx)
@@ -980,6 +1005,8 @@ func (d *Daemon) run(ctx context.Context, ready chan<- struct{}) error {
 		d.discoverTmuxSocket(ctx, 5*time.Second, 5*time.Second)
 	})
 
+	wg.Go(func() { d.runPluginDeliveries(ctx) })
+	wg.Go(func() { d.runPluginSchedules(ctx) })
 	wg.Go(func() { d.automationLoop(ctx) })
 	wg.Go(func() { d.workflowWaitLoop(ctx) })
 	wg.Go(func() { d.supervisorLoop(ctx) })
@@ -1343,7 +1370,7 @@ func (d *Daemon) applyObservedTicketLocked(t *ticket.Ticket, path string) {
 	// An external edit, the local CLI writing a ticket file itself for example,
 	// sends only with notifications.all_changes. The watcher debounces, so a
 	// burst arrives as one settling point rather than as every status it passed through.
-	d.observe(t, notify.OriginObserved)
+	d.observeTicket(t, notify.OriginObserved, ticketWrite{}, d.recordObservedTicket(prevT, t))
 	d.warnUnmatchedNotifyLocked(cfg, t)
 	d.broadcastTicketUpdate(t.ID)
 
@@ -1571,15 +1598,15 @@ func (d *Daemon) removeKnownTicketWorktree(cfg *config.Config, t *ticket.Ticket,
 	if recorded != nil && *recorded != expected {
 		return false, fmt.Errorf("%w: recorded ticket checkout does not match the execution", worktree.ErrRecoveryRequired)
 	}
-	if recorded == nil && t.PullRequest() != nil {
-		return false, fmt.Errorf("%w: pull request checkout has no ticket record", worktree.ErrRecoveryRequired)
+	if recorded == nil && t.HasCheckoutInput() {
+		return false, fmt.Errorf("%w: pull request or branch checkout has no ticket record", worktree.ErrRecoveryRequired)
 	}
 	return d.removeGuardedTicketWorktree(cfg, t, repoPath, expected)
 }
 
 func (d *Daemon) removeGuardedTicketWorktree(cfg *config.Config, t *ticket.Ticket, repoPath string, checkout worktree.Checkout) (bool, error) {
-	if d.workflowWorktreeReserved(repoPath, checkout.Path) {
-		return false, fmt.Errorf("worktree is reserved by a workflow wait")
+	if err := d.workflowWorktreeHolder(repoPath, checkout.Path); err != nil {
+		return false, err
 	}
 	if err := d.GuardTicketLaunch("", checkout.Repository, checkout.Branch, checkout.Path); err != nil {
 		return false, err
@@ -1620,10 +1647,14 @@ func sameTicketCheckoutTarget(cfg *config.Config, a, b *ticket.Ticket) bool {
 		return false
 	}
 	apr, bpr := a.PullRequest(), b.PullRequest()
-	if apr == nil || bpr == nil {
-		return apr == bpr
+	if (apr == nil) != (bpr == nil) || apr != nil && *apr != *bpr {
+		return false
 	}
-	return *apr == *bpr
+	abr, bbr := a.GitBranch(), b.GitBranch()
+	if abr == nil || bbr == nil {
+		return abr == bbr
+	}
+	return *abr == *bbr
 }
 
 // A branch name in the edited ticket's repository is not proof of ownership.
@@ -1663,7 +1694,7 @@ func (d *Daemon) cleanupWorktreeLocked(log *slog.Logger, t *ticket.Ticket, branc
 		return
 	}
 	if checkout == nil {
-		if t.PullRequest() != nil {
+		if t.HasCheckoutInput() {
 			return
 		}
 		managed := d.worktrees.Path(repoName, t.ID)
@@ -2218,6 +2249,7 @@ func (d *Daemon) runSimpleTicket(ctx, taskCtx context.Context, cfg *config.Confi
 			}
 		}
 	}
+	taskCtx = withSimpleStageExit(taskCtx, t, run, runIndex, hookErr)
 	saved, err := d.patchFinalExecution(taskCtx, t2, filePath, run.Execution, func(current *ticket.Ticket) error {
 		if supervisor {
 			if err := applySupervisorExit(current, &run, hookErr, plan); err != nil {
@@ -2640,18 +2672,32 @@ func (d *Daemon) prepareLaunchWorktree(taskCtx context.Context, p prepareWorktre
 	if !d.executionCurrent(taskCtx, p.t, p.filePath) {
 		return "", "", false
 	}
-	repoPath, wtPath, created, err := d.createLaunchWorktree(taskCtx, p.cfg, p.t, p.branch, p.existingOnly)
+	if err := d.verifyTicketFiles(p.cfg, p.t); err != nil {
+		p.log.Error("attached file check failed", "err", err)
+		d.pauseExecution(taskCtx, p.t, p.filePath, "attached file check failed: "+err.Error())
+		return "", "", false
+	}
+	if err := recheckPullRequestReferences(taskCtx, p.cfg, p.t); err != nil {
+		p.log.Error("pull request reference check failed", "err", err)
+		d.pauseExecution(taskCtx, p.t, p.filePath, err.Error())
+		return "", "", false
+	}
+	repoPath, wtPath, created, taken, err := d.createLaunchWorktree(taskCtx, p.cfg, p.t, p.branch, p.existingOnly)
 	if err != nil {
 		p.log.Error("create worktree failed", "path", repoPath, "err", err)
 		d.pauseExecution(taskCtx, p.t, p.filePath, "create worktree failed: "+err.Error())
 		return "", "", false
 	}
-	if !created {
+	switch {
+	case taken != nil:
+		p.log.Info("worktree taken over", "path", wtPath, "branch", p.branch, "from_ticket", taken.source, "from", taken.from)
+		d.noteCheckoutHandover(taskCtx, p, taken, wtPath)
+	case !created:
 		p.log.Info("reusing existing worktree for branch", "path", wtPath, "branch", p.branch)
-	} else {
+	default:
 		p.log.Info("worktree created", "path", wtPath, "branch", p.branch)
 	}
-	if p.t.PullRequest() != nil && !d.executionCurrent(taskCtx, p.t, p.filePath) {
+	if p.t.HasCheckoutInput() && !d.executionCurrent(taskCtx, p.t, p.filePath) {
 		return "", "", false
 	}
 	if !d.runWorktreeCreatedHooks(taskCtx, p.cfg, p.log, p.t, p.filePath, hook.Context{
@@ -2790,6 +2836,7 @@ type agentRun struct {
 	OutcomeReason   string
 	ResultSummary   string
 	Outputs         *runoutput.Outputs
+	Captures        []runoutput.Capture
 	Reported        bool
 	ForcePause      bool
 	Verdict         string
@@ -3516,10 +3563,21 @@ func (d *Daemon) writeTicket(t *ticket.Ticket, path string, origin notify.Origin
 
 // writeTicketLocked is writeTicket for callers that already hold d.mu.
 func (d *Daemon) writeTicketLocked(t *ticket.Ticket, path string, origin notify.Origin) error {
-	return d.writeAttributedTicketLocked(t, path, origin, ticketWrite{})
+	var write ticketWrite
+	if prior := d.tickets[t.ID]; prior != nil && (origin == notify.OriginDaemon || origin == notify.OriginObserved) {
+		write.triggerChain = prior.triggerChain
+	}
+	return d.writeAttributedTicketLocked(t, path, origin, write)
 }
 
 func (d *Daemon) writeAttributedTicketLocked(t *ticket.Ticket, path string, origin notify.Origin, write ticketWrite) error {
+	// Recovery can update the cached ticket in place, so comparing its status
+	// with the new status would miss the transition back to todo.
+	if origin == notify.OriginDaemon || origin == notify.OriginObserved {
+		if err := setTicketRunTrigger(t, write.triggerChain); err != nil {
+			return err
+		}
+	}
 	modTime, err := d.writeTicketFile(t, path, origin, write)
 	if err != nil {
 		return err
@@ -3568,15 +3626,21 @@ func (d *Daemon) writeOrdinaryTicketFile(t *ticket.Ticket, path string, origin n
 	if err := f.Close(); err != nil {
 		return time.Time{}, err
 	}
-	d.recordSelfWrite(path, data)
-	if err := atomicWriteFile(path, data, perm); err != nil {
-		d.forgetSelfWrite(path)
+	deltas, err := d.replacePluginTicket(t, path, data, false, write, func() error {
+		d.recordSelfWrite(path, data)
+		err := atomicWriteFile(path, data, perm)
+		if err != nil {
+			d.forgetSelfWrite(path)
+		}
+		return err
+	})
+	if err != nil {
 		return time.Time{}, err
 	}
 	// Every daemon write funnels through here, which is what makes this the one
 	// place a status change can be seen. Observe does no I/O and never blocks,
 	// because several callers hold d.mu.
-	d.observeTicket(t, origin, write)
+	d.observeTicket(t, origin, write, deltas)
 	if st, err := os.Stat(path); err == nil {
 		return st.ModTime(), nil
 	}
@@ -3618,6 +3682,9 @@ func (d *Daemon) setTicketState(id string, t *ticket.Ticket, path string) {
 // membership is based on stored status, not archive metadata or board visibility.
 func (d *Daemon) replaceTicketStateLocked(id string, next *ticketState) *ticketState {
 	prev := d.tickets[id]
+	if prev != nil && len(next.triggerChain) == 0 && prev.ticket.Status == next.ticket.Status && continuesTicketRun(next.ticket) {
+		next.triggerChain = prev.triggerChain
+	}
 	d.tickets[id] = next
 	if prev != nil && prev.ticket.Status == ticket.StatusArchived && next.ticket.Status != ticket.StatusArchived {
 		d.broadcastTicketRestored(id)

@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
 // Catalog reports unknown names as errors. Loads that defer descriptor checks can return a nil descriptor without an error.
@@ -41,6 +43,7 @@ type PluginWaitMode struct {
 	Fields      []PluginField
 	Ports       []string
 	Needs       []string
+	Inputs      []string `json:"inputs,omitempty"`
 	DefaultPoll time.Duration
 	MinPoll     time.Duration
 }
@@ -51,6 +54,7 @@ type PluginWaitModeInfo struct {
 	Fields      []PluginField `json:"fields"`
 	Ports       []string      `json:"ports"`
 	Needs       []string      `json:"needs,omitempty"`
+	Inputs      []string      `json:"inputs,omitempty"`
 	DefaultPoll string        `json:"default_poll"`
 	MinPoll     string        `json:"min_poll"`
 }
@@ -58,6 +62,7 @@ type PluginWaitModeInfo struct {
 type PluginActionMode struct {
 	Fields []PluginField
 	Ports  []string
+	Inputs []string `json:"inputs,omitempty"`
 }
 
 type PluginActionModeInfo struct {
@@ -65,6 +70,7 @@ type PluginActionModeInfo struct {
 	Plugin string        `json:"plugin"`
 	Fields []PluginField `json:"fields"`
 	Ports  []string      `json:"ports"`
+	Inputs []string      `json:"inputs,omitempty"`
 }
 
 type PluginWebViewInfo struct {
@@ -74,13 +80,7 @@ type PluginWebViewInfo struct {
 	Label  string `json:"label"`
 }
 
-type PluginField struct {
-	Name      string   `json:"name"`
-	Type      string   `json:"type"`
-	Required  bool     `json:"required,omitempty"`
-	Enum      []string `json:"enum,omitempty"`
-	Sensitive bool     `json:"sensitive,omitempty"`
-}
+type PluginField = pluginwire.Field
 
 type CatalogResolver func(*Config) (Catalog, error)
 

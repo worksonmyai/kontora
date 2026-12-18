@@ -24,6 +24,7 @@ const PREVIOUS_RUNS = () => `
       <summary x-text="'Previous execution: ' + workflowShortID(previous.execution_id) + (previous.start_node ? ' · started at ' + previous.start_node : '')" :title="previous.execution_id"></summary>
       <pre class="${TRACE_TEXT}" x-text="workflowTraceText(previous)"></pre>
       <pre x-show="previous.wait" class="${TRACE_TEXT}" x-text="workflowWaitText(previous.wait, 'Retained wait')"></pre>
+      ${deliverablesMarkup('waitDeliverables(previous)', { heading: 'h4' })}
       ${RUN_ROWS('workflowRunRows(selectedTicket, previous)')}
     </details>
   </template>`;
@@ -33,6 +34,7 @@ const EXECUTION_HISTORY = `
       <details>
         <summary>Full trace and runs</summary>
         <pre class="${TRACE_TEXT}" x-text="workflowTraceText(selectedTicket?.graph_execution) || 'No transitions recorded.'"></pre>
+        ${deliverablesMarkup('isMobile ? waitDeliverables(selectedTicket?.graph_execution) : []', { heading: 'h4' })}
         ${RUN_ROWS('workflowRunRows(selectedTicket, selectedTicket?.graph_execution)')}
         ${PREVIOUS_RUNS()}
       </details>

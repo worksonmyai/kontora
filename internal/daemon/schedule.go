@@ -69,6 +69,9 @@ func (d *Daemon) scheduleTicket(ctx context.Context, id string, req web.Schedule
 		}
 		at = parsed
 	}
+	if ctx.Value(pluginTicketWriteKey{}) != nil {
+		return d.schedulePluginTicket(ctx, id, req.Clear, at)
+	}
 
 	if err := lockWithContext(ctx, &d.mu); err != nil {
 		return err
@@ -102,21 +105,8 @@ func (d *Daemon) scheduleTicket(ctx context.Context, id string, req web.Schedule
 	}
 
 	chain := botTriggerChain(ctx)
-	if req.Clear {
-		if err := t2.ClearSchedule(); err != nil {
-			return fmt.Errorf("clearing %s: %w", ticket.FieldScheduledAt, err)
-		}
-	} else {
-		if err := t2.SetScheduleWithTriggerChain(at, chain); err != nil {
-			return fmt.Errorf("setting %s: %w", ticket.FieldScheduledAt, err)
-		}
-		// The schedule is what moves the ticket to todo, so it waits in open
-		// until then. A todo ticket already in the queue has to leave it.
-		if t2.Status != ticket.StatusOpen {
-			if err := t2.SetField("status", string(ticket.StatusOpen)); err != nil {
-				return fmt.Errorf("setting status: %w", err)
-			}
-		}
+	if err := applyTicketSchedule(t2, req.Clear, at, chain); err != nil {
+		return err
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -136,10 +126,33 @@ func (d *Daemon) scheduleTicket(ctx context.Context, id string, req web.Schedule
 	return nil
 }
 
+func applyTicketSchedule(t *ticket.Ticket, cancelSchedule bool, at time.Time, chain []string) error {
+	if cancelSchedule {
+		if err := t.ClearSchedule(); err != nil {
+			return fmt.Errorf("clearing %s: %w", ticket.FieldScheduledAt, err)
+		}
+		return nil
+	}
+	if err := t.SetScheduleWithTriggerChain(at, chain); err != nil {
+		return fmt.Errorf("setting %s: %w", ticket.FieldScheduledAt, err)
+	}
+	// The scheduler moves the ticket to todo when the pickup time arrives.
+	if t.Status != ticket.StatusOpen {
+		if err := t.SetField("status", string(ticket.StatusOpen)); err != nil {
+			return fmt.Errorf("setting status: %w", err)
+		}
+	}
+	return nil
+}
+
 // reconcileScheduleWriteLocked adopts the committed ticket and attributes its
 // parent's derived status to the same action before dropping the chain.
 func (d *Daemon) reconcileScheduleWriteLocked(id string, t *ticket.Ticket, path string, chain []string) {
-	d.replaceTicketStateLocked(id, &ticketState{ticket: t, filePath: path, modTime: d.tickets[id].modTime})
+	next := &ticketState{ticket: t, filePath: path, modTime: d.tickets[id].modTime}
+	if t.Status == ticket.StatusTodo {
+		next.triggerChain = chain
+	}
+	d.replaceTicketStateLocked(id, next)
 	d.reconcileDependenciesLocked(id)
 	d.rederiveParentEpicLocked(t, epicPluginChange{triggerChain: chain})
 	d.signalWorkflowWait()

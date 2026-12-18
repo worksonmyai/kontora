@@ -278,8 +278,18 @@ func TestValidateGraphResult(t *testing.T) {
 func TestGraphInvocationEnv(t *testing.T) {
 	inv := Invocation{Version: GraphResultVersion, ID: "inv-1", TicketID: "kon-test", Stage: "second-review",
 		ResultPath: filepath.Join(t.TempDir(), "result.json"), Verdicts: []string{"approve", "changes"},
-		WorkflowExecutionID: "workflow-1", NodeVisitID: "visit-2", DefinitionFingerprint: "abc123", AllowOutputs: true}
+		WorkflowExecutionID: "workflow-1", NodeVisitID: "visit-2", DefinitionFingerprint: "abc123", AllowOutputs: true, Worktree: "/tmp/worktree"}
 	env := inv.Env()
+	assert.Equal(t, "/tmp/worktree", env[ResultWorktreeEnvVar])
+	for _, bad := range []string{"relative", "/tmp/../x", "/tmp/bad\x00"} {
+		_, err := InvocationFromEnv(func(k string) string {
+			if k == ResultWorktreeEnvVar {
+				return bad
+			}
+			return env[k]
+		})
+		require.ErrorContains(t, err, ResultWorktreeEnvVar)
+	}
 	assert.JSONEq(t, `["approve","changes"]`, env[ResultVerdictsEnvVar])
 	got, err := InvocationFromEnv(func(k string) string { return env[k] })
 	require.NoError(t, err)

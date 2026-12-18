@@ -45,11 +45,17 @@ function themeSaved(config) {
 }
 
 const BOARD = '/api/board/query';
+const COMPANION = '/api/assistant/companion';
+const AUTOMATIONS = '/api/automations';
+const THREADS = '/api/assistant/threads';
+const BOTS = '/api/bots';
+const companionThreadID = 'k0123456789abcdef';
+const BACKGROUND = [COMPANION, AUTOMATIONS, BOTS, THREADS, '/api/assistant'];
 const LOOKUP = '/api/tickets/lookup';
 const DETAIL = '/api/tickets/kon-detail';
 const json = data => ({ ok: true, status: 200, json: async () => structuredClone(data) });
 
-function harness({ status = 200, preference = 'system', dark = true, width = 1200, search = '', hash = '#/', saveTheme, readConfig, read } = {}) {
+function harness({ status = 200, preference = 'system', dark = true, width = 1200, search = '', hash = '#/', saveTheme, readConfig, read, background = false, stored = {}, wait } = {}) {
   const root = { dataset: { themePreference: preference }, style: {} };
   const favicon = { href: '' };
   const faviconColor = { dataset: {} };
@@ -69,7 +75,7 @@ function harness({ status = 200, preference = 'system', dark = true, width = 120
   const streams = [];
   const timers = [];
   const listeners = new Map();
-  const storage = new Map();
+  const storage = new Map(Object.entries(stored));
   let boardWatch;
   let now = Date.now();
   const location = { protocol: 'http:', host: 'localhost', search, hash,
@@ -132,6 +138,7 @@ function harness({ status = 200, preference = 'system', dark = true, width = 120
         query = JSON.parse(options.body);
         boardRequests.push(query);
       }
+      if (wait) await wait(url);
       if (status !== 200) return { ok: false, status, json: async () => ({}) };
       if (url === '/api/config/theme') {
         writes.push(options);
@@ -152,6 +159,9 @@ function harness({ status = 200, preference = 'system', dark = true, width = 120
       case '/api/config': return json(config);
       case '/api/bots': return json({ available: true, bots: [] });
       case '/api/assistant/threads': return json({ threads: [] });
+      case '/api/assistant': return json({ enabled: false });
+      case COMPANION: return json({ enabled: true, name: 'Kotik', items: [] });
+      case AUTOMATIONS: return json({ available: true, definitions: [] });
       case '/api/whats-new?since=': return json({});
       case '/api/archive/query':
         assert.equal(options?.method, 'POST');
@@ -182,9 +192,10 @@ function harness({ status = 200, preference = 'system', dark = true, width = 120
       if (expression === 'scopedBoardSignature()') boardWatch = callback;
     },
     $nextTick(cb) { cb?.(); return Promise.resolve(); },
-    initMobile() {}, _bindGlobalEvents() {}, setupAgentPicker() {}, initAssistant() {},
-    companionInit() {}, companionRefresh() {}, automationsRefresh() {}, _mountBoard() {},
+    $refs: {},
+    initMobile() {}, _bindGlobalEvents() {}, setupAgentPicker() {}, _mountBoard() {},
     fetchTicketCost() {}, fetchChain() {},
+    ...!background && { initAssistant() {}, companionInit() {}, companionRefresh() {}, automationsRefresh() {} },
   });
   const active = timer => !timer.fired && !timer.cleared;
   const fire = timer => { timer.fired = true; timer.fn(); };
@@ -573,7 +584,7 @@ for (const [view, width, windows] of [
     h.streams[0].emit('open');
     await init;
     await h.flushWork();
-    assert.deepEqual(h.requests.filter(url => url !== LOOKUP), ['/api/config', '/api/bots', '/api/assistant/threads', ACTIVITY, BOARD, '/api/whats-new?since=']);
+    assert.deepEqual(h.requests.filter(url => url !== LOOKUP), ['/api/config', ACTIVITY, BOARD, '/api/bots', '/api/assistant/threads', '/api/whats-new?since=']);
     assert.equal(h.boardRequests[0].view, view);
     assert.deepEqual(h.boardRequests[0].windows, windows);
     assert.equal(h.state.loading, false);
@@ -587,7 +598,7 @@ test('a phone column deep link starts with a grouped query instead of Home', asy
   const h = harness({ hash: '#/column/open', width: 390 });
   await openStartup(h);
   await h.flushWork();
-  assert.deepEqual(h.requests.filter(url => url !== LOOKUP), ['/api/config', '/api/bots', '/api/assistant/threads', ACTIVITY, BOARD, '/api/whats-new?since=']);
+  assert.deepEqual(h.requests.filter(url => url !== LOOKUP), ['/api/config', ACTIVITY, BOARD, '/api/bots', '/api/assistant/threads', '/api/whats-new?since=']);
   const [{ view, column, group_by, day, time_zone, windows }] = h.boardRequests;
   assert.deepEqual([view, column, group_by], ['phone-column', 'open', 'day']);
   assert.match(day, /^\d{4}-\d{2}-\d{2}$/);
@@ -605,7 +616,7 @@ for (const [name, hash, endpoint, verify] of [
     const h = harness({ hash });
     await openStartup(h);
     await h.flushWork();
-    assert.deepEqual(h.requests, ['/api/config', '/api/bots', '/api/assistant/threads', ACTIVITY, endpoint, '/api/whats-new?since=']);
+    assert.deepEqual(h.requests, ['/api/config', ACTIVITY, endpoint, '/api/bots', '/api/assistant/threads', '/api/whats-new?since=']);
     assert.equal(h.state.scopedBoard, null);
     verify(h);
   });
@@ -937,3 +948,187 @@ test('an unauthorized daemon stops the stream instead of retrying it', async () 
   h.state.connectSSE();
   assert.equal(h.streams.length, 1, 'connectSSE opened a stream that can only answer 401');
 });
+
+// Holds the named responses until released, counting every request that is held.
+function gates(...urls) {
+  const held = new Map(urls.map(url => [url, []]));
+  return {
+    wait: url => held.has(url) ? new Promise(resolve => held.get(url).push(resolve)) : undefined,
+    pending: url => held.get(url).length,
+    release(url) {
+      const waiting = held.get(url).splice(0);
+      waiting.forEach(resolve => resolve());
+      held.delete(url);
+    },
+  };
+}
+const background = h => Object.fromEntries(BACKGROUND.map(url => [url, h.count(url)]));
+const once = Object.fromEntries(BACKGROUND.map(url => [url, 1]));
+const none = Object.fromEntries(BACKGROUND.map(url => [url, 0]));
+
+test('startup reads the board before background resources, reads each once and does not wait for them', async () => {
+  const gate = gates('/api/config', ACTIVITY, BOARD, ...BACKGROUND);
+  const h = harness({ background: true, wait: gate.wait });
+  const init = openStartup(h);
+  await settle();
+  assert.deepEqual(h.requests, ['/api/config', ACTIVITY, BOARD]);
+  // Early notifications before the first background read are part of that read.
+  for (const event of ['companion_updated', 'automations_updated', 'automations_updated', 'assistant_chat_updated', 'config_reloaded']) {
+    h.streams[0].emit(event);
+  }
+  h.setVisibility(false);
+  await settle();
+  assert.deepEqual(background(h), none);
+  for (const url of ['/api/config', ACTIVITY, BOARD]) gate.release(url);
+  await init;
+  assert.equal(h.state.loading, false);
+  assert.deepEqual(ids(h.state.tickets), ['kon-1'], 'the board shows cards while background reads are pending');
+  assert.deepEqual(background(h), once);
+  for (const url of BACKGROUND) gate.release(url);
+  await h.flushWork();
+  assert.deepEqual(background(h), once);
+  assert.equal(h.state.companionSnapshot?.enabled, true);
+  assert.equal(h.state.automationsAvailable, true);
+});
+
+for (const [resource, event, url] of [
+  ['companion', 'companion_updated', COMPANION],
+  ['automations', 'automations_updated', AUTOMATIONS],
+  ['bot profiles', 'automations_updated', BOTS],
+  ['assistant threads', 'assistant_chat_updated', THREADS],
+]) {
+  test(`events during the first ${resource} read keep exactly one follow-up read`, async () => {
+    const gate = gates(url);
+    const h = harness({ background: true, wait: gate.wait });
+    await openStartup(h);
+    await settle();
+    assert.equal(gate.pending(url), 1);
+    for (let i = 0; i < 3; i++) h.streams[0].emit(event);
+    await settle();
+    assert.equal(h.count(url), 1, 'a read in flight must not start another');
+    gate.release(url);
+    await h.flushWork();
+    assert.equal(h.count(url), 2);
+    h.streams[0].emit(event);
+    await h.flushWork();
+    assert.equal(h.count(url), 3, 'after the first read, events refresh as before');
+  });
+}
+
+for (const [route, hash, width] of [
+  ['automations', '#/automations', 1200],
+  ['bots', '#/bots', 1200],
+  ['phone assistant', '#/assistant', 390],
+  ['board', '#/', 1200],
+]) {
+  test(`a saved chat and the ${route} route share the first background reads`, async () => {
+    const gate = gates(...BACKGROUND);
+    const h = harness({ background: true, hash, width, wait: gate.wait, stored: {
+      'kontora-assistant-thread': companionThreadID, 'kontora-assistant-open': '1',
+    }, read(url) {
+      if (url === `${THREADS}/${companionThreadID}`) return json({ id: companionThreadID, purpose: 'companion', messages: [] });
+      if (url.startsWith(`${THREADS}/${companionThreadID}/`)) return json({ events: [], messages: [] });
+    } });
+    const init = openStartup(h);
+    await settle();
+    for (const url of ['/api/assistant', COMPANION, AUTOMATIONS, BOTS, THREADS]) {
+      gate.release(url);
+      await settle();
+    }
+    await init;
+    await h.flushWork();
+    assert.deepEqual(background(h), once);
+    assert.equal(h.count(`${THREADS}/${companionThreadID}`), 1, 'the saved chat was not restored');
+  });
+}
+
+test('returning to Bots during startup rereads a shared bots read that leaving discarded', async () => {
+  const gate = gates(BOTS, '/api/assistant');
+  const h = harness({ background: true, hash: '#/bots', wait: gate.wait, read(url) {
+    if (url === BOTS) return json({ available: true, bots: [{ id: 'helper', name: 'Helper' }] });
+  } });
+  const init = openStartup(h);
+  await settle();
+  assert.equal(gate.pending(BOTS), 1);
+  h.location.hash = '#/';
+  await h.state.applyRoute();
+  gate.release(BOTS);
+  await init;
+  await h.flushWork();
+  assert.deepEqual(ids(h.state.botsRows), [], 'the read that leaving discarded must not apply');
+  // The held assistant read keeps startup sharing background reads.
+  h.location.hash = '#/bots';
+  await h.state.applyRoute();
+  await settle();
+  assert.equal(h.count(BOTS), 2);
+  assert.deepEqual(ids(h.state.botsRows), ['helper']);
+  assert.equal(h.state.botsAvailable, true);
+  gate.release('/api/assistant');
+  await h.flushWork();
+});
+
+for (const [name, opened] of [
+  ['before the first background reads start', 'held'],
+  ['while the first background reads run', 'running'],
+]) {
+  test(`a stream that opens late ${name} resynchronizes the board without extra background reads`, async () => {
+    const gate = gates(ACTIVITY, ...BACKGROUND);
+    const h = harness({ background: true, wait: gate.wait });
+    const init = h.state.init();
+    await settle();
+    h.fireTimer(1500);
+    await settle();
+    if (opened === 'held') h.streams[0].emit('open');
+    gate.release(ACTIVITY);
+    await init;
+    await settle();
+    if (opened === 'running') h.streams[0].emit('open');
+    for (const url of BACKGROUND) gate.release(url);
+    await h.flushWork();
+    assert.equal(h.count(BOARD), 2, 'the board read before subscription was not refreshed');
+    // A read that started before the stream opened may have missed an event.
+    const expected = opened === 'held' ? once : { ...once, [COMPANION]: 2, [AUTOMATIONS]: 2, [BOTS]: 2, [THREADS]: 2 };
+    assert.deepEqual(background(h), expected);
+  });
+}
+
+test('sign-in on a direct ticket link sends no background, detail or board reads', async () => {
+  let reject;
+  const h = harness({ background: true, hash: '#/t/kon-detail', read(url) {
+    if (url === ACTIVITY) return new Promise(resolve => { reject = () => resolve({ ok: false, status: 401 }); });
+  } });
+  const init = openStartup(h);
+  await settle();
+  h.streams[0].emit('companion_updated');
+  h.streams[0].emit('automations_updated');
+  h.streams[0].emit('assistant_chat_updated');
+  reject();
+  await init;
+  await h.flushWork();
+  assert.equal(h.state.needsAuth, true);
+  assert.equal(h.streams[0].closed, true);
+  assert.deepEqual(background(h), none);
+  assert.equal(h.count(DETAIL), 0);
+  assert.equal(h.count(BOARD), 0);
+});
+
+for (const [name, when] of [['before the board loads', 'critical'], ['during the first background reads', 'background']]) {
+  test(`teardown ${name} stops background reads and their follow-ups`, async () => {
+    const gate = gates(BOARD, ...BACKGROUND);
+    const h = harness({ background: true, wait: gate.wait });
+    const init = openStartup(h);
+    await settle();
+    if (when === 'critical') h.state.destroy();
+    gate.release(BOARD);
+    await init;
+    await settle();
+    if (when === 'background') {
+      h.streams[0].emit('companion_updated');
+      h.streams[0].emit('automations_updated');
+      h.state.destroy();
+    }
+    for (const url of BACKGROUND) gate.release(url);
+    await h.flushWork();
+    assert.deepEqual(background(h), when === 'critical' ? none : once);
+  });
+}

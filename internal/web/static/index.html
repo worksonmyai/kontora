@@ -3738,8 +3738,9 @@
               </div>
             </div>
 
-            <!-- Notes: the ticket's conversation, available before the first run. -->
-            <div x-show="activeTab === 'notes'" class="h-full min-h-0" x-html="detailNotesMarkup"></div>
+            <!-- Notes: the ticket's conversation, available before the first run. It mounts on first
+                 access in each detail opening; x-show keeps drafts and scroll across tab changes. -->
+            <template x-if="notesMounted()"><div x-show="activeTab === 'notes'" class="h-full min-h-0" x-html="detailNotesMarkup"></div></template>
 
           </div>
         </div>
@@ -8140,7 +8141,7 @@
                   </template>
                   <template x-if="!mobileSelecting && lifecycleCanQueueSaved(ticket)">
                     <button type="button" class="mobile-ios-row-action" aria-haspopup="dialog" :aria-label="'Run ' + (parseTitleTag(ticket).rest || ticket.id)" :aria-description="ticketRunInputBlock(ticket) || null"
-                            :disabled="lifecycleBusy(ticket) || !lifecycleCanQueueSaved(ticket) || !!ticketRunInputBlock(ticket)" @click="openMobileRun(ticket, true)"><span class="mobile-ios-pill">Run</span></button>
+                            :disabled="lifecycleBusy(ticket) || !!ticketRunInputBlock(ticket)" @click="openMobileRun(ticket, true)"><span class="mobile-ios-pill">Run</span></button>
                   </template>
                   <template x-if="!mobileSelecting && ticket.status === 'open' && !lifecycleNeedsReconciliation(ticket) && scheduleChip(ticket)">
                     <button type="button" class="mobile-ios-row-action" @click="openActionsSheet(ticket)" aria-haspopup="dialog"><span class="mobile-ios-pill" x-text="scheduleChip(ticket).abs"></span></button>
@@ -8503,7 +8504,7 @@
           <summary>Workflow graph · execution <span x-text="selectedTicket?.graph_execution?.current_node || ''"></span></summary>
           <div class="max-h-[36vh] overflow-y-auto p-1" x-html="detailWorkflowTraceMarkup"></div>
         </details>
-        <div x-show="mobilePanel() === 'notes'" class="flex-1 min-h-0" x-html="detailNotesMarkup"></div>
+        <template x-if="notesMounted()"><div x-show="mobilePanel() === 'notes'" class="flex-1 min-h-0" x-html="detailNotesMarkup"></div></template>
         <div x-show="mobilePanel() === 'changes'" data-detail-scroll="changes" class="mobile-ticket-pane overflow-y-auto" x-html="detailChangesMarkup"></div>
         <p x-show="mobilePanel() === 'output' && needsLiveInput(selectedTicket)"
            data-detail-scroll="question" class="mobile-live-question shrink-0 max-h-24 overflow-y-auto px-4 py-2 text-sm text-tx-2 whitespace-pre-wrap break-words" x-text="liveQuestion(selectedTicket)"></p>

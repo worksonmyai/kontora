@@ -83,6 +83,14 @@ export function kontoraTickets() {
   let activityTimer = null;
   let streamGeneration = 0;
   let initialWaitTimer;
+  // Columns an event patched since the last flush. Any other flush repaints
+  // the whole board.
+  let patchedColumns = new Set();
+  let repaintEvery = false;
+  // Startup owns the first read of each background resource, so an early
+  // event, a restored route or a saved chat does not send a second one.
+  const backgroundReads = new Map();
+  let backgroundShared = false;
   let refreshListeners;
   const reads = new Set();
   const plannotatorStarts = new Map();
@@ -454,6 +462,7 @@ export function kontoraTickets() {
       // no event, so the first open needs no second copy of every list. A
       // stream that does not open in time (a proxy holding its headers) must
       // not hold the board; its late open resynchronizes as any reconnect does.
+      this._holdBackgroundReads();
       var subscribed = new Promise(resolve => {
         initialSnapshot = resolve;
         initialWaitTimer = setTimeout(() => this._releaseInitialSnapshot(), SSE_OPEN_WAIT_MS);
@@ -488,18 +497,18 @@ export function kontoraTickets() {
         }
         return;
       }
-      this.automationsRefresh();
-      // After the auth check, so a pane on a tokenless session does not fire a
-      // second 401 of its own.
-      this.initAssistant();
-      this.companionInit();
       // Consume a New link once. Later board navigation must not pick up its
       // PR parameters again, but any unrelated query filters still apply.
       const createLink = this.createLink?.();
       if (createLink) history.replaceState(history.state, '', createLink.url);
-      // Wait for the config and ticket reads: a failed read cannot establish
-      // that a column is missing.
-      const routed = await this.applyRoute();
+      // The requested view's reads go first. The config and ticket reads have
+      // finished: a failed read cannot establish that a column is missing.
+      const route = this.applyRoute();
+      // After the auth check, so a pane on a tokenless session does not fire a
+      // second 401 of its own. Nothing waits for these before showing the board.
+      this._startBackgroundReads();
+      void Promise.allSettled([route, backgroundReads.get('assistant').promise]).then(() => { backgroundShared = false; });
+      const routed = await route;
       if (createLink && routed !== false) this.applyCreateLink(createLink);
       this._boardScopeStarting = false;
       this.scopedBoardQueryChanged();
@@ -592,6 +601,50 @@ export function kontoraTickets() {
     liveWaitFields(ticket) {
       const { waiting_for_input, waiting_since, waiting_tool, waiting_question } = ticket;
       return { waiting_for_input, waiting_since, waiting_tool, waiting_question };
+    },
+
+    _holdBackgroundReads() {
+      backgroundShared = true;
+      for (const [name, run, refresh] of [
+        ['companion', () => this.companionInit(), () => this.companionRefresh()],
+        ['automations', () => this.automationsRefresh(), () => this.automationsRefresh()],
+        ['bots', () => this.botsLoadProfiles?.(), () => this.botsRefreshList?.()],
+        ['threads', () => this.assistantLoadThreads?.(), () => this.assistantLoadThreads?.()],
+        ['assistant', () => this.initAssistant(), () => this._assistantRefreshConfig?.()],
+      ]) {
+        let resolve;
+        const promise = new Promise(done => { resolve = done; });
+        backgroundReads.set(name, { state: 'held', run, refresh, promise, resolve, again: false, starting: false });
+      }
+    },
+
+    // Called before a background read. Returns null to read, or a promise that
+    // replaces the read and resolves to whether the first read succeeded. An
+    // event before the first read starts needs nothing: that read sees the
+    // change. An event during it keeps one follow-up read. A join waits for the
+    // first read, and reuses a finished one while startup restores the route
+    // and the saved chat.
+    _backgroundRead(name, { join = false } = {}) {
+      const read = backgroundReads.get(name);
+      if (!read || read.starting) return null;
+      if (read.state === 'done') return join && backgroundShared ? read.promise : null;
+      if (!join && read.state === 'running') read.again = true;
+      return read.promise;
+    },
+
+    _startBackgroundReads() {
+      for (const read of backgroundReads.values()) {
+        if (read.state !== 'held') continue;
+        let flight;
+        read.starting = true;
+        try { flight = Promise.resolve(read.run()); } catch (error) { flight = Promise.reject(error); } finally { read.starting = false; }
+        read.state = 'running';
+        void flight.then(() => true, () => false).then(ok => {
+          read.state = 'done';
+          read.resolve(ok);
+          if (read.again && !this._appDestroyed && !this.needsAuth) void read.refresh();
+        });
+      }
     },
 
     _releaseInitialSnapshot() {
@@ -990,7 +1043,9 @@ export function kontoraTickets() {
     },
 
     applyTicketUpdate(ticket, outputOptions) {
-      if (this.boardScoped && !outputOptions?.optimisticMove) this.patchScopedBoardRow(ticket);
+      if (this.boardScoped && !outputOptions?.optimisticMove) {
+        for (const column of this.patchScopedBoardRow(ticket)) patchedColumns.add(column);
+      }
       if (this.isSecondary(ticket)) { this.applySecondaryUpdate(ticket); return; }
       if (!outputOptions?.optimisticMove) this.epicObserveTicket?.(ticket);
       this._reconcileWorkflowReleaseReceipts?.(ticket);
@@ -1127,10 +1182,13 @@ export function kontoraTickets() {
       }
       this._markTicketRelationsDirty(ticket);
       this.applyTicketUpdate(ticket, outputOptions);
-      this.scheduleBoardFlush();
+      this.scheduleBoardFlush({ patched: !outputOptions?.optimisticMove });
     },
 
-    scheduleBoardFlush() {
+    // A patched flush repaints only the columns the events patched; the board
+    // query it invalidates repaints every column when it returns.
+    scheduleBoardFlush({ patched = false } = {}) {
+      if (!patched) repaintEvery = true;
       this._boardDirty = true;
       if (this.boardScoped) this.invalidateBoardQuery();
       if (this._boardRaf !== null || this._appDestroyed) return;
@@ -1141,12 +1199,15 @@ export function kontoraTickets() {
       if (this._boardRaf !== null) cancelAnimationFrame(this._boardRaf);
       this._boardRaf = null;
       if (this._dragging || this._appDestroyed) return;
+      const only = repaintEvery ? null : patchedColumns;
+      patchedColumns = new Set();
+      repaintEvery = false;
       var key = this.ticketKey(this.selectedTicket);
       if (key && this._costDirtyKey === key && !this.isSecondary(this.selectedTicket)) this.fetchTicketCost(this.selectedTicket.id);
       this._costDirtyKey = null;
       this._boardDirty = false;
       this._flushTicketRelations();
-      if (this.boardScoped) this._renderScopedColumns();
+      if (this.boardScoped) this._renderScopedColumns(only);
       else {
         this.recomputeBoard();
         this.updateFavicon();
@@ -1214,10 +1275,6 @@ export function kontoraTickets() {
       });
       on('open', () => {
         this.daemonConnected = true;
-        this.companionRefresh();
-        this.automationsRefresh();
-        void this.botsRefreshActivity?.();
-        this.assistantChatUpdated?.({ bots: false });
         if (this.currentView === 'archive') {
           this.archiveLoad();
           if (this.archiveDetailOpen()) {
@@ -1226,8 +1283,14 @@ export function kontoraTickets() {
             this.archiveOpenRow(row);
           }
         }
+        // The first open only releases the board snapshot. Startup reads the
+        // background resources after the board.
         if (initialSnapshot) this._releaseInitialSnapshot();
         else {
+          this.companionRefresh();
+          this.automationsRefresh();
+          void this.botsRefreshActivity?.();
+          this.assistantChatUpdated?.({ bots: false });
           // A reconnect may reach a daemon with a different instance name.
           this.invalidateConfigReads();
           this._runOwnerIdentityStale = true;

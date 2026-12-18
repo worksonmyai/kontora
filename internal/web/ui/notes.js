@@ -129,18 +129,23 @@ export function kontoraNotes() {
     // note never disappears without being deleted.
     notesFeed() {
       var notes = this.selectedTicket?.notes || [];
-      var byID = {};
-      notes.forEach(function (n) { byID[n.id] = n; });
+      var ids = new Set(notes.map(n => n.id));
+      var replies = new Map();
+      notes.forEach(function (n) {
+        if (!n.parent_id) return;
+        if (!replies.has(n.parent_id)) replies.set(n.parent_id, []);
+        replies.get(n.parent_id).push(n);
+      });
 
       var items = [];
       notes.forEach((n) => {
-        if (n.parent_id && byID[n.parent_id]) return;
+        if (n.parent_id && ids.has(n.parent_id)) return;
         items.push({
           kind: 'note',
           key: 'n:' + n.id,
           at: n.at || '',
           note: n,
-          replies: notes.filter(function (r) { return r.parent_id === n.id; }),
+          replies: replies.get(n.id) || [],
         });
       });
       // A question from the live session is not a saved note. Its reply

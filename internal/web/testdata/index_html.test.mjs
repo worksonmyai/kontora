@@ -15679,6 +15679,37 @@ test("the notes feed interleaves lifecycle rows, sorts ascending and nests repli
   assert.equal(rows[1].detail, "runner exit 0");
 });
 
+test("the notes feed keeps reply order and shows a reply whose parent is gone", () => {
+  const note = (id, minute, extra = {}) => ({ id, at: `2026-08-08T11:${minute}:00Z`, author: "alexander", author_kind: "human", text: id, ...extra });
+  const notes = [
+    note("late-reply", 50, { parent_id: "first" }),
+    note("first", 10),
+    note("orphan", 20, { parent_id: "deleted" }),
+    note("second", 40),
+    note("early-reply", 15, { parent_id: "first" }),
+    note("second-reply", 45, { parent_id: "second" }),
+  ];
+  const state = pageState({ ...NOTES_TICKET, history: [], notes });
+  const feed = state.notesFeed();
+  assert.deepEqual(vmValue(feed.map((i) => [i.key, i.replies?.map((r) => r.id)])), [
+    ["n:first", ["late-reply", "early-reply"]],
+    ["n:orphan", []],
+    ["e:review", null],
+    ["n:second", ["second-reply"]],
+  ]);
+  assert.equal(feed.find((i) => i.key === "n:orphan").note.parent_id, "deleted");
+});
+
+test("board Notes hosts mount on first access and keep x-show inside, Archive keeps its own host", () => {
+  const html = fs.readFileSync(htmlPath, "utf8");
+  const hosts = html.match(/^.*x-html="detailNotesMarkup".*$/gm);
+  assert.deepEqual(hosts.map((line) => line.trim()), [
+    `<template x-if="notesMounted()"><div x-show="activeTab === 'notes'" class="h-full min-h-0" x-html="detailNotesMarkup"></div></template>`,
+    `<template x-if="notesMounted()"><div x-show="mobilePanel() === 'notes'" class="flex-1 min-h-0" x-html="detailNotesMarkup"></div></template>`,
+  ]);
+  assert.match(ARCHIVE_DETAIL, /<template x-if="selectedTicket\?\.notes\?\.length"><div class="h-full" x-html="detailNotesMarkup"><\/div><\/template>/);
+});
+
 test("a ticket with no notes draws no lifecycle rows", () => {
   const state = pageState({ ...NOTES_TICKET, notes: [] });
   assert.deepEqual(vmValue(state.notesFeed()), []);
@@ -17921,6 +17952,120 @@ test('only the desktop In progress sort puts the oldest wait first', () => {
   ]) {
     assert.deepEqual(state._sortColumn([...records], statuses, desktop).map(t => t.id), expected);
   }
+});
+
+// A desktop scoped board with 50 loaded cards in each of four columns, its
+// signature checks counted per column. The board query is the test's to answer.
+function scopedDesktopBoard({ parent } = {}) {
+  const keys = ['open', 'in_progress', 'human_review', 'done'];
+  const board = fakeBoard([...keys, 'cancelled']);
+  const state = loadKontoraState({ document: board.document });
+  state._nodeFromHTML = html => board.nodesFromHTML(html)[0];
+  state._cardNode = t => board.node(t.id);
+  state.boardScoped = true;
+  state._boardInit = true;
+  state.invalidateBoardQuery = () => {};
+  state.ticketLookupRefresh = () => {};
+  state.fetchTicketCost = () => {};
+  const status = { open: 'open', in_progress: 'todo', human_review: 'human_review', done: 'done' };
+  const rows = Object.fromEntries(keys.map(key => [key, Array.from({ length: 50 }, (_, i) => ({
+    id: `${key}-${i}`, title: `Card ${i}`, status: status[key], kontora: true, created_at: new Date(Date.UTC(2026, 0, 1, 0, 50 - i)).toISOString(),
+    ...(parent && i === 0 && { parent: { id: parent } }),
+  }))]));
+  const serve = () => {
+    state._scopedBoardPages = Object.fromEntries(keys.map(key => [key, { column: key, tickets: rows[key].map(t => ({ ...t })) }]));
+  };
+  serve();
+  state._renderScopedColumns();
+  const checks = {};
+  const sig = state._cardSig;
+  state._cardSig = function (ticket, col) {
+    checks[col.key] = (checks[col.key] || 0) + 1;
+    return sig.call(this, ticket, col);
+  };
+  const total = () => Object.values(checks).reduce((n, c) => n + c, 0);
+  const reset = () => { for (const key of Object.keys(checks)) delete checks[key]; board.ops.length = 0; };
+  // The accepted board query repaints from the server's rows.
+  const answer = () => { serve(); state._renderScopedColumns(); };
+  board.ops.length = 0;
+  return { board, state, rows, checks, total, reset, answer };
+}
+
+test('a scoped title change repaints its column now and every column when the query returns, within 250 checks', () => {
+  const { board, state, rows, checks, total, answer } = scopedDesktopBoard();
+  state._boardRaf = 1;
+  rows.open[3].title = 'Renamed';
+  state.queueTicketUpdate({ ...rows.open[3] });
+  state.flushTicketUpdates();
+  assert.deepEqual({ ...checks }, { open: 50 });
+  assert.deepEqual(board.ops, ['replace:open-3']);
+  answer();
+  assert.ok(total() <= 250, `${total()} signature checks`);
+  assert.deepEqual({ ...checks }, { open: 100, in_progress: 50, human_review: 50, done: 50 });
+  assert.deepEqual(board.ops, ['replace:open-3'], 'the query found nothing else to repaint');
+});
+
+test('a burst of scoped changes across columns repaints only those columns before the query returns', () => {
+  const { board, state, rows, checks, reset, answer } = scopedDesktopBoard();
+  state._boardRaf = 1;
+  for (const [key, i] of [['open', 1], ['done', 7], ['open', 9], ['human_review', 0]]) {
+    rows[key][i].title = `Renamed ${key} ${i}`;
+    state.queueTicketUpdate({ ...rows[key][i] });
+  }
+  state.flushTicketUpdates();
+  assert.deepEqual({ ...checks }, { open: 50, human_review: 50, done: 50 });
+  assert.deepEqual(board.ops.sort(), ['replace:done-7', 'replace:human_review-0', 'replace:open-1', 'replace:open-9']);
+  reset();
+  // Any other flush repaints every column.
+  state.scheduleBoardFlush();
+  state.flushTicketUpdates();
+  assert.deepEqual({ ...checks }, { open: 50, in_progress: 50, human_review: 50, done: 50 });
+  reset();
+  answer();
+  assert.deepEqual(board.ops, []);
+});
+
+test('an update during a drag waits for the drop, then repaints the held columns', () => {
+  const { board, state, rows, checks, answer } = scopedDesktopBoard();
+  state._boardRaf = 1;
+  state._dragging = true;
+  rows.done[2].title = 'Renamed during the drag';
+  state.queueTicketUpdate({ ...rows.done[2] });
+  state.flushTicketUpdates();
+  answer();
+  assert.deepEqual(board.ops, [], 'Sortable owns the cards until the drop');
+  assert.deepEqual({ ...checks }, {});
+  assert.equal(state._boardDirty, true);
+  state._dragging = false;
+  state.flushTicketUpdates();
+  assert.deepEqual(board.ops, ['replace:done-2']);
+  assert.deepEqual({ ...checks }, { open: 50, in_progress: 50, human_review: 50, done: 50 }, 'the held query render covers every column');
+});
+
+test('the epic lookup repaints cards only when a breadcrumb changes', () => {
+  const { board, state, checks, reset } = scopedDesktopBoard({ parent: 'epic-1' });
+  state.currentView = 'board';
+  let counts = { done: 1, open: 2 };
+  let epics = [{ id: 'epic-1', title: 'Epic one' }, { id: 'epic-2', title: 'Epic two' }];
+  state.ticketLookupRun = (_name, _request, { apply }) => apply({ epics: epics.map(ticket => ({ ticket, counts: { ...counts }, children: [] })) });
+  state.epicRefreshLookup();
+  assert.deepEqual(board.ops.sort(), ['replace:done-0', 'replace:human_review-0', 'replace:in_progress-0', 'replace:open-0'], 'the breadcrumbs appeared');
+  reset();
+  state.epicRefreshLookup();
+  assert.deepEqual({ ...checks }, {}, 'same breadcrumbs, no card pass');
+  assert.equal(state.epics.length, 2, 'the rail still updates');
+  counts = { done: 2, open: 1 };
+  state.epicRefreshLookup();
+  assert.deepEqual(board.ops.sort(), ['replace:done-0', 'replace:human_review-0', 'replace:in_progress-0', 'replace:open-0'], 'a sibling finished');
+  reset();
+  epics = [{ id: 'epic-1', title: 'Epic renamed' }, epics[1]];
+  state.epicRefreshLookup();
+  assert.equal(board.ops.length, 4, 'the title changed');
+  reset();
+  epics = [epics[0]];
+  state.epicRefreshLookup();
+  assert.equal(Object.values(checks).reduce((n, c) => n + c, 0), 200, "an epic that disappears still repaints");
+  assert.deepEqual(board.ops, []);
 });
 
 test('loaded scoped cards reorder when a ticket starts or stops waiting', () => {

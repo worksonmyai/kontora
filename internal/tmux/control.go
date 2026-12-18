@@ -154,18 +154,17 @@ func StartControlIdentity(ctx context.Context, id WindowIdentity, name string, r
 		return nil, err
 	}
 	target := v.WindowTarget()
-	out, err := v.run(ctx, target, "list-panes", "-t", target, "-F", "#{pane_id} #{window_id}")
+	// One client checks for a single pane before masking the viewer-local hooks,
+	// then reports the pane. A failed hook stops the list before list-panes.
+	guard := fmt.Sprintf("#{&&:%s,#{==:#{window_panes},1}}", v.guard(target))
+	out, err := v.runGuarded(ctx, target, guard,
+		[]string{"set-hook", "-t", target, "after-display-message", ""},
+		[]string{"set-hook", "-t", target, "after-capture-pane", ""},
+		[]string{"list-panes", "-t", target, "-F", "#{pane_id} #{window_id}"})
 	pane, window, _ := strings.Cut(out, " ")
 	if err != nil || !numericID(pane, "%") || window != id.WindowID {
 		v.Close()
-		return nil, fmt.Errorf("tmux control: expected one pane for %s: %q: %v", id.WindowID, out, err)
-	}
-	for _, hook := range []string{"after-display-message", "after-capture-pane"} {
-		out, err := v.run(ctx, target, "set-hook", "-t", target, hook, "")
-		if err != nil || out != "" {
-			v.Close()
-			return nil, fmt.Errorf("tmux control: cannot mask %s: %s: %v", hook, out, err)
-		}
+		return nil, fmt.Errorf("tmux control: expected one pane for %s with masked hooks: %q: %v", id.WindowID, out, err)
 	}
 	args := []string{"attach-session", "-t", target}
 	if !rw {

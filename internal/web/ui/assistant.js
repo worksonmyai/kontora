@@ -504,7 +504,7 @@ export function kontoraAssistant(botID = '', floating = false) {
       if (last && (this.assistantEnabled() || last.startsWith('k'))) {
         await this.assistantSelectThread(last, { quiet: true });
       }
-      this.assistantLoadThreads();
+      this.assistantLoadThreads({ join: true });
     },
 
     // Re-read GET /api/assistant. Called from init and again on every
@@ -512,6 +512,8 @@ export function kontoraAssistant(botID = '', floating = false) {
     // without a page reload. It touches nothing about the open thread — not
     // the cursor, not the poll — because a reload does not end a chat.
     async _assistantRefreshConfig() {
+      const shared = !botID && this._backgroundRead?.('assistant');
+      if (shared) return shared.then(() => {});
       const seq = ++configSeq;
       const current = () => seq === configSeq && !this._appDestroyed && !lane.destroyed;
       try {
@@ -572,7 +574,7 @@ export function kontoraAssistant(botID = '', floating = false) {
       this.assistantOpen = true;
       if (!this.uiBB) assistantStore('kontora-assistant-open', '1');
       this.assistantRecomputeContext();
-      this.assistantLoadThreads();
+      this.assistantLoadThreads({ join: true });
       if (!this.assistantActiveBot && (this.assistantEnabled() || this.companionThread())) this._assistantResume();
       this.assistantFocusChat?.();
     },
@@ -656,7 +658,7 @@ export function kontoraAssistant(botID = '', floating = false) {
         this.assistantView = 'thread';
       } else this._assistantDefaultInbox();
       this.assistantRecomputeContext();
-      this.assistantLoadThreads();
+      this.assistantLoadThreads({ join: true });
       if (this.assistantEnabled() || this.companionThread()) this._assistantResume();
       if (!focus) return;
       const seq = this._navigationSeq;
@@ -683,7 +685,7 @@ export function kontoraAssistant(botID = '', floating = false) {
       } else if (!this.uiBB && !this.assistantOpen && assistantStored('kontora-assistant-open', '0') === '1') {
         this.assistantOpen = true;
         this.assistantRecomputeContext();
-        this.assistantLoadThreads();
+        this.assistantLoadThreads({ join: true });
         this._assistantResume();
       }
     },
@@ -695,8 +697,11 @@ export function kontoraAssistant(botID = '', floating = false) {
 
     // --- threads ---------------------------------------------------------
 
-    async assistantLoadThreads() {
+    async assistantLoadThreads({ join = false } = {}) {
       if (lane.destroyed) return;
+      // A bot lane keeps its own copy, outside the app's startup reads.
+      const shared = !botID && this._backgroundRead?.('threads', { join });
+      if (shared) return shared.then(() => {});
       const seq = ++threadsSeq;
       const current = () => seq === threadsSeq && !lane.destroyed && !this._appDestroyed;
       try {
@@ -793,7 +798,7 @@ export function kontoraAssistant(botID = '', floating = false) {
             if (current()) this._assistantSelecting = false;
             return false;
           }
-          if (!this.companionSnapshot) await this.companionRefresh();
+          if (!this.companionSnapshot) await this.companionRefresh({ join: true });
           if (!this.companionEnabled()) {
             if (current()) {
               this._assistantSelecting = false;

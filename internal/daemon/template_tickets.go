@@ -57,7 +57,7 @@ func (d *Daemon) planTemplateTicket(ctx context.Context, cfg *config.Config, req
 	if err := web.ValidateCreateTicketRequest(ctx, &create); err != nil {
 		return nil, web.TemplateTicketPreview{}, invalidTicketInput("%v", err)
 	}
-	plan, err := planTicketCreation(ctx, cfg, create)
+	plan, err := planTicketCreation(ctx, cfg, create, d.findBranchHandover(cfg, ""))
 	if err != nil {
 		return nil, web.TemplateTicketPreview{}, err
 	}
@@ -94,12 +94,14 @@ func (d *Daemon) planTemplateTicket(ctx context.Context, cfg *config.Config, req
 	if err := plan.resolved.CheckRepository(); err != nil {
 		preview.Blockers = append(preview.Blockers, err.Error()+". Save the ticket as a draft or fix the repository.")
 	}
-	if blocker := d.checkoutPreflight(ctx, cfg, plan.inputs, opts.Path, ""); blocker != "" {
-		if preview.Status == string(ticket.StatusTodo) {
-			preview.Blockers = append(preview.Blockers, blocker+" Save the ticket as a draft.")
-		} else {
-			preview.Warnings = append(preview.Warnings, blocker+" The draft cannot be queued until the checkout is free.")
-		}
+	blocker, handover := d.checkoutPreview(ctx, cfg, plan.inputs, opts.Path, "")
+	switch {
+	case blocker != "" && preview.Status == string(ticket.StatusTodo):
+		preview.Blockers = append(preview.Blockers, blocker+" Save the ticket as a draft.")
+	case blocker != "":
+		preview.Warnings = append(preview.Warnings, blocker+" The draft cannot be queued until the checkout is free.")
+	case handover != "":
+		preview.Warnings = append(preview.Warnings, handover)
 	}
 	if len(preview.Blockers) == 0 {
 		preview.PreviewToken, err = templatePreviewToken(preview)

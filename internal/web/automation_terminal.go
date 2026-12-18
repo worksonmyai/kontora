@@ -42,7 +42,18 @@ func (s *Server) handleAutomationTerminal(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, target)
 }
 
+// VerifiedAutomationTerminalService reports whether target is still the
+// complete live terminal of the run. The check itself inspects tmux between
+// its run and artifact checks, so the caller does not inspect again.
+type VerifiedAutomationTerminalService interface {
+	AutomationTerminalCurrent(id string, n uint64, target AutomationTerminalTarget) bool
+}
+
 func automationTerminalMatches(svc AutomationTerminalService, id string, n uint64, target AutomationTerminalTarget) bool {
+	if verified, ok := svc.(VerifiedAutomationTerminalService); ok {
+		return verified.AutomationTerminalCurrent(id, n, target)
+	}
+	// Other services can return a target without inspecting its window.
 	current, err := svc.AutomationTerminal(id, n)
 	if err != nil || current != target {
 		return false

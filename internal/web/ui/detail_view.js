@@ -10,6 +10,16 @@ export function kontoraDetailView() {
   let cancelScrollRestore = null;
 
   return {
+    _notesDetailSeq: null,
+
+    notesMounted() {
+      return this._notesDetailSeq === this._ticketDetailSeq;
+    },
+
+    _activateNotes() {
+      this._notesDetailSeq = this._ticketDetailSeq;
+    },
+
     detailMode(mobile = this.isMobile) {
       return mobile ? this.detailTab : this.activeTab === 'session' ? 'terminal'
         : this.activeTab === 'summary' ? 'ticket' : this.activeTab;

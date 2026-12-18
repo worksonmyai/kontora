@@ -3,10 +3,12 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -134,7 +136,9 @@ func TestBranchLookupAndCreateVerifiesSelection(t *testing.T) {
 	_, _, err = d.createTicketWorktreeContext(ctx, h.cfg, worktree.CreateOpts{RepoPath: h.repoDir, RepoName: h.repoName, TaskID: created.ID,
 		Branch: b.Branch, Base: b.Base, ExistingBranch: &worktree.BranchCheckout{Source: b.Source, Head: b.SHA, Base: b.Base, BaseHead: b.BaseSHA}})
 	require.NoError(t, err)
-	require.Equal(t, "occupied", d.LookupBranch(ctx, "local", testInputBranch, "", "").Status)
+	occupied := d.LookupBranch(ctx, "local", testInputBranch, "", "")
+	require.Equal(t, "occupied", occupied.Status)
+	require.Contains(t, occupied.Error, "Only a Done ticket hands over its checkout, and "+created.ID+" is open.")
 	require.Equal(t, "found", d.LookupBranch(ctx, "local", testInputBranch, "", created.ID).Status)
 
 	next := commitOnBranch(t, h.repoDir, testInputBranch, tip)
@@ -146,6 +150,40 @@ func TestBranchLookupAndCreateVerifiesSelection(t *testing.T) {
 	require.Contains(t, stored.Body, "Start at "+next+" (local)")
 	require.Contains(t, stored.Body, "## Notes\n\nKeep this note.")
 	require.Equal(t, testInputBranch, stored.Branch)
+}
+
+func TestBranchInputTakesOverDoneTicketCheckout(t *testing.T) {
+	h, d := newBranchInputDaemon(t)
+	_, tip := addBranchOrigin(t, h.repoDir)
+	source, err := ticket.Parse(strings.NewReader(h.taskMD("tst-source", "done", "one-stage")))
+	require.NoError(t, err)
+	require.NoError(t, source.SetField("branch", testInputBranch))
+	data, err := source.Marshal()
+	require.NoError(t, err)
+	h.writeTicket("tst-source.md", string(data))
+	path := filepath.Join(h.wtDir, h.repoName, "tst-source")
+	gitIn(t, h.repoDir, "worktree", "add", path, testInputBranch)
+	require.NoError(t, rememberTicketCheckout(h.cfg, worktree.CreateOpts{RepoPath: h.repoDir, TaskID: "tst-source", Branch: testInputBranch}, path))
+	// The ignored file also keeps the moved checkout after the ticket is done.
+	require.NoError(t, os.WriteFile(filepath.Join(h.repoDir, ".git", "info", "exclude"), []byte("node_modules/\n"), 0o600))
+	require.NoError(t, os.MkdirAll(filepath.Join(path, "node_modules"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(path, "node_modules", "pkg"), []byte("installed\n"), 0o600))
+	stop := startDaemon(t, d)
+	defer stop()
+
+	lookup := d.LookupBranch(t.Context(), "local", testInputBranch, "", "")
+	require.Equal(t, "found", lookup.Status, lookup.Error)
+	require.Equal(t, tip, lookup.Branch.SHA)
+	created, err := d.CreateTicket(web.CreateTicketRequest{Template: "resolve", Status: "todo", Inputs: branchInputPatch(t, lookup.Branch)})
+	require.NoError(t, err)
+	h.waitForStatus(created.ID+".md", ticket.StatusDone, 10*time.Second)
+	require.NoDirExists(t, path)
+	moved := d.pullRequestCheckoutPath(h.repoName, created.ID)
+	require.Equal(t, tip, gitIn(t, moved, "rev-parse", "HEAD"))
+	require.FileExists(t, filepath.Join(moved, "node_modules", "pkg"))
+	own, err := readTicketCheckout(h.cfg, created.ID)
+	require.NoError(t, err)
+	require.Equal(t, moved, own.Path)
 }
 
 func TestCheckoutKindSwitchKeepsGeneratedBrief(t *testing.T) {

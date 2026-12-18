@@ -134,6 +134,73 @@ func TestPullRequestCheckoutRequiresRecordedOwnership(t *testing.T) {
 	require.Equal(t, path, got)
 }
 
+func TestPullRequestCheckoutHandover(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// change runs in the other ticket's checkout before the handover.
+		change func(t *testing.T, path string)
+		// elsewhere names a checkout Git does not register for the branch.
+		elsewhere bool
+		wantErr   string
+	}{
+		{name: "ignored files move with the checkout"},
+		{name: "untracked file", change: func(t *testing.T, path string) {
+			require.NoError(t, os.WriteFile(filepath.Join(path, "notes"), []byte("unfinished\n"), 0o600))
+		}, wantErr: "uncommitted changes or untracked files"},
+		{name: "locked", change: func(t *testing.T, path string) {
+			mustGit(t, path, "worktree", "lock", path)
+		}, wantErr: "locked or prunable"},
+		{name: "unpushed commit", change: func(t *testing.T, path string) {
+			mustGit(t, path, "commit", "--allow-empty", "-m", "work the pull request does not have")
+		}, wantErr: "does not have a recorded checkout"},
+		{name: "another checkout named", elsewhere: true, wantErr: "outside this ticket's worktree"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, opts, origin, tip := pullRequestFixture(t)
+			ref := branchRef(opts.Branch)
+			mustGit(t, opts.RepoPath, "fetch", origin, ref+":"+ref)
+			source := m.Path(opts.RepoName, "tst-source")
+			mustGit(t, opts.RepoPath, "worktree", "add", source, opts.Branch)
+			source, err := resolvedPath(source)
+			require.NoError(t, err)
+			common, err := CommonDir(opts.RepoPath)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(common, "info", "exclude"), []byte("node_modules/\n"), 0o600))
+			require.NoError(t, os.MkdirAll(filepath.Join(source, "node_modules"), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(source, "node_modules", "pkg"), []byte("installed\n"), 0o600))
+			if tc.change != nil {
+				tc.change(t, source)
+			}
+			from := Checkout{Repository: common, Path: source, Branch: opts.Branch}
+			if tc.elsewhere {
+				from.Path = filepath.Join(t.TempDir(), "other")
+			}
+			var moved string
+			opts.Handover = &Handover{From: from, AfterMove: func(path string) error {
+				moved = path
+				return nil
+			}}
+
+			path, created, err := m.Create(opts)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				require.False(t, created)
+				require.Empty(t, moved)
+				require.NoError(t, CheckBranch(opts.RepoPath, source, opts.Branch), "a refused handover keeps the other checkout")
+				require.NoDirExists(t, m.Path(opts.RepoName, opts.TaskID))
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, created)
+			require.Equal(t, path, moved)
+			require.NoDirExists(t, source)
+			require.NoError(t, CheckBranch(opts.RepoPath, path, opts.Branch))
+			require.Equal(t, tip, prFixtureRef(t, path, "HEAD"))
+			require.FileExists(t, filepath.Join(path, "node_modules", "pkg"))
+		})
+	}
+}
+
 func TestPullRequestCheckoutRespectsBranchLease(t *testing.T) {
 	m, opts, _, _ := pullRequestFixture(t)
 	err := ReserveBranch(opts.RepoPath, opts.Branch, BranchOwnership{BoardID: "board", ObjectiveID: "objective", Generation: 1})

@@ -202,7 +202,8 @@ func (d *Daemon) createTicket(ctx context.Context, req web.CreateTicketRequest) 
 		return web.TicketInfo{}, admissionErr
 	}
 	defer release()
-	plan, err := planTicketCreation(ctx, d.config(), req)
+	cfg := d.config()
+	plan, err := planTicketCreation(ctx, cfg, req, d.findBranchHandover(cfg, ""))
 	if err != nil {
 		return web.TicketInfo{}, err
 	}
@@ -269,7 +270,7 @@ type ticketCreationPlan struct {
 	precheck func(app.MutationRepository) error
 }
 
-func planTicketCreation(ctx context.Context, cfg *config.Config, req web.CreateTicketRequest) (*ticketCreationPlan, error) {
+func planTicketCreation(ctx context.Context, cfg *config.Config, req web.CreateTicketRequest, handover branchHandover) (*ticketCreationPlan, error) {
 	// "none" is the opt-out sentinel, not a pipeline or agent name.
 	// Checking here keeps the API answering 400 instead of 500.
 	if req.Pipeline != "" && req.Pipeline != config.NoneSentinel {
@@ -283,7 +284,7 @@ func planTicketCreation(ctx context.Context, cfg *config.Config, req web.CreateT
 		}
 	}
 
-	inputs, uploads, err := prepareCreateTicketInputs(ctx, cfg, &req)
+	inputs, uploads, err := prepareCreateTicketInputs(ctx, cfg, &req, handover)
 	if err != nil {
 		return nil, err
 	}
@@ -1934,7 +1935,7 @@ func (d *Daemon) prepareTicketUpdate(ctx context.Context, cfg *config.Config, id
 	if err != nil {
 		return nil, nil, err
 	}
-	inputUpdate, err := prepareInputUpdate(ctx, cfg, before, req)
+	inputUpdate, err := prepareInputUpdate(ctx, cfg, before, req, d.findBranchHandover(cfg, before.ID))
 	if err != nil {
 		return nil, nil, err
 	}

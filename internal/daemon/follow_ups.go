@@ -277,22 +277,31 @@ func actionAgent(cfg *config.Config, tmpl config.TicketTemplate, requested strin
 // actionSourceIneligible explains why a ticket cannot run an in-place action.
 // The caller holds d.mu.
 func (d *Daemon) actionSourceIneligibleLocked(t *ticket.Ticket) string {
-	_, running := d.running[t.ID]
-	_, live := d.liveRuns[t.ID]
-	_, reviewing := d.plannotator[t.ID]
 	switch {
 	case !t.Kontora || t.Kind == ticket.KindEpic:
 		return "Only an initialized ticket that is not an epic can run an action in place."
 	case t.Status != ticket.StatusHumanReview && t.Status != ticket.StatusDone:
 		return fmt.Sprintf("The ticket is %s; an action can run in place only in Human review or Done.", t.Status)
+	}
+	return d.checkoutUserLocked(t)
+}
+
+// checkoutUserLocked names what still uses a ticket and its checkout: an
+// action, another instance, a run, a review, a workflow wait or a board
+// transfer. The caller holds d.mu.
+func (d *Daemon) checkoutUserLocked(t *ticket.Ticket) string {
+	_, running := d.running[t.ID]
+	_, live := d.liveRuns[t.ID]
+	_, reviewing := d.plannotator[t.ID]
+	switch {
 	case t.ActionRun != nil:
-		return fmt.Sprintf("Action %s already holds this ticket.", t.ActionRun.ID)
+		return fmt.Sprintf("Action %s already holds ticket %s.", t.ActionRun.ID, t.ID)
 	case d.claimedElsewhere(t):
-		return fmt.Sprintf("Instance %s owns this ticket.", t.ClaimedBy)
+		return fmt.Sprintf("Instance %s owns ticket %s.", t.ClaimedBy, t.ID)
 	case running || live || reviewing || t.InvocationID != "" || t.IsRunning() || t.HasWorkflowWaitAuthority() || t.AnnotationReturnStatus != "":
-		return "Another run, review or workflow wait owns this ticket."
+		return fmt.Sprintf("Another run, review or workflow wait owns ticket %s.", t.ID)
 	case d.checkTransferAdmissionLocked(t.ID) != nil:
-		return "A board transfer holds this ticket."
+		return fmt.Sprintf("A board transfer holds ticket %s.", t.ID)
 	}
 	return ""
 }
@@ -328,11 +337,12 @@ func (d *Daemon) planActionCheckout(ctx context.Context, cfg *config.Config, pla
 	d.mu.Lock()
 	holder, occupied := d.branchHolderLocked(checkout.repository + "\x00" + checkout.branch)
 	d.mu.Unlock()
+	reserved := d.workflowWorktreeHolder(checkout.repoPath, checkout.worktree)
 	switch {
 	case occupied:
 		block(fmt.Sprintf("Ticket %s holds branch %s.", holder, checkout.branch), false)
-	case d.workflowWorktreeReserved(checkout.repoPath, checkout.worktree):
-		block("A workflow wait or another action holds the checkout.", false)
+	case reserved != nil:
+		block(sentence(reserved.Error()), false)
 	case d.GuardTicketLaunch("", checkout.repository, checkout.branch, checkout.worktree) != nil:
 		block("A ticket launch that is not confirmed stopped holds the checkout.", false)
 	}

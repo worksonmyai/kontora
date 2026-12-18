@@ -1973,7 +1973,9 @@ The lookup reads refs and never fetches. If the checkout lacks the `origin`
 commit, the lookup reports `unknown` until you run `git fetch origin` in the
 project. The lookup refuses a branch that is missing, behind or diverged from `origin`,
 already checked out in another worktree, or that names `main`, `master`, the
-default branch or the base. It also refuses a symbolic branch, locally or on
+default branch or the base. A Done ticket's checkout that the new ticket can
+[take over](tickets.md#take-over-the-checkout-of-a-done-ticket) does not count as
+another worktree. It also refuses a symbolic branch, locally or on
 `origin`, and a name that differs from a local branch only in letter case. The
 base must exist on `origin`, and `origin` must be reachable. Kontora does not
 fall back to a local base.
@@ -2235,12 +2237,12 @@ projects:
 
 | Event | When it runs |
 |-------|--------------|
-| `worktree_created` | After the daemon creates a worktree, before the stage's agent starts. It does not run when a stage reuses a worktree that is already there, unless an earlier run left that worktree half-prepared (see [failure](#failure)). |
+| `worktree_created` | After the daemon creates a worktree, before the stage's agent starts. It also runs when a ticket [takes over](tickets.md#take-over-the-checkout-of-a-done-ticket) a Done ticket's checkout. It does not run when a stage reuses a worktree that is already there, unless an earlier run left that worktree half-prepared (see [failure](#failure)). |
 | `stage_start` | Before a stage agent, graph check, or graph action starts. |
 | `stage_end` | When the daemon finalizes a stage agent, graph check, or graph action, before the pipeline decides what happens next. |
 | `ticket_created` | When the daemon first sees a new primary ticket, whether an API request or a file write created it. |
 | `status_changed` | When the daemon sees a primary ticket move to a different status, including from an edit to the ticket file. Separate changes in secondary folders update the board without triggering lifecycle hooks, plugins, or automations. |
-| `worktree_removed` | After the daemon successfully removes a ticket's worktree. It does not run when cleanup keeps a dirty worktree or when you remove the worktree yourself. |
+| `worktree_removed` | After the daemon successfully removes a ticket's worktree. It does not run when cleanup keeps a dirty worktree, when another ticket takes over the worktree, or when you remove the worktree yourself. |
 
 `ticket_created`, `status_changed`, and `worktree_removed` run in the background.
 Startup scan and recovery do not run these hooks. The daemon keeps up to 64

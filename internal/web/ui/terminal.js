@@ -22,14 +22,20 @@ export const termState = {
   historyHostListeners: [],
   historyGesture: null,
   historyReady: false,
+  // The history presentation last published to Alpine, or null to force the next sync.
+  historyPublished: null,
   historyResetSeq: 0,
   resetRenderDisposable: null,
   resizeObserver: null,
   resizeTimer: null,
   requestedDimensions: null,
   webglRetried: false,
+  // The renderer preference applied to term: 'auto' or 'dom'.
+  renderer: null,
   paneReset: false,
   streamSeq: 0,
+  // One timer for ticket and supervisor Session tabs. See scheduleTerminalSuspend.
+  suspendTimer: null,
   // The breakpoint watcher updates isMobile before closing the old terminal.
   mobile: false,
 };
@@ -112,6 +118,21 @@ function drainTerminalFrames(term, queue) {
   }
 }
 
+const terminalRendererKey = 'kontora-terminal-renderer';
+const terminalSuspendDelay = 60000;
+
+function storedTerminalRenderer() {
+  try { return localStorage.getItem(terminalRendererKey) === 'dom' ? 'dom' : 'auto'; } catch (e) { return 'auto'; }
+}
+
+function terminalHistoryState(term) {
+  var buffer = term.buffer.active;
+  var history = buffer.type === 'normal' && buffer.baseY > 0;
+  var reviewing = history && buffer.viewportY < buffer.baseY;
+  return { type: buffer.type, history: history, reviewing: reviewing,
+    key: buffer.type + (history ? '+' : '-') + (reviewing ? '+' : '-') };
+}
+
 // The xterm session: its lifecycle, the websocket, and the terminal theme.
 export function kontoraTerminal() {
   return {
@@ -144,6 +165,48 @@ export function kontoraTerminal() {
     terminalHasHistory: false,
     terminalHistoryReviewing: false,
     terminalHistoryNotice: '',
+    // Browser-local, like the board card preferences. Never saved to config.yaml.
+    terminalRenderer: storedTerminalRenderer(),
+
+    // Leaving desktop Session for another detail tab keeps the stream, so a quick
+    // return shows output received meanwhile. A read-only viewer left hidden past
+    // the grace period releases its tmux viewer but keeps xterm for the return.
+    scheduleTerminalSuspend() {
+      this.cancelTerminalSuspend();
+      if (!this._terminalSuspendEligible()) return;
+      var owner = { subject: this.outputSubjectKey(), seq: this._terminalSeq, stream: termState.streamSeq, ws: termState.ws };
+      var timer = setTimeout(() => {
+        if (termState.suspendTimer !== timer) return;
+        termState.suspendTimer = null;
+        if (this._appDestroyed || this.outputTab() === 'session' || this.outputSubjectKey() !== owner.subject
+          || this._terminalSeq !== owner.seq || termState.streamSeq !== owner.stream || termState.ws !== owner.ws
+          || !this._terminalSuspendEligible()) return;
+        this.closeTerminal();
+      }, terminalSuspendDelay);
+      termState.suspendTimer = timer;
+    },
+
+    cancelTerminalSuspend() {
+      if (termState.suspendTimer === null) return;
+      clearTimeout(termState.suspendTimer);
+      termState.suspendTimer = null;
+    },
+
+    _terminalSuspendEligible() {
+      var subject = this.outputSubject();
+      var ws = termState.ws;
+      return !this.isMobile && !termState.mobile && this.currentView === 'board' && !!subject && subject.kind !== 'automation'
+        && this.terminalOpen && this.terminalConnected && !!ws && ws.readyState === WebSocket.OPEN
+        && this.terminalSubjectKey === this.outputSubjectKey()
+        && !this.terminalRW && !this.terminalHistoryReviewing && !termState.historyGesture
+        && !this.terminalGuardedComposePending && !pendingComposeEnters.has(ws) && !this.needsLiveInput(subject);
+    },
+
+    setTerminalRenderer(mode) {
+      if (mode !== 'auto' && mode !== 'dom') return;
+      this.terminalRenderer = mode;
+      try { localStorage.setItem(terminalRendererKey, mode); } catch (e) {}
+    },
 
     terminalCurrentActivityAvailable() {
       return !!this.outputSubject() && this.outputSubject().kind !== 'automation' && !!this.runningRun();
@@ -167,11 +230,12 @@ export function kontoraTerminal() {
     _syncTerminalHistory(term) {
       if (termState.term !== term || !termState.historyReady || !this.terminalOpen || this._appDestroyed
         || this.terminalSubjectKey !== this.outputSubjectKey()) return;
-      var buffer = term.buffer.active;
-      this.terminalBufferType = buffer.type;
-      this.terminalHasHistory = buffer.type === 'normal' && buffer.baseY > 0;
-      this.terminalHistoryReviewing = this.terminalHasHistory && buffer.viewportY < buffer.baseY;
-      if (!this.terminalHasHistory) this._cancelTerminalHistoryGesture();
+      var state = terminalHistoryState(term);
+      termState.historyPublished = state.key;
+      this.terminalBufferType = state.type;
+      this.terminalHasHistory = state.history;
+      this.terminalHistoryReviewing = state.reviewing;
+      if (!state.history) this._cancelTerminalHistoryGesture();
     },
 
     _queueTerminalReset(term, current, frame, { restoreTheme = false } = {}) {
@@ -180,6 +244,7 @@ export function kontoraTerminal() {
       }
       this._cancelTerminalHistoryGesture();
       termState.historyReady = false;
+      termState.historyPublished = null;
       var resetSeq = ++termState.historyResetSeq;
       var terminalSeq = this._terminalSeq;
       var subjectKey = this.outputSubjectKey();
@@ -225,11 +290,19 @@ export function kontoraTerminal() {
     },
 
     _bindTerminalHistory(term) {
-      var sync = () => this._syncTerminalHistory(term);
+      // onScroll fires for every line while following output. Compare outside
+      // Alpine and publish only changes, synchronously, so a reset that follows
+      // a scroll in the same task still sees the review state.
+      var sync = () => {
+        if (termState.term !== term || !termState.historyReady
+          || terminalHistoryState(term).key === termState.historyPublished) return;
+        this._syncTerminalHistory(term);
+      };
       termState.historyDisposables = [term.onScroll(sync), term.onWriteParsed(sync), term.buffer.onBufferChange(sync)];
       // xterm 6 separates scrollbar size changes from user scrolls. Its onScroll
       // reports wheel and scrollbar movement without listening for native scroll events.
       termState.historyReady = true;
+      termState.historyPublished = null;
       sync();
       // Suppress an intercepted touch until it ends, even if the terminal moves to another host.
       var interceptedID = null;
@@ -502,6 +575,7 @@ export function kontoraTerminal() {
       termState.paneReset = false;
       if (termState.term) {
         var term = termState.term;
+        this._applyTerminalRenderer();
         // Keep the old rows hidden until xterm renders the reset. The fit addon
         // still needs to measure the terminal while old writes drain.
         term.element.style.visibility = 'hidden';
@@ -523,9 +597,12 @@ export function kontoraTerminal() {
       });
       termState.resizeObserver.observe(container);
 
+      var streamSeq = termState.streamSeq;
       requestAnimationFrame(function() {
         if (!termState.term || !self.terminalOpen || self._terminalSeq !== seq) return;
         if (!termState.paneReset) termState.fit.fit();
+        // A permission toggle before this frame already opened the stream.
+        if (termState.streamSeq !== streamSeq) return;
         self._connectWs(seq);
       });
     },
@@ -583,13 +660,29 @@ export function kontoraTerminal() {
       this._bindTerminalHistoryHost(container);
       this._setTerminalInput(false);
       termState.fit = fit;
+      termState.renderer = null;
+      this._applyTerminalRenderer();
+    },
+
+    // Called when a terminal opens. A retained terminal changes renderer only
+    // when the preference changed; xterm returns to DOM when WebGL is disposed.
+    _applyTerminalRenderer() {
+      var mode = this.terminalRenderer === 'dom' ? 'dom' : 'auto';
+      if (!termState.term || termState.renderer === mode) return;
+      termState.renderer = mode;
+      if (mode === 'dom') {
+        var addon = termState.webgl;
+        termState.webgl = null;
+        try { addon?.dispose(); } catch (e) {}
+        return;
+      }
       termState.webglRetried = false;
       this._loadWebgl();
     },
 
     // Must run after open(). Returns false when the DOM renderer stays active.
     _loadWebgl() {
-      if (!termState.WebglAddon || !termState.term) return false;
+      if (!termState.WebglAddon || !termState.term || termState.renderer === 'dom') return false;
       var self = this;
       try {
         var addon = new termState.WebglAddon();
@@ -610,6 +703,11 @@ export function kontoraTerminal() {
       addon.dispose();
       if (termState.webgl !== addon) return;
       termState.webgl = null;
+      // Renderers can measure cells differently, and the host size does not change.
+      var term = termState.term;
+      requestAnimationFrame(() => {
+        if (termState.term === term) this.refitTerminal();
+      });
       if (termState.webglRetried || !this._loadWebgl()) {
         console.warn('webgl context lost, using DOM renderer');
         return;
@@ -635,6 +733,7 @@ export function kontoraTerminal() {
 
     _connectWs(seq) {
       if (this._terminalSeq !== seq || !this.terminalOpen || !termState.term) return;
+      this.cancelTerminalSuspend();
       var streamSeq = ++termState.streamSeq;
       this._cancelTerminalHistoryGesture();
       this.terminalConnected = false;
@@ -662,13 +761,16 @@ export function kontoraTerminal() {
       var current = function() {
         return ownsOutput() && termState.ws === ws;
       };
-      var cols = term.cols;
-      var rows = term.rows;
-      termState.requestedDimensions = { cols: cols, rows: rows };
-      var proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       var subject = self.outputSubject();
       var subjectKey = self.outputSubjectKey();
       var paneStream = subject.kind !== 'automation';
+      // A retained pane grid can belong to a peer. Ask for this host's size so
+      // the server does not snapshot once for the URL and again on open.
+      var host = paneStream ? this._terminalHostDimensions() : null;
+      var cols = host ? host.cols : term.cols;
+      var rows = host ? host.rows : term.rows;
+      termState.requestedDimensions = { cols: cols, rows: rows };
+      var proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       var path = paneStream ? '/ws/terminal/' + encodeURIComponent(subject.id) : '/ws/automations/' + encodeURIComponent(subject.id) + '/' + subject.n;
       var url = proto + '//' + location.host + path
         + '?cols=' + cols + '&rows=' + rows + (paneStream ? '&stream=pane' : '') + (rw ? '&rw=1' : '');
@@ -697,7 +799,7 @@ export function kontoraTerminal() {
         self.terminalError = null;
         if (!paneStream) termState.fit.fit();
         // The pane server owns the grid; attach streams use the local terminal size.
-        var dimensions = termState.fit.proposeDimensions();
+        var dimensions = paneStream ? self._terminalHostDimensions() : termState.fit.proposeDimensions();
         if (dimensions && (dimensions.cols !== cols || dimensions.rows !== rows)) {
           ws.send(JSON.stringify({ type: 'resize', cols: dimensions.cols, rows: dimensions.rows }));
           termState.requestedDimensions = dimensions;
@@ -707,6 +809,7 @@ export function kontoraTerminal() {
       };
       var disconnected = function() {
         if (!current()) return;
+        self.cancelTerminalSuspend();
         termState.ws = null;
         self._cancelTerminalHistoryGesture();
         self.terminalConnected = false;
@@ -751,6 +854,7 @@ export function kontoraTerminal() {
     // it costs no Terminal construction and no new WebGL context. _terminalSeq is
     // left alone: cancelling an in-flight openTerminal is the caller's call.
     _disconnectStream({ preserveInput = false } = {}) {
+      this.cancelTerminalSuspend();
       termState.streamSeq++;
       this._cancelTerminalHistoryGesture();
       if (!preserveInput && (this.isMobile || termState.mobile)) {
@@ -789,6 +893,7 @@ export function kontoraTerminal() {
       termState.resetRenderDisposable?.dispose();
       termState.resetRenderDisposable = null;
       termState.historyReady = false;
+      termState.historyPublished = null;
       this.terminalBufferType = null;
       this.terminalHasHistory = false;
       this.terminalHistoryReviewing = false;
@@ -803,6 +908,7 @@ export function kontoraTerminal() {
       termState.term = null;
       termState.fit = null;
       termState.webgl = null;
+      termState.renderer = null;
       termState.mobile = false;
     },
 
@@ -811,6 +917,9 @@ export function kontoraTerminal() {
       this._terminalOpening = false;
       this._disconnectStream();
       if (termState.term?.element) termState.term.element.style.visibility = 'hidden';
+      // Reopening a retained terminal queues a reset, which makes history ready again.
+      termState.historyReady = false;
+      termState.historyPublished = null;
       this.terminalOpen = false;
       this.terminalConnected = false;
       this.terminalSubjectKey = null;
@@ -835,11 +944,17 @@ export function kontoraTerminal() {
       this.setTerminalRW(!this.terminalRW);
     },
 
+    // Null while the host is hidden or collapsed.
+    _terminalHostDimensions() {
+      var el = termState.term?.element;
+      if (!termState.fit || !el || !el.clientWidth || !el.clientHeight) return null;
+      return termState.fit.proposeDimensions() || null;
+    },
+
     refitTerminal() {
       if (!termState.term || !termState.fit || !this.terminalOpen) return;
-      var el = termState.term.element;
-      if (!el || !el.clientWidth || !el.clientHeight) return;
-      var dimensions = termState.fit.proposeDimensions();
+      var dimensions = this._terminalHostDimensions();
+      if (!dimensions) return;
       var automation = this.outputSubject()?.kind === 'automation';
       // Peer snapshots change the shared grid, not this viewer's requested size.
       var previous = automation ? termState.term : termState.requestedDimensions;

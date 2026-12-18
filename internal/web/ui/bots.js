@@ -68,6 +68,7 @@ export function kontoraBots() {
   let read = null;
   let activity = null;
   let listSequence = 0;
+  let appliedSequence = -1;
   let listDirty = false;
   let listRefreshing = false;
   const floatingDrafts = new Map();
@@ -141,10 +142,18 @@ export function kontoraBots() {
       if (!res.ok || !data) throw Object.assign(new Error(data?.error || 'Bots request failed (' + res.status + ').'), { status: res.status });
       return data;
     },
-    async botsLoadProfiles(signal) {
+    async botsLoadProfiles(signal, { join = false } = {}) {
+      // A failed first read leaves the caller to read and report its own error.
+      const shared = join && this._backgroundRead?.('bots', { join });
+      if (shared) {
+        const ok = await shared;
+        // botsLeave aborts the joined route and drops the shared read's data.
+        if (signal?.aborted || (ok && appliedSequence === listSequence)) return;
+      }
       const sequence = ++listSequence;
       const data = await this.botsRequest('', 'GET', undefined, signal);
       if (sequence === listSequence && !signal?.aborted && !this._appDestroyed) {
+        appliedSequence = sequence;
         this.botsRows = data.bots || [];
         this.botsAvailable = data.available === true;
         if (this.botsAvailable && this.assistantActiveBot && !this.botsRows.some(row => row.id === this.assistantActiveBot)) {
@@ -154,6 +163,8 @@ export function kontoraBots() {
       return data;
     },
     async botsRefreshList() {
+      const shared = this._backgroundRead?.('bots');
+      if (shared) return shared.then(() => {});
       listDirty = true;
       if (listRefreshing) return;
       listRefreshing = true;
@@ -200,7 +211,7 @@ export function kontoraBots() {
       this.botsError = '';
       try {
         if (!id) {
-          await this.botsLoadProfiles(controller.signal);
+          await this.botsLoadProfiles(controller.signal, { join: true });
         } else {
           const detail = await this.botsRequest(profilePath(id), 'GET', undefined, controller.signal);
           if (!current()) return false;

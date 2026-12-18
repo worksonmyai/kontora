@@ -323,6 +323,9 @@ func (m *Manager) checkoutExistingBranch(ctx context.Context, opts CreateOpts, c
 	if err := verifyBranchStart(ctx, repo, opts, local); err != nil {
 		return "", false, err
 	}
+	if mc.handover {
+		return moveManagedCheckout(opts, mc.path, local, nil)
+	}
 	return addManagedCheckout(ctx, opts, mc.path, b.Head, local, nil)
 }
 

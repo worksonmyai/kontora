@@ -1606,8 +1606,8 @@ func (d *Daemon) removeKnownTicketWorktree(cfg *config.Config, t *ticket.Ticket,
 }
 
 func (d *Daemon) removeGuardedTicketWorktree(cfg *config.Config, t *ticket.Ticket, repoPath string, checkout worktree.Checkout) (bool, error) {
-	if d.workflowWorktreeReserved(repoPath, checkout.Path) {
-		return false, fmt.Errorf("worktree is reserved by a workflow wait")
+	if err := d.workflowWorktreeHolder(repoPath, checkout.Path); err != nil {
+		return false, err
 	}
 	if err := d.GuardTicketLaunch("", checkout.Repository, checkout.Branch, checkout.Path); err != nil {
 		return false, err
@@ -2683,15 +2683,19 @@ func (d *Daemon) prepareLaunchWorktree(taskCtx context.Context, p prepareWorktre
 		d.pauseExecution(taskCtx, p.t, p.filePath, err.Error())
 		return "", "", false
 	}
-	repoPath, wtPath, created, err := d.createLaunchWorktree(taskCtx, p.cfg, p.t, p.branch, p.existingOnly)
+	repoPath, wtPath, created, taken, err := d.createLaunchWorktree(taskCtx, p.cfg, p.t, p.branch, p.existingOnly)
 	if err != nil {
 		p.log.Error("create worktree failed", "path", repoPath, "err", err)
 		d.pauseExecution(taskCtx, p.t, p.filePath, "create worktree failed: "+err.Error())
 		return "", "", false
 	}
-	if !created {
+	switch {
+	case taken != nil:
+		p.log.Info("worktree taken over", "path", wtPath, "branch", p.branch, "from_ticket", taken.source, "from", taken.from)
+		d.noteCheckoutHandover(taskCtx, p, taken, wtPath)
+	case !created:
 		p.log.Info("reusing existing worktree for branch", "path", wtPath, "branch", p.branch)
-	} else {
+	default:
 		p.log.Info("worktree created", "path", wtPath, "branch", p.branch)
 	}
 	if p.t.HasCheckoutInput() && !d.executionCurrent(taskCtx, p.t, p.filePath) {

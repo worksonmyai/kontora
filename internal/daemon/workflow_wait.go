@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/frontmatter"
 	"github.com/worksonmyai/kontora/internal/notify"
 	"github.com/worksonmyai/kontora/internal/pipeline"
 	"github.com/worksonmyai/kontora/internal/ticket"
@@ -758,58 +759,81 @@ func (d *Daemon) pauseInvalidWorkflowWait(snapshot *ticket.Ticket, path, reason 
 	}
 }
 
-// Cleanup also runs inside recovery's mutex, so read durable reservations here.
-func (d *Daemon) workflowWorktreeReserved(repoPath, path string) bool {
+// workflowWorktreeHolder explains why a workflow wait, an action or a workflow
+// probe holds the worktree at path. Anything it cannot check counts as a
+// holder. Cleanup also runs inside recovery's mutex, so it reads durable
+// reservations.
+func (d *Daemon) workflowWorktreeHolder(repoPath, path string) error {
+	unknown := func(err error) error {
+		return fmt.Errorf("cannot check the workflow reservations of the worktree: %w", err)
+	}
 	common, err := worktree.CommonDir(repoPath)
 	if err != nil {
-		return true
+		return unknown(err)
 	}
 	target, err := filepath.EvalSymlinks(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return false
+		return nil
 	}
 	if err != nil {
-		return true
+		return unknown(err)
 	}
-	owns := func(w *ticket.WorkflowWait) bool {
+	owns := func(w *ticket.WorkflowWait) (bool, error) {
 		if w == nil || w.Repository != common {
-			return false
+			return false, nil
 		}
 		candidate := w.Worktree
 		if candidate == "" {
-			candidate, err = worktree.FindWorktreeForBranch(repoPath, w.Branch)
-			if err != nil {
-				return true
+			var err error
+			if candidate, err = worktree.FindWorktreeForBranch(repoPath, w.Branch); err != nil {
+				return true, err
 			}
 		}
 		if candidate == "" {
-			return false
+			return false, nil
 		}
-		resolved, resolveErr := filepath.EvalSymlinks(candidate)
-		return resolveErr != nil || resolved == target
+		resolved, err := filepath.EvalSymlinks(candidate)
+		if errors.Is(err, os.ErrNotExist) {
+			// A path that does not exist cannot name the existing target.
+			return false, nil
+		}
+		return err != nil || resolved == target, err
+	}
+	held := func(holder string, err error) error {
+		if err != nil {
+			return unknown(fmt.Errorf("%s: %w", holder, err))
+		}
+		return fmt.Errorf("worktree is reserved by %s", holder)
 	}
 	entries, err := os.ReadDir(expandTilde(d.config().TicketsDir))
 	if err != nil {
-		return true
+		return unknown(err)
 	}
 	for _, entry := range entries {
 		if entry.IsDir() || filepath.Ext(entry.Name()) != ".md" {
 			continue
 		}
 		t, readErr := ticket.ParseFile(filepath.Join(expandTilde(d.config().TicketsDir), entry.Name()))
+		if errors.Is(readErr, frontmatter.ErrNoFrontmatter) {
+			// A file without frontmatter, such as a note kept beside the
+			// tickets, is not a ticket and holds no wait.
+			continue
+		}
 		if readErr != nil {
-			return true
+			return unknown(readErr)
 		}
-		if owns(workflowReservation(t)) {
-			return true
+		if owned, err := owns(workflowReservation(t)); owned {
+			return held("the workflow wait of ticket "+t.ID, err)
 		}
-		if a := t.ActionRun; a != nil && owns(&ticket.WorkflowWait{Repository: a.Repository, Worktree: a.Worktree, Branch: a.Branch}) {
-			return true
+		if a := t.ActionRun; a != nil {
+			if owned, err := owns(&ticket.WorkflowWait{Repository: a.Repository, Worktree: a.Worktree, Branch: a.Branch}); owned {
+				return held(fmt.Sprintf("action %s of ticket %s", a.ID, t.ID), err)
+			}
 		}
 	}
 	journals, err := filepath.Glob(filepath.Join(expandTilde(d.config().LogsDir), "*", "workflow-probe.json"))
 	if err != nil {
-		return true
+		return unknown(err)
 	}
 	for _, journal := range journals {
 		data, readErr := os.ReadFile(journal)
@@ -817,17 +841,19 @@ func (d *Daemon) workflowWorktreeReserved(repoPath, path string) bool {
 			continue
 		}
 		if readErr != nil {
-			return true
+			return unknown(readErr)
 		}
 		var j workflowProbeJournal
-		if json.Unmarshal(data, &j) != nil {
-			return true
+		if err := json.Unmarshal(data, &j); err != nil {
+			return unknown(fmt.Errorf("%s: %w", journal, err))
 		}
-		if j.Active != nil && owns(j.Active.Wait) {
-			return true
+		if j.Active != nil {
+			if owned, err := owns(j.Active.Wait); owned {
+				return held("the workflow probe of ticket "+j.TicketID, err)
+			}
 		}
 	}
-	return false
+	return nil
 }
 
 func controlCleanupPath(cfg *config.Config, id string) string {

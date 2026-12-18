@@ -15,6 +15,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/worktree"
 )
 
 const (
@@ -250,6 +251,89 @@ func TestPullRequestLaunchChecksLiveStateBeforeCheckout(t *testing.T) {
 			require.Contains(t, got.LastError, tc.reason)
 			require.Zero(t, launches.Load())
 			require.NoDirExists(t, d.worktrees.Path(h.repoName, prLaunchID))
+		})
+	}
+}
+
+const handoverSourceID = "tst-source"
+
+// storeHandoverSource saves a ticket whose checkout of the pull request branch
+// holds an ignored file, as an agent's dependency install would leave it.
+func storeHandoverSource(t *testing.T, h *testHarness, status, tip string, record bool) string {
+	t.Helper()
+	tk, err := ticket.Parse(strings.NewReader(h.taskMD(handoverSourceID, status, "one-stage")))
+	require.NoError(t, err)
+	require.NoError(t, tk.SetField("branch", prLaunchBranch))
+	prLaunchStore(t, h, tk)
+	path := filepath.Join(h.wtDir, h.repoName, handoverSourceID)
+	mustGit(t, h.repoDir, "worktree", "add", "-b", prLaunchBranch, path, tip)
+	common, err := worktree.CommonDir(h.repoDir)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(common, "info", "exclude"), []byte("node_modules/\n"), 0o600))
+	require.NoError(t, os.MkdirAll(filepath.Join(path, "node_modules"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(path, "node_modules", "pkg"), []byte("installed\n"), 0o600))
+	if record {
+		require.NoError(t, rememberTicketCheckout(h.cfg, worktree.CreateOpts{RepoPath: h.repoDir, TaskID: handoverSourceID, Branch: prLaunchBranch}, path))
+	}
+	return path
+}
+
+func TestPullRequestLaunchTakesOverDoneTicketCheckout(t *testing.T) {
+	for _, tc := range []struct {
+		name, status string
+		noRecord     bool
+		// change runs in the source checkout before the daemon starts.
+		change func(t *testing.T, path string)
+		// reason is why the source keeps its checkout; empty when it hands it over.
+		reason string
+	}{
+		{name: "done ticket with ignored files", status: "done"},
+		{name: "ticket in human review", status: "human_review", reason: "Only a Done ticket hands over its checkout"},
+		{name: "untracked file", status: "done", change: func(t *testing.T, path string) {
+			require.NoError(t, os.WriteFile(filepath.Join(path, "notes"), []byte("unfinished\n"), 0o600))
+		}, reason: "uncommitted changes or untracked files"},
+		{name: "checkout without record", status: "done", noRecord: true, reason: "no record that ticket " + handoverSourceID + " made this checkout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			const workflow = "one-stage"
+			configurePRLaunch(h, workflow)
+			_, tip := setupPRLaunchRemote(t, h)
+			source := storeHandoverSource(t, h, tc.status, tip, !tc.noRecord)
+			if tc.change != nil {
+				tc.change(t, source)
+			}
+			prLaunchStore(t, h, prLaunchTicket(t, h, "todo", workflow, ticket.InputValues{"pull_request": prLaunchInput(tip)}))
+			runner := writeScript(t, fmt.Sprintf(`set -eu
+[ "$(git branch --show-current)" = %q ]
+[ "$(basename "$PWD")" = %q ]
+[ -f node_modules/pkg ]
+`, prLaunchBranch, prLaunchID))
+			h.cfg.Agents["agent1"] = config.Agent{Binary: runner}
+			d := h.newDaemon(h.cfg)
+			stop := startDaemon(t, d)
+			defer stop()
+			path := d.pullRequestCheckoutPath(h.repoName, prLaunchID)
+
+			if tc.reason != "" {
+				got := h.waitForStatus(prLaunchID+".md", ticket.StatusPaused, 10*time.Second)
+				require.Contains(t, got.LastError, "outside this ticket's worktree")
+				require.Contains(t, got.LastError, tc.reason)
+				require.DirExists(t, source)
+				require.NoDirExists(t, path)
+				return
+			}
+			got := h.waitForStatus(prLaunchID+".md", ticket.StatusDone, 10*time.Second)
+			require.Contains(t, got.Body, "Took over the checkout of Done ticket "+handoverSourceID)
+			require.NoDirExists(t, source)
+			require.FileExists(t, filepath.Join(path, "node_modules", "pkg"))
+			own, err := readTicketCheckout(h.cfg, prLaunchID)
+			require.NoError(t, err)
+			require.Equal(t, path, own.Path)
+			gone, err := readTicketCheckout(h.cfg, handoverSourceID)
+			require.NoError(t, err)
+			require.Nil(t, gone, "the source no longer owns a checkout")
+			require.Contains(t, h.readTask(handoverSourceID+".md").Body, "Ticket "+prLaunchID+" took over this ticket's checkout")
 		})
 	}
 }

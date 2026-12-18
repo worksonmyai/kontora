@@ -215,6 +215,9 @@ func (m *Manager) createPullRequest(ctx context.Context, opts CreateOpts, common
 		}
 		return path, false, nil
 	}
+	if mc.handover {
+		return moveManagedCheckout(opts, path, local, checkOrigin)
+	}
 	return addManagedCheckout(ctx, opts, path, tip, local, checkOrigin)
 }
 
@@ -225,13 +228,17 @@ type managedCheckout struct {
 	entry branchCheckout
 	// owned means the ticket's checkout record names this exact checkout.
 	owned bool
+	// handover means the branch is checked out at opts.Handover.From, which
+	// moves to path once the checks for a new checkout pass.
+	handover bool
 }
 
 // prepareManagedCheckout applies the ownership rules shared by checkouts of
 // existing branches. The branch may only be checked out at the ticket's
 // managed path, and an existing registration must be recorded for the ticket
 // or left by its own interrupted add. verify adds checks for a registered
-// checkout, such as the origin URL.
+// checkout, such as the origin URL. A checkout named by opts.Handover counts
+// as no checkout: the caller applies the rules for a new one, then moves it.
 func (m *Manager) prepareManagedCheckout(opts CreateOpts, repo, common string, prior *Checkout, interrupted string, existingOnly bool, verify func(string) error) (managedCheckout, error) {
 	managed := m.Path(opts.RepoName, opts.TaskID)
 	if info, err := os.Lstat(managed); err == nil && info.Mode()&os.ModeSymlink != 0 {
@@ -254,6 +261,12 @@ func (m *Manager) prepareManagedCheckout(opts CreateOpts, repo, common string, p
 		return managedCheckout{}, err
 	}
 	switch {
+	case mc.entry.path != "" && !existingOnly && opts.Handover != nil && opts.Handover.From.Repository == common &&
+		opts.Handover.From.Branch == opts.Branch && registeredAt(mc.entry, opts.Handover.From.Path):
+		if err := checkReservationPath(opts.RepoPath, path); err != nil {
+			return managedCheckout{}, err
+		}
+		return managedCheckout{path: path, handover: true}, nil
 	case mc.entry.path != "":
 		if err := checkManagedEntry(opts, mc.entry, path, verify); err != nil {
 			return managedCheckout{}, err

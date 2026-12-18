@@ -1586,6 +1586,7 @@ export function kontoraMobile() {
         this.activityLoading = false;
       }
       this._stopActivityPoll();
+      if (tab === 'notes') this._activateNotes();
       this.detailTab = tab;
       this.activeTab = tab === 'terminal' ? 'session' : tab;
       if (tab === 'ticket' && !this.editing && this.editorCanEdit(this.selectedTicket)) this.startEditing();

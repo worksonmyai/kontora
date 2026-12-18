@@ -18,14 +18,56 @@ import (
 const branchLookupTimeout = 30 * time.Second
 
 // LookupBranch resolves a branch for New ticket or for an input edit of
-// ticketID. The edited ticket's own checkout of the branch is not occupied.
+// ticketID. The edited ticket's own checkout of the branch is not occupied,
+// and neither is a Done ticket's checkout that the ticket would take over.
 func (d *Daemon) LookupBranch(ctx context.Context, project, branch, base, ticketID string) web.BranchLookupResult {
 	cfg := d.config()
 	var own *worktree.Checkout
 	if ticketID != "" && filepath.Base(ticketID) == ticketID && ticketID != "." && ticketID != ".." {
 		own, _ = readTicketCheckout(cfg, ticketID)
+	} else {
+		ticketID = ""
 	}
-	return lookupBranch(ctx, cfg, project, branch, base, own)
+	var refusal string
+	if own == nil {
+		own, refusal = d.projectBranchHandover(cfg, ticketID, project, branch)
+	}
+	result := lookupBranch(ctx, cfg, project, branch, base, own)
+	if result.Status == worktree.BranchOccupied && refusal != "" {
+		result.Error += " " + refusal
+	}
+	return result
+}
+
+// branchHandover returns the Done ticket's checkout of branch in project that
+// a ticket would take over at launch, or nil.
+type branchHandover func(project, branch string) *worktree.Checkout
+
+func (d *Daemon) findBranchHandover(cfg *config.Config, own string) branchHandover {
+	return func(project, branch string) *worktree.Checkout {
+		from, _ := d.projectBranchHandover(cfg, own, project, branch)
+		return from
+	}
+}
+
+// projectBranchHandover is checkoutHandover for a branch in a configured
+// project. reason says why a ticket's checkout of the branch does not move.
+func (d *Daemon) projectBranchHandover(cfg *config.Config, own, projectID, branch string) (from *worktree.Checkout, reason string) {
+	project, ok := cfg.Projects[projectID]
+	if !ok || projectID == "" {
+		return nil, ""
+	}
+	repo := config.ExpandTilde(project.Path)
+	wt, err := worktree.FindWorktreeForBranch(repo, branch)
+	if err != nil || wt == "" {
+		return nil, ""
+	}
+	common, err := worktree.CommonDir(repo)
+	if err != nil {
+		return nil, ""
+	}
+	_, from, reason = d.checkoutHandover(cfg, repo, common, branch, wt, own)
+	return from, reason
 }
 
 // lookupBranch resolves refs in the configured project. Callers name a project
@@ -59,8 +101,9 @@ func gitBranchInput(info *web.GitBranchInfo) ticket.GitBranchInput {
 }
 
 // verifySubmittedBranch repeats the lookup and refuses a submission whose
-// reviewed values no longer match.
-func verifySubmittedBranch(ctx context.Context, cfg *config.Config, raw json.RawMessage, own *worktree.Checkout) (*web.GitBranchInfo, error) {
+// reviewed values no longer match. free names the checkout of the branch that
+// does not make it occupied.
+func verifySubmittedBranch(ctx context.Context, cfg *config.Config, raw json.RawMessage, free func(project, branch string) *worktree.Checkout) (*web.GitBranchInfo, error) {
 	var expected struct {
 		Project   string `json:"project"`
 		Path      string `json:"path"`
@@ -74,7 +117,7 @@ func verifySubmittedBranch(ctx context.Context, cfg *config.Config, raw json.Raw
 	if err := json.Unmarshal(raw, &expected); err != nil || expected.Project == "" || expected.Branch == "" || expected.SHA == "" {
 		return nil, invalidTicketInput("a branch input must include project, branch and the reviewed commit")
 	}
-	lookup := lookupBranch(ctx, cfg, expected.Project, expected.Branch, expected.Base, own)
+	lookup := lookupBranch(ctx, cfg, expected.Project, expected.Branch, expected.Base, free(expected.Project, expected.Branch))
 	if lookup.Status == worktree.BranchFound {
 		got := lookup.Branch
 		if got.Path != expected.Path || got.Source != expected.Source || !strings.EqualFold(got.SHA, expected.SHA) ||

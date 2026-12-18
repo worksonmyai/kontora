@@ -316,14 +316,27 @@ export function kontoraEpics() {
         current: () => this.currentView === 'board',
         apply: data => {
           if (!Array.isArray(data.epics)) return;
+          const before = this._epicRollup;
           this.epics = data.epics.map(row => row.ticket);
           this._epicRollup = Object.fromEntries(data.epics.map(row => [row.ticket.id, this._epicLookupRollup(row)]));
           if (this.paletteOpen && !this.paletteScope) this.recomputePalette();
-          this.renderBoard();
+          // Cards draw only the breadcrumb from the lookup.
+          if (!this._sameEpicBreadcrumbs(before, this._epicRollup)) this.renderBoard();
         },
       });
       if (this.selectedEpic) void this._epicLoadScope(this.selectedEpic.id);
       if (this.epicCandidateOpen) this.epicSearchCandidates(this.epicCandidateQuery);
+    },
+
+    // What a card's epic breadcrumb draws.
+    epicBreadcrumbKey(epic) {
+      return epic ? [epic.id, epic.title, epic.done, epic.total].join(':') : '';
+    },
+
+    _sameEpicBreadcrumbs(before, after) {
+      const ids = Object.keys(after);
+      return Object.keys(before).length === ids.length &&
+        ids.every(id => Object.hasOwn(before, id) && this.epicBreadcrumbKey(before[id]) === this.epicBreadcrumbKey(after[id]));
     },
 
     _epicLookupRollup(row) {
@@ -587,6 +600,7 @@ export function kontoraEpics() {
     epicSwitchTab(tab, load = true) {
       if (['session', 'activity', 'supervisor'].includes(tab) && !this.epicIsAgent(this.selectedEpic)) return;
       if (tab === 'supervisor') this.supervisorOpen();
+      var leftSession = tab !== this.epicTab && this.epicTab === 'session';
       if (tab !== this.epicTab) this._invalidateRawLog();
       this.epicTab = tab;
       if (tab !== 'activity') {
@@ -595,6 +609,8 @@ export function kontoraEpics() {
         this._stopActivityPoll();
       }
       if (this.isMobile && tab !== 'session') this.closeTerminal();
+      else if (leftSession) this.scheduleTerminalSuspend?.();
+      if (tab === 'session') this.cancelTerminalSuspend?.();
       if (tab === 'session' && this.terminalWanted()) {
         this.$nextTick(() => {
           if (!this.terminalWanted()) return;

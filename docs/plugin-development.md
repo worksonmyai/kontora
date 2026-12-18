@@ -2,6 +2,32 @@
 
 Write plugins in Lua 5.1. Use an API 2 package for new integrations. Existing unversioned and API 1 scripts still work as single files. See [Plugins](plugins.md) for installation, bundled examples and rollback.
 
+## Choose an extension
+
+Use a [graph check](configuration.md#workflow-graphs) for a command that passes or fails. Use a condition to route a review verdict. Neither needs Lua.
+
+| Task | Declaration |
+| --- | --- |
+| Perform a step and choose an outgoing edge | An [action](#run-an-action). Make retries safe. |
+| Poll an external service until it reports an outcome | A [wait](#poll-a-wait-mode). Keep the probe safe to repeat. |
+| Let someone refresh a ticket panel | A [command and view](#add-commands-and-views). The command updates state and the view reads it. |
+| Decide whether a stage may start | A [hook](#choose-a-background-callback-or-hook). A subscription cannot stop a launch. |
+| Observe events or run periodic Lua without an agent | A [subscription or schedule](#choose-a-background-callback-or-hook). |
+| Send a routed notification | A [channel](#deliver-a-notification). |
+
+For a complete action, fixture, graph and scenario without a source checkout, run `kontora skills show plugins 'Test a workflow action'`.
+
+## Inspect the installed API
+
+`kontora plugin schema` without a target prints the installed API 2 contract without loading a plugin. For example, use `jq` to find the permission and request fields for adding a note:
+
+```sh
+kontora plugin schema | jq '.host["tickets.note"], .["$defs"].NoteRequest'
+kontora plugin schema | jq '.["$defs"] | {CommandDescriptor, CommandInput, ViewInput, ViewModel}'
+```
+
+`host` lists Lua functions. `$defs` describes declarations and data types. `x-lua` gives callback signatures. With a package path, `schema` also loads its public declarations. Use `--lua` for editor definitions. The schema describes the table you pass to `k.plugin`, not a fixture or the JSON from `plugin describe`.
+
 ## Start an API 2 package
 
 Save this as `flags/plugin.lua`. The command changes a flag in plugin state, not the ticket. The panel reads that state without running the command.
@@ -48,6 +74,39 @@ kontora plugin schema --lua ./flags
 Keep `plugin.lua` at the package root. Put optional modules under `lib/` and test data under `tests/`. The worker compiles every Lua module under `lib/` before activation. A syntax error rejects the package even if no callback has imported that module yet. `require("ci.client")` runs `lib/ci/client.lua` from the same package snapshot on first use. There is no system module search. Cyclic imports fail. Only `plugin.lua`, `lib/**/*.lua` and files under `tests/` belong in the package, including when developing locally. Keep the archive, editor files and generated definitions outside it.
 
 The limit is 256 files totaling 4 MiB. Relative names are at most 100 bytes. Start each path segment with an ASCII letter, digit or underscore; later characters can also include `.` and `-`. Avoid symlinks, parent traversal and duplicate paths, including names differing only in case. Test data counts toward the limit and the digest. Never include real credentials.
+
+### Test the command and panel together
+
+Save this as `flags/tests/panel.json`. The fixture supplies the ticket snapshot, grants and initial command arguments. No board or credentials are needed.
+
+```json
+{
+  "version": 2,
+  "grants": ["tickets.read", "state.read", "state.write"],
+  "steps": [
+    {
+      "method": "command", "id": "set",
+      "input": {"request_id": "set-1", "ticket_id": "demo-1", "revision": "r1", "args": {"flag": "watch"}},
+      "result": {"saved": "watch"},
+      "state": {"demo-1": "watch"}
+    },
+    {
+      "method": "view", "id": "panel",
+      "input": {"tickets": [{"id": "demo-1", "revision": "r1"}]},
+      "result": {"components": [
+        {"type": "badge", "text": "watch"},
+        {"type": "form", "command": "flags/set", "ticket": "demo-1"}
+      ]}
+    }
+  ]
+}
+```
+
+```sh
+kontora plugin test ./flags ./flags/tests/panel.json
+```
+
+Expect `OK: flags (2 steps)`. Each callback runs in a fresh worker. The panel sees `watch` because the fixture shares state across steps. The Lua form names the local command `set`. The expected response uses `flags/set` because the fixture qualifies commands with the package name. On a daemon the config key sets that prefix. See [fixture operations](plugin-fixture-operations.md#callback-sequences) for host calls and error cases.
 
 ## Start a script
 
@@ -526,9 +585,24 @@ end,
 
 - Except for creation, pass `id`, `source = "primary"`, `revision` (a string from the inspected resource) and `request_id`. Secondary sources are read-only. Ownership and workflow controls still apply. Probes, actions and hooks cannot control their own ticket; notes are an exception.
 - `k.tickets.create { title = "Investigate", path = repo }` makes an unscheduled `open` draft. It returns an ID, source, status and revision. Supply your own `request_id` if creation might be retried; otherwise the host generates one. Schedule the draft separately with `scheduled_at`, or call `k.tickets.run` explicitly.
-- Use `related = { other_id }` for a dependency or link, `parent = ""` to clear a parent, and `complete_review` for an inspected review. There is no API 2 `move`. For a release, inspect `k.workflows.waits { id = id }` and pass the ticket revision, `execution_id`, `wait_id`, `port` and `reason`. For automations use the automation ID, not its config key; stopping a run also requires its positive number `n`.
+- Use `related = { other_id }` for a dependency or link, `parent = ""` to clear a parent, and `complete_review` for an inspected review. There is no API 2 `move`.
+- `tickets.note` takes `text` or `body`, never both. Set `parent` to reply to a note. The result includes `id`, `source` and the new `revision`. A second write cannot reuse the original revision.
 - Give each distinct resource write a distinct, stable `request_id` (1–128 bytes) within the configured plugin. Reuse it only with the same operation and input, including revision. The daemon records both successes and errors. If the daemon writes a ticket but cannot confirm the save, it returns `uncertain`. A duplicate with no recorded outcome also returns `uncertain` instead of repeating the write. Check the target before deciding what to do next.
 - Use `pcall` to catch a resource error. Read `err.code`, `err.message` and, when present, `err.retry_after`. For `conflict`, inspect the changed resource before making a new decision. Do not retry with a fresh revision just to bypass the check.
+
+#### Select the revision for a write
+
+Inspect the target before asking for approval. Keep the inspected values for the approved operation. Do not fetch a newer revision just before writing.
+
+| Operation | Inspect | Pass to the write |
+| --- | --- | --- |
+| `workflows.release` | `w = k.workflows.waits { id = ticket_id }` | `id = w.id`, `revision = w.revision`, `execution_id = w.execution_id`, `wait_id = w.wait.id` and a nonblank `reason`. |
+| `automations.run` | `a = k.automations.get { id = automation_id }` | `id = a.id`, `revision = a.revision` and optional `input`. Use the automation ID, not its config key. |
+| `automations.stop` | Inspect `r = a.current_run` for that automation. | `id = r.automation_id`, `n = r.n`, `revision = r.revision`. This is the run revision, not the definition revision. |
+
+Each write also needs `source = "primary"` and its own `request_id`. Revisions are strings. Do not stop a different run if the inspected one finished.
+
+`workflows.waits` returns an object. If `w.wait` is not a table, there is no active wait to release. Omit `port` for a human wait. For a plugin wait, pass the approved port. No other wait kind supports manual release. The receipt confirms acceptance. Read the workflow again to check that the transition took effect.
 
 ### HTTP requests
 
@@ -558,7 +632,7 @@ These signatures are for **unversioned and API 1 scripts**. For packages, use [A
 |----------|----------|
 | `k.tickets.get(id)` | Return the ticket details for the full ID. |
 | `k.tickets.list(options)` | Return an array of tickets. Omit `options` for board tickets only. Set `include_hidden = true` to include tickets such as archived tickets. |
-| `k.tickets.create(request)` | Create a ticket and return its details. Pass a table with `title` and `path`. See `POST /api/tickets` in [Web API](api.md) for optional fields. |
+| `k.tickets.create(request)` | Create a ticket and return its details. For a draft, pass `{ title = "Review", path = repo, status = "open" }`. Unlike API 2, an ordinary unscheduled ticket defaults to `todo` and can start immediately. See [Web API](api.md) for optional fields. |
 | `k.tickets.note(id, body)` | Add a note with author `plugin:<name>`, where `<name>` is the plugin's config key. |
 | `k.tickets.move(id, status)` | Change a ticket's status. |
 | `k.tickets.run(id)` | Queue a ticket to run. |
@@ -580,8 +654,8 @@ Kontora can call a probe more than once. Put ticket writes in an action or event
 
 For packages, run `kontora plugin test PACKAGE FILE.json` to exercise a callback sequence offline. Pass a local package path, not a configured alias. See [Plugin fixture operations](plugin-fixture-operations.md) for the fixture format. Use `kontora plugin schema [--lua] [PACKAGE]` for the machine-readable contract or Lua editor definitions. Keep generated files outside the package.
 
-For a single legacy callback, run `kontora plugin call TARGET METHOD --fixture FILE`.
-`TARGET` must be a `.lua` file or an embedded plugin name. Fixture mode does
+For one callback with a version 1 fixture, run `kontora plugin call TARGET METHOD --fixture FILE`.
+Use an explicit path or a bundled plugin name. For API 2 callbacks that need grants, use `plugin test` instead. Fixture mode does
 not read config, look up aliases or credentials, connect to a daemon, make
 network requests, or start commands. State stays in memory. `os.getenv` reads
 only the fixture's `env` object.

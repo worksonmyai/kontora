@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -26,6 +27,56 @@ func TestPluginSequenceExample(t *testing.T) {
 	err := TestPlugin(t.Context(), &out, "../../docs/examples/plugins/forge-ci", "../plugin/fixture/testdata/forge-ci.json")
 	require.NoError(t, err)
 	require.Equal(t, "OK: forge-ci (2 steps)\n", out.String())
+}
+
+func TestDocumentedPluginPackages(t *testing.T) {
+	writeBlock := func(t *testing.T, dir, text, filename, lang string) string {
+		t.Helper()
+		_, rest, ok := strings.Cut(text, "`"+filename+"`")
+		require.True(t, ok, "missing file %s", filename)
+		_, rest, ok = strings.Cut(rest, "```"+lang+"\n")
+		require.True(t, ok, "missing %s example for %s", lang, filename)
+		code, _, ok := strings.Cut(rest, "\n```")
+		require.True(t, ok, "unterminated %s", filename)
+		path := filepath.Join(dir, filename)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		require.NoError(t, os.WriteFile(path, []byte(code), 0o600))
+		return path
+	}
+	t.Run("command and view", func(t *testing.T) {
+		data, err := os.ReadFile("../../docs/plugin-development.md")
+		require.NoError(t, err)
+		dir := t.TempDir()
+		entry := writeBlock(t, dir, string(data), "flags/plugin.lua", "lua")
+		fixture := writeBlock(t, dir, string(data), "flags/tests/panel.json", "json")
+		var out bytes.Buffer
+		require.NoError(t, TestPlugin(t.Context(), &out, filepath.Dir(entry), fixture))
+		require.Equal(t, "OK: flags (2 steps)\n", out.String())
+	})
+	t.Run("workflow action", func(t *testing.T) {
+		var skill, out bytes.Buffer
+		require.NoError(t, Skills(&skill, []string{"show", "plugins", "Test a workflow action"}))
+		dir := t.TempDir()
+		pkg := writeBlock(t, dir, skill.String(), "report.lua", "lua")
+		fixture := writeBlock(t, dir, skill.String(), "steps.json", "json")
+		require.NoError(t, TestPlugin(t.Context(), &out, pkg, fixture))
+		require.Equal(t, "OK: report (3 steps)\n", out.String())
+
+		text := strings.ReplaceAll(skill.String(), "/absolute/path/to/report.lua", pkg)
+		cfg := writeBlock(t, dir, text, "config.yaml", "yaml")
+		opts := WorkflowSimulationOptions{Config: cfg, Pipeline: "plan-review", Preflight: true}
+		require.NoError(t, WorkflowSimulate(&out, opts))
+		opts.Preflight, opts.Scenario = false, writeBlock(t, dir, text, "scenario.json", "json")
+		out.Reset()
+		require.NoError(t, WorkflowSimulate(&out, opts))
+		require.Contains(t, out.String(), `Inputs at "check-plan": previous.outputs (producer "draft"`)
+		require.Contains(t, out.String(), "Final: review (end, status=human_review)")
+
+		require.NoError(t, os.WriteFile(opts.Scenario, []byte(`[{"node":"draft"}]`), 0o600))
+		out.Reset()
+		require.NoError(t, WorkflowSimulate(&out, opts))
+		require.Contains(t, out.String(), "Final: check-plan (paused, status=paused): previous.outputs")
+	})
 }
 
 func TestPluginSequence(t *testing.T) {

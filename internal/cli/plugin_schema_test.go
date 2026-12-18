@@ -35,6 +35,7 @@ func TestPluginSchema(t *testing.T) {
 		{"views", "render"}, {"hooks", "run"}, {"schedules", "run"}, {"subscriptions", "handle"},
 	} {
 		name := strings.TrimPrefix(root.Properties[tc.group].Items.Ref, "#/$defs/")
+		require.NotEmpty(t, root.Properties[tc.group].Description, tc.group)
 		require.Contains(t, s.Defs[name].Required, tc.callback, name)
 		require.Contains(t, s.Defs[name].Properties[tc.callback].Lua, "fun(", name)
 	}
@@ -45,6 +46,10 @@ func TestPluginSchema(t *testing.T) {
 	}
 	for _, kind := range s.Defs["SubscriptionDescriptor"].Properties["event"].Enum {
 		require.NoError(t, (pluginwire.SubscriptionDescriptor{Event: kind}).Validate())
+	}
+	for _, name := range []string{"ActionInput", "ProbeInput"} {
+		require.Contains(t, s.Defs[name].Properties["previous_outputs"].Description, "previous.outputs")
+		require.Contains(t, s.Defs[name].Properties["commit"].Description, "delivery.commit")
 	}
 	require.Contains(t, s.Defs["Component"].Properties["type"].Enum, "ticket_list")
 	require.Contains(t, s.Defs["ViewDescriptor"].Properties["kind"].Enum, "card_badge")

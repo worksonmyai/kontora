@@ -139,7 +139,7 @@ func TestSkills(t *testing.T) {
 		{
 			name:    "plugin headings are discoverable",
 			args:    []string{"list", "plugins"},
-			want:    []string{"Choose a plugin", "Develop a plugin", "Validate and enable", "References and examples"},
+			want:    []string{"Choose a plugin", "Build an API 2 package", "Test a workflow action", "Develop a plugin", "Validate and enable", "References and examples"},
 			notWant: []string{"kontora plugin new"},
 		},
 		{
@@ -247,6 +247,7 @@ func TestSkills(t *testing.T) {
 				"KONTORA_TICKET_ID", "Handoff submission", "exit 0", "non-zero",
 				"`done`, `cancel`, `move`, `pause`, `retry`", "`skip`, `set-stage`, `schedule`",
 				"`workflow-restart`, and `release` are refused", "`archive` and deployment `release`",
+				"`plugin run` and `plugin redeliver`", "Graph agents normally require a result",
 			},
 			notWant: []string{"## Handoff submission"},
 		},

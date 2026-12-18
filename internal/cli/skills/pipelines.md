@@ -126,11 +126,15 @@ standalone and resumed runs. The brief and notes are not inlined; the agent
 must read them with `kontora view --body EPIC_ID`. Missing parents and parents
 that are not epics add no context. An empty rendered prompt stays empty.
 
-`file` is how stages communicate. Every stage of a ticket shares one git
-worktree, so a plan stage writes `PLAN.md` and a code stage reads it with
-`{{ file "PLAN.md" }}`. There is no other channel between stages except the
-ticket body, which `kontora note` appends to — signed with the agent name the
-daemon exports as `$KONTORA_AGENT`, so the next stage can see who wrote what.
+Choose the handoff the next stage needs:
+
+- For files, share the ticket worktree. A plan stage can write `PLAN.md` for
+  a later stage to read with `{{ file "PLAN.md" }}`.
+- For decisions and findings, use a ticket note. See `kontora skills show cli 'Handoff submission'`.
+- For the last executable's evidence in a graph agent prompt, set `handoff: previous`.
+  A check can supply a log excerpt. An agent needs an explicit result to supply a summary or verdict.
+- For structured data in an API 2 action or wait, bind `previous.outputs` or
+  `delivery.commit`. See `kontora skills show pipelines 'Plugin workflow inputs'`.
 
 ## Pipeline steps
 
@@ -280,8 +284,9 @@ this agent node to its prompt, under "Workflow predecessor evidence". For a
 check, that is the exit code, the log path and an output excerpt. For a complete
 agent result, it is the validated summary and any verdict. A routed `blocked`
 result supplies the summary and `next_step`. A plugin action supplies its summary.
-Use it on a node that
-fixes test failures or applies review findings. It is the only accepted value.
+If `completion: exit_code` succeeds without a report, the agent supplies no
+summary, verdict or outputs. Require a report if the next node depends on them. `previous` is the
+only accepted value for `handoff`.
 For waits, see `kontora skills show pipelines 'Durable waits'` and
 `kontora skills show pipelines 'Plugin waits'`.
 
@@ -331,9 +336,10 @@ The ticket's `stage` is the node ID. `graph_state` holds execution identity,
 revision, fingerprint, visit identity, loop counts, last result and transition
 trace. When the effective definition changes, the next pickup continues the
 execution at its saved node under the new definition. It pauses if that node,
-a loop count or the last result no longer fits the graph, or if the workflow
-waits. `summary_prompt` and `final_outcome` do not affect the fingerprint. Do not edit or clear graph
-state to bypass recovery.
+a loop count or the last result no longer fits the graph. A saved wait or frozen
+action inputs also prevent adoption. Restore the matching definition or inspect
+the effects before restarting. `summary_prompt` and `final_outcome` do not affect
+the fingerprint. Do not edit or clear graph state to bypass recovery.
 
 - `kontora retry ID` repeats the same executable visit with a fresh invocation.
   Execution identity, visit identity and loop counts stay unchanged. Retry is
@@ -441,7 +447,7 @@ declared wait outcomes, and plugin action ports. An ordinary failure without
 It keeps the preceding result through waits and reports witnesses for incompatible
 inputs. It warns when a reached condition never takes one of its branches.
 It also shows a witness when a deployment wait or a plugin wait that needs
-`worktree`, `commit` or `delivery.commit` can be reached before an agent or check completes.
+`worktree`, `commit` or `delivery.commit` can be reached before an agent, check or action completes.
 Preflight assumes each earlier wait can release or time out. It does not look
 for a checkout. At runtime, an existing checkout can let the wait start; it does
 not release the wait. The checkout warning does not fail the command.
@@ -593,9 +599,12 @@ sources. This list is separate from ticket inputs, `with` and `handoff`.
 - `previous.outputs` passes the preceding executable's accepted report as
   `input.previous_outputs`. A wait or condition does not become the producer.
 
-For report bindings, start before the producer. Supply its `outputs` on that
-agent or action event in a simulation. Preflight can flag an unsuitable path
-but cannot verify a real report. The daemon matches execution, fingerprint,
+Start at or before the producer. `skip` and `set-stage` cannot create a new
+visit at an action that needs a preceding report. A `check` or an action
+without outputs replaces the producer and leaves no report to bind.
+Supply `outputs` on the producing agent or action event in a simulation.
+Preflight can flag an unsuitable path but cannot verify a real report.
+The daemon matches execution, fingerprint,
 node, visit and invocation. Missing evidence pauses progress before the callback;
 older runs and imported history do not qualify. Changing bindings changes the
 graph fingerprint. Retry and restart of the daemon keep the frozen evidence.
@@ -604,6 +613,8 @@ An accepted action saves `outputs` in run history. A completed probe saves them
 on the accepted wait transition. `output` is diagnostic text. Late probes and
 manual releases publish no outputs. Inspect the saved evidence before release;
 do not infer permission to push or deploy from a report.
+
+For Lua, a fixture and a complete graph, run `kontora skills show plugins 'Test a workflow action'`.
 
 ## Command conditions
 
@@ -746,7 +757,8 @@ required. Add one edge per declared outcome and one `timeout` edge.
 
 For example, enable `plugins: {github: {}}` and use
 `{id: ci, type: wait, mode: github/checks, timeout: 2h, poll: 2m}`. Add edges for
-`pass`, `fail`, and `timeout`. Push the ticket worktree's HEAD before the wait.
+`pass`, `fail`, and `timeout`. Use this mode only if an authorized step has
+already pushed the ticket worktree's HEAD before the wait.
 The script uses `gh` authentication from the daemon's account and environment.
 Set `with.repo` to `[HOST/]OWNER/REPO` if `gh repo view` would select the wrong
 repository. `with.ignore` lists exact check names and status contexts.
@@ -765,14 +777,15 @@ before the deadline and returned without error. Otherwise Kontora pauses the
 ticket. After the deadline, retry can only take `timeout` and cannot run another
 probe. Let any saved transition or accepted release finish before deciding. If
 no probe result was recorded or the last probe returned an error, retry cannot
-rearm the wait. `workflow-restart` starts at entry and can repeat earlier actions.
+rearm the wait. `workflow-restart` starts at entry by default and can repeat earlier actions.
 To release a pending, armed plugin wait, use `kontora release --port PORT` with
 the inspected identity. See `kontora skills show cli 'kontora release'`.
 
 Changing the wait node's `mode`, `timeout`, `poll`, `with` or `inputs` changes
 the graph fingerprint. The wait alone does not include script contents or
 plugin-level settings. An action in the graph includes its plugin configuration.
-To write a wait mode, see `kontora skills show plugins 'Develop a plugin'`.
+For a new wait mode, see `kontora skills show plugins 'Build an API 2 package'`
+and `kontora skills show plugins 'Callback inputs'`.
 
 ## What a run is
 

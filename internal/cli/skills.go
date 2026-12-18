@@ -30,9 +30,9 @@ type skillTopic struct {
 var skillTopics = []skillTopic{
 	{"cli", "Every kontora verb, with common tasks, flags, examples and sample output", "skills/cli.md"},
 	{"tickets", "The ticket file: frontmatter fields, statuses and relations", "skills/tickets.md"},
-	{"pipelines", "Stages, pipelines, runs, and where logs and worktrees live", "skills/pipelines.md"},
+	{"pipelines", "Write and simulate workflow graphs, configure stages, inspect runs and worktrees", "skills/pipelines.md"},
 	{"config", "Config fields, including hooks, automations and notification channels", "skills/config.md"},
-	{"plugins", "Use, test and write Lua plugins for notification channels and workflow waits", "skills/plugins.md"},
+	{"plugins", "Write and test Lua packages offline: workflow actions, waits, commands, views and events", "skills/plugins.md"},
 }
 
 // Skills prints the built-in reference topics. It reads neither the config file
@@ -78,7 +78,8 @@ func skillList(w io.Writer) error {
 		return err
 	}
 	_, err := fmt.Fprint(w, "\nRun `kontora skills show <topic>` for one, or `kontora skills show <topic> SECTION` for one section of it.\n"+
-		"To create or change a config, start with `kontora setup --agent`.\n\n"+
+		"To create or change a config, start with `kontora setup --agent`.\n"+
+		"For a working Lua and YAML example, run `kontora skills show plugins 'Test a workflow action'`.\n\n"+
 		"Online CLI reference: "+CLIReferenceURL+"\n")
 	return err
 }

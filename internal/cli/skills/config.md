@@ -24,6 +24,7 @@ For setup and examples, see the [Configuration reference](https://worksonmyai.gi
 | `tickets_dir` | `~/.kontora/tickets` | Where the ticket markdown files live. |
 | `worktrees_dir` | `~/.kontora/worktrees` | Where git worktrees are created. |
 | `logs_dir` | `~/.kontora/logs` | Where agent logs, assistant chats and plugin logs are stored. |
+| `attachments_dir` | `~/.kontora/attachments` | Storage for file inputs. Requires a restart. |
 | `plugins_dir` | `~/.kontora/plugins` | Base for relative plugin paths, installed packages and local state. Requires a restart. |
 | `plugins` | none | Named Lua scripts or packages. See Plugins. |
 | `pocket_id` | none | Private Pocket ID YAML path, absolute or relative to the selected config directory. Enables native sign-in at startup. |
@@ -49,6 +50,7 @@ For setup and examples, see the [Configuration reference](https://worksonmyai.gi
 | `hooks` | none | Shell commands at worktree, stage, and ticket events. See hooks. |
 | `automations` | none | Scheduled agent runs without tickets. See automations. |
 | `bots` | none | Named specialists with their own chats and learned notes. See bots. |
+| `templates` | none | Named starting points for new tickets. See Ticket templates. |
 | `agents`, `stages`, `pipelines`, `projects` | none | See their sections. |
 | `notifications`, `web`, `assistant`, `plannotator`, `metrics` | see section | See their sections. |
 
@@ -142,7 +144,7 @@ An `in` list must be nonempty and cannot contain duplicates.
 
 A command condition takes a nonblank shell command and an optional positive
 `timeout` (default `1m`). A fresh execution cannot reach a command condition
-before running an agent or check. Before the first executable, validation
+before running an agent, check or action. Before the first executable, validation
 follows only a loop's `repeat` edge. A command condition is a control node.
 It does not satisfy the executable requirement for cycles. Exit `0` takes
 `"true"`, exit `1` takes `"false"`, and other exits, timeouts, or runner errors
@@ -168,7 +170,7 @@ The ticket's `stage` is a node ID. The daemon stores the execution, revision,
 fingerprint, visits and loop counts in `graph_state`.
 After a definition change, the next pickup continues at the saved node. It
 pauses if the new graph cannot hold the saved node, loop counts or last result,
-or if the workflow waits.
+or if the execution has a saved wait or frozen action inputs.
 `retry` preserves executable identity and loop counts and is refused at `end`.
 At a paused command condition, `retry` preserves producer evidence and reruns
 only the command. For stopped graph tickets, `skip` and `set-stage` require the
@@ -518,7 +520,8 @@ Script logs normally go to
 For `slack/message`, configure the bot token with `secret_env` or `secret_file`
 and set `with: {channel: C0123ABCD, thread: true}`. `thread` defaults to `true`.
 For `github/checks`, see `kontora skills show pipelines 'Plugin waits'`.
-To write and test a custom script, see `kontora skills show plugins 'Develop a plugin'`.
+For new API 2 code, see `kontora skills show plugins 'Build an API 2 package'`.
+For a complete action, fixture and graph, run `kontora skills show plugins 'Test a workflow action'`.
 
 ## notifications
 
@@ -892,7 +895,8 @@ A question that disappears is no longer observed, not proven answered.
 
 The daemon watches its config file, plugin scripts and package files. `SIGHUP`
 reloads them too. `agents`,
-`stages`, `pipelines`, `projects`, `automations`, `bots`, `statuses`, `environment`, `hooks`,
+`stages`, `pipelines`, `templates`, `projects`, `automations`, `bots`, `statuses`, `environment`, `hooks`,
+`instance_color`, `web.theme`,
 `auto_pick_up`, `default_agent`, `default_pipeline`, the branch settings,
 `author`, `system_prompt`, `resume_prompt`, `annotation_prompt`, `summary_model`,
 `summary_effort`, `summary_prompt`, `notifications`, `plugins`, and `assistant` all reload live.

@@ -14,7 +14,7 @@ Use synthetic data. Scripted results do not update a real board or exercise the 
 
 ## Callback sequences
 
-Use `plugin call --fixture` for one version 1 callback. For API 2, run a package with a version 2 fixture. From the repository root:
+`version` selects the fixture format. Use `kontora plugin call TARGET METHOD --fixture FILE` for one callback with a version 1 fixture. For API 2, use `kontora plugin test PACKAGE FILE` with a version 2 fixture. From the repository root:
 
 ```sh
 kontora plugin test docs/examples/plugins/forge-ci docs/examples/plugins/forge-ci/tests/checks.json
@@ -26,8 +26,8 @@ Set `version` to `2` and supply `steps` (1 to 256). Optional fields are `plugin_
 
 | `method` | How to select and call it |
 | --- | --- |
-| `probe`, `action`, `deliver`, `doctor`, `event` | Use the same `input` as for one call. Supply `with` for probe, action or delivery settings. |
-| `command` | Set `id` to the local command ID. Give `input.request_id`, `args` and, for ticket commands, `ticket_id` and `revision`. Set `confirmed` if required. |
+| `probe`, `action`, `deliver`, `doctor`, `event` | Use the same [input as for one call](plugin-development.md#test-a-callback-offline). Select with `input.mode` or `input.channel.type`, never a step `id`. Supply `with` for probe, action or delivery settings. |
+| `command` | Set `id` to the local command ID. Put `request_id`, `args` and, for ticket commands, `ticket_id` and `revision` inside `input`. Set `input.confirmed` if required. See the [command and panel fixture](plugin-development.md#test-the-command-and-panel-together). |
 | `view` | Give the view `id` and `input.tickets` snapshot. Use one primary ticket for a panel or tab. Supply only evidence permitted by the grants. |
 | `hook`, `schedule` | Set `id` to a declared callback. Supply hook context in `input`. The schedule uses the fixture clock. |
 | `subscription` | Supply the subscription `id` and event in `input`. Use an event ID to check duplicate attempts. |
@@ -36,6 +36,25 @@ Set `version` to `2` and supply `steps` (1 to 256). Optional fields are `plugin_
 Give each step its own ordered `expect` array. Use `result` for an exact JSON comparison or `error` for an expected callback failure, for example `{"contains":"retry later","retry_after":"5s","permanent":false}`. A transcript mismatch still fails the test. Use `state` to check selected keys after the callback and `absent` to check deleted keys. The runner reports the failing step without printing actual host arguments.
 
 API 2 resource operations such as `tickets.query`, `runs.outputs` and `workflows.history` take the Lua options object directly as `request`. Supply the JSON value returned by the host or a structured error, for example `{"code":"conflict","message":"revision changed"}`. See `kontora plugin schema` for the operations and fields. For `tickets.create`, omit `request_id` from the expectation if Lua also omits it. The fixture generates `fixture-N`, where `N` is the expectation number across all steps, starting at 1. The live daemon uses random IDs.
+
+### Script an API 2 write
+
+For the [ticket note callback](plugin-development.md#api-2-permissions-and-resources), request `tickets.write` in Lua and include it in fixture `grants`. If the command receives ticket `demo-1`, revision `r1` and request ID `note-1`, the step's `expect` array is:
+
+```json
+[
+  {
+    "op": "tickets.note",
+    "request": {
+      "id": "demo-1", "source": "primary", "revision": "r1",
+      "request_id": "note-1", "text": "Checked by the release team"
+    },
+    "result": {"id": "demo-1", "source": "primary", "revision": "r2"}
+  }
+]
+```
+
+The fixture does not change a ticket or check revisions. To model a conflict, replace `result` with `"error": {"code":"conflict","message":"revision changed"}`. Check how the callback handles it. To test permission denial, remove the grant and omit the expectation. The worker refuses the call before it reaches the scripted host.
 
 The table below describes the legacy call shapes.
 
@@ -65,9 +84,11 @@ Use `http.request` for `k.http.request`. Match all of these fields:
 | --- | --- |
 | `method` | Effective method string. The default is `GET`. |
 | `url` | URL string from Go's HTTP request. |
-| `host` | Host from the request URL, including the port if present. A nonempty `Host` header overrides this value. |
-| `headers` | Object of header names to arrays of strings. Use Go's header spelling, such as `Content-Type` and `Etag`. The object excludes `Host` and includes any authorization derived from the URL. Use `{}` for no headers. |
+| `host` | Host from the request URL, including the port if present. Only legacy scripts can override it with a different `Host` header. |
+| `headers` | Object of header names to arrays of strings. Use Go's header spelling, such as `Content-Type` and `Etag`. Omit `Host`. Legacy requests include any authorization derived from the URL. Use `{}` for no headers. |
 | `body` | Body string, or `""` for no body. |
+
+API 2 rejects credentials in the URL. To test a bearer token, supply a synthetic `env.CI_TOKEN` and grant `credential:CI_TOKEN` and the exact HTTP origin. Set `headers = { Authorization = "Bearer " .. k.credentials.get("CI_TOKEN") }` in Lua. For `env.CI_TOKEN` set to `fake`, expect `"headers":{"Authorization":["Bearer fake"]}`.
 
 The fixture uses the normal HTTP response reader. It does not dial or use a
 cookie jar. The `result` object requires an integer `status` (100 to 999), a

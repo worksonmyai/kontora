@@ -30,14 +30,12 @@ type ApiError struct {
 	Type       ApiErrorType
 	Object     LValue
 	StackTrace string
-	// Cause is the underlying Go error, if any.
+	// Underlying error. This attribute is set only if the Type is ApiErrorFile or ApiErrorSyntax
 	Cause error
-	// PanicValue is the original recovered value for ApiErrorPanic.
-	PanicValue interface{}
 }
 
 func newApiError(code ApiErrorType, object LValue) *ApiError {
-	return &ApiError{Type: code, Object: object}
+	return &ApiError{code, object, "", nil}
 }
 
 func newApiErrorS(code ApiErrorType, message string) *ApiError {
@@ -45,10 +43,8 @@ func newApiErrorS(code ApiErrorType, message string) *ApiError {
 }
 
 func newApiErrorE(code ApiErrorType, err error) *ApiError {
-	return &ApiError{Type: code, Object: LString(err.Error()), Cause: err}
+	return &ApiError{code, LString(err.Error()), "", err}
 }
-
-func (e *ApiError) Unwrap() error { return e.Cause }
 
 func (e *ApiError) Error() string {
 	if len(e.StackTrace) > 0 {
@@ -679,6 +675,7 @@ func newLState(options Options) *LState {
 		currentFrame: nil,
 		wrapped:      false,
 		uvcache:      nil,
+		hasErrorFunc: false,
 		mainLoop:     mainLoop,
 		ctx:          nil,
 	}
@@ -727,24 +724,18 @@ func (ls *LState) printCallStack() {
 	println("-------------------------")
 }
 
-// unwindTo discards frames and registers after closing the upvalues owned by
-// those frames. The first discarded Lua frame also bounds all deeper upvalues.
-func (ls *LState) unwindTo(sp, base int) {
-	if sp < ls.stack.Sp() {
-		for i := sp; i < ls.stack.Sp(); i++ {
-			cf := ls.stack.At(i)
-			if !cf.Fn.IsG {
-				ls.closeUpvalues(cf.LocalBase)
-				break
-			}
+func (ls *LState) closeAllUpvalues() { // +inline-start
+	for cf := ls.currentFrame; cf != nil; cf = cf.Parent {
+		if !cf.Fn.IsG {
+			ls.closeUpvalues(cf.LocalBase)
 		}
-		ls.stack.SetSp(sp)
 	}
-	ls.currentFrame = ls.stack.Last()
-	ls.reg.SetTop(base)
-}
+} // +inline-end
 
 func (ls *LState) raiseError(level int, format string, args ...interface{}) {
+	if !ls.hasErrorFunc {
+		ls.closeAllUpvalues()
+	}
 	message := format
 	if len(args) > 0 {
 		message = fmt.Sprintf(format, args...)
@@ -752,15 +743,11 @@ func (ls *LState) raiseError(level int, format string, args ...interface{}) {
 	if level > 0 {
 		message = fmt.Sprintf("%v %v", ls.where(level-1, true), message)
 	}
-	ls.raiseErrorObject(LString(message))
-}
-
-func (ls *LState) raiseErrorObject(lv LValue) {
 	if ls.reg.IsFull() {
-		// Make room for the error object even on registry overflow.
+		// if the registry is full then it won't be possible to push a value, in this case, force a larger size
 		ls.reg.forceResize(ls.reg.Top() + 1)
 	}
-	ls.reg.Push(lv)
+	ls.reg.Push(LString(message))
 	ls.Panic(ls)
 }
 
@@ -799,7 +786,7 @@ func (ls *LState) where(level int, skipg bool) string {
 		return ls.where(level+1, skipg)
 	}
 	line := ""
-	if proto != nil && cf.Pc > 0 && cf.Pc <= len(proto.DbgSourcePositions) {
+	if proto != nil {
 		line = fmt.Sprintf("%v:", proto.DbgSourcePositions[cf.Pc-1])
 	}
 	return fmt.Sprintf("%v:%v", sourcename, line)
@@ -1748,7 +1735,11 @@ func (ls *LState) Error(lv LValue, level int) {
 	if str, ok := lv.(LString); ok {
 		ls.raiseError(level, string(str))
 	} else {
-		ls.raiseErrorObject(lv)
+		if !ls.hasErrorFunc {
+			ls.closeAllUpvalues()
+		}
+		ls.Push(lv)
+		ls.Panic(ls)
 	}
 }
 
@@ -2035,78 +2026,72 @@ func (ls *LState) Call(nargs, nret int) {
 	ls.callR(nargs, nret, -1)
 }
 
-// errorStackTrace includes the resumption site, which may be the only Lua
-// location when a coroutine's entry is a Go function.
-func (ls *LState) errorStackTrace() string {
-	if ls.Parent == nil {
-		return ls.stackTrace(0)
-	}
-	var trace strings.Builder
-	trace.WriteString(ls.stackTrace(0))
-	for parent := ls.Parent; parent != nil; parent = parent.Parent {
-		trace.WriteString("\nresumed from:\n")
-		trace.WriteString(parent.stackTrace(0))
-	}
-	return trace.String()
-}
-
-func (ls *LState) recoverError(rcv interface{}) *ApiError {
-	if err, ok := rcv.(*ApiError); ok {
-		if err.StackTrace == "" {
-			err.StackTrace = ls.errorStackTrace()
-		}
-		return err
-	}
-
-	err := newApiErrorS(ApiErrorPanic, fmt.Sprint(rcv))
-	err.PanicValue = rcv
-	err.Cause, _ = rcv.(error)
-	err.StackTrace = ls.errorStackTrace()
-	if ls.Options.IncludeGoStackTrace {
-		buf := make([]byte, 4096)
-		n := runtime.Stack(buf, false)
-		err.StackTrace = string(buf[:n]) + "\n" + err.StackTrace
-	}
-	if handler := ls.G.panicHandler; handler != nil {
-		handler(ls, err)
-	}
-	return err
-}
-
 func (ls *LState) PCall(nargs, nret int, errfunc *LFunction) (err error) {
+	err = nil
 	sp := ls.stack.Sp()
 	base := ls.reg.Top() - nargs - 1
 	oldpanic := ls.Panic
 	ls.Panic = panicWithoutTraceback
+	if errfunc != nil {
+		ls.hasErrorFunc = true
+	}
 	defer func() {
 		ls.Panic = oldpanic
-	}()
-	defer func() {
-		if rcv := recover(); rcv != nil {
-			defer ls.unwindTo(sp, base)
-			original := ls.recoverError(rcv)
-			err = original
-			if errfunc == nil {
-				return
-			}
-			// Run the message handler before unwinding so it can inspect the
-			// failed call's frames (for example via debug.traceback).
-			defer func() {
-				if rcv := recover(); rcv != nil {
-					err = ls.recoverError(rcv)
+		ls.hasErrorFunc = false
+		rcv := recover()
+		if rcv != nil {
+			if _, ok := rcv.(*ApiError); !ok {
+				err = newApiErrorS(ApiErrorPanic, fmt.Sprint(rcv))
+				if ls.Options.IncludeGoStackTrace {
+					buf := make([]byte, 4096)
+					runtime.Stack(buf, false)
+					err.(*ApiError).StackTrace = strings.Trim(string(buf), "\000") + "\n" + ls.stackTrace(0)
 				}
-			}()
-			ls.Push(errfunc)
-			ls.Push(original.Object)
-			ls.Call(1, 1)
-			handled := newApiError(ApiErrorError, ls.Get(-1))
-			handled.StackTrace = original.StackTrace
-			err = handled
+			} else {
+				err = rcv.(*ApiError)
+			}
+			if errfunc != nil {
+				ls.Push(errfunc)
+				ls.Push(err.(*ApiError).Object)
+				ls.Panic = panicWithoutTraceback
+				defer func() {
+					ls.Panic = oldpanic
+					rcv := recover()
+					if rcv != nil {
+						if _, ok := rcv.(*ApiError); !ok {
+							err = newApiErrorS(ApiErrorPanic, fmt.Sprint(rcv))
+							if ls.Options.IncludeGoStackTrace {
+								buf := make([]byte, 4096)
+								runtime.Stack(buf, false)
+								err.(*ApiError).StackTrace = strings.Trim(string(buf), "\000") + ls.stackTrace(0)
+							}
+						} else {
+							err = rcv.(*ApiError)
+							err.(*ApiError).StackTrace = ls.stackTrace(0)
+						}
+						ls.stack.SetSp(sp)
+						ls.currentFrame = ls.stack.Last()
+						ls.reg.SetTop(base)
+					}
+				}()
+				ls.Call(1, 1)
+				err = newApiError(ApiErrorError, ls.Get(-1))
+			} else if len(err.(*ApiError).StackTrace) == 0 {
+				err.(*ApiError).StackTrace = ls.stackTrace(0)
+			}
+			ls.stack.SetSp(sp)
+			ls.currentFrame = ls.stack.Last()
+			ls.reg.SetTop(base)
+		}
+		ls.stack.SetSp(sp)
+		if sp == 0 {
+			ls.currentFrame = nil
 		}
 	}()
 
 	ls.Call(nargs, nret)
-	return nil
+
+	return
 }
 
 func (ls *LState) GPCall(fn LGFunction, data LValue) error {
@@ -2169,26 +2154,9 @@ func (ls *LState) Status(th *LState) string {
 	return status
 }
 
-func (ls *LState) resumeError(th *LState) string {
-	if ls.G.CurrentThread == th {
-		return "can not resume a running thread"
-	}
-	for active := ls; active != nil; active = active.Parent {
-		if active == th {
-			return "can not resume a running thread"
-		}
-	}
-	if th.Dead {
-		return "can not resume a dead thread"
-	}
-	return ""
-}
-
 func (ls *LState) Resume(th *LState, fn *LFunction, args ...LValue) (ResumeState, error, []LValue) {
-	if msg := ls.resumeError(th); msg != "" {
-		return ResumeError, newApiErrorS(ApiErrorRun, msg), nil
-	}
-	if !th.isStarted() {
+	isstarted := th.isStarted()
+	if !isstarted {
 		base := 0
 		th.stack.Push(callFrame{
 			Fn:         fn,
@@ -2203,20 +2171,34 @@ func (ls *LState) Resume(th *LState, fn *LFunction, args ...LValue) (ResumeState
 		})
 	}
 
-	top := ls.GetTop()
-	if err := threadRun(th, ls, len(args), func() {
+	if ls.G.CurrentThread == th {
+		return ResumeError, newApiErrorS(ApiErrorRun, "can not resume a running thread"), nil
+	}
+	if th.Dead {
+		return ResumeError, newApiErrorS(ApiErrorRun, "can not resume a dead thread"), nil
+	}
+	th.Parent = ls
+	ls.G.CurrentThread = th
+	if !isstarted {
+		cf := th.stack.Last()
+		th.currentFrame = cf
+		th.SetTop(0)
 		for _, arg := range args {
 			th.Push(arg)
 		}
-	}); err != nil {
-		return ResumeError, err, nil
+		cf.NArgs = len(args)
+		th.initCallFrame(cf)
+		th.Panic = panicWithoutTraceback
+	} else {
+		for _, arg := range args {
+			th.Push(arg)
+		}
 	}
-	first := top + 1
-	if !th.wrapped {
-		first++ // Skip the success flag.
-	}
-	ret := make([]LValue, 0, ls.GetTop()-first+1)
-	for idx := first; idx <= ls.GetTop(); idx++ {
+	top := ls.GetTop()
+	threadRun(th)
+	haserror := LVIsFalse(ls.Get(top + 1))
+	ret := make([]LValue, 0, ls.GetTop())
+	for idx := top + 2; idx <= ls.GetTop(); idx++ {
 		ret = append(ret, ls.Get(idx))
 	}
 	if len(ret) == 0 {
@@ -2224,7 +2206,9 @@ func (ls *LState) Resume(th *LState, fn *LFunction, args ...LValue) (ResumeState
 	}
 	ls.SetTop(top)
 
-	if th.Dead {
+	if haserror {
+		return ResumeError, newApiError(ApiErrorRun, ret[0]), nil
+	} else if th.stack.IsEmpty() {
 		return ResumeOK, nil, ret
 	}
 	return ResumeYield, nil, ret
@@ -2271,23 +2255,6 @@ func (ls *LState) SetMx(mx int) {
 			time.Sleep(100 * time.Millisecond)
 		}
 	}()
-}
-
-// SetPanicHandler sets a shared observer for native Go panics recovered by
-// protected calls or coroutine resumes. It receives the failing thread and an
-// *ApiError of type ApiErrorPanic before the Lua stack is unwound. It is not
-// called for Lua errors or when an existing *ApiError is propagated. The
-// handler must not change the VM or panic. A nil handler disables observation.
-func (ls *LState) SetPanicHandler(handler func(*LState, error)) {
-	ls.G.panicHandler = handler
-}
-
-// SetCoroutineContextInheritance controls whether a resumed coroutine uses its
-// resumer's context for the duration of each resume (including via Lua wrap).
-// The setting is shared by all threads and is disabled by default. When
-// enabled, the coroutine's own context is restored after the resume completes.
-func (ls *LState) SetCoroutineContextInheritance(enabled bool) {
-	ls.G.inheritCoroutineContext = enabled
 }
 
 // SetContext set a context ctx to this LState. The provided ctx must be non-nil.

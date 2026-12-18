@@ -1,5 +1,36 @@
 [
   {
+    "version": "0.44.0",
+    "date": "2026-12-18",
+    "items": [
+      {
+        "area": "tickets", "pipe": "mauve",
+        "title": "Start tickets from templates",
+        "body": "In New ticket, pick a template and fill in its inputs. Check the preview, then save a draft or queue the ticket. A template can start from an open pull request or an existing branch."
+      },
+      {
+        "area": "workflows", "pipe": "amber",
+        "title": "See what each run delivered",
+        "body": "Ticket details and the workflow inspector list the commits, pull requests, and files that each run reported. If a template accepts follow-ups, the Follow up button starts linked work from a ticket or one of its deliverables."
+      },
+      {
+        "area": "assistant", "pipe": "green",
+        "title": "Chat in a floating window",
+        "body": "On desktop, the Assistant and bot chats open in a window that you can move, so the board keeps its full width. Switch conversations from the rail."
+      },
+      {
+        "area": "board", "pipe": "indigo",
+        "title": "See which agents wait for your answer",
+        "body": "On the desktop board, tickets that need input come first in In progress. Each card shows the agent's question and how long it has waited."
+      },
+      {
+        "area": "board", "pipe": "indigo",
+        "title": "Filter the board by project",
+        "body": "Select projects in the desktop sidebar. Type \"filter\" in the command palette to change board filters from the keyboard."
+      }
+    ]
+  },
+  {
     "version": "0.43.0",
     "date": "2026-12-09",
     "items": [

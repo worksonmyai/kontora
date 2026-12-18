@@ -7634,6 +7634,24 @@
                       </div>
                     </div>
                   </section>
+
+                  <section class="settings-panel">
+                    <header class="settings-card-head">
+                      <span class="settings-card-icon"><svg class="settings-icon" aria-hidden="true"><use href="#settings-icon-terminal"></use></svg></span>
+                      <div><h2>Terminal</h2><p>This preference stays in this browser.</p></div>
+                    </header>
+                    <div class="settings-row">
+                      <div>
+                        <span id="settings-terminal-renderer-label" class="settings-label">Terminal renderer</span>
+                        <p class="settings-help" x-text="fieldInfo(['display', 'terminal_renderer']).help"></p>
+                      </div>
+                      <div :id="settingsFieldID(['display', 'terminal_renderer'])" tabindex="-1" class="settings-remaining-segments" role="group" aria-labelledby="settings-terminal-renderer-label">
+                        <template x-for="mode in ['auto', 'dom']" :key="mode">
+                          <button type="button" class="settings-button" :aria-pressed="terminalRenderer === mode" @click="setTerminalRenderer(mode)" x-text="mode === 'dom' ? 'DOM' : 'Auto'"></button>
+                        </template>
+                      </div>
+                    </div>
+                  </section>
                 </div>
             </div>
           </div>

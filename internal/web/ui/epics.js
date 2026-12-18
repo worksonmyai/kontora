@@ -587,6 +587,7 @@ export function kontoraEpics() {
     epicSwitchTab(tab, load = true) {
       if (['session', 'activity', 'supervisor'].includes(tab) && !this.epicIsAgent(this.selectedEpic)) return;
       if (tab === 'supervisor') this.supervisorOpen();
+      var leftSession = tab !== this.epicTab && this.epicTab === 'session';
       if (tab !== this.epicTab) this._invalidateRawLog();
       this.epicTab = tab;
       if (tab !== 'activity') {
@@ -595,6 +596,8 @@ export function kontoraEpics() {
         this._stopActivityPoll();
       }
       if (this.isMobile && tab !== 'session') this.closeTerminal();
+      else if (leftSession) this.scheduleTerminalSuspend?.();
+      if (tab === 'session') this.cancelTerminalSuspend?.();
       if (tab === 'session' && this.terminalWanted()) {
         this.$nextTick(() => {
           if (!this.terminalWanted()) return;

@@ -504,6 +504,11 @@ Clients send JSON text messages:
 
 - `{"type":"resize","cols":200,"rows":50}` requests a new size for the shared pane.
   The most recent viewer to request a size controls that pane's dimensions.
+  The browser requests a size only when its own terminal host changes size.
+  A reset from another viewer's resize does not cause a request. When the browser
+  reconnects, the URL contains the current size of its terminal host instead of the
+  last shared grid. On open, the browser requests a size only if the host changed
+  while the socket connected.
 - `{"type":"input","data":"hello\n"}` sends UTF-8 input only with `rw=1`.
   Read-only pane streams discard input messages.
 
@@ -532,6 +537,33 @@ The browser cancels any history gesture and reports a refreshed view if the rese
 interrupts history review. Replacement snapshots are not appended to local
 history. Reconnecting or opening another subject also replaces the local buffer.
 Scrollback is not durable history and does not bound the browser's total memory.
+
+On desktop, leaving a ticket or supervisor Session tab for another detail tab keeps
+the stream open for 60 seconds. If you return within that time, the same socket and
+terminal show the output that arrived while the tab was hidden. After 60 seconds,
+the browser closes a read-only stream that is connected and idle. The browser keeps
+xterm.js, and the daemon removes the tmux viewer. When you return to Session, the
+browser opens one new stream. Its reset replaces the local history and reading
+position. Its size request can resize the shared pane for other viewers. The browser
+keeps the stream open for writable sessions, history review, input that is still
+being sent and live questions. It checks these conditions again when the 60 seconds
+end. A disconnect, a new stream or another subject cancels the timer. After a real
+disconnect, Retry is still necessary. Phone layouts, automation terminals and
+background browser tabs do not use this timer.
+
+Appearance settings include a Terminal renderer choice for the browser. The
+browser stores it in `localStorage` under `kontora-terminal-renderer`. It never
+writes the choice to `config.yaml` and other browsers do not see it.
+
+- Auto, the default, uses the WebGL renderer. If WebGL cannot load, the terminal
+  uses the DOM renderer. After a lost WebGL context, the browser tries WebGL one
+  more time. If the context is lost again, the terminal uses the DOM renderer
+  until the browser builds a new terminal or the choice changes. The socket stays
+  connected and Unicode 11 widths remain.
+- DOM uses the DOM renderer and never requests a WebGL context.
+
+A changed choice applies the next time a terminal opens. A retained terminal keeps
+its buffer and changes only its renderer.
 
 Snapshots cannot restore the current text attributes, saved cursor, character sets
 or custom tab stops from tmux.

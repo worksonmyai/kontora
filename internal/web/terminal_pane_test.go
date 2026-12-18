@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -191,6 +193,105 @@ func TestPaneTerminal_Input(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Run with KONTORA_TERMINAL_TIMING=1 (optionally =<iterations>). It reports
+// transport timings for comparison and asserts only counts.
+func TestPaneTerminal_TransportTiming(t *testing.T) {
+	iterations := 0
+	if v := os.Getenv("KONTORA_TERMINAL_TIMING"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 1 {
+			iterations = n
+		} else {
+			iterations = 10
+		}
+	}
+	if iterations == 0 {
+		t.Skip("set KONTORA_TERMINAL_TIMING to measure pane transport timings")
+	}
+	p := newPaneTerminalTest(t)
+	ready := p.file("seeded")
+	// About 400 KB: 5,000 history lines that do not wrap in the detached 80-column pane.
+	p.respawn("i=1; while [ \"$i\" -le 5000 ]; do printf 'history-%04d %s\\n' \"$i\" " +
+		"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; i=$((i+1)); done; " +
+		"printf 'replay-end\\n'; : > " + paneShellQuote(ready) + "; " +
+		"while IFS= read -r line; do printf 'echo:%s\\n' \"$line\"; done")
+	p.waitFile(ready)
+	require.Eventually(t, func() bool {
+		return strings.Contains(p.command("capture-pane", "-p", "-t", p.target), "replay-end")
+	}, 5*time.Second, 10*time.Millisecond)
+
+	type replay struct {
+		setup, total  time.Duration
+		resets, bytes int
+	}
+	// read consumes frames until marker appears after the latest reset.
+	read := func(conn *websocket.Conn, start time.Time, marker string) replay {
+		var r replay
+		var since strings.Builder
+		for {
+			typ, data, err := conn.Read(p.ctx)
+			require.NoError(t, err, "waiting for %q", marker)
+			if typ == websocket.MessageText {
+				if r.resets == 0 {
+					r.setup = time.Since(start)
+				}
+				r.resets++
+				since.Reset()
+				continue
+			}
+			r.bytes += len(data)
+			since.Write(data)
+			if r.resets > 0 && strings.Contains(since.String(), marker) {
+				r.total = time.Since(start)
+				return r
+			}
+		}
+	}
+	var watch, takeOver, resize []replay
+	var echo []time.Duration
+	for i := range iterations {
+		start := time.Now()
+		ro := p.dial(120, 40, false)
+		watch = append(watch, read(ro, start, "replay-end"))
+
+		// The browser replaces the read-only socket when the operator takes control.
+		start = time.Now()
+		require.NoError(t, ro.CloseNow())
+		rw := p.dial(120, 40, true)
+		takeOver = append(takeOver, read(rw, start, "replay-end"))
+
+		start = time.Now()
+		p.send(rw, clientMsg{Type: "input", Data: fmt.Sprintf("ping-%d\r", i)})
+		var got strings.Builder
+		p.readThrough(rw, &got, fmt.Sprintf("echo:ping-%d", i))
+		echo = append(echo, time.Since(start))
+
+		start = time.Now()
+		p.send(rw, clientMsg{Type: "resize", Cols: 100 + i%2, Rows: 30})
+		resize = append(resize, read(rw, start, "replay-end"))
+		require.NoError(t, rw.CloseNow())
+		requireTmuxOutput(t, "", "list-clients", "-F", "#{client_session}", "-f", "#{m:kontora-view-*,#{client_session}}")
+	}
+	stats := func(values []time.Duration) string {
+		sorted := slices.Clone(values)
+		slices.Sort(sorted)
+		p95 := sorted[min(len(sorted)-1, (len(sorted)*95+99)/100-1)]
+		return fmt.Sprintf("median %.1f ms, p95 %.1f ms", float64(sorted[len(sorted)/2].Microseconds())/1000, float64(p95.Microseconds())/1000)
+	}
+	report := func(name string, rows []replay) {
+		var setup, total []time.Duration
+		for _, r := range rows {
+			setup, total = append(setup, r.setup), append(total, r.total)
+			assert.Equal(t, 1, r.resets, "%s: one reset per replay", name)
+		}
+		t.Logf("%s: first reset %s; replay complete %s; %d bytes", name, stats(setup), stats(total), rows[0].bytes)
+	}
+	t.Logf("%d iterations, %s", iterations, p.command("-V"))
+	report("watch", watch)
+	report("take over", takeOver)
+	report("resize", resize)
+	t.Logf("input echo: %s", stats(echo))
 }
 
 // All tmux commands below use the private server installed by isolateTmux.

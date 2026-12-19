@@ -379,6 +379,11 @@ func (c *Control) ResizeCommand(cols, rows int) string {
 	return fmt.Sprintf("refresh-client -C %dx%d ; select-window -t =%s:", cols, rows, c.viewer)
 }
 
+// switch-client -r also toggles ignore-size. A read-only viewer must still resize the pane.
+func (c *Control) ToggleInputCommand() string {
+	return fmt.Sprintf("switch-client -Er -t =%s: ; refresh-client -f '!ignore-size'", c.viewer)
+}
+
 // window_panes guards against a window becoming multi-pane after setup.
 // The final field contains mode flags in snapshotFlagModes order.
 // tmux before 3.7 lacks paste and synchronized-output formats; use zero.
@@ -399,6 +404,7 @@ func (c *Control) SnapshotCommand(depth int) string {
 
 type Snapshot struct {
 	Cols, Rows int
+	History    int // Total rows in tmux, including those outside the capture.
 	Data       []byte
 }
 
@@ -502,5 +508,5 @@ func BuildSnapshot(replies [][]byte) (Snapshot, error) {
 	}
 	fmt.Fprintf(&b, "\x1b[%d;%dH", y+1, min(x, cols-1)+1)
 	b.Write(pending) // Last: even a cursor command would cancel an unfinished CSI.
-	return Snapshot{Cols: cols, Rows: rows, Data: b.Bytes()}, nil
+	return Snapshot{Cols: cols, Rows: rows, History: history, Data: b.Bytes()}, nil
 }

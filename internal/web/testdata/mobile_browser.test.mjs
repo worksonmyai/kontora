@@ -5382,6 +5382,14 @@ const mobileComposer = page => mobileTerminalSurface(page).getByRole('textbox', 
 const mobileTerminalDone = page => mobileTerminalSurface(page).locator('.mobile-terminal-bar').getByRole('button', { name: 'Done', exact: true });
 let markerSequence = 0;
 
+async function holdTerminalReconnect(page) {
+  await page.evaluate(() => {
+    window.__fixtureHoldOpen = true;
+    Alpine.$data(document.body).reconnectTerminal();
+  });
+  await page.waitForFunction(() => window.__fixturePendingOpens.length > 0);
+}
+
 async function releaseTerminalOpens(page) {
   await page.evaluate(() => {
     window.__fixtureHoldOpen = false;
@@ -8079,6 +8087,84 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
     });
   });
 
+  for (const width of [390, 1280]) test(`pane replacements never paint partial history / ${width}px`, async t => {
+    let historyRequests = 0;
+    await withPage(t, width, 'dark', async (page, fixture) => {
+      await openTerminalSubject(page, 'kon-live');
+      await terminalGridFits(page, fixture);
+      const ws = fixture.socketRoutes.at(-1);
+      const { cols, rows } = await page.evaluate(() => ({ cols: termState.term.cols, rows: termState.term.rows }));
+      const transcript = (start, end) => Buffer.from(Array.from({ length: end - start }, (_, i) =>
+        `line-${start + i} ${'x'.repeat(18)}\r\n`).join('') + `live-${end}`);
+      const tail = transcript(4800, 5000);
+      ws.send(JSON.stringify({ type: 'reset', cols, rows, bytes: tail.length, more: true }));
+      ws.send(tail);
+      await expect.poll(async () => (await terminalBuffer(page)).last).toBe('live-5000');
+      assert.equal(historyRequests, 0);
+      const line = await page.evaluate(() => {
+        const term = termState.term;
+        term.scrollLines(-50);
+        const b = term.buffer.active;
+        const first = b.getLine(b.viewportY).translateToString(true);
+        window.__painted = [];
+        term.onRender(() => {
+          const b = term.buffer.active;
+          window.__painted.push(b.getLine(b.viewportY)?.translateToString(true));
+        });
+        return first;
+      });
+      await expect.poll(() => historyRequests).toBe(1);
+      const full = transcript(0, 5002);
+      ws.send(JSON.stringify({ type: 'reset', cols, rows: rows + 1, bytes: full.length }));
+      ws.send(full.subarray(0, 32768));
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const pending = await terminalBuffer(page);
+      assert.equal(pending.first, line);
+      assert.equal(pending.rows, rows, 'The previous grid stays until the last frame');
+      for (let i = 32768; i < full.length; i += 32768) ws.send(full.subarray(i, i + 32768));
+      await expect.poll(async () => (await terminalBuffer(page)).last).toBe('live-5002');
+      const restored = await terminalBuffer(page);
+      assert.equal(restored.first, line);
+      assert.equal(restored.rows, rows + 1);
+      const repaint = transcript(0, 5004);
+      ws.send(Buffer.from('\x1b[?2026h\x1b[2J\x1b[H\x1b[3J'));
+      for (let i = 0; i < repaint.length; i += 32768) ws.send(repaint.subarray(i, i + 32768));
+      ws.send(Buffer.from('\x1b[?2026l'));
+      await expect.poll(async () => (await terminalBuffer(page)).last).toBe('live-5004');
+      await expect.poll(async () => (await terminalBuffer(page)).first).toBe(line);
+      const painted = await page.evaluate(() => window.__painted);
+      assert.deepEqual([...new Set(painted)], [line]);
+      assert.equal(historyRequests, 1);
+      await page.evaluate(() => termState.term.scrollToBottom());
+      const sockets = fixture.sockets.length;
+      await page.evaluate(() => {
+        const app = Alpine.$data(document.body);
+        app.setTerminalRW(true);
+        app.setTerminalRW(false);
+      });
+      await expect.poll(() => fixture.messages.filter(m => m.type === 'mode').map(m => m.rw)).toEqual([true, false]);
+      assert.equal(fixture.sockets.length, sockets);
+    }, { onTerminalHistory: () => { historyRequests++; } });
+  });
+
+  test('a live redraw that cleared scrollback supersedes a pending history offer', async t => {
+    await withPage(t, 390, 'dark', async (page, fixture) => {
+      await openTerminalSubject(page, 'kon-live');
+      await terminalGridFits(page, fixture);
+      const ws = fixture.socketRoutes.at(-1);
+      const { cols, rows } = await page.evaluate(() => ({ cols: termState.term.cols, rows: termState.term.rows }));
+      const snapshot = Buffer.from('previous\r\n'.repeat(128) + 'old');
+      ws.send(JSON.stringify({ type: 'reset', cols, rows, bytes: snapshot.length, more: true }));
+      ws.send(snapshot);
+      await expect.poll(async () => (await terminalBuffer(page)).last).toBe('old');
+      ws.send(Buffer.from('\x1b[?2026h\x1b[2J\x1b[H\x1b[3J' + 'new\r\n'.repeat(300) + 'ready\x1b[?2026l'));
+      await expect.poll(async () => (await terminalBuffer(page)).last).toBe('ready');
+      await page.evaluate(() => termState.term.scrollLines(-30));
+      await expect.poll(async () => (await terminalBuffer(page)).first).toBe('new');
+      assert.equal(fixture.messages.some(m => m.type === 'history'), false);
+    });
+  });
+
   test('pane replay at the bottom publishes the same history transitions at any length', async t => {
     await withPage(t, 1280, 'dark', async (page, fixture) => {
       await openTerminalSubject(page, 'kon-live');
@@ -8115,7 +8201,7 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
           { updates: 0, start: null, parsed: null, rendered: null, marker }), marker);
         const snapshot = Buffer.from(Array.from({ length: lines }, (_, i) =>
           `\x1b[0m${String(i).padStart(4, '0')} ${'x'.repeat(60)}\x1b[0m`).join('\r\n') + `\r\n${marker}`);
-        ws.send(JSON.stringify({ type: 'reset', cols, rows }));
+        ws.send(JSON.stringify({ type: 'reset', cols, rows, bytes: snapshot.length }));
         for (let offset = 0; offset < snapshot.length; offset += 32768) ws.send(snapshot.subarray(offset, offset + 32768));
         await page.waitForFunction(() => window.__replay.rendered !== null);
         const replay = await page.evaluate(() => {
@@ -8157,8 +8243,8 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
         };
       }));
       assert.deepEqual(frames, [
-        { type: 'reset', cols: 80, rows: 24 }, 'Offline fixture terminal\r\n$ ',
-        { type: 'reset', cols: 100, rows: 30 }, 'Offline fixture terminal\r\n$ ',
+        { type: 'reset', cols: 80, rows: 24, bytes: 28 }, 'Offline fixture terminal\r\n$ ',
+        { type: 'reset', cols: 100, rows: 30, bytes: 28 }, 'Offline fixture terminal\r\n$ ',
       ]);
     }, { terminalSnapshots });
   });
@@ -8548,7 +8634,7 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
       await page.waitForFunction(() => Alpine.$data(document.body).terminalRW && Alpine.$data(document.body).terminalConnected);
       await xterm.locator('.xterm-helper-textarea').press('q');
       await expect.poll(() => fixture.messages.some(m => m.type === 'input' && m.data === 'q' &&
-        m.url.pathname === `/ws/terminal/${next}` && m.url.searchParams.get('rw') === '1')).toBe(true);
+        m.url.pathname === `/ws/terminal/${next}` && m.writable)).toBe(true);
     }, { records: [ticket(next, 'Next running fixture', { status: 'in_progress', started_at: stamp, stage: 'code' })],
       terminalSnapshots: { [next]: newLine } });
   });
@@ -8620,7 +8706,7 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
         ws.send(Buffer.from('\x1b[?1004h'));
         if (width < 768) await page.locator(terminalSelector).locator('.xterm-screen').click();
         await expect.poll(() => fixture.messages.filter(message => message.type === 'input' && /^\x1b\[[IO]$/.test(message.data)).length).toBeGreaterThan(0);
-        assert.equal(fixture.messages.filter(message => message.type === 'input').every(message => message.url.searchParams.get('rw') === '1'), true);
+        assert.equal(fixture.messages.filter(message => message.type === 'input').every(message => message.writable), true);
       });
     });
   }
@@ -8638,7 +8724,7 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
           await terminalRows(page, height, height === 900 ? 0 : 12);
           const status = page.locator('.mobile-detail .mobile-terminal-status');
           await expect(page.locator('.mobile-detail-actions:visible')).toHaveCount(0);
-          await page.evaluate(() => { window.__fixtureHoldOpen = true; });
+          await holdTerminalReconnect(page);
           await mobileTerminalSurface(page).locator('.mobile-reading-bar, .mobile-ticket-route').getByRole('button', { name: 'Back', exact: true }).focus();
           await page.getByRole('button', { name: 'Type in terminal', exact: true }).filter({ visible: true }).click();
           await page.waitForFunction(() => window.__fixturePendingOpens.length > 0);
@@ -8669,7 +8755,7 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
             ['Up', '\x1b[A'], ['Down', '\x1b[B'], ['Right', '\x1b[C'], ['Left', '\x1b[D'], ['Ctrl+C', '\x03'], ['Enter', '\r']]) {
             await keys.getByRole('button', { name, exact: true }).click();
             await expect.poll(() => fixture.messages.filter(message => message.type === 'input').at(-1)?.data).toBe(data);
-            assert.equal(fixture.messages.filter(message => message.type === 'input').at(-1).url.searchParams.get('rw'), '1');
+            assert.equal(fixture.messages.filter(message => message.type === 'input').at(-1).writable, true);
             assert.equal(await page.evaluate(() => Alpine.$data(document.body).terminalRW), true);
             assert.equal(await page.locator('#terminal-container-mobile textarea').evaluate(el => el === document.activeElement), false);
           }
@@ -8692,7 +8778,7 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
           await page.getByRole('button', { name: 'retry connection', exact: true }).filter({ visible: true }).click();
           await page.waitForFunction(() => Alpine.$data(document.body).terminalConnected);
         }
-        assert.ok(fixture.messages.some(message => message.type === 'input' && message.url.searchParams.get('rw') === '1'));
+        assert.ok(fixture.messages.some(message => message.type === 'input' && message.writable));
         assert.ok(fixture.messages.some(message => message.type === 'resize' && message.rows >= 8));
         assert.equal(await page.evaluate(() => window.__fixtureSockets.filter(ws => ws.readyState < 2).length), 1);
         for (const height of [360, 420, 555, 900]) {
@@ -9024,7 +9110,7 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
             if (width >= 768 && repeat === 0) {
               await page.getByRole('button', { name: 'Watching · take over', exact: true }).click();
               await page.waitForFunction(() => Alpine.$data(document.body).terminalConnected &&
-                new URL(window.termState.ws.url).searchParams.get('rw') === '1');
+                Alpine.$data(document.body).terminalRW);
               await terminalGridFits(page, fixture);
               const decoration = await terminal.evaluate(host => {
                 const frame = host.parentElement, css = getComputedStyle(host), outer = getComputedStyle(frame);
@@ -9537,7 +9623,7 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
         assert.equal(await page.locator('#epic-terminal-mobile textarea').evaluate(el => el.readOnly), false);
         await epic.getByRole('button', { name: 'Escape', exact: true }).click();
         await expect.poll(() => fixture.messages.filter(message => message.type === 'input').at(-1)?.data).toBe('\x1b');
-        assert.equal(fixture.messages.filter(message => message.type === 'input').at(-1).url.searchParams.get('rw'), '1');
+        assert.equal(fixture.messages.filter(message => message.type === 'input').at(-1).writable, true);
         assert.equal(await page.evaluate(() => Alpine.$data(document.body).terminalRW), true);
         assert.equal(await page.locator('#epic-terminal-mobile textarea').evaluate(el => el === document.activeElement), false);
         await page.locator('#epic-terminal-mobile .xterm-screen').click();
@@ -10028,7 +10114,7 @@ describe('mobile terminal reading and history', { concurrency: 2 }, () => {
             }
             assert.equal(await page.evaluate(() => window.__fixtureTerminalListeners.length), 4, 'Exactly four capture-phase touch listeners remain.');
             if (boundary !== 'permission') assert.equal(fixture.messages.filter(message => message.type === 'input').length, inputCount);
-            assert.equal(fixture.messages.filter(message => message.type === 'input').every(message => message.url.searchParams.get('rw') === '1'), true);
+            assert.equal(fixture.messages.filter(message => message.type === 'input').every(message => message.writable), true);
             await backToBoard(page);
             await page.waitForFunction(() => !Alpine.$data(document.body).boardQueryDirty);
           }
@@ -10292,7 +10378,7 @@ describe('phone inline terminal and focused description', { concurrency: 2 }, ()
         for (const id of terminalSubjects) {
           await openTerminalSubject(page, id);
           await page.waitForFunction(() => Alpine.$data(document.body).terminalConnected);
-          await page.evaluate(() => { window.__fixtureHoldOpen = true; });
+          await holdTerminalReconnect(page);
           await mobileComposer(page).click();
           await mobileComposer(page).fill('Retain draft after leaving input');
           await page.waitForFunction(() => window.__fixturePendingOpens.length > 0);
@@ -10364,9 +10450,9 @@ describe('phone inline terminal and focused description', { concurrency: 2 }, ()
           const surface = mobileTerminalSurface(page), compose = mobileComposer(page);
           await expect(compose).toHaveAttribute('id', id === supervisorID ? 'mobile-epic-terminal-compose' : 'mobile-terminal-compose');
           await expect(compose).toHaveValue('');
-          const sockets = fixture.sockets.length;
           const inputs = fixture.messages.filter(message => message.type === 'input').length;
-          await page.evaluate(() => { window.__fixtureHoldOpen = true; });
+          await holdTerminalReconnect(page);
+          const sockets = fixture.sockets.length;
           await compose.evaluate(el => el.addEventListener('focus', () => {
             const app = Alpine.$data(document.body);
             window.__fixtureFocusState = { rw: app.terminalRW, target: app.mobileTerminalInputTarget };
@@ -10383,7 +10469,7 @@ describe('phone inline terminal and focused description', { concurrency: 2 }, ()
           await expect(surface.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
           await expect(surface.locator('.mobile-terminal-keys')).toBeHidden();
           assert.equal(fixture.messages.filter(message => message.type === 'input').length, inputs);
-          await expect.poll(() => fixture.sockets.length).toBe(sockets + 1);
+          assert.equal(fixture.sockets.length, sockets, 'The pending socket adopts the requested mode');
           await releaseTerminalOpens(page);
           await expect(compose).toBeFocused();
           await expect(surface.getByRole('button', { name: 'Send', exact: true })).toBeEnabled();
@@ -10423,7 +10509,7 @@ describe('phone inline terminal and focused description', { concurrency: 2 }, ()
           await hiddenDone.dispatchEvent('click');
           assert.equal(await page.evaluate(() => Alpine.$data(document.body).terminalRW), false);
           assert.equal(fixture.sockets.length, readonlySockets, 'Repeated Done is idempotent');
-          await page.evaluate(() => { window.__fixtureHoldOpen = true; });
+          await holdTerminalReconnect(page);
           await compose.click();
           await page.waitForFunction(() => window.__fixturePendingOpens.length > 0);
           await mobileTerminalDone(page).click();

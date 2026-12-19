@@ -1666,25 +1666,33 @@ export function fixtures({ base, assets, engine }, options = {}) {
         const ticketID = paneStream ? decodeURIComponent(url.pathname.split('/').at(-1)) : null;
         const snapshots = options.terminalSnapshots;
         const transcript = ticketID !== null && snapshots && Object.hasOwn(snapshots, ticketID) ? snapshots[ticketID] : undefined;
+        let writable = url.searchParams.get('rw') === '1';
         const snapshot = (cols, rows) => {
           terminalSnapshotRows.set(ws, rows);
-          if (paneStream) ws.send(JSON.stringify({ type: 'reset', cols, rows }));
           const marker = terminalMarkers.get(ws);
           const content = transcript ?? ('Offline fixture terminal\r\n$ ' + (behavior.bracketedPaste ? '\x1b[?2004h' : ''));
-          ws.send(Buffer.from(content + (marker ? `\x1b[${rows};1H${marker}` : '')));
+          const bytes = Buffer.from(content + (marker ? `\x1b[${rows};1H${marker}` : ''));
+          if (paneStream) ws.send(JSON.stringify({ type: 'reset', cols, rows, bytes: bytes.length }));
+          for (let offset = 0; offset < bytes.length; offset += 32768) ws.send(bytes.subarray(offset, offset + 32768));
         };
         ws.onMessage(message => {
           try {
             const data = JSON.parse(String(message));
-            assert.ok(['resize', 'input'].includes(data.type));
-            messages.push({ url, ...data });
-            if (data.type === 'resize') {
+            assert.ok(['resize', 'input'].includes(data.type) || (paneStream && ['mode', 'history'].includes(data.type)));
+            messages.push({ url, writable, ...data });
+            if (data.type === 'mode') {
+              assert.equal(typeof data.rw, 'boolean');
+              writable = data.rw;
+            } else if (data.type === 'history') {
+              assert.ok(options.onTerminalHistory);
+              options.onTerminalHistory(ws);
+            } else if (data.type === 'resize') {
               assert.ok(Number.isInteger(data.cols) && data.cols > 0 && Number.isInteger(data.rows) && data.rows > 0);
               if (behavior.holdResizes) pendingResizes.push({ url, ...data, reset: () => snapshot(data.cols, data.rows) });
               else snapshot(data.cols, data.rows);
             } else {
               assert.equal(typeof data.data, 'string');
-              assert.equal(url.searchParams.get('rw'), '1', 'Input requires a writable fixture stream');
+              assert.equal(writable, true, 'Input requires a writable fixture stream');
               // Reconnects can reuse the URL; index identifies the actual route that received input.
               terminalInputs.push({ socketIndex, url, data: data.data });
             }

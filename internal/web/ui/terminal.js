@@ -17,6 +17,8 @@ export const termState = {
   Unicode11Addon: null,
   WebglAddon: null,
   inputDisposable: null,
+  inputSeq: 0,
+  moreHistory: false,
   historyDisposables: [],
   historyHost: null,
   historyHostListeners: [],
@@ -78,10 +80,11 @@ function scheduleTerminalFrames(term, queue) {
   queueMicrotask(function() { drainTerminalFrames(term, queue); });
 }
 
-function writeTerminalFrame(term, queue, data) {
+function writeTerminalFrame(term, queue, data, done) {
   queue.pending++;
   term.write(data, function() {
     queue.pending--;
+    done?.();
     if (!queue.pending && queue.frames.length) scheduleTerminalFrames(term, queue);
   });
 }
@@ -96,6 +99,24 @@ function drainTerminalFrames(term, queue) {
     }
     if (next.frame.type === 'reset') {
       if (queue.pending) return;
+      if (next.frame.snapshot) {
+        queue.frames.shift();
+        next.beforeReset();
+        const { cols, rows, snapshot } = next.frame;
+        // Resize inside the same parser turn as the screen replacement. Resizing
+        // earlier clears the canvas while xterm is still waiting to parse the write.
+        if (cols !== term.cols || rows !== term.rows) {
+          const resize = term.parser.registerEscHandler({ final: 'c' }, () => {
+            resize.dispose();
+            term.reset();
+            term.resize(cols, rows);
+            return true;
+          });
+        }
+        queue.parserDirty = true;
+        writeTerminalFrame(term, queue, snapshot, next.afterReset);
+        continue;
+      }
       if (queue.parserDirty) {
         // xterm's reset() leaves the parser and UTF-8 decoder mid-sequence.
         // A binary CAN clears partial UTF-8 and aborts unfinished escape sequences.
@@ -131,6 +152,27 @@ function terminalHistoryState(term) {
   var reviewing = history && buffer.viewportY < buffer.baseY;
   return { type: buffer.type, history: history, reviewing: reviewing,
     key: buffer.type + (history ? '+' : '-') + (reviewing ? '+' : '-') };
+}
+
+function readingPosition(term) {
+  const b = term.buffer.active;
+  if (b.type !== 'normal' || b.viewportY >= b.baseY) return null;
+  return { distance: b.baseY - b.viewportY, text: b.getLine(b.viewportY)?.translateToString(true) };
+}
+
+function restoreReadingPosition(term, anchor) {
+  const b = term.buffer.active;
+  if (!anchor || b.type !== 'normal' || !b.baseY) return;
+  const row = Math.max(0, b.baseY - anchor.distance);
+  // New output can move the line while tmux captures older rows. Prefer the
+  // nearest matching line, then the distance from the bottom after reflow.
+  if (anchor.text) {
+    for (let i = 0; i < b.baseY; i++) {
+      if (row + i < b.baseY && b.getLine(row + i)?.translateToString(true) === anchor.text) return term.scrollToLine(row + i);
+      if (i && row >= i && b.getLine(row - i)?.translateToString(true) === anchor.text) return term.scrollToLine(row - i);
+    }
+  }
+  term.scrollToLine(row);
 }
 
 // The xterm session: its lifecycle, the websocket, and the terminal theme.
@@ -235,14 +277,21 @@ export function kontoraTerminal() {
       this.terminalBufferType = state.type;
       this.terminalHasHistory = state.history;
       this.terminalHistoryReviewing = state.reviewing;
+      if (state.reviewing && termState.moreHistory && termState.ws?.readyState === WebSocket.OPEN) {
+        termState.moreHistory = false;
+        termState.ws.send(JSON.stringify({ type: 'history' }));
+      }
       if (!state.history) this._cancelTerminalHistoryGesture();
     },
 
     _queueTerminalReset(term, current, frame, { restoreTheme = false } = {}) {
-      if (this.terminalHistoryReviewing || termState.historyGesture?.active) {
-        this.terminalHistoryNotice = 'Terminal view refreshed. Local history was replaced.';
+      let anchor;
+      if (!frame.snapshot) {
+        if (this.terminalHistoryReviewing || termState.historyGesture?.active) {
+          this.terminalHistoryNotice = 'Terminal view refreshed. Local history was replaced.';
+        }
+        this._cancelTerminalHistoryGesture();
       }
-      this._cancelTerminalHistoryGesture();
       termState.historyReady = false;
       termState.historyPublished = null;
       var resetSeq = ++termState.historyResetSeq;
@@ -251,8 +300,11 @@ export function kontoraTerminal() {
       var streamSeq = termState.streamSeq;
       var ws = termState.ws;
       queueTerminalFrame(term, current, frame, () => {
-        if (termState.term !== term || termState.historyResetSeq !== resetSeq) return;
-        this._cancelTerminalHistoryGesture();
+        if (!current() || termState.term !== term || termState.historyResetSeq !== resetSeq) return;
+        if (frame.snapshot) {
+          restoreReadingPosition(term, anchor);
+          termState.moreHistory = !!frame.more;
+        } else this._cancelTerminalHistoryGesture();
         termState.historyReady = true;
         this._syncTerminalHistory(term);
         if (frame.cols === undefined) return;
@@ -261,9 +313,10 @@ export function kontoraTerminal() {
           if (!current() || this._appDestroyed || termState.term !== term || termState.ws !== ws
             || termState.streamSeq !== streamSeq || termState.historyResetSeq !== resetSeq
             || this.outputSubjectKey() !== subjectKey) return;
-          this.refitTerminal();
+          if (!termState.mobile || termState.resizeTimer === null) this.refitTerminal();
         });
       }, () => {
+        if (frame.snapshot) anchor = readingPosition(term);
         if (restoreTheme) {
           // Assigning the theme restores colors changed by OSC. reset() leaves them alone.
           this._applyTerminalTheme();
@@ -293,12 +346,32 @@ export function kontoraTerminal() {
       // onScroll fires for every line while following output. Compare outside
       // Alpine and publish only changes, synchronously, so a reset that follows
       // a scroll in the same task still sees the review state.
+      let redraw = null;
+      // A synchronized redraw can clear scrollback before rebuilding the same
+      // lines. xterm otherwise leaves a reader at row zero after CSI 3 J.
+      const clear = term.parser.registerCsiHandler({ final: 'J' }, params => {
+        if (params[0] !== 3 || !termState.historyReady || term.buffer.active.type !== 'normal') return false;
+        // The application erased the rows behind the compact snapshot in tmux too.
+        termState.moreHistory = false;
+        if (term.modes.synchronizedOutputMode && !redraw) {
+          const anchor = readingPosition(term);
+          if (anchor) redraw = { anchor, seq: termState.historyResetSeq };
+        }
+        return false;
+      });
       var sync = () => {
+        if (redraw && redraw.seq !== termState.historyResetSeq) redraw = null;
+        if (redraw) {
+          if (term.modes.synchronizedOutputMode) return;
+          const { anchor } = redraw;
+          redraw = null;
+          restoreReadingPosition(term, anchor);
+        }
         if (termState.term !== term || !termState.historyReady
           || terminalHistoryState(term).key === termState.historyPublished) return;
         this._syncTerminalHistory(term);
       };
-      termState.historyDisposables = [term.onScroll(sync), term.onWriteParsed(sync), term.buffer.onBufferChange(sync)];
+      termState.historyDisposables = [clear, term.onScroll(sync), term.onWriteParsed(sync), term.buffer.onBufferChange(sync)];
       // xterm 6 separates scrollbar size changes from user scrolls. Its onScroll
       // reports wheel and scrollbar movement without listening for native scroll events.
       termState.historyReady = true;
@@ -423,12 +496,12 @@ export function kontoraTerminal() {
       if (!clean.trim()) return false;
       var term = termState.term;
       var ws = termState.ws;
+      var inputSeq = termState.inputSeq;
       term.paste(clean);
       pendingComposeEnters.set(ws, (pendingComposeEnters.get(ws) || 0) + 1);
       setTimeout(() => {
         try {
-          // A mode toggle keeps the Terminal but replaces its socket.
-          if (termState.term === term && termState.ws === ws) this.sendTerminalKey('\r');
+          if (termState.term === term && termState.ws === ws && termState.inputSeq === inputSeq) this.sendTerminalKey('\r');
         } finally {
           var remaining = pendingComposeEnters.get(ws) - 1;
           if (remaining) pendingComposeEnters.set(ws, remaining);
@@ -442,7 +515,7 @@ export function kontoraTerminal() {
     // owner. Results describe local queueing, not agent receipt. The caller
     // owns the draft and must keep it unless the result is 'sent'.
     async sendGuardedTerminalCompose(text, { subjectKey, isCurrent } = {}) {
-      const { term, ws, streamSeq } = termState;
+      const { term, ws, streamSeq, inputSeq } = termState;
       if (this.terminalGuardedComposePending || pendingComposeEnters.has(ws)) return 'busy';
       const clean = this._cleanTerminalCompose(text.replace(/\r\n?/g, '\n'));
       if (!clean.trim() || !term || !ws || !subjectKey || typeof isCurrent !== 'function') return 'blocked';
@@ -452,7 +525,7 @@ export function kontoraTerminal() {
       const current = () => !this._appDestroyed && this.terminalOpen && this.terminalWanted()
         && this._terminalSeq === terminalSeq && this._ticketDetailSeq === detailSeq && this._navigationSeq === navigation
         && this.terminalSubjectKey === subjectKey && this.outputSubjectKey() === subjectKey
-        && termState.term === term && termState.ws === ws && termState.streamSeq === streamSeq
+        && termState.term === term && termState.ws === ws && termState.streamSeq === streamSeq && termState.inputSeq === inputSeq
         && this.terminalRW && this.terminalConnected && ws.readyState === WebSocket.OPEN && isCurrent() === true;
 
       // Validate the emitted frame: xterm can suppress brackets even in bracketed mode,
@@ -593,7 +666,11 @@ export function kontoraTerminal() {
 
       termState.resizeObserver = new ResizeObserver(function() {
         clearTimeout(termState.resizeTimer);
-        termState.resizeTimer = setTimeout(function() { self.refitTerminal(); }, 100);
+        // Let the phone toolbar and software keyboard settle before resizing the shared pane.
+        termState.resizeTimer = setTimeout(function() {
+          termState.resizeTimer = null;
+          self.refitTerminal();
+        }, termState.mobile ? 220 : 100);
       });
       termState.resizeObserver.observe(container);
 
@@ -735,6 +812,7 @@ export function kontoraTerminal() {
       if (this._terminalSeq !== seq || !this.terminalOpen || !termState.term) return;
       this.cancelTerminalSuspend();
       var streamSeq = ++termState.streamSeq;
+      termState.moreHistory = false;
       this._cancelTerminalHistoryGesture();
       this.terminalConnected = false;
       this._setTerminalInput(false);
@@ -777,6 +855,8 @@ export function kontoraTerminal() {
       var ws = new WebSocket(url);
       ws.binaryType = 'arraybuffer';
       termState.ws = ws;
+      let pendingReset = null;
+      let offset = 0;
       ws.onmessage = function(e) {
         if (!current() || self.outputSubjectKey() !== subjectKey) {
           ws.close();
@@ -788,7 +868,24 @@ export function kontoraTerminal() {
           if (!frame || frame.type !== 'reset' || !Number.isInteger(frame.cols) || frame.cols < 1
             || !Number.isInteger(frame.rows) || frame.rows < 1) return;
           termState.paneReset = true;
-          self._queueTerminalReset(term, ownsOutput, frame);
+          const { cols, rows, more, bytes = 0 } = frame;
+          if (pendingReset || !Number.isSafeInteger(bytes) || bytes < 0) return ws.close();
+          if (!bytes) return self._queueTerminalReset(term, ownsOutput, { type: 'reset', cols, rows });
+          // CAN ends any partial UTF-8 or escape sequence. RIS resets xterm in
+          // the same write as the snapshot, so no frame can show a blank grid.
+          const snapshot = new Uint8Array(bytes + 3);
+          snapshot.set([0x18, 0x1b, 0x63]);
+          pendingReset = { type: 'reset', cols, rows, more, snapshot };
+          offset = 3;
+        } else if (pendingReset) {
+          const { snapshot } = pendingReset;
+          if (offset + e.data.byteLength > snapshot.length) return ws.close();
+          snapshot.set(new Uint8Array(e.data), offset);
+          offset += e.data.byteLength;
+          if (offset === snapshot.length) {
+            self._queueTerminalReset(term, ownsOutput, pendingReset);
+            pendingReset = null;
+          }
         } else {
           queueTerminalFrame(term, ownsOutput, new Uint8Array(e.data));
         }
@@ -804,8 +901,9 @@ export function kontoraTerminal() {
           ws.send(JSON.stringify({ type: 'resize', cols: dimensions.cols, rows: dimensions.rows }));
           termState.requestedDimensions = dimensions;
         }
+        if (paneStream && rw !== self.terminalRW) ws.send(JSON.stringify({ type: 'mode', rw: self.terminalRW }));
         // A socket callback cannot open the keyboard. Input starts with a later tap.
-        self._setTerminalInput(rw && self.terminalRW);
+        self._setTerminalInput(self.terminalRW);
       };
       var disconnected = function() {
         if (!current()) return;
@@ -827,7 +925,7 @@ export function kontoraTerminal() {
       };
       ws.onclose = disconnected;
       ws.onerror = disconnected;
-      if (rw) {
+      if (rw || paneStream) {
         termState.inputDisposable = term.onData(function(data) {
           if (!current() || !self.terminalRW || !self.terminalConnected || ws.readyState !== WebSocket.OPEN) return;
           const frame = JSON.stringify({ type: 'input', data: data });
@@ -934,9 +1032,14 @@ export function kontoraTerminal() {
       if (!enabled && (this.isMobile || termState.mobile)) this.mobileResetTerminalInput();
       if (this.terminalRW === enabled) return;
       this.terminalRW = enabled;
+      termState.inputSeq++;
       if (!this.terminalOpen || !termState.term) return;
-      // Read-only is a flag on the tmux attach, so the mode change needs a fresh
-      // stream. The terminal and its WebGL context stay.
+      const ws = termState.ws;
+      if (this.outputSubject()?.kind !== 'automation' && ws && ws.readyState <= WebSocket.OPEN) {
+        if (this.terminalConnected) ws.send(JSON.stringify({ type: 'mode', rw: enabled }));
+        this._setTerminalInput(enabled && this.terminalConnected);
+        return;
+      }
       this._connectWs(this._terminalSeq);
     },
 

@@ -631,11 +631,15 @@ Refetch definitions and visible history after invalidation or reconnect, without
 the tmux-rendered attach stream. Existing CLI clients can keep using that protocol.
 
 With `stream=pane`, binary frames contain the agent pane's raw terminal output.
-The first frame is a JSON text message: `{"type":"reset","cols":200,"rows":50}`.
-Reset and resize the terminal to those dimensions before processing the following
-binary frames. They restore up to 5000 history lines and the visible screen, then
-continue with live output. Another reset and snapshot follow a pane size change
-or an output queue overflow. Binary frames are at most 32 KiB.
+The first frame describes a snapshot, for example
+`{"type":"reset","cols":200,"rows":50,"bytes":12100,"more":true}`.
+Read `bytes` bytes from the following binary frames. Apply the reset, size and
+snapshot together so the browser does not show a blank screen or partial history.
+The next binary frame resumes live output. A pane size change or an output queue
+overflow starts another snapshot. Binary frames are at most 32 KiB.
+
+The first snapshot includes the visible screen and up to 128 rows of history.
+`more` is true if tmux has older rows. Otherwise the server omits it.
 
 Clients send JSON text messages:
 
@@ -646,8 +650,13 @@ Clients send JSON text messages:
   reconnects, the URL contains the current size of its terminal host instead of the
   last shared grid. On open, the browser requests a size only if the host changed
   while the socket connected.
-- `{"type":"input","data":"hello\n"}` sends UTF-8 input only with `rw=1`.
-  Read-only pane streams discard input messages.
+- `{"type":"history"}` requests a new snapshot with up to 5000 rows of history.
+  The server uses this depth for the rest of the connection and ignores repeated requests.
+- `{"type":"mode","rw":true}` enables input on the current pane stream. The server
+  checks the ticket's terminal identity again before enabling input. Set `rw` to
+  `false` to return to read-only mode. Neither change requires a new connection.
+- `{"type":"input","data":"hello\n"}` sends UTF-8 input when the stream is writable.
+  The `rw=1` query parameter sets the initial mode. Read-only streams discard input.
 
 Pane-stream clients must suppress replies to `CSI c`, `CSI > c`, `CSI n`,
 `CSI ? n`, `CSI $ p`, `CSI ? $ p` and `DCS $ q`.
@@ -657,9 +666,10 @@ supported queries itself; unmatched palette queries remain unanswered.
 Focus reports remain input.
 
 The browser retains up to 5000 scrollback rows in the normal buffer on mobile and
-desktop. On mobile, read-only vertical touch gestures scroll these local rows without
-sending input, changing input permission, focusing the terminal, or requesting a pane size.
-Incoming output continues while the viewport stays above the latest output.
+desktop. When you scroll back, the browser requests older rows if the snapshot
+reported `more`. On mobile, read-only vertical touch gestures do not send input,
+change input permission, focus the terminal or request a pane size.
+Incoming output continues while you read history.
 The mobile Jump to live button returns to the bottom without reconnecting.
 Terminal history does not change Activity's follow setting.
 
@@ -669,10 +679,11 @@ the current run's transcript, not an older selected run. If the current run is n
 addressable, the browser reports that Activity is unavailable. Activity cannot
 replay previous terminal screens or recover erased output.
 
-A reset replaces the buffer and reading position after pending writes finish.
-The browser cancels any history gesture and reports a refreshed view if the reset
-interrupts history review. Replacement snapshots are not appended to local
-history. Reconnecting or opening another subject also replaces the local buffer.
+A snapshot replaces the buffer after pending writes finish. If you are reading
+history, the browser looks for the same top line after a snapshot or a synchronized
+redraw that clears scrollback. If the line has changed, the browser uses the previous
+distance from the bottom when possible. Reconnecting or opening another subject
+starts at the latest output.
 Scrollback is not durable history and does not bound the browser's total memory.
 
 On desktop, leaving a ticket or supervisor Session tab for another detail tab keeps

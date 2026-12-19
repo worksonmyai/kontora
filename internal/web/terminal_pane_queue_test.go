@@ -28,7 +28,7 @@ func TestPaneQueue(t *testing.T) {
 			require.False(t, q.push(panePacket{data: bytes.Repeat([]byte("y"), tt.size)}))
 			assert.Empty(t, q.packets)
 			assert.Zero(t, q.bytes)
-			q.snapshot(tmux.Snapshot{Cols: 80, Rows: 24, Data: []byte("new snapshot")})
+			q.snapshot(tmux.Snapshot{Cols: 80, Rows: 24, Data: []byte("new snapshot")}, false)
 			require.True(t, q.push(panePacket{data: []byte("live")}))
 			ctx := t.Context()
 			p, ok := q.pop(ctx)
@@ -71,7 +71,7 @@ func TestWritePanePackets(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			q := newPaneQueue()
 			data := bytes.Repeat([]byte("s"), 2*ptyReadBufSize+1)
-			q.snapshot(tmux.Snapshot{Cols: 200, Rows: 50, Data: data})
+			q.snapshot(tmux.Snapshot{Cols: 200, Rows: 50, Data: data}, false)
 			require.True(t, q.push(panePacket{data: []byte("live")}))
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -89,7 +89,7 @@ func TestWritePanePackets(t *testing.T) {
 			}
 			require.Len(t, r.frames, 5)
 			assert.Equal(t, websocket.MessageText, r.types[0])
-			assert.JSONEq(t, `{"type":"reset","cols":200,"rows":50}`, string(r.frames[0]))
+			assert.JSONEq(t, `{"type":"reset","cols":200,"rows":50,"bytes":65537}`, string(r.frames[0]))
 			for i := 1; i < len(r.frames); i++ {
 				assert.Equal(t, websocket.MessageBinary, r.types[i])
 				assert.LessOrEqual(t, len(r.frames[i]), ptyReadBufSize)

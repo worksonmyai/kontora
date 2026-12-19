@@ -933,7 +933,7 @@ test("closing the detail panel drops the stream and keeps the terminal", async (
   assert.equal(term.disposed, false);
 });
 
-test("toggling read-write reconnects the stream but keeps the terminal", async () => {
+test("toggling read-write before connection keeps the pending stream and terminal", async () => {
   const { ctx, state } = await liveTerminal();
   const term = ctx.termState.term;
   const webgl = ctx.termState.webgl;
@@ -944,8 +944,10 @@ test("toggling read-write reconnects the stream but keeps the terminal", async (
   assert.equal(ctx.termState.term, term);
   assert.equal(ctx.termState.webgl, webgl, "same WebGL context");
   assert.equal(term.disposed, false);
-  assert.equal(firstWs.closed, true);
-  assert.match(ctx.termState.ws.url, /rw=1/);
+  assert.equal(ctx.termState.ws, firstWs);
+  assert.deepEqual(firstWs.sent, []);
+  firstWs.onopen();
+  assert.deepEqual(firstWs.sent, [{ type: 'mode', rw: true }]);
   assert.equal(term.options.cursorBlink, true, "cursor follows the mode");
 });
 
@@ -957,8 +959,8 @@ for (const mobile of [false, true]) {
     assert.equal(ctx.termState.ws, ro, 'repeated RO does not reconnect');
     state.setTerminalRW(true);
     const rw = ctx.termState.ws;
-    assert.notEqual(rw, ro);
-    assert.equal(ro.closed, true);
+    assert.equal(rw, ro);
+    assert.equal(ro.closed, false);
     state.setTerminalRW(true);
     assert.equal(ctx.termState.ws, rw, 'repeated RW does not reconnect while connecting');
     rw.onopen();
@@ -969,8 +971,9 @@ for (const mobile of [false, true]) {
     assert.equal(state.terminalConnected, true);
     state.setTerminalRW(false);
     const next = ctx.termState.ws;
-    assert.notEqual(next, rw);
-    assert.equal(rw.closed, true);
+    assert.equal(next, rw);
+    assert.equal(rw.closed, false);
+    assert.deepEqual(rw.sent, [{ type: 'mode', rw: true }, { type: 'mode', rw: false }]);
     state.setTerminalRW(false);
     assert.equal(ctx.termState.ws, next);
     assert.equal(ctx.termState.term, term);
@@ -1002,6 +1005,7 @@ test("terminal key bar uses the current read-write stream without focus", async 
     const ws = ctx.termState.ws;
     ws.send = frame => sent.push(JSON.parse(frame));
     if (mode !== 'connecting') ws.onopen();
+    sent.length = 0;
     if (mode === 'stale-socket') ctx.termState.ws = {};
     if (mode === 'stale-generation') state._terminalSeq++;
     if (mode === 'closed-socket') ws.readyState = 3;
@@ -1021,6 +1025,7 @@ test("compose strips controls and sends Enter only to the captured session", asy
     { name: 'multiline', text: 'первая\nвторая', clean: 'первая\rвторая' },
     { name: 'controls', text: 'a\x1b[201~b\x00\x03\x7f\x85\r\t\n', clean: 'a[201~b\t\r' },
     { name: 'socket replaced', replace: 'socket', noEnter: true },
+    { name: 'permission toggled twice', replace: 'toggle', noEnter: true },
     { name: 'terminal replaced', replace: 'terminal', noEnter: true },
     { name: 'input disabled', replace: 'read-only', noEnter: true },
     { name: 'disconnected', replace: 'disconnected', noEnter: true },
@@ -1036,7 +1041,7 @@ test("compose strips controls and sends Enter only to the captured session", asy
     const { ctx, state } = await openedTerminal({ setTimeout(fn, ms) { timers.push({ fn, ms }); } }, { mobile: true });
     state.toggleTerminalRW();
     const ws = ctx.termState.ws;
-    ws.send = frame => sent.push(JSON.parse(frame));
+    ws.send = frame => { const msg = JSON.parse(frame); if (msg.type === 'input') sent.push(msg); };
     if (tc.before !== 'connecting') ws.onopen();
     if (tc.before === 'read-only') state.toggleTerminalRW();
     timers.length = 0;
@@ -1046,9 +1051,13 @@ test("compose strips controls and sends Enter only to the captured session", asy
     if (tc.noSend) { assert.equal(timers.length, 0, tc.name); continue; }
     assert.equal(timers.length, 1, tc.name);
     assert.equal(timers[0].ms, 150, tc.name);
+    if (tc.replace === 'toggle') {
+      state.toggleTerminalRW();
+      state.toggleTerminalRW();
+      assert.equal(ctx.termState.ws, ws);
+    }
     if (tc.replace === 'socket') {
-      state.toggleTerminalRW();
-      state.toggleTerminalRW();
+      state._connectWs(state._terminalSeq);
       ctx.termState.ws.send = frame => sent.push(JSON.parse(frame));
       ctx.termState.ws.onopen();
       assert.notEqual(ctx.termState.ws, ws);
@@ -1522,7 +1531,10 @@ test('current terminal Activity targets runningRun instead of an older explicit 
 test("terminal sockets opt into the pane stream in both input modes", async () => {
   const { ctx, state } = await liveTerminal();
   for (const rw of [false, true]) {
-    if (rw) state.toggleTerminalRW();
+    if (rw) {
+      state.toggleTerminalRW();
+      state._connectWs(state._terminalSeq);
+    }
     const url = new URL(ctx.termState.ws.url);
     assert.equal(url.pathname, '/ws/terminal/tst-001');
     assert.deepEqual(Object.fromEntries(url.searchParams), {
@@ -1726,7 +1738,7 @@ test("unknown and malformed text frames leave the fitted grid unchanged", async 
   state.destroy();
 });
 
-for (const action of ['toggle', 'ticket', 'reopen', 'disconnect']) {
+for (const action of ['stream', 'ticket', 'reopen', 'disconnect']) {
   test(`old write callbacks cannot apply queued frames after ${action}`, async () => {
     const { ctx, state } = await liveTerminal();
     const { term, ws: old } = ctx.termState;
@@ -1737,7 +1749,7 @@ for (const action of ['toggle', 'ticket', 'reopen', 'disconnect']) {
     old.onmessage({ data: new TextEncoder().encode('obsolete').buffer });
     const resets = term.resets;
     switch (action) {
-      case 'toggle': state.toggleTerminalRW(); break;
+      case 'stream': state._connectWs(state._terminalSeq); break;
       case 'ticket': await state.selectTicket({ id: 'tst-002', status: 'in_progress' }); break;
       case 'reopen': state.closeTerminal(); await state.openTerminal(); break;
       case 'disconnect': old.onclose(); state.reconnectTerminal(); break;
@@ -1773,7 +1785,7 @@ for (const mobile of [false, true]) for (const rw of [false, true]) {
       viewer.ctx.termState.ws.onopen();
       viewers.push(viewer);
     }
-    const pending = viewers.flatMap(viewer => viewer.ctx.termState.ws.sent.splice(0));
+    const pending = viewers.flatMap(viewer => viewer.ctx.termState.ws.sent.splice(0)).filter(m => m.type === 'resize');
     let requests = 0;
     while (pending.length && requests < 10) {
       const frame = pending.shift();
@@ -1805,6 +1817,7 @@ for (const mobile of [false, true]) for (const rw of [false, true]) {
     if (rw) state.setTerminalRW(true);
     const { term, fit, ws } = ctx.termState;
     ws.onopen();
+    ws.sent.length = 0;
     term.resize(80, 44);
     fit.dimensions = { cols: 80, rows: 45 };
     state.refitTerminal();
@@ -1897,14 +1910,15 @@ test("reply suppression is registered once and survives terminal reuse", async (
   const { ctx, state } = await liveTerminal();
   const term = ctx.termState.term;
   const handlers = term.parserHandlers;
-  assert.deepEqual(handlers.filter(h => h.kind === 'csi').map(h => h.id), [
+  const queries = handlers.filter(h => h.id.final !== 'J');
+  assert.deepEqual(queries.filter(h => h.kind === 'csi').map(h => h.id), [
     { final: 'c' }, { prefix: '>', final: 'c' },
     { final: 'n' }, { prefix: '?', final: 'n' },
     { intermediates: '$', final: 'p' }, { prefix: '?', intermediates: '$', final: 'p' },
   ]);
   assert.deepEqual(handlers.filter(h => h.kind === 'dcs').map(h => h.id), [{ intermediates: '$', final: 'q' }]);
   assert.deepEqual(handlers.filter(h => h.kind === 'osc').map(h => h.id), [4, 10, 11, 12]);
-  for (const h of handlers.filter(h => h.kind !== 'osc')) assert.equal(h.handler(), true);
+  for (const h of queries.filter(h => h.kind !== 'osc')) assert.equal(h.handler(), true);
   for (const h of handlers.filter(h => h.kind === 'osc')) {
     const cases = h.id === 4 ? [
       ['0;?', true], ['0;?;15;?', true], ['0;rgb:ff/00/00', false],
@@ -1918,7 +1932,7 @@ test("reply suppression is registered once and survives terminal reuse", async (
   ctx.termState.ws.onmessage({ data: '{"type":"reset","cols":80,"rows":24}' });
   await flushMicrotasks();
   assert.equal(ctx.termState.term, term);
-  assert.equal(term.parserHandlers.length, 11, 'reconnects and resets cannot add handlers');
+  assert.equal(term.parserHandlers.length, 12, 'reconnects and resets cannot add handlers');
   const ws = ctx.termState.ws;
   ws.onopen();
   term.inputListeners.at(-1).handler('\x1b[I');
@@ -2172,6 +2186,9 @@ for (const mobile of [false, true]) {
     assert.equal(ws.sent.length, 1, 'a stationary viewer does not answer a peer resize');
 
     state.toggleTerminalRW();
+    assert.equal(ctx.termState.ws, ws);
+    assert.deepEqual(ws.sent.at(-1), { type: 'mode', rw: true });
+    state._connectWs(state._terminalSeq);
     const next = ctx.termState.ws;
     assert.notEqual(next, ws);
     assert.match(next.url, /cols=120&rows=40/, 'the reconnect asks for the measurable host size');
@@ -2250,13 +2267,13 @@ for (const mobile of [false, true]) {
         assert.deepEqual(ws.sent, [], `${tc.name}: nothing sent while connecting`);
         ws.readyState = WebSocket.OPEN;
         ws.onopen();
-        assert.deepEqual(ws.sent, tc.want, `${tc.name}: latest size sent on open`);
+        assert.deepEqual(ws.sent, rw ? [...tc.want, { type: 'mode', rw: true }] : tc.want, `${tc.name}: latest size sent on open`);
 
         ctx.termState.fit.dimensions = { cols: 130, rows: 45 };
         state.refitTerminal();
         assert.deepEqual(ws.sent.at(-1), { type: 'resize', cols: 130, rows: 45 }, `${tc.name}: connected resize`);
         const sent = ws.sent.length;
-        state.toggleTerminalRW();
+        state._connectWs(state._terminalSeq);
         term.cols = 140;
         ws.readyState = WebSocket.OPEN;
         ws.onopen();
@@ -2386,7 +2403,7 @@ for (const subject of ['ticket', 'epic']) {
     assert.equal(dom.document.activeElement, composer, 'opening a socket cannot blur the native composer');
     assert.equal(composer.focuses.length, 1, 'opening a socket cannot focus the composer again');
     assert.equal(textarea.focuses.length, 0, 'opening a socket cannot focus xterm');
-    assert.deepEqual(rw.sent, []);
+    assert.deepEqual(rw.sent, [{ type: 'mode', rw: true }]);
     state.mobileBeginTerminalCompose(composer);
     state.mobileBeginTerminalDirect();
     assert.notEqual(dom.document.activeElement, composer, 'direct entry releases the native composer');
@@ -2433,7 +2450,7 @@ for (const subject of ['ticket', 'epic']) {
     assert.equal(state.mobileComposeDraft, 'local\ntext');
     state.terminalSubjectKey = key;
     assert.equal(state.submitComposeMobile(), true);
-    assert.deepEqual(ws.sent, [{ type: 'input', data: '\x1b[200~local\rtext\x1b[201~' }]);
+    assert.deepEqual(ws.sent, [{ type: 'mode', rw: true }, { type: 'input', data: '\x1b[200~local\rtext\x1b[201~' }]);
     assert.equal(state.mobileComposeDraft, '');
     assert.equal(state.mobileComposeDrafts[other], 'Other subject draft');
     assert.equal(composer.style.height, '44px');
@@ -2499,14 +2516,10 @@ for (const subject of ['ticket', 'epic']) {
     const term = ctx.termState.term;
     assert.equal(term.options.disableStdin, true, 'RO terminal cannot accept input');
     assert.equal(term.textarea.readOnly, true, 'RO taps cannot open the keyboard');
-    sockets[0].readyState = 1;
-    sockets[0].onopen();
-    assert.equal(term.textarea.readOnly, true, 'RO readiness does not enable input');
-
     state.toggleTerminalRW();
     const rw = ctx.termState.ws;
     const listener = term.inputListeners.at(-1);
-    assert.match(rw.url, /rw=1/);
+    assert.equal(rw, sockets[0]);
     assert.equal(term.options.disableStdin, true, 'connecting is still read-only');
     assert.equal(term.textarea.readOnly, true);
     listener.handler('before open');
@@ -2521,7 +2534,7 @@ for (const subject of ['ticket', 'epic']) {
     assert.equal(term.options.disableStdin, false);
     assert.equal(term.textarea.readOnly, false, 'the next terminal tap can open the keyboard');
     assert.equal(term.textarea.focuses, 1, 'socket readiness cannot focus the textarea');
-    assert.deepEqual(rw.sent, [], 'input typed before readiness is not replayed');
+    assert.deepEqual(rw.sent.splice(0), [{ type: 'mode', rw: true }], 'input typed before readiness is not replayed');
     listener.handler('ready');
     assert.deepEqual(rw.sent, [{ type: 'input', data: 'ready' }]);
 
@@ -2529,17 +2542,15 @@ for (const subject of ['ticket', 'epic']) {
     const blurs = term.textarea.blurs;
     state.toggleTerminalRW();
     assert.equal(state.terminalRW, false);
-    assert.equal(listener.disposed, true);
+    assert.equal(listener.disposed, false);
     assert.ok(term.textarea.blurs > blurs, 'ending input dismisses the keyboard');
     assert.equal(term.options.disableStdin, true);
     assert.equal(term.textarea.readOnly, true);
-    assert.doesNotMatch(ctx.termState.ws.url, /rw=1/);
-    rw.readyState = 1;
+    assert.equal(ctx.termState.ws, rw);
     listener.handler('late input');
-    rw.onopen();
     assert.equal(term.textarea.readOnly, true);
-    assert.equal(state.terminalConnected, false);
-    assert.equal(rw.sent.length, 1);
+    assert.equal(state.terminalConnected, true);
+    assert.deepEqual(rw.sent, [{ type: 'input', data: 'ready' }, { type: 'mode', rw: false }]);
     state.destroy();
   });
 
@@ -2554,6 +2565,7 @@ for (const subject of ['ticket', 'epic']) {
       const rw = ctx.termState.ws;
       rw.readyState = 1;
       rw.onopen();
+      assert.deepEqual(rw.sent.splice(0), [{ type: 'mode', rw: true }]);
       const listener = term.inputListeners.at(-1);
       term.focus();
       const blurs = term.textarea.blurs;
@@ -2600,6 +2612,14 @@ for (const subject of ['ticket', 'epic']) {
       assert.equal(term.textarea.readOnly, true);
       assert.equal(term.options.disableStdin, true);
       assert.ok(term.textarea.blurs > blurs);
+      if (action === 'escape' || action === 'composer Escape') {
+        assert.equal(ctx.termState.ws, rw);
+        assert.equal(state.terminalConnected, true);
+        listener.handler('late input');
+        assert.deepEqual(rw.sent, [{ type: 'mode', rw: false }]);
+        state.destroy();
+        return;
+      }
       assert.equal(listener.disposed, true, 'old input listener is disposed');
       const connected = state.terminalConnected;
       const writes = term.writes.length;
@@ -2625,8 +2645,7 @@ for (const subject of ['ticket', 'epic']) {
     const first = ctx.termState.ws;
     const term = ctx.termState.term;
     const listener = term.inputListeners.at(-1);
-    state.toggleTerminalRW();
-    state.toggleTerminalRW();
+    state._connectWs(state._terminalSeq);
     const current = ctx.termState.ws;
     state.mobileBeginTerminalDirect();
     assert.equal(ctx.termState.ws, current, 'ownership changes do not replace the RW stream');

@@ -42,9 +42,69 @@ func TestPaneTerminal_HistoryAndSnapshotCrossing(t *testing.T) {
 	p.readThrough(conn, &received, "stream-finished")
 	p.command("kill-window", "-t", p.target)
 	p.readNormalClose(conn, &received)
-	assert.Contains(t, received.String(), "line-1\r\n")
+	assert.NotContains(t, received.String(), "line-1\r\n")
 	assert.Contains(t, received.String(), "line-3000\r\n")
 	assert.Equal(t, 1, strings.Count(received.String(), "marker-xyz"))
+}
+
+func TestPaneTerminal_LiveView(t *testing.T) {
+	p := newPaneTerminalTest(t)
+	ready := p.file("ready")
+	p.respawn("i=1; while [ $i -le 5000 ]; do printf 'entry-%04d some previous output\\n' $i; i=$((i+1)); done; " +
+		"printf 'latest-screen\\n'; : > " + paneShellQuote(ready) + "; while IFS= read -r line; do printf 'echo:%s\\n' \"$line\"; done")
+	p.waitFile(ready)
+	require.Eventually(t, func() bool {
+		return strings.Contains(p.command("capture-pane", "-p", "-t", p.target), "latest-screen")
+	}, 5*time.Second, 10*time.Millisecond)
+	conn := p.dial(80, 24, false)
+	readSnapshot := func(rows int, more bool) string {
+		t.Helper()
+		typ, data, err := conn.Read(p.ctx)
+		require.NoError(t, err)
+		require.Equal(t, websocket.MessageText, typ)
+		var reset paneReset
+		require.NoError(t, json.Unmarshal(data, &reset))
+		require.Equal(t, "reset", reset.Type)
+		require.Equal(t, rows, reset.Rows)
+		require.Equal(t, more, reset.More)
+		var result strings.Builder
+		for result.Len() < reset.Bytes {
+			typ, data, err = conn.Read(p.ctx)
+			require.NoError(t, err)
+			require.Equal(t, websocket.MessageBinary, typ)
+			result.Write(data)
+		}
+		require.Equal(t, reset.Bytes, result.Len())
+		require.Contains(t, result.String(), "latest-screen")
+		return result.String()
+	}
+	first := readSnapshot(24, true)
+	require.NotContains(t, first, "entry-0001")
+	require.Less(t, len(first), ptyReadBufSize)
+	p.send(conn, clientMsg{Type: "input", Data: "ignored\r"})
+	for range 2 {
+		p.send(conn, clientMsg{Type: "mode", RW: true})
+	}
+	p.send(conn, clientMsg{Type: "input", Data: "accepted\r"})
+	var echo strings.Builder
+	for !strings.Contains(echo.String(), "echo:accepted") {
+		typ, data, err := conn.Read(p.ctx)
+		require.NoError(t, err)
+		require.Equal(t, websocket.MessageBinary, typ, "taking control must not reset the pane")
+		echo.Write(data)
+	}
+	require.NotContains(t, echo.String(), "ignored")
+	p.send(conn, clientMsg{Type: "mode"})
+	p.send(conn, clientMsg{Type: "input", Data: "denied\r"})
+	p.send(conn, clientMsg{Type: "resize", Cols: 80, Rows: 30})
+	require.NotContains(t, readSnapshot(30, true), "denied")
+	requireTmuxOutput(t, "1", "list-clients", "-F", "#{client_readonly}")
+	p.send(conn, clientMsg{Type: "history"})
+	full := readSnapshot(30, false)
+	require.Contains(t, full, "entry-0001")
+	require.Contains(t, full, "echo:accepted")
+	require.NotContains(t, full, "denied")
+	t.Logf("first screen %d bytes, with history %d bytes", len(first), len(full))
 }
 
 func TestPaneTerminal_QueuedOutputOnExit(t *testing.T) {
@@ -248,29 +308,33 @@ func TestPaneTerminal_TransportTiming(t *testing.T) {
 			}
 		}
 	}
-	var watch, takeOver, resize []replay
-	var echo []time.Duration
+	var watch, history, resize []replay
+	var takeOver, echo []time.Duration
 	for i := range iterations {
 		start := time.Now()
-		ro := p.dial(120, 40, false)
-		watch = append(watch, read(ro, start, "replay-end"))
+		conn := p.dial(120, 40, false)
+		watch = append(watch, read(conn, start, "replay-end"))
 
-		// The browser replaces the read-only socket when the operator takes control.
+		ping := func(label string) {
+			p.send(conn, clientMsg{Type: "input", Data: label + "\r"})
+			var got strings.Builder
+			p.readThrough(conn, &got, "echo:"+label)
+		}
 		start = time.Now()
-		require.NoError(t, ro.CloseNow())
-		rw := p.dial(120, 40, true)
-		takeOver = append(takeOver, read(rw, start, "replay-end"))
-
+		p.send(conn, clientMsg{Type: "mode", RW: true})
+		ping(fmt.Sprintf("takeover-%d", i))
+		takeOver = append(takeOver, time.Since(start))
 		start = time.Now()
-		p.send(rw, clientMsg{Type: "input", Data: fmt.Sprintf("ping-%d\r", i)})
-		var got strings.Builder
-		p.readThrough(rw, &got, fmt.Sprintf("echo:ping-%d", i))
+		ping(fmt.Sprintf("ping-%d", i))
 		echo = append(echo, time.Since(start))
 
 		start = time.Now()
-		p.send(rw, clientMsg{Type: "resize", Cols: 100 + i%2, Rows: 30})
-		resize = append(resize, read(rw, start, "replay-end"))
-		require.NoError(t, rw.CloseNow())
+		p.send(conn, clientMsg{Type: "resize", Cols: 100 + i%2, Rows: 30})
+		resize = append(resize, read(conn, start, "replay-end"))
+		start = time.Now()
+		p.send(conn, clientMsg{Type: "history"})
+		history = append(history, read(conn, start, "replay-end"))
+		require.NoError(t, conn.CloseNow())
 		requireTmuxOutput(t, "", "list-clients", "-F", "#{client_session}", "-f", "#{m:kontora-view-*,#{client_session}}")
 	}
 	stats := func(values []time.Duration) string {
@@ -289,8 +353,9 @@ func TestPaneTerminal_TransportTiming(t *testing.T) {
 	}
 	t.Logf("%d iterations, %s", iterations, p.command("-V"))
 	report("watch", watch)
-	report("take over", takeOver)
 	report("resize", resize)
+	report("history", history)
+	t.Logf("take over and echo: %s", stats(takeOver))
 	t.Logf("input echo: %s", stats(echo))
 }
 
@@ -390,7 +455,12 @@ func (p *paneTerminalTest) firstReset(conn *websocket.Conn, cols, rows int) {
 	typ, data, err := conn.Read(p.ctx)
 	require.NoError(p.t, err)
 	require.Equal(p.t, websocket.MessageText, typ, "first frame must be a reset, not output")
-	require.JSONEq(p.t, fmt.Sprintf(`{"type":"reset","cols":%d,"rows":%d}`, cols, rows), string(data))
+	var reset paneReset
+	require.NoError(p.t, json.Unmarshal(data, &reset))
+	require.Equal(p.t, "reset", reset.Type)
+	require.Equal(p.t, cols, reset.Cols)
+	require.Equal(p.t, rows, reset.Rows)
+	require.Positive(p.t, reset.Bytes)
 }
 
 func (p *paneTerminalTest) readReset(conn *websocket.Conn, cols, rows int) {

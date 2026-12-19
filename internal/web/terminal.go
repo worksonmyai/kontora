@@ -40,6 +40,7 @@ type clientMsg struct {
 	Cols int    `json:"cols,omitempty"`
 	Rows int    `json:"rows,omitempty"`
 	Data string `json:"data,omitempty"`
+	RW   bool   `json:"rw,omitempty"`
 }
 
 func clampDim(v int) uint16 {

@@ -16,6 +16,13 @@ function cardLabel(ticket, state, supervisor) {
     (ticket.status === 'paused' && ticket.pause_hint ? '. ' + ticket.pause_hint : '');
 }
 
+// The hover trigger is an epic link or a sidebar project row.
+function hoverMatch(trigger, epicID, project) {
+  const want = trigger?.dataset;
+  if (!want) return false;
+  return want.epicId ? want.epicId === epicID : !!project && want.project === project;
+}
+
 function mobileMergeRank(ticket) {
   return ticket.merge_state === 'unmerged' ? 0 : ticket.merge_state === 'merged' ? 2 : 1;
 }
@@ -184,7 +191,7 @@ export function kontoraBoard() {
   let openMenu = null;
   let removeGlobalEvents = null;
   let removeBoardEvents = null;
-  let epicHoverTrigger = null;
+  let hoverTrigger = null;
   return {
     boardHoveredEpic: '',
 
@@ -331,7 +338,8 @@ export function kontoraBoard() {
                  'bg-surface-900 border-edge-card hover:border-edge-hover hover:bg-surface-850',
                  'flex flex-col gap-[7px]'];
       var epic = secondary ? null : this.epicCardInfo(ticket);
-      if (epic && epic.id === epicHoverTrigger?.dataset.epicId) cls.push('is-epic-match');
+      var project = this.ticketProjectName(ticket);
+      if (hoverMatch(hoverTrigger, epic?.id, project)) cls.push('is-hover-match');
       if (selected) cls.push('is-selected');
       if (!ticket.kontora) cls.push('border-dashed');
       if (st.key === 'merged') cls.push('is-merged');
@@ -425,6 +433,7 @@ export function kontoraBoard() {
       return '<div class="' + cls.join(' ') + '"' + cardStateAttrs(st)
         + ' data-ticket-id="' + esc(this.ticketKey(ticket)) + '"' + terminalIntent
         + (epic ? ' data-epic="' + esc(epic.id) + '"' : '')
+        + (project ? ' data-project="' + esc(project) + '"' : '')
         + (remoteOwner ? ' data-remote' : '')
         + (secondary ? ' data-source-drops="' + esc(sourceDrops.join(' ')) + '"' : '')
         + (canControl || sourceDrops.length ? '' : ' data-no-drag="true"')
@@ -482,7 +491,7 @@ export function kontoraBoard() {
       var prSig = pr ? JSON.stringify([pr.url, pr.repo, pr.number, pr.branch, pr.base]) : '';
       return [col.key, col.label, ticket.id, ticket.source, sourcePath, machine, source?.instance_color, this.remoteRunOwner(ticket), ticket.can_control, ticket.can_claim,
               secondary && this.sourceAvailable(ticket), ticket._boardStale, ticket.move_statuses?.join(','), ticket.title, ticket.status, ticket.execution_active, ticket.stage,
-              ticket.pipeline, ticket.path, ticket.agent, ticket.attempt,
+              ticket.pipeline, ticket.path, this.ticketProjectName(ticket), ticket.agent, ticket.attempt,
               ticket.kontora ? 1 : 0, ticket.started_at, ticket.created_at,
               ticket.waiting_for_input ? 1 : 0, ticket.waiting_since,
               ticket.waiting_tool, ticket.waiting_question, ticket.pause_hint,
@@ -719,18 +728,17 @@ export function kontoraBoard() {
         if (!only || only.has(col.key) || this._dirtyCols[col.key]) this.renderColumn(col.key);
       });
       this._dropStaleCardMenu();
-      if (epicHoverTrigger && !epicHoverTrigger.isConnected) this.boardEpicHover(null);
+      if (hoverTrigger && !hoverTrigger.isConnected) this.boardHover(null);
     },
 
-    boardEpicHover(trigger, fromRail = false) {
-      if (trigger === epicHoverTrigger || (trigger && this._dragging)) return;
-      epicHoverTrigger = trigger;
-      const id = trigger?.dataset.epicId;
-      this.boardHoveredEpic = fromRail ? '' : id || '';
+    boardHover(trigger, fromRail = false) {
+      if (trigger === hoverTrigger || (trigger && this._dragging)) return;
+      hoverTrigger = trigger;
+      this.boardHoveredEpic = fromRail ? '' : trigger?.dataset.epicId || '';
       const root = document.getElementById('board-cols');
-      root?.toggleAttribute('data-epic-dim', !!trigger && fromRail);
-      root?.querySelectorAll('.kt-card[data-epic]').forEach(card => {
-        card.classList.toggle('is-epic-match', card.dataset.epic === id);
+      root?.toggleAttribute('data-hover-dim', !!trigger && fromRail);
+      root?.querySelectorAll('.kt-card').forEach(card => {
+        card.classList.toggle('is-hover-match', hoverMatch(trigger, card.dataset.epic, card.dataset.project));
       });
     },
 
@@ -750,7 +758,7 @@ export function kontoraBoard() {
     _mountBoard() {
       if (this._appDestroyed) return;
       this._closeCardMenu();
-      this.boardEpicHover(null);
+      this.boardHover(null);
       this._rendered = Object.create(null);
       this._dirtyCols = Object.create(null);
       this._dragging = false;
@@ -923,8 +931,8 @@ export function kontoraBoard() {
         if (e.pointerType === 'touch') return;
         const breadcrumb = e.target.closest('.card-epic');
         if (!breadcrumb || breadcrumb.contains(e.relatedTarget)) return;
-        if (e.type === 'pointerover') self.boardEpicHover(breadcrumb);
-        else if (epicHoverTrigger === breadcrumb) self.boardEpicHover(null);
+        if (e.type === 'pointerover') self.boardHover(breadcrumb);
+        else if (hoverTrigger === breadcrumb) self.boardHover(null);
       };
       root.addEventListener('click', click);
       root.addEventListener('keydown', keydown);
@@ -1273,7 +1281,7 @@ export function kontoraBoard() {
           // that arrive during the drag update the model; card reconciliation
           // is held until the drag ends or is cancelled.
           self._dragging = true;
-          self.boardEpicHover(null);
+          self.boardHover(null);
           setDropTarget(evt.from);
         },
         onChange: function(evt) { setDropTarget(evt.to); },

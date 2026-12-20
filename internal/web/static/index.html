@@ -501,8 +501,8 @@
       contain-intrinsic-size: auto 92px;
     }
     @media (hover: hover) {
-      #board-cols[data-epic-dim] .kt-card:not(.is-epic-match) { opacity: .35; }
-      .kt-card.is-epic-match:not(.is-selected, .is-waiting) { border-color: rgb(var(--edge-hover)); }
+      #board-cols[data-hover-dim] .kt-card:not(.is-hover-match) { opacity: .35; }
+      .kt-card.is-hover-match:not(.is-selected, .is-waiting) { border-color: rgb(var(--edge-hover)); }
       .sidebar-epic.is-epic-match:not([aria-current]) { background-color: rgb(var(--surface-900)); }
     }
     [data-theme='light'] .sidebar-project-muted { color: rgb(var(--tx-3)); }
@@ -2814,6 +2814,9 @@
               </template>
               <template x-if="!row.idleCount">
                 <button type="button" :aria-pressed="row.checked" :aria-description="row.running ? 'Has running tickets' : null"
+                        :data-project="row.value"
+                        @pointerenter="if ($event.pointerType !== 'touch') boardHover($el, true)"
+                        @pointerleave="if ($event.pointerType !== 'touch') boardHover(null)"
                         :data-tip-t="sidebarProjectTip(row)" @click="sidebarPickProject(row, $event)" @keydown.enter="sidebarProjectEnter(row, $event)"
                         class="flex items-center gap-2 h-7 px-2 rounded-[6px] w-full min-w-0 text-left"
                         :class="row.checked ? 'bg-accent/[.13] shadow-[inset_0_0_0_1px_rgba(var(--accent),.32)]' : 'hover:bg-surface-900'">
@@ -2840,8 +2843,8 @@
         <div class="sidebar-epics-list flex flex-col gap-0.5">
           <template x-for="e in visibleEpics" :key="e.id">
             <button type="button" @click="openEpic(e.id)" :data-epic-id="e.id"
-                    @pointerenter="if ($event.pointerType !== 'touch') boardEpicHover($el, true)"
-                    @pointerleave="if ($event.pointerType !== 'touch') boardEpicHover(null)"
+                    @pointerenter="if ($event.pointerType !== 'touch') boardHover($el, true)"
+                    @pointerleave="if ($event.pointerType !== 'touch') boardHover(null)"
                     class="sidebar-epic flex flex-col gap-1 px-2 py-[7px] w-full text-left rounded-[6px] min-w-0 transition-colors hover:bg-surface-900"
                     :class="{ 'bg-surface-850': selectedEpic?.id === e.id, 'is-epic-match': boardHoveredEpic === e.id }"
                     :aria-current="selectedEpic?.id === e.id ? 'page' : null"

@@ -5015,6 +5015,32 @@ test('desktop epic breadcrumb opens the parent and links its cards to the rail o
   }, { onlyRecords: true, records, sidebar: true });
 });
 
+test('desktop sidebar project hover dims tickets from other projects', async t => {
+  const projects = ['astra', 'kontora'].map(name => ({ name, path: `/fixtures/${name}` }));
+  const records = [
+    ticket('ast-open', 'Astra draft', { path: projects[0].path }),
+    ticket('ast-todo', 'Astra queued', { path: projects[0].path, status: 'todo' }),
+    ticket('kon-open', 'Kontora draft', { path: projects[1].path }),
+  ];
+  await withPage(t, 1280, 'dark', async (page, fixture) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const astra = page.getByRole('group', { name: 'Show tickets from' }).getByRole('button', { name: 'astra 2', exact: true });
+    const astraCards = page.locator('[data-ticket-id^="ast-"]');
+    const other = page.locator('[data-ticket-id="kon-open"]');
+
+    await astra.hover();
+    await expect(other).toHaveCSS('opacity', '0.35');
+    for (const card of await astraCards.all()) {
+      await expect(card).toHaveCSS('opacity', '1');
+      await fixedColor(card, 'borderTopColor', 'rgb(var(--edge-hover))');
+    }
+    await page.mouse.move(1, 1);
+    await expect(other).toHaveCSS('opacity', '1');
+    await fixedColor(astraCards.first(), 'borderTopColor', 'rgb(var(--edge-card))');
+    assert.deepEqual(fixture.mutations, []);
+  }, { onlyRecords: true, config: { projects }, records, sidebar: true });
+});
+
 test('phone machine metadata keeps Cancelled visible and reveals the source folder on touch', async t => {
   const name = 'studio-' + 'long-machine-name-'.repeat(6);
   const path = '/fixtures/' + 'long-source-directory-'.repeat(8);

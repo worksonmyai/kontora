@@ -1716,6 +1716,10 @@ change log. `ticket_updated` carries the changed ticket's projection;
 `ticket_deleted` removes that ticket. Secondary ticket events include `source`
 and must be keyed by `(source, id)`, independently of primary tickets. An
 unchanged secondary observation emits no secondary ticket updates.
+`activity_updated` sends only `{"id":"..."}` when the daemon detects a change
+in a running ticket's output. Refresh the visible Activity page for that primary
+ticket. The event is a hint. Keep polling while the run is live because the
+agent can change output between samples or while the stream is disconnected.
 `plugins_updated` has the empty object `{}` as its data. It signals plugin
 state writes or a reload, including failures. Invalidate plugin views and
 refetch `GET /api/plugins` for status. `config_reloaded` signals a new config

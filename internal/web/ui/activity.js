@@ -12,9 +12,8 @@ const confirmedRead = event => event?.kind === 'tool' && event.tool?.toLowerCase
 // took 27 ms to mount and 9 ms to tear down. Readers start at the newest event.
 export const TAPE_WINDOW_SIZE = 200;
 
-// How often the activity tab re-reads a running stage's transcript. Fast enough
-// that a tool call and its result land while the reader is still on the row,
-// slow enough that a poll costs one stat on the daemon when nothing changed.
+// Group writes from the same burst. Poll even if the event stream misses a write.
+const ACTIVITY_UPDATE_MS = 100;
 const ACTIVITY_POLL_MS = 2000;
 
 function activityPageData(data) {
@@ -27,6 +26,8 @@ function activityPageData(data) {
 // The activity tab: the transcript tape, its poller, and the stage ribbon.
 export function kontoraActivity() {
   const runsByHistory = new WeakMap();
+  let readingSeq = null;
+  let updatePending = false;
   return {
     _activityExplicit: false,
     activityEarlierLoading: false,
@@ -75,6 +76,7 @@ export function kontoraActivity() {
     },
 
     _stopActivityPoll() {
+      updatePending = false;
       if (this._activityPoll !== null) clearTimeout(this._activityPoll);
       this._activityPoll = null;
       this.activityEarlierLoading = false;
@@ -108,6 +110,8 @@ export function kontoraActivity() {
       if (!this.outputSubject() || this.importedRun(stage, run)) return;
       var id = this.outputSubject().id;
       var seq = ++this._activityLoadSeq;
+      readingSeq = seq;
+      updatePending = false;
       this.activityEarlierLoading = false;
       var url = this._activityURL(id, stage, run) + '&results=defer';
       var headers = {};
@@ -148,6 +152,7 @@ export function kontoraActivity() {
         this._armActivityPoll(stage, run, retryLive);
         return;
       } finally {
+        if (readingSeq === seq) readingSeq = null;
         if (this._activityCurrent(id, stage, run, seq)) this.activityLoading = false;
       }
       if (!this._activityCurrent(id, stage, run, seq)) return;
@@ -218,23 +223,42 @@ export function kontoraActivity() {
       this._restoreActivityPosition(position, !this.logFollow);
     },
 
-    // Re-arm the two-second poll while the run is live and its pane is visible.
-    // A chained timeout, not an interval: it cannot stack requests on a slow
-    // daemon. Once the run ends the payload stops saying live, nothing is armed,
-    // and the completed transcript is what stays on screen.
+    _activityPaneOpen() {
+      return !this._appDestroyed && !this.needsAuth && this.currentView === 'board' && this.outputTab() === 'activity';
+    },
+
+    activityUpdated(id) {
+      if (updatePending || !id || !this._activityPaneOpen() || globalThis.document?.hidden) return;
+      if (this.outputSubject()?.id !== id) return;
+      const stage = this.activityStage, run = this.activityRun;
+      if (!this._activityIsRunning(stage, run)) return;
+      // Even a 304 can predate the write. Let the current read finish before
+      // asking for the suffix with its latest cursor and validator.
+      updatePending = true;
+      if (readingSeq !== this._activityLoadSeq && !this.activityEarlierLoading) this._armActivityPoll(stage, run, true);
+    },
+
     _armActivityPoll(stage, run, live) {
       if (this._activityPoll !== null) {
         clearTimeout(this._activityPoll);
         this._activityPoll = null;
       }
-      if (!live || this.outputTab() !== 'activity' || !this.outputSubject()) return;
-      var self = this;
-      var id = this.outputSubject().id, seq = this._activityLoadSeq;
-      this._activityPoll = setTimeout(function () {
-        self._activityPoll = null;
-        if (!self._activityCurrent(id, stage, run, seq) || self.outputTab() !== 'activity') return;
-        self._loadActivity(stage, run, { merge: !!self.activity });
-      }, ACTIVITY_POLL_MS);
+      const id = this.outputSubject()?.id, seq = this._activityLoadSeq;
+      if (!live || !id || !this._activityPaneOpen()) return;
+      const delay = updatePending ? ACTIVITY_UPDATE_MS : ACTIVITY_POLL_MS;
+      const timer = setTimeout(() => {
+        if (this._activityPoll !== timer) return;
+        this._activityPoll = null;
+        if (!this._activityCurrent(id, stage, run, seq) || !this._activityPaneOpen()) return;
+        if (readingSeq === seq || this.activityEarlierLoading) return;
+        if (globalThis.document?.hidden) {
+          updatePending = false;
+          this._armActivityPoll(stage, run, true);
+          return;
+        }
+        this._loadActivity(stage, run, { merge: !!this.activity });
+      }, delay);
+      this._activityPoll = timer;
     },
 
     _activityIsRunning(stage, run) {

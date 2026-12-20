@@ -1019,6 +1019,7 @@ func (d *Daemon) run(ctx context.Context, ready chan<- struct{}) error {
 	wg.Go(func() { d.runPluginDeliveries(ctx) })
 	wg.Go(func() { d.runPluginSchedules(ctx) })
 	wg.Go(func() { d.automationLoop(ctx) })
+	wg.Go(func() { d.activityLoop(ctx) })
 	wg.Go(func() { d.workflowWaitLoop(ctx) })
 	wg.Go(func() { d.supervisorLoop(ctx) })
 	wg.Go(func() { d.reconcileTicketLaunchLoop(ctx) })

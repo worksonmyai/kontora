@@ -103,6 +103,20 @@ func TestSSEReplayFollowsLive(t *testing.T) {
 		}
 	})
 	require.Equal(t, "event: companion_updated\ndata: {}\n\n", got)
+	for _, query := range []string{"?after=" + b.cursor(), ""} {
+		got = readSSEFrames(t, b, query, "", 1, func(n int) {
+			require.True(t, b.HasSubscribers())
+			if n == 0 {
+				b.Broadcast(TicketEvent{Type: "activity_updated", Ticket: ticket})
+			}
+		})
+		require.False(t, b.HasSubscribers())
+		want := "event: activity_updated\ndata: {\"id\":\"t-1\"}\n\n"
+		if query != "" {
+			want = wantSSEFrame("activity_updated", `{"id":"t-1"}`, b.cursor())
+		}
+		require.Equal(t, want, got)
+	}
 }
 
 func TestSSEReplayIdleReaders(t *testing.T) {

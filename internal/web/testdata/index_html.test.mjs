@@ -14798,7 +14798,7 @@ function activityHarness(responses, ticket = RUNNING_TICKET) {
   const timers = new Map();
   const held = [];
   let nextTimer = 1;
-  const state = loadKontoraState({
+  const { ctx, state } = loadKontoraContext({
     setTimeout: (fn, ms) => {
       timers.set(nextTimer, { fn, ms });
       return nextTimer++;
@@ -14829,6 +14829,7 @@ function activityHarness(responses, ticket = RUNNING_TICKET) {
   return {
     state,
     calls,
+    document: ctx.document,
     // Whether a poll is armed, and how far out.
     pending: () => (state._activityPoll === null ? 0 : 1),
     delay: () => timers.get(state._activityPoll).ms,
@@ -15087,6 +15088,162 @@ test('phone Output retains activity controls, shared scroller, selectors and fou
     assert.match(modes, new RegExp(`@click="mobileSwitchTab\\('${view}'\\)"[^>]*>${label}</button>`));
   }
   assert.doesNotMatch(tabs, /text-transform:uppercase|letter-spacing:|JetBrains Mono/);
+});
+
+test('Activity updates share one early poll and keep the stable prefix and disclosures', async () => {
+  const tool = { kind: 'tool', id: 'check', tool: 'Bash' };
+  const h = activityHarness([
+    [200, livePayload([tapeEvent(40), tool], { offset: 40 }), 'a'],
+    [200, livePayload([{ ...tool, result: 'ok' }], { offset: 41 }), 'b'],
+    [304],
+  ]);
+  await h.state.fetchActivity('commit', 0);
+  h.state.toggleTool(tool, 41);
+  h.state.activityUpdated('other');
+  assert.equal(h.delay(), 2000);
+  h.state.activityUpdated(RUNNING_TICKET.id);
+  assert.ok(h.delay() < 2000);
+  const first = h.state._activityPoll;
+  for (let i = 0; i < 10; i++) h.state.activityUpdated(RUNNING_TICKET.id);
+  assert.equal(h.state._activityPoll, first, 'more writes do not postpone the read');
+  assert.equal(h.calls.length, 1);
+  await h.tick();
+  assert.match(h.calls[1].url, /&results=defer&after=41$/);
+  assert.equal(h.calls[1].ifNoneMatch, 'a');
+  assert.equal(h.state.tapeEvents()[1].result, 'ok');
+  assert.equal(h.state.toolExpanded(tool, 41), true);
+  assert.equal(h.delay(), 2000);
+  await h.tick();
+  assert.equal(h.calls[2].ifNoneMatch, 'b');
+  assert.match(h.calls[2].url, /&after=42$/);
+});
+
+test('Activity updates during the first read, a 304 and a failed poll each request one more read', async () => {
+  const h = activityHarness([
+    [200, livePayload([tapeEvent(0)], { live: false }), 'a', true],
+    [304, null, 'a', true],
+    [500, {}, null, true],
+    [200, livePayload([tapeEvent(1)], { offset: 1 }), 'b'],
+  ]);
+  const initial = h.state.fetchActivity('commit', 0);
+  for (const count of [1, 2, 3]) {
+    h.state.activityUpdated(RUNNING_TICKET.id);
+    h.state.activityUpdated(RUNNING_TICKET.id);
+    assert.equal(h.calls.length, count);
+    assert.equal(h.pending(), 0);
+    await h.release();
+    assert.ok(h.delay() < 2000);
+    assert.deepEqual(h.state.tapeEvents(), [tapeEvent(0)]);
+    await h.tick();
+    assert.match(h.calls[count].url, /&after=1$/);
+    assert.equal(h.calls[count].ifNoneMatch, 'a');
+  }
+  await initial;
+  assert.deepEqual(h.state.tapeEvents(), [tapeEvent(0), tapeEvent(1)]);
+  assert.equal(h.state.activityError, null);
+  assert.equal(h.delay(), 2000);
+});
+
+test('Activity updates retry a failed initial read without a cursor and recover after a dropped poll', async () => {
+  const h = activityHarness([
+    [500, { error: 'starting' }, null, true],
+    [200, livePayload([tapeEvent(0)]), 'a'],
+    [500],
+    [304],
+  ]);
+  const initial = h.state.fetchActivity('commit', 0);
+  h.state.activityUpdated(RUNNING_TICKET.id);
+  await h.release();
+  await initial;
+  assert.equal(h.state.activityError, 'starting');
+  assert.ok(h.delay() < 2000);
+  await h.tick();
+  assert.match(h.calls[1].url, /&limit=200$/);
+  assert.equal(h.calls[1].ifNoneMatch, null);
+  assert.equal(h.state.activityError, null);
+  h.state.activityUpdated(RUNNING_TICKET.id);
+  await h.tick();
+  assert.equal(h.delay(), 2000);
+  assert.deepEqual(h.state.tapeEvents(), [tapeEvent(0)]);
+  await h.tick();
+  assert.equal(h.calls[3].ifNoneMatch, 'a');
+  assert.equal(h.state.activityError, null);
+});
+
+test('Activity updates wait for an earlier page before reading the suffix', async () => {
+  const h = activityHarness([
+    [200, livePayload([tapeEvent(1)], { offset: 1 }), 'a'],
+    [200, livePayload([tapeEvent(0)]), 'a', true],
+    [200, livePayload([tapeEvent(2)], { offset: 2 }), 'b'],
+  ]);
+  await h.state.fetchActivity('commit', 0);
+  const earlier = h.state.loadEarlierTapeEvents();
+  h.state.activityUpdated(RUNNING_TICKET.id);
+  assert.equal(h.pending(), 0);
+  await h.release();
+  await earlier;
+  assert.ok(h.delay() < 2000);
+  await h.tick();
+  assert.match(h.calls[2].url, /&after=2$/);
+  assert.deepEqual(h.state.tapeEvents(), [tapeEvent(0), tapeEvent(1), tapeEvent(2)]);
+});
+
+test('Activity updates skip hidden panes and completed runs', async () => {
+  const h = activityHarness([
+    [200, livePayload([tapeEvent(0)]), 'live'],
+    [200, livePayload([tapeEvent(1)], { live: false }), 'done'],
+  ]);
+  await h.state.fetchActivity('commit', 0);
+  h.state.currentView = 'settings';
+  h.state.activityUpdated(RUNNING_TICKET.id);
+  assert.equal(h.delay(), 2000);
+  h.state.currentView = 'board';
+  h.state.activityUpdated(RUNNING_TICKET.id);
+  h.document.hidden = true;
+  await h.tick();
+  h.state.activityUpdated(RUNNING_TICKET.id);
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.delay(), 2000);
+  h.document.hidden = false;
+  h.state.activityUpdated(RUNNING_TICKET.id);
+  assert.ok(h.delay() < 2000);
+  h.state.switchTab('ticket');
+  h.state.activityUpdated(RUNNING_TICKET.id);
+  assert.equal(h.pending(), 0);
+  h.state.switchTab('activity');
+  assert.equal(h.delay(), 2000);
+  h.state.activityUpdated(RUNNING_TICKET.id);
+  await h.state.fetchActivity('review', 1);
+  h.state.activityUpdated(RUNNING_TICKET.id);
+  assert.equal(h.pending(), 0);
+  assert.equal(h.calls.length, 2);
+});
+
+test('Activity updates for a new selection survive a late poll from the previous ticket', async () => {
+  const h = activityHarness([
+    [200, livePayload([tapeEvent(0)]), 'old'],
+    [200, livePayload([tapeEvent(1)]), 'late', true],
+    [200, livePayload([tapeEvent(2)]), 'new', true],
+    [304],
+  ]);
+  await h.state.fetchActivity('commit', 0);
+  await h.tick();
+  h.state.activityUpdated(RUNNING_TICKET.id);
+  h.state._resetActivity();
+  h.state.selectedTicket = { ...RUNNING_TICKET, id: 'next' };
+  const next = h.state.fetchActivity('commit', 0);
+  h.state.activityUpdated('next');
+  await h.release();
+  assert.equal(h.state.activity, null);
+  assert.equal(h.pending(), 0);
+  await h.release();
+  await next;
+  assert.ok(h.delay() < 2000);
+  await h.tick();
+  assert.match(h.calls[3].url, /\/tickets\/next\/activity/);
+  assert.equal(h.calls[3].ifNoneMatch, 'new');
+  assert.deepEqual(h.state.tapeEvents(), [tapeEvent(2)]);
+  assert.equal(h.delay(), 2000);
 });
 
 test("a running stage keeps polling its transcript every two seconds", async () => {

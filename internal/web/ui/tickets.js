@@ -1415,7 +1415,7 @@ export function kontoraTickets() {
       }, SSE_OPEN_WAIT_MS);
       const on = (type, fn) => es.addEventListener(type, event => {
         if (!current()) return;
-        if (type !== 'caught_up' && type !== 'open') discardStartupReads();
+        if (type !== 'caught_up' && type !== 'open' && type !== 'activity_updated') discardStartupReads();
         fn(event);
       });
       if (after) on('reset', () => {
@@ -1523,6 +1523,7 @@ export function kontoraTickets() {
         }
         this.scheduleBoardFlush();
       });
+      on('activity_updated', e => this.activityUpdated(JSON.parse(e.data).id));
       on('terminal_ready', (e) => {
         const ticket = JSON.parse(e.data);
         this.outputReady(ticket.id);

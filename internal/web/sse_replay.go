@@ -103,7 +103,7 @@ func ssePayload(ev *TicketEvent) any {
 	case "config_reloaded", "companion_updated", "automations_updated", "plugins_updated", "assistant_chat_updated":
 		// An empty TicketInfo would look like an update for a ticket with no ID.
 		return struct{}{}
-	case "ticket_bot_actions_updated":
+	case "ticket_bot_actions_updated", "activity_updated":
 		return map[string]string{"id": ev.Ticket.ID}
 	}
 	if strings.HasPrefix(ev.Type, "plannotator_") {
@@ -158,6 +158,16 @@ func (b *SSEBroker) replayPositions(cursor string) (seq, snapshot uint64, valid 
 
 func (b *SSEBroker) streamAfter(ctx context.Context, w http.ResponseWriter, flusher http.Flusher, cursor string, startup bool) {
 	seq, snapshot, valid := b.replayPositions(cursor)
+	if valid {
+		b.mu.Lock()
+		b.replayReaders++
+		b.mu.Unlock()
+		defer func() {
+			b.mu.Lock()
+			b.replayReaders--
+			b.mu.Unlock()
+		}()
+	}
 	flusher.Flush()
 
 	for valid {
@@ -168,7 +178,7 @@ func (b *SSEBroker) streamAfter(ctx context.Context, w http.ResponseWriter, flus
 		if frame == nil && changed == nil {
 			break
 		}
-		// The browser can use its speculative detail read once all events
+		// The browser can use its speculative reads once all events
 		// between the config snapshot and this subscription have arrived.
 		if startup && seq == snapshot {
 			if _, err := io.WriteString(w, "event: caught_up\ndata: {}\n\n"); err != nil {

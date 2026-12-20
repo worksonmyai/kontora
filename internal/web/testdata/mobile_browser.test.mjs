@@ -7255,6 +7255,13 @@ for (const openMember of [false, true]) test(`live Activity groups reads after a
       await expect(third.row.locator('.activity-capture')).toBeVisible();
       await third.chain.focus();
     }
+    if (openMember) {
+      // Remove the fallback timer so only the output event can trigger this read.
+      await page.evaluate(() => {
+        Alpine.$data(document.body)._stopActivityPoll();
+        window.__fixtureSSE.findLast(s => !s.closed && s.url === '/api/events').emit('activity_updated', { id: 'kon-live' });
+      });
+    }
     assert.equal(new URL((await nextPoll).url()).searchParams.get('after'), '2');
     const revalidation = page.waitForRequest(request => new URL(request.url()).pathname === endpoint);
     changed.release({ headers: { ETag: '"settled"' }, value: { live: true, source: 'events', offset: 2,

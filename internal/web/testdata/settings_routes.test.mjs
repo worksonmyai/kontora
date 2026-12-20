@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { kontoraDetail } from '../ui/detail.js';
 import { kontoraSettings } from '../ui/settings.js';
+import { createSettingsCodec } from '../ui/settings_codec.js';
 import { kontoraAutomations } from '../ui/automations.js';
 import { kontoraTickets } from '../ui/tickets.js';
 import { kontoraSources } from '../ui/sources.js';
@@ -995,12 +996,14 @@ function screenNavigation(view) {
   const screen = deferred(), parser = deferred(), imports = [], requests = [], intervals = new Set();
   const path = `/bundle/${view}-0123456789abcdef.js`;
   const template = { dataset: { module: path } };
+  const module = { default: '<section></section>', ...(view === 'settings' ? { createSettingsCodec } : {}) };
   const ctx = vm.createContext({
-    AbortController, console, URL, clockHM: () => '12:00',
+    KONTORA_LAZY_SETTINGS: true, AbortController, console, URL, clockHM: () => '12:00',
     document: { querySelector: selector => selector === `template[data-screen="${view}"]` ? template : null },
     window: { addEventListener() {}, removeEventListener() {}, confirm: () => false },
     loadModule(url) {
       imports.push(url);
+      if (url === path + '?v=1') return Promise.resolve(module);
       return url === path ? screen.promise : parser.promise;
     },
     fetch(url, options) {
@@ -1021,7 +1024,7 @@ function screenNavigation(view) {
     writeHash() { this.written = this.currentView; },
   });
   return { state, imports, requests, intervals, parser, screen, path, preload: () => ctx.loadScreen(view),
-    mount: () => screen.resolve({ default: '<section></section>' }),
+    mount: () => screen.resolve(module),
     answer: (data, i = 0) => requests[i].resolve({ ok: true, status: 200, json: async () => data }) };
 }
 
@@ -1047,10 +1050,29 @@ test('Settings overlaps one raw read with the template and YAML, then builds one
   assert.equal(h.state.settingsConfig.general.instance_name, 'first');
   assert.equal(h.state.settingsDirty(), false);
   assert.equal(await h.state._settingsWrite(), content);
+  h.state.settingsConfig.general.instance_name = 'edited';
+  assert.equal(await h.state._settingsWrite(), '# keep me\ninstance_name: edited\n');
+  h.state.discardSettings();
   await h.state.gotoView('board');
   await h.state.gotoView('settings');
   assert.equal(h.requests.length, 1);
   assert.equal(h.imports.length, 2);
+});
+
+test('Settings rejects a screen without its codec, cancels the raw read and retries the combined module', async () => {
+  const h = screenNavigation('settings');
+  const first = h.state.gotoView('settings');
+  h.screen.resolve({ default: '<section></section>' });
+  assert.equal(await first, false);
+  assert.equal(h.state.currentView, 'board');
+  assert.equal(h.requests[0].signal.aborted, true);
+  assert.equal(h.state.settingsNeedsProtection(), false);
+  const retry = h.state.gotoView('settings');
+  h.parser.resolve(yaml);
+  h.answer({ content: 'instance_name: current\n' }, 1);
+  await retry;
+  assert.equal(h.state.settingsConfig.general.instance_name, 'current');
+  assert.deepEqual(h.imports, ['/vendor/yaml@2.9.1/yaml.mjs', h.path, h.path + '?v=1']);
 });
 
 test('Settings never starts a raw read while startup checks access or after sign-in becomes necessary', async () => {

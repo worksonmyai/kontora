@@ -52,6 +52,12 @@ func optimizeStartupAssets(assets map[string]*staticAsset, html []byte) ([]byte,
 			return nil, err
 		}
 		module := append([]byte("export default "), markup...)
+		if view == "settings" {
+			module, err = settingsModule(assets, module)
+			if err != nil {
+				return nil, err
+			}
+		}
 		// A tab from an older binary must never mount a new template against its old controller.
 		version := strings.Trim(ContentETag(module, ""), `"`)[:16]
 		name := "bundle/" + view + "-" + version + ".js"
@@ -62,4 +68,20 @@ func optimizeStartupAssets(assets map[string]*staticAsset, html []byte) ([]byte,
 		html = bytes.Join([][]byte{before, []byte(placeholder), after}, nil)
 	}
 	return html, nil
+}
+
+// Ship the codec with the template so opening Settings needs no extra request.
+// Keep the codec first so its source positions still match the map.
+func settingsModule(assets map[string]*staticAsset, template []byte) ([]byte, error) {
+	codec, err := buildSettingsCodec()
+	if err != nil {
+		return nil, err
+	}
+	version := strings.Trim(ContentETag(codec.sourceMap, ""), `"`)[:16]
+	mapName := "settings-" + version + ".js.map"
+	sourceMap := newSourceMapAsset(mapName, codec.sourceMap)
+	sourceMap.cacheControl, sourceMap.version = cacheImmutable, version
+	assets["bundle/"+mapName] = sourceMap
+	link := []byte("//# sourceMappingURL=" + mapName + "\n")
+	return bytes.Join([][]byte{codec.js, template, link}, []byte("\n")), nil
 }

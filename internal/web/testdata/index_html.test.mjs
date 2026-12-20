@@ -10,13 +10,13 @@ import { assistantBotWorkspaceMarkup, kontoraAssistantMarkup } from '../ui/assis
 import { kontoraActivityMarkup } from '../ui/activity_markup.js';
 import { ARCHIVE_DETAIL } from '../ui/archive_markup.js';
 import { kontoraEpics } from '../ui/epics.js';
+import { createSettingsCodec } from '../ui/settings_codec.js';
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
 const htmlPath = path.join(dirname, "../static/index.html");
 const tipsPath = path.join(dirname, "../static/tips.js");
 const uiDir = path.join(dirname, "../ui");
 const statsPath = path.join(uiDir, "stats.js");
-const settingsPath = path.join(uiDir, "settings.js");
 // The UI modules as one string. The assertions that read source rather than
 // drive the component are about what the code says, not which module says it.
 const uiSource = fs
@@ -8756,11 +8756,15 @@ agents:
     args:
 `;
 
-// A Settings view with the fixture parsed, using the real vendored yaml module
-// in place of the dynamic import() the browser resolves.
+// The VM does not fetch the Settings screen or the vendored YAML module.
+async function loadSettingsModules(state) {
+  state._settingsCodec(createSettingsCodec);
+  state._settingsYAML = await import(yamlPath);
+}
+
 async function settingsState(text = SETTINGS_FIXTURE, overrides = {}) {
   const state = loadKontoraState({ URL, ...overrides });
-  state._settingsYAML = await import(yamlPath);
+  await loadSettingsModules(state);
   await state._settingsParse(text);
   return state;
 }
@@ -8868,7 +8872,7 @@ test("settings loads the fixture clean and defaults to General", async () => {
 test("the whole edit cycle runs on Alpine's reactive proxy", async () => {
   const daemon = settingsFetch();
   const state = settingsReactive(loadKontoraState({ fetch: daemon.fetch }));
-  state._settingsYAML = await import(yamlPath);
+  await loadSettingsModules(state);
 
   await state._settingsParse(SETTINGS_FIXTURE);
   assert.equal(state.settingsState, "ok");
@@ -9756,7 +9760,7 @@ test("a reload during the initial Settings load supersedes the old read", async 
     fetch: async () => ++reads === 1 ? gate.promise :
       { ok: true, status: 200, json: async () => ({ content: "instance_name: newest\n" }) },
   });
-  state._settingsYAML = await import(yamlPath);
+  await loadSettingsModules(state);
   const open = state.openSettings();
   await state._settingsRefreshForm();
   gate.resolve({ ok: true, status: 200, json: async () => ({ content: "instance_name: oldest\n" }) });
@@ -10501,7 +10505,7 @@ test("a channel written under Alpine's proxy reaches the daemon as YAML", async 
   // check, and stringify then throws instead of writing the file.
   const daemon = settingsFetch({ raw: SETTINGS_NOTIFY_FIXTURE });
   const state = settingsReactive(loadKontoraState({ fetch: daemon.fetch }));
-  state._settingsYAML = await import(yamlPath);
+  await loadSettingsModules(state);
   await state._settingsParse(SETTINGS_NOTIFY_FIXTURE);
 
   state.settingsNewChannelName = "mm";

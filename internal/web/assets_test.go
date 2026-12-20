@@ -133,19 +133,27 @@ func TestServer_UISourceMapIsLinked(t *testing.T) {
 
 	resp := rawGet(t, srv, "/"+uiSourceMapAsset, nil)
 	require.Equal(t, http.StatusOK, resp.status)
+	sources := checkUISourceMap(t, resp.body, "tickets.js")
+	assert.False(t, slices.ContainsFunc(sources, func(s string) bool { return strings.HasSuffix(s, settingsEntry) }),
+		"the Settings codec must not be in the startup bundle")
+}
+
+func checkUISourceMap(t *testing.T, body []byte, name string) []string {
+	t.Helper()
 	var sourceMap struct {
 		Sources        []string `json:"sources"`
 		SourcesContent []string `json:"sourcesContent"`
 		Mappings       string   `json:"mappings"`
 	}
-	require.NoError(t, json.Unmarshal(resp.body, &sourceMap))
+	require.NoError(t, json.Unmarshal(body, &sourceMap))
 	assert.NotEmpty(t, sourceMap.Mappings)
 	require.Len(t, sourceMap.SourcesContent, len(sourceMap.Sources))
-	i := slices.IndexFunc(sourceMap.Sources, func(s string) bool { return strings.HasSuffix(s, "tickets.js") })
-	require.NotEqual(t, -1, i, "the map does not name the UI modules: %v", sourceMap.Sources)
-	source, err := uiFS.ReadFile("ui/tickets.js")
+	i := slices.IndexFunc(sourceMap.Sources, func(s string) bool { return strings.HasSuffix(s, name) })
+	require.NotEqual(t, -1, i, "the map does not name %s: %v", name, sourceMap.Sources)
+	source, err := uiFS.ReadFile("ui/" + name)
 	require.NoError(t, err)
 	assert.Equal(t, string(source), sourceMap.SourcesContent[i])
+	return sourceMap.Sources
 }
 
 func TestServer_StartupStylesheet(t *testing.T) {
@@ -204,8 +212,27 @@ func TestServer_StartupScreens(t *testing.T) {
 			module := rawGet(t, srv, match[1], nil)
 			require.Equal(t, http.StatusOK, module.status)
 			assert.Equal(t, cacheImmutable, module.get("Cache-Control"))
+			assert.Equal(t, "/bundle/"+view+"-"+strings.Trim(ContentETag(module.body, ""), `"`)[:16]+".js", match[1])
+			code, markup, ok := bytes.Cut(module.body, []byte("export default "))
+			require.True(t, ok)
+			if view == "settings" {
+				assert.True(t, bytes.Contains(code, []byte("createSettingsCodec")))
+				assert.False(t, bytes.Contains(code, []byte("import(")))
+				var link []byte
+				markup, link, ok = bytes.Cut(markup, []byte("\n//# sourceMappingURL="))
+				require.True(t, ok)
+				mapName := strings.TrimSpace(string(link))
+				resp := rawGet(t, srv, "/bundle/"+mapName, nil)
+				require.Equal(t, http.StatusOK, resp.status)
+				assert.Equal(t, cacheImmutable, resp.get("Cache-Control"))
+				assert.Equal(t, "application/json", resp.get("Content-Type"))
+				assert.Equal(t, "settings-"+strings.Trim(ContentETag(resp.body, ""), `"`)[:16]+".js.map", mapName)
+				checkUISourceMap(t, resp.body, settingsEntry)
+			} else {
+				assert.Empty(t, code)
+			}
 			var content string
-			require.NoError(t, json.Unmarshal(bytes.TrimPrefix(module.body, []byte("export default ")), &content))
+			require.NoError(t, json.Unmarshal(markup, &content))
 			assert.NotContains(t, html, content)
 			original, err := staticFS.ReadFile("static/index.html")
 			require.NoError(t, err)

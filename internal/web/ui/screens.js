@@ -1,3 +1,9 @@
+import { createSettingsCodec } from './settings_codec.js';
+
+// Development keeps the templates and codec inline. Production gets the codec
+// from the same import as the Settings template, before the router opens it.
+export let settingsCodecFactory = typeof KONTORA_LAZY_SETTINGS === 'undefined' ? createSettingsCodec : null;
+
 const screens = new Map();
 const retries = new Map();
 let yaml;
@@ -18,11 +24,16 @@ export function loadScreen(view) {
   const template = globalThis.document?.querySelector?.(`template[data-screen="${view}"]`);
   if (!template?.dataset?.module) return;
   const path = template.dataset.module;
-  if (!/^\/bundle\/(settings|stats|automations|bots)-[0-9a-f]{16}\.js$/.test(path)) return Promise.reject(new Error('Invalid screen URL'));
+  const match = /^\/bundle\/(settings|stats|automations|bots)-[0-9a-f]{16}\.js$/.exec(path);
+  if (match?.[1] !== view) return Promise.reject(new Error('Invalid screen URL'));
   if (!screens.has(view)) {
     const retry = retries.get(view) || 0;
     const url = retry ? path + '?v=' + retry : path;
     screens.set(view, import(url).then(module => {
+      if (view === 'settings') {
+        if (typeof module.createSettingsCodec !== 'function') throw new Error('Missing Settings codec');
+        settingsCodecFactory = module.createSettingsCodec;
+      }
       template.innerHTML = module.default;
       delete template.dataset.module;
     }).catch(error => {

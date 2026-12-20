@@ -208,18 +208,22 @@ func (a *staticAsset) versionedURL(name string) string {
 	return "/" + name + "?v=" + a.version
 }
 
-// Only DevTools requests the sourcemap. Plain Go builds defer gzip until
+// Only DevTools requests sourcemaps. Plain Go builds defer gzip until
 // the first request to keep that work out of daemon startup.
+func newSourceMapAsset(name string, body []byte) *staticAsset {
+	a := newLazyAsset(name, body)
+	a.gzipBody = sync.OnceValue(a.gzipBody)
+	return a
+}
+
 var embeddedUIAssets = sync.OnceValues(func() (map[string]*staticAsset, error) {
 	bundle, err := embeddedUIBundle()
 	if err != nil {
 		return nil, err
 	}
-	sourceMap := newLazyAsset(uiSourceMapAsset, bundle.sourceMap)
-	sourceMap.gzipBody = sync.OnceValue(sourceMap.gzipBody)
 	return map[string]*staticAsset{
 		uiBundleAsset:    newAsset(uiBundleAsset, bundle.js),
-		uiSourceMapAsset: sourceMap,
+		uiSourceMapAsset: newSourceMapAsset(uiSourceMapAsset, bundle.sourceMap),
 	}, nil
 })
 

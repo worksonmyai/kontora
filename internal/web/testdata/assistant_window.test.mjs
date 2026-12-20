@@ -83,6 +83,29 @@ test('partial-only polls retain history identity even when the daemon rewinds an
   assert.notEqual(state.assistantEvents, settled);
 });
 
+test('long chats reuse unchanged pages and rows on append, rewind and Load earlier', () => {
+  const { state } = fixture();
+  state.assistantWindow = 1200;
+  const tape = events(1433);
+  state._mergeAssistantActivity({ tape: { events: tape } });
+  const first = state.assistantThreadPages();
+  assert.ok(first.every(page => page.virtual));
+  assert.deepEqual(first.flatMap(page => page.items), state.assistantThreadRows());
+  state._mergeAssistantActivity({ offset: tape.length, tape: { events: [{ kind: 'text', text: 'new' }] } });
+  const appended = state.assistantThreadPages();
+  for (const [i, page] of first.entries()) {
+    if (i < first.length - 1) assert.equal(appended[i], page);
+    for (const [j, row] of page.items.entries()) assert.equal(appended[i].items[j], row);
+  }
+  state._mergeAssistantActivity({ offset: 1432, tape: { events: [{ kind: 'text', text: 'edited' }, { kind: 'text', text: 'new' }] } });
+  const updated = state.assistantThreadPages().at(-1);
+  assert.equal(updated.items.at(-2).event.text, 'edited');
+  assert.equal(updated.items.at(-1), appended.at(-1).items.at(-1));
+  state.assistantLoadEarlier();
+  assert.equal(state.assistantThreadPages().at(-1), updated);
+  assert.equal(state.assistantThreadPages()[0].items[0].key, 'e33');
+});
+
 test('close fences an already queued load-earlier scroll compensation', () => {
   const { state, scroll, ticks } = fixture();
   state.assistantEvents = events(500);

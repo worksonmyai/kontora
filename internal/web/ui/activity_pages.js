@@ -52,7 +52,7 @@ export function activityList() {
   };
 }
 
-export function activityPage() {
+export function activityPage(root, onReveal) {
   let observer;
   const disconnect = () => {
     observer?.disconnect();
@@ -73,11 +73,14 @@ export function activityPage() {
       observer = new IntersectionObserver((entries, owner) => {
         if (observer !== owner || !el.isConnected) return;
         const entry = entries.at(-1);
-        if (entry.isIntersecting) this.spacer = 0;
-        else if (entry.boundingClientRect.height && !el.contains(document.activeElement) && !window.getSelection()?.containsNode(el, true)) {
+        if (entry.isIntersecting) {
+          if (!this.spacer) return;
+          this.spacer = 0;
+          onReveal?.();
+        } else if (entry.boundingClientRect.height && !el.contains(document.activeElement) && !window.getSelection()?.containsNode(el, true)) {
           this.spacer = entry.boundingClientRect.height;
         }
-      }, { root: el.closest('.overflow-y-auto'), rootMargin: '1000px 0px' });
+      }, { root: root || el.closest('.overflow-y-auto'), rootMargin: '1000px 0px' });
       observer.observe(el);
     },
     destroy: disconnect,

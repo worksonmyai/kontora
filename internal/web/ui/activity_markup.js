@@ -102,9 +102,9 @@ const activityTape = `
     <p class="font-mono text-xs text-tx-3">This run produced no recorded activity.</p>
   </template>
   <template x-if="hiddenTapeEventCount() > 0">
-    <button type="button" data-activity-earlier @click="loadEarlierTapeEvents()"
+    <button type="button" data-activity-earlier @click="loadEarlierTapeEvents()" :aria-disabled="activityEarlierLoading"
             class="activity-disclosure my-2 font-mono text-[11px] text-tx-3 border border-surface-700 rounded-md px-3 py-1 hover:text-tx hover:border-surface-600"
-            x-text="'load earlier events (' + hiddenTapeEventCount() + ' hidden)'"></button>
+            x-text="activityEarlierLoading ? 'Loading earlier events…' : activityEarlierError ? 'Could not load earlier events. Retry' : 'load earlier events (' + hiddenTapeEventCount() + ' hidden)'"></button>
   </template>
   ${pageStart}
   <template x-for="step in page.items" :key="step.key">

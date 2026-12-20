@@ -9,7 +9,7 @@ import { stableTapeCount, toolResultRecorded } from '../ui/tape.js';
 
 const web = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const source = name => fs.readFileSync(path.join(web, name), 'utf8');
-const assistant = source('ui/assistant.js').replace(/^import .*$/gm, '').replaceAll('export ', '');
+const assistant = ['ui/activity_pages.js', 'ui/assistant.js'].map(name => source(name).replace(/^import .*$/gm, '').replaceAll('export ', '')).join('\n');
 const companion = source('ui/companion.js').replaceAll('export ', '');
 const markup = source('ui/assistant_markup.js').replaceAll('export ', '');
 const tape = source('ui/tape.js').replaceAll('export ', '');
@@ -808,6 +808,7 @@ test('actual Alpine mounts the shipped pane, memoizes proxy reads and defers too
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.setContent(`<div id="root" x-data="fixture()">${shippedPane()}</div>`);
+    await page.addStyleTag({ content: source('static/app.css') });
     await page.addScriptTag({ content: [tape, assistant, companion, markup, floating, paneFixture].join('\n') + `
       window.transcriptFixture = {
         assistantEvents: Array.from({ length: 500 }, (_, i) => ({ kind: 'tool', id: 't' + i, tool: 'Read', result: 'RESULT-' + i })),
@@ -834,7 +835,15 @@ test('actual Alpine mounts the shipped pane, memoizes proxy reads and defers too
     assert.equal(await page.locator('.assistant-tool-row pre').count(), 1);
     const result = await page.locator('.assistant-tool-row pre').textContent();
     await page.getByRole('button', { name: 'Load earlier messages and events' }).click();
-    await page.waitForFunction(() => document.querySelectorAll('.assistant-tool-row').length === 400);
+    await page.waitForFunction(() => Alpine.$data(document.getElementById('root')).assistantThreadRows().length === 400 &&
+      document.querySelectorAll('.assistant-tool-row').length < 200);
+    assert.equal(await page.locator('.assistant-tool-row pre').textContent(), result);
+    const thread = page.locator('#assistant-thread');
+    const top = await thread.evaluate(el => el.scrollTop);
+    assert.ok(top > 0);
+    await thread.evaluate(el => { el.scrollTop = 0; });
+    await page.waitForFunction(() => !document.querySelector('.assistant-tool-row pre'));
+    await thread.evaluate((el, y) => { el.scrollTop = y; }, top);
     assert.equal(await page.locator('.assistant-tool-row pre').textContent(), result);
     const aborted = await page.evaluate(async () => {
       const a = Alpine.$data(document.getElementById('root'));
@@ -862,6 +871,74 @@ test('actual Alpine mounts the shipped pane, memoizes proxy reads and defers too
     assert.deepEqual(retired, [true, true, null, null, null, null, null], 'only the read-only badge poll survives dismissal');
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
+});
+
+test('long mobile and bot chats keep the visible rows on append and mount distant jump targets', { skip: process.env.KONTORA_ASSISTANT_BROWSER !== '1' }, async t => {
+  const { chromium } = await import('playwright');
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const bot of [false, true]) {
+    const page = await browser.newPage();
+    const errors = [];
+    page.setDefaultTimeout(4000);
+    page.on('pageerror', error => errors.push(error.message));
+    const id = bot ? 'bot-assistant-thread' : 'assistant-page-thread';
+    await page.setContent(`<div id="root" class="mobile-assistant-page" x-data="fixture()">
+      <div id="${id}" class="${bot ? 'bot-chat-scroll' : 'mobile-assistant-thread'}" style="height:400px;flex:none" @scroll.passive="assistantThreadScrolled()">
+        <div class="${bot ? 'bot-chat-transcript' : ''}" data-assistant-transcript x-html="${bot ? 'assistantBotTranscriptMarkup' : 'assistantPageTranscriptMarkup'}"></div>
+      </div></div>`);
+    for (const file of ['app.css', 'bot-chat.css']) await page.addStyleTag({ content: source('static/' + file) });
+    await page.addScriptTag({ content: [tape, assistant, companion, markup].join('\n') + `
+      window.paints = [];
+      window.fixture = () => Object.assign(kontoraAssistant('${bot ? 'scout' : ''}'), kontoraCompanion(), kontoraAssistantMarkup(), {
+        assistantThread: { id: 'a' }, assistantOpen: true, isMobile: ${!bot}, botsChatHighlight: null,
+        currentView: 'bots', botsId: 'scout', botsChat: true, _assistantMarkRead(cursor) { window.read = cursor; },
+        assistantWindow: 1200, _assistantActivityLoaded: true,
+        assistantMessages: [{ n: 1, text: 'Start' }],
+        assistantEvents: Array.from({ length: 1199 }, (_, i) => i === 48 || i === 49
+          ? { kind: 'tool', tool: 'Read', result: 'ok' } : { kind: 'text', text: 'Row ' + i }),
+        setProse(el, text) { paints.push(text); el.textContent = text; },
+      });` });
+    await page.addScriptTag({ content: source('static/vendor/alpinejs@3.17.6/cdn.min.js') });
+    await page.evaluate(id => {
+      window.chat = Alpine.$data(document.getElementById('root'));
+      window.thread = document.getElementById(id);
+      thread.scrollTop = thread.scrollHeight;
+    }, id);
+    await page.waitForFunction(() => !thread.textContent.includes('Start') && thread.textContent.includes('Row 1198') && thread.querySelectorAll('.ticket-prose').length < 200);
+    const painted = await page.evaluate(async () => {
+      paints.length = 0;
+      chat._mergeAssistantActivity({ offset: 1199, tape: { events: [{ kind: 'text', text: 'Latest reply' }] } });
+      await Alpine.nextTick();
+      return paints;
+    });
+    assert.deepEqual(painted, ['Latest reply']);
+    if (bot) {
+      await page.evaluate(() => chat._assistantReadActivity({ unread: 10, first_unread: 'e450', read_through: 'cursor' }));
+      await page.waitForFunction(() => Math.abs(thread.querySelector('[data-assistant-new-divider]')?.getBoundingClientRect().top - thread.getBoundingClientRect().top - 12) < 2);
+      assert.equal(await page.evaluate(() => window.read), 'cursor');
+      await page.evaluate(() => chat.assistantBotFocusTurn(1));
+      await page.waitForFunction(() => Math.abs(thread.querySelector('[data-bot-turn="1"]')?.getBoundingClientRect().top - thread.getBoundingClientRect().top - 80) < 2);
+    } else {
+      await page.evaluate(() => { thread.scrollTop = 1500; });
+      await page.waitForFunction(() => thread.querySelectorAll('.assistant-tool-row').length === 2);
+      const gap = await page.evaluate(() => {
+        const [a, b] = thread.querySelectorAll('div.mobile-assistant-tool');
+        return b.getBoundingClientRect().top - a.getBoundingClientRect().bottom;
+      });
+      assert.equal(gap, 0, 'consecutive tools stay grouped across a page boundary');
+    }
+    const stayed = await page.evaluate(async () => {
+      const row = thread.querySelector('.ticket-prose');
+      const before = row.getBoundingClientRect().top;
+      chat._mergeAssistantActivity({ offset: 1200, tape: { events: [{ kind: 'text', text: 'Background reply' }] } });
+      await Alpine.nextTick();
+      return row.isConnected && Math.abs(row.getBoundingClientRect().top - before) < 2;
+    });
+    assert.ok(stayed);
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
 });
 
 test('actual Alpine recovers failed writes without changing replacement panes', { skip: process.env.KONTORA_ASSISTANT_BROWSER !== '1' }, async t => {

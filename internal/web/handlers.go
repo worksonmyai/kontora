@@ -16,6 +16,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/attachments"
 	"github.com/worksonmyai/kontora/internal/companion"
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/logfmt"
 	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
 )
@@ -802,6 +803,11 @@ func (s *Server) handleGetActivity(w http.ResponseWriter, r *http.Request) {
 		}
 		tail = n
 	}
+	limit, before, err := activityWindow(r.URL.Query(), r.Header.Get("If-Match"))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	activity, err := s.svc.GetActivity(ActivityQuery{
 		LogTailBytes: tail,
 		ID:           id,
@@ -814,6 +820,10 @@ func (s *Server) handleGetActivity(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
+	if tag := r.Header.Get("If-Match"); tag != "" && tag != activity.ETag {
+		writeJSONError(w, http.StatusPreconditionFailed, "Activity changed. Reload the transcript.")
+		return
+	}
 	if activity.ETag != "" {
 		w.Header().Set("ETag", activity.ETag)
 	}
@@ -821,7 +831,56 @@ func (s *Server) handleGetActivity(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
+	if limit > 0 && activity.Tape != nil {
+		activity.trimEvents(limit, before)
+	}
 	writeJSON(w, http.StatusOK, activity)
+}
+
+func activityWindow(q url.Values, tag string) (limit, before int, err error) {
+	if !q.Has("limit") && !q.Has("before") {
+		return 0, 0, nil
+	}
+	limit, err = strconv.Atoi(q.Get("limit"))
+	if err != nil || limit <= 0 || q.Has("after") {
+		return 0, 0, errors.New("limit must be a positive integer and cannot be combined with after")
+	}
+	if q.Has("before") {
+		before, err = strconv.Atoi(q.Get("before"))
+		if err != nil || before <= 0 || tag == "" {
+			return 0, 0, errors.New("before must be a positive integer and requires If-Match")
+		}
+	}
+	return limit, before, nil
+}
+
+func (a *ActivityInfo) trimEvents(limit, before int) {
+	tape := *a.Tape
+	end := len(tape.Events)
+	if before > 0 {
+		end = min(end, before)
+	}
+	start := max(0, end-limit)
+	// Keep the first command's step and read group identifiable across pages.
+	if start > 0 && tape.Events[start].Kind == "tool" {
+		a.StepStart = start
+		for a.StepStart > 0 && tape.Events[a.StepStart-1].Kind == "tool" {
+			a.StepStart--
+		}
+		if a.StepStart > 0 && tape.Events[a.StepStart-1].Kind == "text" {
+			a.StepStart--
+		}
+		for i := start; i >= 0; i-- {
+			e := tape.Events[i]
+			if e.Kind != "tool" || !strings.EqualFold(e.Tool, "read") || e.ResultState != logfmt.ResultOK {
+				break
+			}
+			a.PriorReads = start - i
+		}
+	}
+	a.Offset = start
+	tape.Events = tape.Events[start:end]
+	a.Tape = &tape
 }
 
 // statsRanges maps a range chip to its window length in days. The client alone

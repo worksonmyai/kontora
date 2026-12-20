@@ -5,12 +5,14 @@
 // throws on a repeated key, so the pane carries its own copies rather than
 // sharing state with the ticket detail view.
 
+import { activityPage } from './activity_pages.js';
 import { resourceOwner } from './board.js';
 import { assistantBotWorkspaceMarkup } from './assistant_markup.js';
 import { stableTapeCount, toolResultRecorded } from './tape.js';
 
 const ASSISTANT_POLL_MS = 1500;
 const ASSISTANT_WINDOW = 200;
+const ASSISTANT_PAGE = 50;
 
 function assistantRaw(value) {
   return globalThis.Alpine?.raw ? globalThis.Alpine.raw(value) : value;
@@ -168,6 +170,7 @@ export function kontoraAssistant(botID = '', floating = false) {
     // must not read a function where a boolean is expected.
     assistantExpanded: Object.create(null),
     assistantWindow: ASSISTANT_WINDOW,
+    _assistantJumpPage: null,
 
     _assistantPoll: null,
     _assistantCursor: 0,
@@ -321,10 +324,9 @@ export function kontoraAssistant(botID = '', floating = false) {
         const index = rows.findIndex(row => row.key === data.first_unread);
         if (index >= 0) {
           this.assistantNewDivider = { key: data.first_unread, count: data.unread };
-          this.assistantWindow = Math.max(this.assistantWindow, rows.length - index);
           this._assistantStick = false;
           const context = this._assistantContextToken();
-          this.$nextTick(() => {
+          this._assistantRevealRow(index, () => {
             if (!this._assistantContextCurrent(context) || !this.assistantChatVisible() || !this.assistantNewDivider) return;
             const el = this._assistantScrollEl();
             const divider = el?.querySelector('[data-assistant-new-divider]');
@@ -405,6 +407,17 @@ export function kontoraAssistant(botID = '', floating = false) {
       });
     },
 
+    // A jump can target an unmounted page. Mount it before the next tick
+    // measures the unread divider or the requested bot turn.
+    _assistantRevealRow(index, place) {
+      this.assistantWindow = Math.max(this.assistantWindow, this._assistantHistoryRows().length - index);
+      this._assistantJumpPage = Math.floor(index / ASSISTANT_PAGE);
+      this.$nextTick(() => {
+        this._assistantJumpPage = null;
+        place();
+      });
+    },
+
     _assistantResetBotScrollPadding() {
       const style = this._assistantScrollEl()?.style;
       style?.removeProperty('--bot-chat-turn-before');
@@ -428,9 +441,8 @@ export function kontoraAssistant(botID = '', floating = false) {
       const rows = this._assistantHistoryRows();
       const index = rows.findIndex(row => row.msg?.n === turn);
       if (index < 0) return;
-      this.assistantWindow = Math.max(this.assistantWindow, rows.length - index);
       const context = this._assistantContextToken();
-      this.$nextTick(() => {
+      this._assistantRevealRow(index, () => {
         if (!this._assistantContextCurrent(context) || botTurnJump !== turn) return;
         const el = this._assistantScrollEl();
         const target = el?.querySelector('[data-bot-turn="' + turn + '"]');
@@ -1316,11 +1328,12 @@ export function kontoraAssistant(botID = '', floating = false) {
       const events = (data.tape && data.tape.events) || [];
       const offset = data.offset || 0;
       // Partial-only responses can repeat the unchanged, unstable tool suffix.
-      const unchanged = offset + events.length === this.assistantEvents.length &&
-        events.every((event, i) => assistantEqual(event, this.assistantEvents[offset + i]));
-      if (!unchanged) this.assistantEvents = this.assistantEvents.slice(0, offset).concat(events);
+      const previous = assistantRaw(this.assistantEvents);
+      const unchanged = offset + events.length === previous.length &&
+        events.every((event, i) => assistantEqual(event, previous[offset + i]));
+      if (!unchanged) this.assistantEvents = previous.slice(0, offset).concat(events);
       if (Array.isArray(data.runs) && !assistantEqual(this._assistantRuns, data.runs)) this._assistantRuns = data.runs;
-      this._assistantCursor = stableTapeCount(this.assistantEvents);
+      this._assistantCursor = stableTapeCount(assistantRaw(this.assistantEvents));
       // After the splice, so the swap is one paint. Before the setter, which
       // stops the caret once the turn is over.
       this._assistantAdoptPartial(data);
@@ -1601,14 +1614,18 @@ export function kontoraAssistant(botID = '', floating = false) {
     // events: nothing orders them, and dropping the first message to the bottom
     // would be the worse guess.
     _assistantHistoryRows() {
-      const events = this.assistantEvents;
-      const messages = this.assistantMessages;
-      const rawEvents = assistantRaw(events);
-      const rawMessages = assistantRaw(messages);
+      const events = assistantRaw(this.assistantEvents);
+      const messages = assistantRaw(this.assistantMessages);
       const rawRuns = assistantRaw(this._assistantRuns);
-      if (history.events === rawEvents && history.messages === rawMessages && history.runs === rawRuns) return history.rows;
-      const rows = [];
-      history = { events: rawEvents, messages: rawMessages, runs: rawRuns, rows, visible: null, start: -1 };
+      if (history.events === events && history.messages === messages && history.runs === rawRuns) return history.rows;
+      const rows = [], previous = history.rows;
+      history = { events, messages, runs: rawRuns, rows, visible: null, start: -1, pages: history.pages };
+      // Alpine refreshes every binding when a keyed row gets a new object.
+      // A poll can repeat unchanged messages and tools beside a late result.
+      const append = row => {
+        const old = previous[rows.length];
+        rows.push(old?.key === row.key && assistantEqual(old, row) ? old : row);
+      };
       let day = null, turn = null;
       const message = (m, i) => {
         const row = { key: 'm' + m.n + '-' + i, msg: m };
@@ -1634,10 +1651,10 @@ export function kontoraAssistant(botID = '', floating = false) {
             const next = completed === null ? null : new Date(completed).toDateString();
             const row = { key: 'r' + run.automation_id + ':' + run.n, run };
             if (next && next !== day) row.day = day = next;
-            rows.push(row);
+            append(row);
           } else {
             if (!all && (started === null || started > at)) break;
-            rows.push(message(messages[mi], mi));
+            append(message(messages[mi], mi));
             mi++;
           }
         }
@@ -1646,7 +1663,7 @@ export function kontoraAssistant(botID = '', floating = false) {
       if (!events.some((e) => assistantMs(e.time) !== null)) {
         insert(null, true);
         if (messages.length > 1) turn = null;
-        for (let i = 0; i < events.length; i++) rows.push(event(events[i], i));
+        for (let i = 0; i < events.length; i++) append(event(events[i], i));
         return rows;
       }
 
@@ -1656,7 +1673,7 @@ export function kontoraAssistant(botID = '', floating = false) {
         const t = assistantMs(events[i].time);
         if (t !== null) at = t;
         if (at !== null) insert(at);
-        rows.push(event(events[i], i));
+        append(event(events[i], i));
       }
       insert(null, true);
       return rows;
@@ -1670,6 +1687,41 @@ export function kontoraAssistant(botID = '', floating = false) {
         history.visible = rows.slice(start);
       }
       return history.visible;
+    },
+
+    assistantThreadPages() {
+      const rows = this._assistantHistoryRows();
+      const start = Math.max(0, rows.length - this.assistantWindow);
+      const virtual = rows.length - start > ASSISTANT_WINDOW;
+      const groupTools = !botID && this.isMobile;
+      const pages = new Map();
+      // Load earlier must not move existing rows into different Alpine scopes.
+      for (let i = start; i < rows.length;) {
+        const key = Math.floor(i / ASSISTANT_PAGE);
+        const end = (key + 1) * ASSISTANT_PAGE;
+        const items = rows.slice(i, end);
+        const beforeTool = groupTools && i > start && rows[i - 1].event?.kind === 'tool';
+        const afterTool = groupTools && rows[end]?.event?.kind === 'tool';
+        const old = history.pages?.get(key);
+        if (old && old.virtual === virtual && old.beforeTool === beforeTool && old.afterTool === afterTool &&
+            old.items.length === items.length && old.items.every((row, j) => row === items[j])) {
+          pages.set(key, old);
+        } else if (!botID || items.some(row => row.event?.kind !== 'model')) {
+          pages.set(key, { key, items, virtual, beforeTool, afterTool });
+        }
+        i = end;
+      }
+      history.pages = pages;
+      return [...pages.values()];
+    },
+
+    assistantPage(el) {
+      const root = el.closest('[data-assistant-transcript]').parentElement;
+      return {
+        // The last page can grow while the reader is looking at earlier rows.
+        ...activityPage(root, () => this._assistantScrollToEnd()),
+        assistantThreadRows() { return this.spacer ? [] : this.page.items; },
+      };
     },
 
     assistantHiddenRows() {

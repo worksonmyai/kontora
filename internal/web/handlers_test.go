@@ -2007,6 +2007,14 @@ func TestHandleGetActivityTailBytes(t *testing.T) {
 }
 
 func TestHandleGetActivity(t *testing.T) {
+	page := func(ActivityQuery) (ActivityInfo, error) {
+		read := logfmt.Event{Kind: "tool", Tool: "Read", ResultState: logfmt.ResultOK}
+		return ActivityInfo{Source: "events", ETag: `"snapshot"`, Tape: &logfmt.Tape{
+			Totals: logfmt.Usage{Input: 42}, Events: []logfmt.Event{
+				{Kind: "model"}, {Kind: "text", Text: "note"}, read, read, read, {Kind: "text", Text: "last"},
+			},
+		}}, nil
+	}
 	cases := []struct {
 		name       string
 		query      string
@@ -2016,6 +2024,38 @@ func TestHandleGetActivity(t *testing.T) {
 		wantETag   string
 		assert     func(t *testing.T, body string)
 	}{
+		{
+			name: "last events retain absolute positions and totals", query: "?limit=2", activityFn: page,
+			wantStatus: http.StatusOK, wantETag: `"snapshot"`,
+			assert: func(t *testing.T, body string) {
+				var got ActivityInfo
+				require.NoError(t, json.Unmarshal([]byte(body), &got))
+				require.Len(t, got.Tape.Events, 2)
+				assert.Equal(t, "last", got.Tape.Events[1].Text)
+				assert.Equal(t, 42, got.Tape.Totals.Input)
+				assert.Equal(t, 4, got.Offset)
+				assert.Equal(t, 2, got.PriorReads)
+				assert.Equal(t, 1, got.StepStart)
+			},
+		},
+		{
+			name: "earlier page excludes before", query: "?limit=200&before=4", activityFn: page,
+			headers: map[string]string{"If-Match": `"snapshot"`}, wantStatus: http.StatusOK, wantETag: `"snapshot"`,
+			assert: func(t *testing.T, body string) {
+				var got ActivityInfo
+				require.NoError(t, json.Unmarshal([]byte(body), &got))
+				require.Len(t, got.Tape.Events, 4)
+				assert.Zero(t, got.Offset)
+				assert.Equal(t, "note", got.Tape.Events[1].Text)
+			},
+		},
+		{
+			name: "changed snapshot cannot supply an earlier page", query: "?limit=200&before=4", activityFn: page,
+			headers: map[string]string{"If-Match": `"old"`}, wantStatus: http.StatusPreconditionFailed,
+		},
+		{name: "zero limit", query: "?limit=0", wantStatus: http.StatusBadRequest},
+		{name: "missing validator", query: "?limit=200&before=4", wantStatus: http.StatusBadRequest},
+		{name: "conflicting cursors", query: "?limit=200&after=2", wantStatus: http.StatusBadRequest},
 		{
 			name:  "structured tape",
 			query: "?stage=review&run=1",

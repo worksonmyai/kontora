@@ -14803,7 +14803,7 @@ function activityHarness(responses, ticket = RUNNING_TICKET) {
     },
     clearTimeout: (id) => timers.delete(id),
     fetch: async (url, init = {}) => {
-      calls.push({ url, ifNoneMatch: ((init && init.headers) || {})["If-None-Match"] || null });
+      calls.push({ url, ifNoneMatch: init.headers?.['If-None-Match'] || null, ifMatch: init.headers?.['If-Match'] });
       const [status, body, etag, hold] = responses.shift() || [500, {}, null];
       const response = {
         ok: status >= 200 && status < 300,
@@ -14848,6 +14848,48 @@ function activityHarness(responses, ticket = RUNNING_TICKET) {
   };
 }
 
+test('earlier Activity pages keep absolute event positions and resume the live cursor', async () => {
+  const page = offset => livePayload(Array.from({ length: 200 }, (_, i) => tapeEvent(offset + i)), { offset });
+  const h = activityHarness([[200, page(400), 'a'], [200, page(200), 'a'],
+    [200, livePayload([tapeEvent(600)], { offset: 600 }), 'b'], [412], [200, page(0), 'c']]);
+  await h.state.fetchActivity('commit', 0);
+  h.state.logFollow = false;
+  assert.equal(h.state.hiddenTapeEventCount(), 400);
+  const last = h.state.activitySteps().at(-1).key;
+  await h.state.loadEarlierTapeEvents();
+  assert.equal(h.calls[1].ifMatch, 'a');
+  assert.match(h.calls[1].url, /&limit=200&before=400$/);
+  assert.equal(h.state.activitySteps().at(-1).key, last);
+  assert.equal(h.state.activitySteps()[0].idx, 200);
+  await h.tick();
+  assert.match(h.calls[2].url, /&after=600$/);
+  assert.equal(h.state.tapeEvents().length, 401);
+  assert.equal(h.state.hiddenTapeEventCount(), 200);
+  await h.state.loadEarlierTapeEvents();
+  assert.equal(h.calls[3].ifMatch, 'b');
+  assert.match(h.calls[4].url, /&limit=601$/);
+  assert.equal(h.state.tapeEvents().length, 200, 'a changed transcript replaces both pages');
+  assert.equal(h.state.hiddenTapeEventCount(), 0);
+});
+
+test('earlier Activity failure can retry and an obsolete page cannot overwrite another run', async () => {
+  const first = livePayload([tapeEvent(200)], { offset: 200 });
+  const h = activityHarness([[200, first, 'a'], [500], [200, livePayload(Array.from({ length: 200 }, (_, i) => tapeEvent(i))), 'a', true],
+    [200, livePayload([tapeEvent(1)]), 'b']]);
+  await h.state.fetchActivity('commit', 0);
+  await h.state.loadEarlierTapeEvents();
+  assert.equal(h.state.activityEarlierError, true);
+  assert.equal(h.pending(), 1);
+  const loading = h.state.loadEarlierTapeEvents();
+  await h.state.loadEarlierTapeEvents();
+  assert.equal(h.calls.length, 3);
+  await h.state.fetchActivity('review', 0);
+  await h.release();
+  await loading;
+  assert.deepEqual(h.state.tapeEvents(), [tapeEvent(1)]);
+  assert.equal(h.state.activityEarlierLoading, false);
+});
+
 test("phone activity fetches its target, polls, and re-arms the cached live transcript", async () => {
   const h = activityHarness([
     [200, livePayload([tapeEvent(0)]), '"a"'],
@@ -14863,7 +14905,7 @@ test("phone activity fetches its target, polls, and re-arms the cached live tran
   assert.equal(closed, 1);
   assert.equal(h.state.activeTab, 'activity');
   assert.equal(h.state.outputContainerID('activity'), 'activity-scroll');
-  assert.match(h.calls[0].url, /\/api\/tickets\/kon-1\/activity\?stage=commit&run=0&log_tail_bytes=262144$/);
+  assert.match(h.calls[0].url, /\/api\/tickets\/kon-1\/activity\?stage=commit&run=0&log_tail_bytes=262144&limit=200$/);
   assert.equal(h.pending(), 1);
   assert.equal(h.delay(), 2000);
   await h.tick();
@@ -14906,7 +14948,7 @@ for (const hiddenTab of ['ticket', 'terminal']) for (const live of [false, true]
         assert.equal(h.pending(), live ? 1 : 0);
       } else {
         assert.equal(h.calls.length, 2, 'automatic selection refreshes a stale cached transcript');
-        assert.match(h.calls[1].url, advance === 'stage' ? /activity\?stage=code&run=0&log_tail_bytes=262144$/ : /activity\?stage=plan&run=1&log_tail_bytes=262144$/);
+        assert.match(h.calls[1].url, advance === 'stage' ? /activity\?stage=code&run=0&log_tail_bytes=262144&limit=200$/ : /activity\?stage=plan&run=1&log_tail_bytes=262144&limit=200$/);
         assert.deepEqual(h.state.tapeEvents().map(e => e.text), ['line 1']);
         assert.equal(h.pending(), 1);
       }
@@ -14948,7 +14990,7 @@ test("phone activity on a finished ticket opens the last completed run without p
   Object.assign(h.state, { isMobile: true, activeTab: 'summary' });
   h.state.mobileSwitchTab('activity');
   await flushMicrotasks();
-  assert.match(h.calls[0].url, /activity\?stage=review&run=1&log_tail_bytes=262144$/);
+  assert.match(h.calls[0].url, /activity\?stage=review&run=1&log_tail_bytes=262144&limit=200$/);
   assert.equal(h.state.activity.content, 'finished');
   assert.equal(h.state.activeTab, 'activity');
   assert.equal(h.pending(), 0);
@@ -15122,6 +15164,23 @@ test("an unchanged transcript costs a 304 and changes nothing", async () => {
 
   assert.deepEqual(vmValue(h.state.activity), before);
   assert.equal(h.pending(), 1, "the poll keeps running while the run does");
+});
+
+test('revalidating a completed transcript on restore does not start a live poll', async () => {
+  const h = activityHarness([
+    [200, livePayload([tapeEvent(400)], { offset: 400, live: false }), 'done'],
+    [304, null, 'done'],
+    [200, livePayload([tapeEvent(500)], { offset: 500, live: false }), 'new'],
+  ], TAPE_TICKET);
+  await h.state.fetchActivity('review', 1);
+  for (const index of [400, 500]) {
+    await h.state._loadActivity('review', 1, { merge: true });
+    assert.match(h.calls.at(-1).url, /&limit=200$/);
+    assert.equal(h.calls.at(-1).ifNoneMatch, 'done');
+    assert.equal(h.pending(), 0);
+    assert.deepEqual(h.state.tapeEvents(), [tapeEvent(index)]);
+    assert.equal(h.state.hiddenTapeEventCount(), index);
+  }
 });
 
 test("a failed poll keeps the transcript and only the third one is reported", async () => {

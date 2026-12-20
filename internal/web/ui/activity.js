@@ -22,6 +22,8 @@ export function kontoraActivity() {
   const runsByHistory = new WeakMap();
   return {
     _activityExplicit: false,
+    activityEarlierLoading: false,
+    activityEarlierError: false,
 
     // The newest run the transcript can show from history. Every history entry
     // describes a finished run, so the last one is the most recently completed
@@ -68,7 +70,8 @@ export function kontoraActivity() {
     _stopActivityPoll() {
       if (this._activityPoll !== null) clearTimeout(this._activityPoll);
       this._activityPoll = null;
-      this._activityETag = null;
+      this.activityEarlierLoading = false;
+      this.activityEarlierError = false;
       this._activityFailures = 0;
     },
 
@@ -78,6 +81,7 @@ export function kontoraActivity() {
       this._invalidateStageLogs();
       this._invalidateRawLog();
       this._stopActivityPoll();
+      this._activityETag = null;
       this.activityStage = stage || '';
       this.activityRun = run || 0;
       this.activityLoading = true;
@@ -88,17 +92,28 @@ export function kontoraActivity() {
       await this._loadActivity(stage, run, { merge: false });
     },
 
+    _activityURL(id, stage, run) {
+      return '/api/tickets/' + encodeURIComponent(id) + '/activity'
+        + '?stage=' + encodeURIComponent(stage || '') + '&run=' + (run || 0) + '&log_tail_bytes=262144';
+    },
+
     async _loadActivity(stage, run, { merge = false } = {}) {
       if (!this.outputSubject() || this.importedRun(stage, run)) return;
       var id = this.outputSubject().id;
       var seq = ++this._activityLoadSeq;
-      var url = '/api/tickets/' + encodeURIComponent(id) + '/activity'
-        + '?stage=' + encodeURIComponent(stage || '') + '&run=' + (run || 0) + '&log_tail_bytes=262144';
+      this.activityEarlierLoading = false;
+      var url = this._activityURL(id, stage, run);
       var headers = {};
-      if (merge) {
-        url += '&after=' + stableTapeCount(this.tapeEvents());
-        if (this._activityETag) headers['If-None-Match'] = this._activityETag;
+      const running = this._activityIsRunning(stage, run);
+      const retryLive = running || !!this.activity?.live;
+      const poll = merge && running;
+      if (poll) {
+        url += '&after=' + ((this.activity?.offset || 0) + stableTapeCount(this.tapeEvents()));
+      } else {
+        // Completed runs ignore after. Revalidate only the pages already loaded.
+        url += '&limit=' + Math.max(this.tapeWindow, this.tapeEvents().length);
       }
+      if (merge && this._activityETag) headers['If-None-Match'] = this._activityETag;
       var data = null;
       var res = null;
       try {
@@ -109,21 +124,21 @@ export function kontoraActivity() {
         if (res.status === 304) {
           this._activityFailures = 0;
           this.activityError = null;
-          this._armActivityPoll(stage, run, true);
+          this._armActivityPoll(stage, run, retryLive);
           return;
         }
         if (!res.ok) {
           var err = await res.json().catch(function () { return {}; });
           if (!this._activityCurrent(id, stage, run, seq)) return;
           this._activityFailed(merge, err.error || 'Failed to load activity');
-          this._armActivityPoll(stage, run, merge || this._activityIsRunning(stage, run));
+          this._armActivityPoll(stage, run, retryLive);
           return;
         }
         data = await res.json();
       } catch (e) {
         if (!this._activityCurrent(id, stage, run, seq)) return;
         this._activityFailed(merge, 'Failed to load activity');
-        this._armActivityPoll(stage, run, merge || this._activityIsRunning(stage, run));
+        this._armActivityPoll(stage, run, retryLive);
         return;
       } finally {
         if (this._activityCurrent(id, stage, run, seq)) this.activityLoading = false;
@@ -134,7 +149,7 @@ export function kontoraActivity() {
       this.activityError = null;
       this._activityETag = res.headers.get('ETag');
       if (merge) {
-        this._mergeActivity(data);
+        this._mergeActivity(data, !poll);
       } else {
         this.activity = data;
         this.activityError = null;
@@ -166,7 +181,7 @@ export function kontoraActivity() {
 
     // Splice the new suffix onto the events already held. The server sends its
     // own cursor, which can walk back over tool rows whose results arrived late.
-    _mergeActivity(data) {
+    _mergeActivity(data, replace = false) {
       // A run with no structured record tails the plaintext log, which carries
       // no cursor: the payload is whole every time.
       if (!data.tape) {
@@ -179,8 +194,13 @@ export function kontoraActivity() {
       }
       var existing = this.tapeEvents();
       var offset = data.offset || 0;
-      var events = existing.slice(0, offset).concat((data.tape && data.tape.events) || []);
-      var added = events.length - existing.length;
+      const base = this.activity?.offset || 0;
+      const keep = !replace && offset > 0 && offset >= base;
+      const events = keep ? existing.slice(0, offset - base).concat(data.tape.events || []) : data.tape.events || [];
+      const added = offset + (data.tape.events?.length || 0) - base - existing.length;
+      if (keep) {
+        data = { ...data, offset: base, step_start: this.activity.step_start, prior_reads: this.activity.prior_reads };
+      }
       const position = this._activityPosition();
       // A new object rather than a field write: the autoscroll effect watches
       // the activity property itself.
@@ -376,12 +396,13 @@ export function kontoraActivity() {
 
     activityRows() {
       const events = this.tapeEvents();
-      const start = this.hiddenTapeEventCount();
+      const base = this.activity?.offset || 0;
+      const start = this.hiddenTapeEventCount() - base;
       const live = !!this.activity?.live;
       const stable = live ? stableTapeCount(events) : events.length;
       const rows = [];
       const addEvent = (idx, groupKey) => rows.push({
-        ev: events[idx], idx, end: idx, key: this.toolKey(events[idx], idx), groupKey,
+        ev: events[idx], idx: base + idx, end: base + idx, key: this.toolKey(events[idx], base + idx), groupKey,
       });
       // Key each group by the streak's first read, even outside the window,
       // so loading earlier events preserves disclosure state.
@@ -399,14 +420,15 @@ export function kontoraActivity() {
         const visibleStart = Math.max(i, start);
         // On a live tape, group only if the event immediately after the streak
         // is inside the stable prefix.
-        if (end - i >= 3 && (!live || end < stable)) {
-          const key = 'group:' + this.toolKey(events[i], i);
+        const prior = i === 0 ? this.activity.prior_reads || 0 : 0;
+        if (end - i + prior >= 3 && (!live || end < stable)) {
+          const key = 'group:' + (base + i - prior);
           let expanded = this.expandedTools[key];
           if (expanded === undefined) {
             expanded = false;
-            for (let j = i; j < end && !expanded; j++) expanded = this.toolExpanded(events[j], j);
+            for (let j = i; j < end && !expanded; j++) expanded = this.toolExpanded(events[j], base + j);
           }
-          rows.push({ key, idx: i, end: end - 1, count: end - i, earlier: visibleStart - i, expanded });
+          rows.push({ key, idx: base + i - prior, end: base + end - 1, count: end - i + prior, earlier: visibleStart - i + prior, expanded });
           if (expanded) for (let j = visibleStart; j < end; j++) addEvent(j, key);
         } else {
           for (let j = visibleStart; j < end; j++) addEvent(j);
@@ -419,9 +441,10 @@ export function kontoraActivity() {
     activitySteps() {
       const events = this.tapeEvents();
       const start = this.hiddenTapeEventCount();
-      const firstModel = events.findIndex(ev => ev.kind === 'model');
+      const base = this.activity?.offset || 0;
+      const firstModel = base ? -1 : events.findIndex(ev => ev.kind === 'model');
       const hiddenModel = events[firstModel]?.model === this.activity?.tape?.model ? firstModel : -1;
-      const lastTool = this.activity?.live ? events.findLastIndex(ev => ev.kind === 'tool') : -1;
+      const lastTool = this.activity?.live ? base + events.findLastIndex(ev => ev.kind === 'tool') : -1;
       const entries = [];
       let step;
       let previous;
@@ -436,8 +459,9 @@ export function kontoraActivity() {
         }
         if (ev?.kind === 'text' || !step) {
           const idx = Math.max(row.idx, start);
-          const keyIndex = entries.length === 0 ? this._activityStepStart(events, idx, hiddenModel) : idx;
-          step = { key: 'step:' + this.toolKey(events[keyIndex], keyIndex), keyIndex, idx, end: idx, ev: events[idx],
+          const first = entries.length === 0 ? this._activityStepStart(events, idx - base, hiddenModel) : idx - base;
+          const keyIndex = first === 0 && events[0].kind === 'tool' ? (this.activity.step_start ?? 0) : base + first;
+          step = { key: 'step:' + keyIndex, keyIndex, idx, end: idx, ev: events[idx - base],
             note: ev?.kind === 'text', tools: [], count: 0, programs: [], failed: 0 };
           if (previous && !this.tapePartial('time') && step.ev.time && previous.ev.time) {
             const elapsed = (Date.parse(step.ev.time) - Date.parse(previous.ev.time)) / 1000;
@@ -451,7 +475,7 @@ export function kontoraActivity() {
         if (ev?.kind === 'text') continue;
         step.tools.push(row.count ? row : { ...row, running: row.idx === lastTool && !this.toolFailed(ev) && !toolResultRecorded(ev) });
         if (row.groupKey) continue;
-        const tool = row.count ? events[Math.max(row.idx, start)] : ev;
+        const tool = row.count ? events[Math.max(row.idx, start) - base] : ev;
         step.count += row.count ? row.count - row.earlier : 1;
         if (this.toolFailed(tool)) step.failed++;
         const program = activityProgramName(tool, this.activityToolInput(tool));
@@ -488,13 +512,60 @@ export function kontoraActivity() {
     },
 
     hiddenTapeEventCount() {
-      return Math.max(0, this.tapeEvents().length - this.tapeWindow);
+      return (this.activity?.offset || 0) + Math.max(0, this.tapeEvents().length - this.tapeWindow);
     },
 
-    loadEarlierTapeEvents() {
-      const position = this._activityPosition();
-      this.tapeWindow = Math.min(this.tapeEvents().length, this.tapeWindow + TAPE_WINDOW_SIZE);
-      this._restoreActivityPosition(position, true);
+    async loadEarlierTapeEvents() {
+      if (this.activityEarlierLoading) return;
+      const before = this.activity?.offset || 0;
+      const size = this.tapeWindow + TAPE_WINDOW_SIZE;
+      const events = this.tapeEvents();
+      if (!before || events.length >= size) {
+        const position = this._activityPosition();
+        this.tapeWindow = Math.min(events.length, size);
+        this._restoreActivityPosition(position, true);
+        return;
+      }
+      // A page and a poll must not splice different versions of the same run.
+      const id = this.outputSubject().id;
+      const stage = this.activityStage, run = this.activityRun;
+      const seq = ++this._activityLoadSeq;
+      const current = () => this._activityCurrent(id, stage, run, seq);
+      clearTimeout(this._activityPoll);
+      this._activityPoll = null;
+      this.activityEarlierLoading = true;
+      this.activityEarlierError = false;
+      const url = this._activityURL(id, stage, run);
+      try {
+        let res;
+        if (this._activityETag) {
+          res = await fetch(url + '&limit=' + TAPE_WINDOW_SIZE + '&before=' + before,
+            { headers: { 'If-Match': this._activityETag }, cache: 'no-store' });
+          if (!current()) return;
+        }
+        const refresh = !res || res.status === 412;
+        if (refresh) res = await fetch(url + '&limit=' + size, { cache: 'no-store' });
+        if (!current()) return;
+        if (!res.ok) throw new Error();
+        const page = await res.json();
+        if (!current()) return;
+        const offset = page.offset || 0;
+        if (!page.tape || (!refresh && offset + page.tape.events.length !== before)) throw new Error();
+        const position = this._activityPosition();
+        if (!refresh) page.tape.events = page.tape.events.concat(events);
+        this._activityETag = res.headers.get('ETag');
+        // Updating the existing object avoids triggering follow-to-end on prepend.
+        Object.assign(this.activity, page, { offset, step_start: page.step_start, prior_reads: page.prior_reads, live: !!page.live });
+        this.tapeWindow = Math.min(page.tape.events.length, size);
+        this._restoreActivityPosition(position, true);
+      } catch {
+        if (current()) this.activityEarlierError = true;
+      } finally {
+        if (current()) {
+          this.activityEarlierLoading = false;
+          this._armActivityPoll(stage, run, !!this.activity.live || this._activityIsRunning(stage, run));
+        }
+      }
     },
 
     _activityPosition() {

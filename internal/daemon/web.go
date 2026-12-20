@@ -2389,12 +2389,23 @@ func (d *Daemon) GetChain(id string) (web.ChainInfo, error) {
 	return info, nil
 }
 
-// GetChanges reports the commits and changed files on a ticket's branch
-// relative to the ticket's base branch, or the repository's default branch
-// when the ticket sets none, computed at request time so the data stays
-// available after the worktree is removed. An empty branch field or a branch
-// that no longer exists yields an empty payload rather than an error: the
-// branch may have been merged and deleted.
+// Keep only the last comparison. The parsed strings retain the Git output,
+// so skip the cache when the two commands return more than 1 MiB together.
+const maxCachedChangesOutput = 1 << 20
+
+type changesKey struct {
+	repoPath, baseCommit, branchCommit string
+}
+
+type cachedChanges struct {
+	key     changesKey
+	commits []web.CommitInfo
+	files   []web.FileChangeInfo
+}
+
+// GetChanges compares a ticket's branch with its base or the repository's
+// default branch. A missing branch returns no changes because the user may
+// have deleted the branch after merging it.
 func (d *Daemon) GetChanges(id string) (web.ChangesInfo, error) {
 	d.mu.Lock()
 	ts, ok := d.tickets[id]
@@ -2427,21 +2438,44 @@ func (d *Daemon) GetChanges(id string) (web.ChangesInfo, error) {
 	info.Base = base
 	info.Remote = gitRemoteURL(repoPath)
 
-	if !gitBranchExists(repoPath, branch) {
+	// Use the same commits for the cache, log and diff even if a ref moves
+	// between Git commands. A tag cannot stand in for a deleted branch.
+	out, err := runGit(repoPath, "rev-parse", "--revs-only", "--end-of-options",
+		baseRef+"^{commit}", "refs/heads/"+branch+"^{commit}", "--")
+	if err != nil {
+		if !gitBranchExists(repoPath, branch) {
+			return info, nil
+		}
+		return web.ChangesInfo{}, err
+	}
+	tips := strings.Fields(out)
+	if len(tips) != 2 {
+		return web.ChangesInfo{}, fmt.Errorf("git rev-parse: expected two commits, got %d", len(tips))
+	}
+	key := changesKey{repoPath: repoPath, baseCommit: tips[0], branchCommit: tips[1]}
+	if c := d.lastChanges.Load(); c != nil && c.key == key {
+		info.Commits = slices.Clone(c.commits)
+		info.Files = slices.Clone(c.files)
 		return info, nil
 	}
 
-	commits, err := gitCommits(repoPath, baseRef, branch)
+	log, err := runGit(repoPath, "log", "--no-merges", "--format=%h%x09%s", key.baseCommit+".."+key.branchCommit, "--")
 	if err != nil {
 		return web.ChangesInfo{}, err
 	}
-	info.Commits = commits
-
-	files, err := gitNumstat(repoPath, baseRef, branch)
+	numstat, err := runGit(repoPath, "diff", "--numstat", key.baseCommit+"..."+key.branchCommit, "--")
 	if err != nil {
 		return web.ChangesInfo{}, err
 	}
-	info.Files = files
+	info.Commits = parseGitCommits(log)
+	info.Files = parseGitNumstat(numstat)
+	if len(log)+len(numstat) <= maxCachedChangesOutput {
+		d.lastChanges.Store(&cachedChanges{
+			key:     key,
+			commits: slices.Clone(info.Commits),
+			files:   slices.Clone(info.Files),
+		})
+	}
 	return info, nil
 }
 
@@ -2529,36 +2563,22 @@ func looksLikeHost(s string) bool {
 	return true
 }
 
-// gitCommits lists the commits on branch that are not on base, newest first.
-func gitCommits(repoPath, base, branch string) ([]web.CommitInfo, error) {
-	cmd := exec.Command("git", "log", "--no-merges", "--format=%h%x09%s", base+".."+branch)
-	cmd.Dir = repoPath
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return nil, fmt.Errorf("git log: %s: %w", strings.TrimSpace(string(out)), err)
-	}
+func parseGitCommits(out string) []web.CommitInfo {
 	commits := []web.CommitInfo{}
-	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
 		sha, subject, ok := strings.Cut(line, "\t")
 		if !ok {
 			continue
 		}
 		commits = append(commits, web.CommitInfo{SHA: sha, Subject: subject})
 	}
-	return commits, nil
+	return commits
 }
 
-// gitNumstat lists per-file added/deleted line counts for branch relative to
-// its merge base with base. Binary files report zero counts.
-func gitNumstat(repoPath, base, branch string) ([]web.FileChangeInfo, error) {
-	cmd := exec.Command("git", "diff", "--numstat", base+"..."+branch)
-	cmd.Dir = repoPath
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return nil, fmt.Errorf("git diff: %s: %w", strings.TrimSpace(string(out)), err)
-	}
+// Binary files report zero counts.
+func parseGitNumstat(out string) []web.FileChangeInfo {
 	files := []web.FileChangeInfo{}
-	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
 		parts := strings.SplitN(line, "\t", 3)
 		if len(parts) != 3 {
 			continue
@@ -2567,7 +2587,7 @@ func gitNumstat(repoPath, base, branch string) ([]web.FileChangeInfo, error) {
 		deleted, _ := strconv.Atoi(parts[1])
 		files = append(files, web.FileChangeInfo{Path: parts[2], Added: added, Deleted: deleted})
 	}
-	return files, nil
+	return files
 }
 
 // GetRawConfig returns the daemon's on-disk config file contents.

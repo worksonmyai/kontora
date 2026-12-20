@@ -34,7 +34,7 @@ When the web server is enabled, the following endpoints are exposed:
 | `GET /api/board/activity` | Read primary activity counts without card pages. |
 | `POST /api/tickets/lookup` | Search for tickets, resolve source-qualified references, or read epic and Settings counts. See [Ticket lookup](#ticket-lookup). |
 | `GET /api/tickets/{id}/cost` | Estimate the cost of finished tracked runs from their activity sidecars and the bundled model-price catalog. |
-| `GET /api/tickets/{id}/activity` | Get a run's structured activity, with a plaintext log fallback. Accepts `stage`, `run`, and `after` (for live activity); supports `ETag`/`If-None-Match` revalidation. |
+| `GET /api/tickets/{id}/activity` | Get a run's structured activity, with a plaintext log fallback. Accepts `stage`, `run`, `limit`, `before`, `log_tail_bytes`, and `after` (for live activity); supports `ETag`/`If-None-Match` revalidation. |
 | `DELETE /api/tickets/{id}` | Delete the ticket markdown file without worktree cleanup. Requires `X-Kontora-Confirm: delete-ticket-file`. Only deletes files inside `tickets_dir`. |
 | `POST /api/tickets/{id}/run` | Queue a ticket. For an `open` graph ticket moved during a run, confirm the prior invocation stopped and clear it before queueing. Refuse if the stop is unconfirmed. On a passive epic, explicitly activate a supervisor. See [Epics](#epics). |
 | `POST /api/tickets/{id}/pause` | Pause a running ticket. On an agent epic, stop only its supervisor; running children continue. |
@@ -71,7 +71,7 @@ When the web server is enabled, the following endpoints are exposed:
 | `POST /api/plugins/redeliver` | Requeue one [failed delivery](#plugin-deliveries). Requires authentication. |
 | `POST /api/plugins/{name}/reload` | Reload the config and scripts for the running daemon. See [Plugins](#plugins). |
 | `GET /api/tickets/{id}/logs` | Get uncapped raw logs, optionally by `stage` or by exact `stage` and `run`. |
-| `GET /api/tickets/{id}/activity` | Get structured stage activity or plaintext fallback. Supports `stage`, `run`, `after`, and `log_tail_bytes`. |
+| `GET /api/tickets/{id}/activity` | Get structured stage activity or plaintext fallback. Supports `stage`, `run`, `limit`, `before`, `after`, and `log_tail_bytes`. |
 | `POST /api/tickets/{id}/summary` | Set the ticket's `summary` field (`{"text": "..."}` body). |
 | `GET /api/tickets/{id}/changes` | Commits and changed files on the ticket's branch relative to its `base_branch`, or the repo's default branch when unset. Empty payload when the ticket has no branch or the branch was deleted. |
 | `GET /api/tickets/{id}/chain` | The dependency chain through the ticket: everything it transitively waits on, itself, and everything that transitively waits on it. |
@@ -1118,6 +1118,21 @@ suffix of at most 262,144 bytes. The suffix starts at a complete UTF-8 character
 `log_tail_bytes` is optional. Omitted or zero returns the full plaintext content.
 The maximum is 1,048,576 bytes (1 MiB). Invalid, negative, empty, or over-limit
 values return 400. The limit does not change structured tapes or event cursors.
+
+For structured activity, add `limit=200` to request the last 200 events. The
+response includes totals for the whole run. `offset` is the index of the first
+returned event, or zero when omitted. If a page starts inside a command group,
+`step_start` identifies the start of the step and `prior_reads` counts earlier
+successful reads in the same group. Both default to zero.
+
+To load an earlier page, keep `limit`, set `before` to the current `offset` and
+send the previous `ETag` as `If-Match`. The page ends just before that index.
+If the transcript changed, the server returns 412. Request a new snapshot
+without `before` or `If-Match` rather than joining pages from different runs.
+If no validator is available, increase `limit` to request a larger snapshot.
+`limit` and `before` must be positive integers. Do not combine them with `after`.
+For live polls, add the first loaded page's `offset` to the stable prefix length
+of the events you hold. Omit `limit` and `before` for the poll.
 
 Plaintext responses include these metadata fields when their values are nonzero:
 

@@ -224,6 +224,9 @@ function harness({ status = 200, preference = 'system', dark = true, width = 120
       assert.equal(typeof boardWatch, 'function', 'startup must observe the scoped query');
       boardWatch(state.scopedBoardSignature());
     },
+    dispatch(type, event = {}) {
+      for (const listener of listeners.get(type) || []) listener(event);
+    },
     setVisibility(hidden, advance = 0) {
       now += advance;
       ctx.document.hidden = hidden;
@@ -294,6 +297,119 @@ test('narrowing the filter during the first decode cannot publish the old board'
   assert.equal(h.state.ticketsLoadError, null);
 });
 
+test('a cached page releases the connection and resyncs once after each restore', async () => {
+  const h = harness();
+  await openStartup(h);
+  h.dispatch('pageshow', { persisted: false });
+  for (let n = 1; n <= 7; n++) {
+    const old = h.streams.at(-1);
+    h.dispatch('pagehide', { persisted: true });
+    h.setVisibility(true);
+    assert.equal(old.closed, true);
+    assert.equal(h.state.daemonConnected, false);
+    h.tickets.get('kon-1').title = `Changed while away ${n}`;
+    if (n % 2) h.setVisibility(false, 16000);
+    h.dispatch('pageshow', { persisted: true });
+    h.dispatch('online');
+    h.dispatch('pageshow', { persisted: true });
+    old.emit('open');
+    old.fail();
+    await h.flushWork();
+    assert.equal(h.streams.length, n + 1);
+    assert.equal(h.count(BOARD), n, 'wait for the new subscription');
+    assert.equal(h.timerPending(3000), false);
+    assert.equal(h.state.daemonConnected, false);
+    h.streams.at(-1).emit('open');
+    if (!(n % 2)) h.setVisibility(false, 16000);
+    await h.flushWork();
+    assert.equal(h.state.daemonConnected, true);
+    assert.equal(h.timerPending(1500), false);
+    for (const url of [BOARD, ACTIVITY, '/api/config']) assert.equal(h.count(url), n + 1, url);
+    assert.equal(h.state.tickets[0].title, `Changed while away ${n}`);
+  }
+  h.dispatch('pagehide', { persisted: false });
+  assert.ok(h.streams.every(stream => stream.closed));
+});
+
+test('pagehide before the first open transfers startup to the restored stream', async () => {
+  const h = harness();
+  const init = h.state.init();
+  h.dispatch('pagehide', { persisted: true });
+  assert.equal(h.streams[0].closed, true);
+  assert.equal(h.timerPending(1500), false);
+  h.streams[0].emit('open');
+  h.streams[0].fail();
+  h.dispatch('online');
+  h.dispatch('pageshow', { persisted: true });
+  await settle();
+  assert.deepEqual(h.requests, ['/api/config']);
+  h.streams[1].emit('open');
+  await init;
+  await h.flushWork();
+  assert.equal(h.count(BOARD), 1);
+  assert.equal(h.count(ACTIVITY), 1);
+});
+
+test('pagehide cancels a pending retry and a stalled restore still refreshes detail', async () => {
+  const h = harness({ hash: '#/t/kon-detail' });
+  await openStartup(h);
+  h.streams[0].fail();
+  assert.equal(h.timerPending(3000), true);
+  h.dispatch('pagehide', { persisted: true });
+  assert.equal(h.timerPending(3000), false);
+  h.dispatch('pageshow', { persisted: true });
+  h.detail.title = 'While away';
+  h.fireTimer(1500);
+  await h.flushWork();
+  assert.equal(h.state.selectedTicket.title, 'While away');
+  h.detail.title = 'Before subscription';
+  h.streams[1].emit('open');
+  await h.flushWork();
+  assert.equal(h.state.selectedTicket.title, 'Before subscription');
+  assert.equal(h.count(DETAIL), 3);
+  assert.equal(h.count(BOARD), 0);
+});
+
+test('a restore during the first ticket lookup discards the snapshot from before pagehide', async () => {
+  let release;
+  const h = harness({ hash: '#/t/kon-detail', read(url) {
+    if (url !== DETAIL || h.count(DETAIL) !== 1) return;
+    const before = { ...h.detail };
+    return new Promise(resolve => { release = () => resolve(json(before)); });
+  } });
+  const init = openStartup(h);
+  await settle();
+  h.dispatch('pagehide', { persisted: true });
+  h.detail.body = 'Changed while away';
+  h.dispatch('pageshow', { persisted: true });
+  h.streams[1].emit('open');
+  await h.flushWork();
+  release();
+  await init;
+  await h.flushWork();
+  assert.equal(h.state.selectedTicket?.body, h.detail.body);
+  assert.equal(h.count(DETAIL), 2);
+  assert.equal(h.count(BOARD), 0);
+});
+
+test('a stale Pocket ID probe cannot sign out a restored page or schedule a retry', async () => {
+  let reject;
+  const h = harness({ read(url, options) {
+    if (url === '/api/config' && options.cache === 'no-store') return new Promise(resolve => { reject = resolve; });
+  } });
+  await openStartup(h);
+  h.state.pocketIDAuth = true;
+  h.streams[0].fail();
+  h.dispatch('pagehide', { persisted: true });
+  h.dispatch('pageshow', { persisted: true });
+  h.streams[1].emit('open');
+  reject({ ok: false, status: 401 });
+  await h.flushWork();
+  assert.equal(h.state.needsAuth, false);
+  assert.equal(h.state.daemonConnected, true);
+  assert.equal(h.timerPending(3000), false);
+});
+
 test('online, a restored page and reconnect coalesce one trailing board read', async () => {
   let release;
   const h = harness({ read(url, _options, query) {
@@ -302,13 +418,14 @@ test('online, a restored page and reconnect coalesce one trailing board read', a
     return new Promise(resolve => { release = () => resolve(json(before)); });
   } });
   await openStartup(h);
-  for (const listener of h.listeners.get('online')) listener();
-  for (const listener of h.listeners.get('pageshow')) listener({ persisted: true });
+  h.dispatch('online');
   const refresh = h.state.refreshTickets();
   assert.equal(h.count(BOARD), 2);
+  h.dispatch('pagehide', { persisted: true });
   h.tickets.get('kon-1').title = 'Changed while the board read was pending';
-  h.streams[0].emit('open');
-  h.streams[0].emit('open');
+  h.dispatch('pageshow', { persisted: true });
+  h.streams[1].emit('open');
+  h.streams[1].emit('open');
   release();
   await refresh;
   await h.flushWork();
@@ -462,6 +579,9 @@ test('a current board 401 stops the stream and asks the user to sign in', async 
   assert.equal(h.state.needsAuth, true);
   assert.equal(h.streams[0].closed, true);
   assert.equal(h.state.ticketsRefreshing, false);
+  h.dispatch('pagehide', { persisted: true });
+  h.dispatch('pageshow', { persisted: true });
+  assert.equal(h.streams.length, 1);
 });
 
 test('a burst of ticket events during a board decode coalesces one trailing query', async () => {
@@ -730,24 +850,55 @@ test('config refresh updates the idle tab, and theme changes recolor the favicon
   assert.match(decodeURIComponent(h.favicon.href), /<rect .*fill='hsl\(202 80% 35%\)'/);
 });
 
-test('startup waits for an activity 401 before opening cold detail', async () => {
-  let release;
-  const h = harness({ hash: '#/t/kon-detail', read(url) {
-    if (url === ACTIVITY) return new Promise(resolve => { release = resolve; });
+test('a direct ticket waits for subscription and config, then renders while activity is pending', async () => {
+  const gate = gates('/api/config', ACTIVITY);
+  const h = harness({ hash: '#/t/kon-detail', background: true, wait: gate.wait });
+  h.tickets.get('kon-1').status = 'in_progress';
+  h.tickets.get('kon-1').kontora = true;
+  const init = h.state.init();
+  await settle();
+  assert.deepEqual(h.requests, ['/api/config']);
+  h.streams[0].emit('open');
+  await settle();
+  assert.deepEqual(h.requests, ['/api/config', ACTIVITY]);
+  gate.release('/api/config');
+  await settle();
+  assert.equal(h.count(DETAIL), 1);
+  assert.equal(h.state.loading, false);
+  assert.equal(h.state.selectedTicket?.body, h.detail.body);
+  assert.equal(h.state.runningAgents, 0);
+  assert.deepEqual(background(h), none);
+  gate.release(ACTIVITY);
+  await init;
+  await h.flushWork();
+  assert.equal(h.state.runningAgents, 1);
+  assert.deepEqual(background(h), once);
+  assert.equal(h.count(BOARD), 0);
+  assert.equal(h.count(DETAIL), 1);
+});
+
+test('an activity 401 cancels an in-flight direct ticket and keeps the sign-in dialog open', async () => {
+  let reject, complete, signal;
+  const h = harness({ hash: '#/t/kon-detail', background: true, read(url, options) {
+    if (url === ACTIVITY) return new Promise(resolve => { reject = resolve; });
+    if (url === DETAIL) {
+      signal = options.signal;
+      return new Promise(resolve => { complete = resolve; });
+    }
   } });
   const init = openStartup(h);
   await settle();
-  assert.equal(typeof release, 'function');
-  assert.equal(h.count('/api/config'), 1);
-  assert.equal(h.state.loading, true);
-  assert.equal(h.count(DETAIL), 0);
-  release({ ok: false, status: 401 });
+  assert.equal(h.count(DETAIL), 1);
+  reject({ ok: false, status: 401 });
   await init;
-  assert.equal(h.state.loading, false);
+  assert.equal(signal.aborted, true);
+  complete(json(h.detail));
+  await h.flushWork();
   assert.equal(h.state.needsAuth, true);
   assert.equal(h.streams[0].closed, true);
-  assert.equal(h.count(DETAIL), 0);
+  assert.equal(h.state.selectedTicket, null);
   assert.equal(h.count(BOARD), 0);
+  assert.deepEqual(background(h), none);
 });
 
 test('board windows cannot replace the global activity metadata', async () => {
@@ -835,7 +986,7 @@ test('root startup owns settings history and unload listeners and root destructi
   assert.ok(h.state._settingsRefreshSeq > readSeq);
   assert.ok(h.state._settingsRevealSeq > revealSeq);
   assert.equal(h.state._settingsHistory, null);
-  for (const type of ['beforeunload', 'popstate', 'hashchange']) {
+  for (const type of ['beforeunload', 'popstate', 'hashchange', 'online', 'pagehide', 'pageshow', 'visibilitychange']) {
     assert.equal(h.listeners.get(type)?.size, 0, `${type} leaked after destroy`);
   }
   assert.equal(h.streams[0].closed, true);
@@ -1133,9 +1284,21 @@ for (const [name, opened] of [
   });
 }
 
-test('sign-in on a direct ticket link sends no background, detail or board reads', async () => {
+test('a config 401 on a direct ticket link stops startup before the ticket or background reads', async () => {
+  const h = harness({ background: true, hash: '#/t/kon-detail', search: '?token=expired', status: 401 });
+  await openStartup(h);
+  await h.flushWork();
+  assert.equal(h.state.needsAuth, true);
+  assert.match(h.state.authError, /token was rejected/);
+  assert.equal(h.streams[0].closed, true);
+  assert.equal(h.count(DETAIL), 0);
+  assert.equal(h.count(BOARD), 0);
+  assert.deepEqual(background(h), none);
+});
+
+test('when config fails, a direct ticket link still waits for the activity auth check', async () => {
   let reject;
-  const h = harness({ background: true, hash: '#/t/kon-detail', read(url) {
+  const h = harness({ background: true, hash: '#/t/kon-detail', readConfig: () => ({ ok: false, status: 503 }), read(url) {
     if (url === ACTIVITY) return new Promise(resolve => { reject = () => resolve({ ok: false, status: 401 }); });
   } });
   const init = openStartup(h);

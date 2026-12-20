@@ -606,6 +606,8 @@ type ActivityInfo struct {
 	Stale            bool         `json:"stale,omitempty"`
 	Live             bool         `json:"live,omitempty"`
 	Offset           int          `json:"offset,omitempty"` // index of the first event in Tape.Events
+	PriorReads       int          `json:"prior_reads,omitempty"`
+	StepStart        int          `json:"step_start,omitempty"`
 	ContentStart     int64        `json:"content_start,omitempty"`
 	ContentSize      int64        `json:"content_size,omitempty"`
 	ContentTruncated bool         `json:"content_truncated,omitempty"`

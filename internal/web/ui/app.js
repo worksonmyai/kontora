@@ -352,9 +352,7 @@ export function kontoraApp() {
       this._resetActivity();
       this.companionDestroy();
       this.destroyTicketRefresh();
-      clearTimeout(this._sseReconnect);
       clearInterval(this._nowTimer);
-      if (this._eventSource) this._eventSource.close();
       this.assistantDestroy();
     },
 

@@ -6,8 +6,7 @@ import { buildWorkflowGraph, conditionLabel, isPluginWaitKind, pluginWaitDescrip
 // Ticket store and app lifecycle: the columns, the initial load, the SSE
 // stream that keeps them current, and the per-ticket presentation helpers.
 
-// How long the first load waits for the event stream before taking its
-// snapshots anyway.
+// A proxy can hold the stream headers. Limit the wait on startup and after Back or Forward.
 const SSE_OPEN_WAIT_MS = 1500;
 const TICKET_READ_TIMEOUT_MS = 10000;
 const FOREGROUND_GAP_MS = 15000;
@@ -91,7 +90,12 @@ export function kontoraTickets() {
   let activityAgain = false;
   let activityTimer = null;
   let streamGeneration = 0;
-  let initialWaitTimer;
+  let pageHidden = false;
+  let openWaitTimer = null;
+  const clearOpenWait = () => {
+    clearTimeout(openWaitTimer);
+    openWaitTimer = null;
+  };
   // Columns an event patched since the last flush. Any other flush repaints
   // the whole board.
   let patchedColumns = new Set();
@@ -178,10 +182,7 @@ export function kontoraTickets() {
       clearTimeout(activityTimer);
       activityTimer = null;
       this.needsAuth = true;
-      this.daemonConnected = false;
-      clearTimeout(this._sseReconnect);
-      this._eventSource?.close();
-      this._eventSource = null;
+      this._disconnectSSE();
       this._releaseInitialSnapshot();
       for (const controller of reads) controller.abort(new Error('Sign-in required'));
     },
@@ -190,6 +191,7 @@ export function kontoraTickets() {
       let hiddenAt = document.hidden ? Date.now() : null;
       let refreshOnReturn = false;
       const resume = () => {
+        if (pageHidden || openWaitTimer !== null) return;
         if (document.hidden) refreshOnReturn = true;
         else {
           refreshOnReturn = false;
@@ -205,14 +207,28 @@ export function kontoraTickets() {
           hiddenAt = null;
         }
       };
-      const show = event => { if (event.persisted) resume(); };
-      refreshListeners = { resume, visibility, show };
+      // A page in the back/forward cache can keep an HTTP connection open until eviction.
+      const hide = () => {
+        pageHidden = true;
+        this._disconnectSSE();
+      };
+      const show = event => {
+        if (!event.persisted || !pageHidden) return;
+        pageHidden = false;
+        // Visibility can change on either side of pageshow. The new stream owns the refresh.
+        hiddenAt = null;
+        refreshOnReturn = false;
+        this.connectSSE({ restored: true });
+      };
+      refreshListeners = { resume, visibility, hide, show };
       document.addEventListener?.('visibilitychange', visibility);
+      window.addEventListener('pagehide', hide);
       window.addEventListener('pageshow', show);
       window.addEventListener('online', resume);
     },
 
     destroyTicketRefresh() {
+      this._disconnectSSE();
       clearTimeout(activityTimer);
       activityTimer = null;
       this.destroyScopedBoard?.();
@@ -220,8 +236,9 @@ export function kontoraTickets() {
       this._releaseInitialSnapshot();
       for (const controller of reads) controller.abort(new Error('App closed'));
       if (!refreshListeners) return;
-      const { resume, visibility, show } = refreshListeners;
+      const { resume, visibility, hide, show } = refreshListeners;
       document.removeEventListener?.('visibilitychange', visibility);
+      window.removeEventListener('pagehide', hide);
       window.removeEventListener('pageshow', show);
       window.removeEventListener('online', resume);
       refreshListeners = null;
@@ -472,30 +489,29 @@ export function kontoraTickets() {
       // stream that does not open in time (a proxy holding its headers) must
       // not hold the board; its late open resynchronizes as any reconnect does.
       this._holdBackgroundReads();
-      var subscribed = new Promise(resolve => {
-        initialSnapshot = resolve;
-        initialWaitTimer = setTimeout(() => this._releaseInitialSnapshot(), SSE_OPEN_WAIT_MS);
-      });
+      const subscribed = new Promise(resolve => { initialSnapshot = resolve; });
+      this.setupTicketRefresh();
       this.connectSSE();
       const config = this.readTicketColumnConfig({ reportError: true });
       await subscribed;
       if (this._appDestroyed) return;
-      this.setupTicketRefresh();
       const activity = this.refreshBoardActivity();
       const initialRoute = this.parseHash(location.hash);
-      const opensBoard = !this.createLink?.() && initialRoute.view === 'board' && !initialRoute.ticketId && !initialRoute.epicId;
+      const boardRoute = !this.createLink?.() && initialRoute.view === 'board';
+      const opensBoard = boardRoute && !initialRoute.ticketId && !initialRoute.epicId;
+      const opensTicket = boardRoute && !!initialRoute.ticketId;
       this.mobileColumnKey = opensBoard ? initialRoute.columnKey || '' : '';
       if (initialRoute.columnKey) await config;
       this._deriveColumns();
       if (opensBoard) this._boardScopeStarting = false;
-      await Promise.all([opensBoard ? this.refreshTickets() : null, config, activity]);
+      await Promise.all([opensBoard ? this.refreshTickets() : null, config, opensTicket ? null : activity]);
+      // A successful config read confirms access. Otherwise keep the activity check before the ticket lookup.
+      if (opensTicket && !this.configCache) await activity;
       if (this._appDestroyed) return;
       this.loading = false;
       if (this.needsAuth) {
         // The stream answers 401 too; retrying it would only repeat that.
-        clearTimeout(this._sseReconnect);
-        this._eventSource?.close();
-        this._eventSource = null;
+        this._disconnectSSE();
         // Show the login modal instead of a board with a generic error toast.
         // A leftover ?token= in the URL means the previous attempt's token was
         // rejected (a valid one would have been consumed and stripped by the
@@ -510,14 +526,16 @@ export function kontoraTickets() {
       // PR parameters again, but any unrelated query filters still apply.
       const createLink = this.createLink?.();
       if (createLink) history.replaceState(history.state, '', createLink.url);
-      // The requested view's reads go first. The config and ticket reads have
-      // finished: a failed read cannot establish that a column is missing.
       const route = this.applyRoute();
-      // After the auth check, so a pane on a tokenless session does not fire a
-      // second 401 of its own. Nothing waits for these before showing the board.
-      this._startBackgroundReads();
+      // Only the ticket needs to load alongside the counters. A late 401 must still stop background reads.
+      if (opensTicket) {
+        void activity.then(() => {
+          if (!this.needsAuth && !this._appDestroyed) this._startBackgroundReads();
+        });
+      } else this._startBackgroundReads();
       void Promise.allSettled([route, backgroundReads.get('assistant').promise]).then(() => { backgroundShared = false; });
       const routed = await route;
+      if (this._appDestroyed || this.needsAuth) return;
       if (createLink && routed !== false) this.applyCreateLink(createLink);
       this._boardScopeStarting = false;
       this.scopedBoardQueryChanged();
@@ -660,7 +678,6 @@ export function kontoraTickets() {
 
     _releaseInitialSnapshot() {
       var release = initialSnapshot;
-      clearTimeout(initialWaitTimer);
       initialSnapshot = null;
       if (release) release();
     },
@@ -703,6 +720,11 @@ export function kontoraTickets() {
     },
 
     resyncTickets() {
+      // Until the route lookup finishes, refreshTickets has no selected ticket to reload.
+      if (this._applyingRoute != null) {
+        const { ticketId, source } = this.parseHash(location.hash);
+        if (ticketId) this._touchTicket({ id: ticketId, source });
+      }
       return this.refreshTickets({ afterEvent: true });
     },
 
@@ -1290,17 +1312,39 @@ export function kontoraTickets() {
       });
     },
 
-    connectSSE() {
-      if (this._appDestroyed || this.needsAuth) return;
-      if (this._eventSource) this._eventSource.close();
+    _disconnectSSE() {
+      ++streamGeneration;
+      clearOpenWait();
+      clearTimeout(this._sseReconnect);
+      this._sseReconnect = null;
       this.daemonConnected = false;
-      const generation = ++streamGeneration;
+      if (!this._eventSource) return;
+      this._eventSource.close();
+      this._eventSource = null;
+      // The stream can miss the event that enables the Plannotator button again.
+      this.plannotatorInFlight = {};
+      plannotatorStarts.clear();
+    },
+
+    connectSSE({ restored = false } = {}) {
+      if (pageHidden || this._appDestroyed || this.needsAuth) return;
+      this._disconnectSSE();
+      const generation = streamGeneration;
+      const current = () => generation === streamGeneration && !this.needsAuth && !this._appDestroyed;
       const es = new EventSource('/api/events');
       this._eventSource = es;
+      const fallback = () => {
+        if (!current() || openWaitTimer === null) return;
+        clearOpenWait();
+        if (initialSnapshot) this._releaseInitialSnapshot();
+        else void this.resyncTickets();
+      };
+      if (initialSnapshot || restored) openWaitTimer = setTimeout(fallback, SSE_OPEN_WAIT_MS);
       const on = (type, fn) => es.addEventListener(type, event => {
-        if (generation === streamGeneration && !this.needsAuth && !this._appDestroyed) fn(event);
+        if (current()) fn(event);
       });
       on('open', () => {
+        clearOpenWait();
         this.daemonConnected = true;
         if (this.currentView === 'archive') {
           this.archiveLoad();
@@ -1443,31 +1487,24 @@ export function kontoraTickets() {
         }
       });
       es.onerror = async () => {
-        const current = () => generation === streamGeneration && !this.needsAuth && !this._appDestroyed;
         if (!current()) return;
-        es.close();
-        this.daemonConnected = false;
-        // Waiting for a stream that failed only delays the board.
-        this._releaseInitialSnapshot();
-        // Drop any in-flight markers: if a plannotator run completes while SSE
-        // is disconnected, we'll never see the finished event and the button
-        // would stay disabled until a full page refresh.
-        this.plannotatorInFlight = {};
-        plannotatorStarts.clear();
+        fallback();
+        this._disconnectSSE();
+        const disconnected = streamGeneration;
+        const canRetry = () => disconnected === streamGeneration && !this.needsAuth && !this._appDestroyed;
         this.companionDisconnected = true;
         this.companionError = 'Disconnected. Attention may be stale until the daemon reconnects.';
-        clearTimeout(this._sseReconnect);
         if (this.pocketIDAuth) {
           // EventSource does not expose the HTTP status. A dropped connection
           // is not evidence that the session expired.
           try {
             await this.ticketRead(async signal => {
               const response = await fetch('/api/config', { signal, cache: 'no-store' });
-              if (current() && !signal.aborted && response.status === 401) this.requireBoardSignIn(response);
+              if (canRetry() && !signal.aborted && response.status === 401) this.requireBoardSignIn(response);
             });
           } catch { /* Offline or timed out: keep the usual reconnect path. */ }
         }
-        if (current()) this._sseReconnect = setTimeout(() => this.connectSSE(), 3000);
+        if (canRetry()) this._sseReconnect = setTimeout(() => { if (canRetry()) this.connectSSE(); }, 3000);
       };
     },
 

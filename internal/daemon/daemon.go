@@ -620,6 +620,7 @@ type Daemon struct {
 	scheduleRetry map[string]scheduleBackoff
 
 	transcripts transcriptCache
+	lastChanges atomic.Pointer[cachedChanges]
 
 	// assistant holds the dashboard assistant's in-flight turns and the tool
 	// calls parked on a person. It keeps its own lock: a parked write blocks

@@ -66,6 +66,8 @@ const BOT_RUN_CARD = `
   </a>
 </template>`;
 
+// Phone CSS groups consecutive tools with sibling selectors. At a page break,
+// the two inert templates stand in for the tools on the adjacent pages.
 const assistantTranscript = (mobile = false, bot = false) => `
 <div x-show="assistantReadError" x-cloak role="status" class="font-mono text-[11px] text-warn">
   <span x-text="'Transcript updates unavailable. ' + assistantReadError"></span>
@@ -86,7 +88,11 @@ ${bot ? '' : '<div x-show="companionThread()" x-html="companionEvidenceMarkup"><
     </template>`}
   </div>
 </template>
-<template x-for="row in assistantThreadRows()" :key="row.key">
+<template x-for="page in assistantThreadPages()" :key="page.key">
+  <div class="flex flex-col min-w-0 shrink-0" style="gap:inherit" x-data="assistantPage($el)"
+       x-effect="watchPage(page.virtual && page.key !== _assistantJumpPage)"
+       :style="spacer ? { height: spacer + 'px' } : {}">
+<template x-for="row in assistantThreadRows()" :key="row.key" ${mobile ? `:class="{ 'mobile-assistant-tool': page.beforeTool }"` : ''}>
   <div ${bot ? 'class="bot-chat-row" x-show="row.event?.kind !== \'model\'"' : `:class="${mobile ? "row.msg ? 'mobile-assistant-bubble' : row.event?.kind === 'tool' ? 'mobile-assistant-tool' : 'min-w-0'" : "row.msg ? 'assistant-user-bubble' : 'min-w-0'"}"`}>
     ${bot ? '<template x-if="row.day"><div class="bot-chat-day" x-text="assistantBotDayLabel(row.day)"></div></template>' : ''}
     <template x-if="row.key === assistantNewDivider?.key">
@@ -139,6 +145,9 @@ ${bot ? '' : '<div x-show="companionThread()" x-html="companionEvidenceMarkup"><
         </template>
       </div>
     </template>
+  </div>
+</template>
+    ${mobile ? `<template :class="{ 'mobile-assistant-tool': page.afterTool }"></template>` : ''}
   </div>
 </template>
 <!-- Streaming text stays outside the recorded-row loop. -->

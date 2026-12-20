@@ -3685,7 +3685,9 @@
             <div x-show="!isSecondary(selectedTicket) && activeTab === 'diff'"
                  class="h-full flex flex-col bg-surface-frame">
               <div class="flex-1 min-h-0 overflow-y-auto">
-                <div class="max-w-3xl mx-auto px-6 pt-4 pb-6" x-html="detailChangesMarkup"></div>
+                <template x-if="!isSecondary(selectedTicket) && activeTab === 'diff'">
+                  <div class="max-w-3xl mx-auto px-6 pt-4 pb-6" x-html="detailChangesMarkup"></div>
+                </template>
               </div>
             </div>
 
@@ -8642,7 +8644,9 @@
           <div class="mobile-ticket-pane overflow-y-auto" data-detail-scroll="plugin" x-html="pluginMarkup('ticket_tab')" @click="pluginViewClick($event)"></div>
         </template>
         <template x-if="notesMounted()"><div x-show="mobilePanel() === 'notes'" class="flex-1 min-h-0" x-html="detailNotesMarkup"></div></template>
-        <div x-show="mobilePanel() === 'changes'" data-detail-scroll="changes" class="mobile-ticket-pane overflow-y-auto" x-html="detailChangesMarkup"></div>
+        <template x-if="mobilePanel() === 'changes'">
+          <div data-detail-scroll="changes" class="mobile-ticket-pane overflow-y-auto" x-html="detailChangesMarkup"></div>
+        </template>
         <p x-show="mobilePanel() === 'output' && needsLiveInput(selectedTicket)"
            data-detail-scroll="question" class="mobile-live-question shrink-0 max-h-24 overflow-y-auto px-4 py-2 text-sm text-tx-2 whitespace-pre-wrap break-words" x-text="liveQuestion(selectedTicket)"></p>
         <div x-show="mobilePanel() === 'output' && !mobileTerminalTyping()" class="mobile-output-row">

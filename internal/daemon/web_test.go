@@ -1512,6 +1512,63 @@ path: %s
 	require.NoError(t, <-errCh)
 }
 
+func TestDaemon_GetChangesCache(t *testing.T) {
+	h := newHarness(t)
+	d := h.newDaemon(h.cfg)
+	repo := h.repoDir
+	tk := &ticket.Ticket{ID: "tst-chg", Path: repo, Branch: "feature", BaseBranch: "origin/release"}
+	d.tickets[tk.ID] = &ticketState{ticket: tk}
+	get := func() web.ChangesInfo {
+		t.Helper()
+		changes, err := d.GetChanges(tk.ID)
+		require.NoError(t, err)
+		return changes
+	}
+	mustGit(t, repo, "update-ref", "refs/remotes/origin/release", "main")
+	mustGit(t, repo, "branch", "feature")
+	writeFileOnBranch(t, repo, "feature", "a.txt", "one\n")
+
+	trace := filepath.Join(t.TempDir(), "git.trace")
+	t.Setenv("GIT_TRACE", trace)
+	for _, remote := range []string{"", "https://example.com/owner/repo", ""} {
+		mustGit(t, repo, "config", "remote.origin.url", remote)
+		changes := get()
+		assert.Equal(t, remote, changes.Remote)
+		assert.Equal(t, "origin/release", changes.Base)
+		require.Len(t, changes.Commits, 1)
+		require.Len(t, changes.Files, 1)
+		assert.Equal(t, "add a.txt", changes.Commits[0].Subject)
+		assert.Equal(t, "a.txt", changes.Files[0].Path)
+		changes.Commits[0].Subject = "mutated"
+		changes.Files[0].Path = "mutated"
+	}
+	commands, err := os.ReadFile(trace)
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(string(commands), "git log "))
+	assert.Equal(t, 1, strings.Count(string(commands), "git diff "))
+
+	writeFileOnBranch(t, repo, "feature", "b.txt", "two\n")
+	mustGit(t, repo, "tag", "feature", "main")
+	changes := get()
+	assert.Len(t, changes.Commits, 2)
+	assert.Len(t, changes.Files, 2)
+
+	mustGit(t, repo, "update-ref", "refs/remotes/origin/release", "refs/heads/feature")
+	changes = get()
+	assert.Empty(t, changes.Commits)
+	assert.Empty(t, changes.Files)
+
+	// A local branch takes precedence over a remote-tracking branch with the same name.
+	mustGit(t, repo, "branch", "origin/release", "main")
+	assert.Len(t, get().Files, 2)
+	mustGit(t, repo, "tag", "-f", "feature", "refs/heads/feature")
+	mustGit(t, repo, "branch", "-D", "feature")
+	changes = get()
+	assert.Equal(t, "feature", changes.Branch)
+	assert.Empty(t, changes.Commits)
+	assert.Empty(t, changes.Files)
+}
+
 func TestDaemon_GetChain(t *testing.T) {
 	h := newHarness(t)
 	d := h.newDaemon(h.cfg)

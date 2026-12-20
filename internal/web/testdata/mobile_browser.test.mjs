@@ -7110,6 +7110,7 @@ for (const width of [390, 1280]) test(`long Activity keeps the visible page and 
     const rows = pane.locator('.activity-step');
     const earlier = pane.locator('[data-activity-earlier]');
     await expect(earlier).toContainText('4800 hidden');
+    assert.equal(await page.evaluate(() => Alpine.$data(document.body).tapeEvents().length), 200);
     assert.equal(fixture.artifactReads.length, 1);
     // Keep the live toolbar at the same height before and after the simulated poll.
     await page.evaluate(() => { Alpine.$data(document.body).activity.live = true; });
@@ -7121,6 +7122,7 @@ for (const width of [390, 1280]) test(`long Activity keeps the visible page and 
       await earlier.click();
       await expect(earlier).toContainText(`${4800 - i * 200} hidden`);
     }
+    assert.equal(fixture.artifactReads.length, 7);
     await pane.evaluate(el => { el.scrollTop = 0; });
     const first = pane.locator('.activity-step[data-activity-start="3600"]');
     await expect(first).toBeInViewport();
@@ -11585,10 +11587,12 @@ for (const [width, entry] of [[390, 'Changes tab'], [1280, 'header commits']]) {
         const header = page.locator('[data-ticket-meta]');
         await expect(header.getByRole('button', { name: `Copy commit ${commits[0].sha}`, exact: true })).toBeVisible();
         await expect(header.getByText(commits[0].subject, { exact: true })).toBeVisible();
-        await expect(page.getByText('docs/export.md', { exact: true }).filter({ visible: true })).toHaveCount(0);
+        await expect(page.locator('.detail-file')).toHaveCount(0);
         await header.getByRole('button', { name: '1 more commit in Changes', exact: true }).click();
       } else {
         await openTicket(page, 'kon-export');
+        await expect(page.getByRole('button', { name: 'Changes 4' })).toBeVisible();
+        await expect(page.locator('.detail-file')).toHaveCount(0);
         await detailPanel(page, 'Changes');
       }
       const changes = page.getByRole('region', { name: 'Changes', exact: true });
@@ -15588,6 +15592,31 @@ test('idle Assistant shows a missing result on hover and keyboard focus', async 
     await page.keyboard.press('Tab');
     await tool.focus();
     await expect(label).toBeVisible();
+  }, options);
+});
+
+for (const width of [390, 1280]) test(`long Assistant chat restores offscreen tools after loading earlier messages / ${width}px`, async t => {
+  const options = parityAssistantOptions();
+  const events = Array.from({ length: 1200 }, (_, i) => ({ kind: 'tool', id: String(i), tool: 'read',
+    arg: `file-${i}.go`, time: stamp, result_state: 'ok', result: `output ${i}` }));
+  Object.assign(options.assistantThreads[0], { gate: null, events });
+  await withPage(t, width, 'dark', async page => {
+    await openAssistantControl(page);
+    const chat = assistantSurface(page).getByRole('region', { name: 'Chat transcript', exact: true });
+    const earlier = chat.getByRole('button', { name: 'Load earlier messages and events' });
+    const last = chat.getByText('file-1199.go', { exact: true });
+    await last.click();
+    await expect(chat.getByText('output 1199', { exact: true })).toBeVisible();
+    for (let i = 0; i < 5; i++) await earlier.click();
+    await chat.evaluate(el => { el.scrollTop = 0; });
+    const first = chat.getByText('file-0.go', { exact: true });
+    await expect(first).toBeInViewport();
+    await expect(last).toHaveCount(0);
+    await expect.poll(() => chat.locator('.assistant-tool-row').count()).toBeLessThan(200);
+    await chat.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await expect(last).toBeInViewport();
+    await expect(chat.getByText('output 1199', { exact: true })).toBeVisible();
+    await expect(first).toHaveCount(0);
   }, options);
 });
 

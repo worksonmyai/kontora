@@ -578,7 +578,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
       : /^\/api\/(?:assistant\/threads\/[^/]+|bots\/[^/]+\/chat)\/activity$/.test(path) ? ['after']
       : /\/logs$/.test(path) ? ['stage', 'run', 'stage_only']
       : path === '/api/attachments' ? ['name', 'size', 'sha256', 'media_type']
-      : /\/activity$/.test(path) ? ['stage', 'run', 'offset', 'limit', 'after', 'log_tail_bytes'] : [];
+      : /\/activity$/.test(path) ? ['stage', 'run', 'offset', 'limit', 'before', 'after', 'log_tail_bytes'] : [];
     assert.ok([...url.searchParams.keys()].every(k => allowedQuery.includes(k)), `Unexpected query: ${url}`);
     if (method === 'GET') {
       assert.ok(!['/api/tickets', '/api/tickets/archived'].includes(path) &&
@@ -1404,6 +1404,20 @@ export function fixtures({ base, assets, engine }, options = {}) {
             const occurrences = (record.history || []).filter(h => h.stage === stage);
             if (occurrences[run]?.imported) throw new Error(`Imported history has no local artifact: ${id}/${stage}/${run}`);
             const events = options.artifacts?.[`${id}/${stage}/${run}`] || behavior.activityEvents || [{ kind: 'text', text: `Fixture activity revision ${behavior.outputRevision}` }];
+            const limit = Number(url.searchParams.get('limit'));
+            const before = Number(url.searchParams.get('before')) || events.length;
+            if (limit && events.length > 200 && !readQueues.get(path)?.length) {
+              const offset = Math.max(0, before - limit);
+              const read = e => e?.tool?.toLowerCase() === 'read' && e.result_state === 'ok';
+              let prior_reads = 0;
+              while (read(events[offset]) && read(events[offset - prior_reads - 1])) prior_reads++;
+              let step_start = offset;
+              while (step_start && events[step_start].kind === 'tool' && events[step_start - 1].kind !== 'model') step_start--;
+              if (url.searchParams.has('before')) assert.equal(request.headers()['if-match'], '"fixture-tape"');
+              return route.fulfill({ json: { live: active(record), source: 'events', offset, prior_reads, step_start,
+                tape: { events: events.slice(offset, before), model: events.findLast(event => event.kind === 'model')?.model } },
+                headers: { ...authHeaders, ETag: '"fixture-tape"' } });
+            }
             return readResponse(route, path, { live: active(record), source: 'events',
               tape: { events, model: events.findLast(event => event.kind === 'model')?.model } });
           }

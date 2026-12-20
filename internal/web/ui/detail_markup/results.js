@@ -18,7 +18,7 @@ export const DETAIL_CHANGES = `
   <p x-show="isSecondary(selectedTicket)" class="text-xs text-tx-3">Changes are available for primary tickets only.</p>
   <p x-show="selectedTicket && !isSecondary(selectedTicket) && !selectedTicket.branch" class="text-sm text-tx-3">This ticket has no branch yet.</p>
   <p x-show="!isSecondary(selectedTicket) && selectedTicket?.branch && !selectedTicket.path" class="text-sm text-tx-3">Cannot compare commits: no repository path is stored for this ticket.</p>
-  <p x-show="canCompareChanges() && ticketChangesLoading" role="status" class="text-sm text-tx-3">Loading changes…</p>
+  <template x-if="canCompareChanges() && ticketChangesLoading"><p role="status" class="text-sm text-tx-3">Loading changes…</p></template>
   <div x-show="canCompareChanges() && ticketChangesError" role="alert" class="text-sm text-err"><p class="whitespace-pre-wrap" x-text="ticketChangesError"></p><button type="button" :disabled="ticketChangesLoading" @click="fetchChanges(selectedTicket.id)" class="underline">Retry changes</button></div>
   <template x-if="canCompareChanges() && !ticketChangesLoading && !ticketChangesError"><div class="flex flex-col gap-4">
     <p x-show="!ticketChanges?.commits?.length && !ticketChanges?.files?.length" class="text-sm text-tx-3" x-text="diffEmptyText()"></p>

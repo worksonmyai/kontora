@@ -961,6 +961,26 @@ for (const replay of ['clean', 'event', 'reset', 'timeout']) {
   });
 }
 
+for (const status of [200, 401]) {
+  test(`Archive doesn't wait for board counters and respects a late ${status}`, async () => {
+    const gate = gates(ACTIVITY);
+    const h = harness({ hash: '#/archive', background: true, wait: gate.wait, read(url) {
+      if (url === ACTIVITY && status === 401) return { ok: false, status };
+    } });
+    const init = openStartup(h);
+    await settle();
+    assert.equal(gate.pending(ACTIVITY), 1);
+    assert.deepEqual(ids(h.state.archiveRows), ['archived']);
+    assert.equal(h.state.loading, false);
+    assert.deepEqual(background(h), none);
+    gate.release(ACTIVITY);
+    await init;
+    await h.flushWork();
+    assert.equal(h.state.needsAuth, status === 401);
+    assert.deepEqual(background(h), status === 401 ? none : once);
+  });
+}
+
 test('a direct ticket waits for subscription and config, then renders while activity is pending', async () => {
   const gate = gates('/api/config', ACTIVITY);
   const h = harness({ hash: '#/t/kon-detail', background: true, wait: gate.wait });

@@ -551,10 +551,11 @@ export function kontoraTickets() {
       this._deriveColumns();
       if (opensBoard) this._boardScopeStarting = false;
       await Promise.all([opensBoard ? this.refreshTickets() : null, config]);
-      // Only a ticket can load alongside the counters, and only if config confirmed access.
-      // The user can change the hash during either read.
+      // These views don't use board counters or join the shared startup reads.
+      // If config failed, the counters still have to confirm access first.
       let target = this.parseHash(location.hash);
-      if (!this.configCache || target.view !== 'board' || !target.ticketId) {
+      const independent = ['archive', 'stats', 'today', 'settings'].includes(target.view);
+      if (!this.configCache || (!independent && !(target.view === 'board' && target.ticketId))) {
         await activity;
         target = this.parseHash(location.hash);
       }
@@ -587,6 +588,8 @@ export function kontoraTickets() {
         backgroundWait = { navigation: this._navigationSeq, controller };
         await this.ticketRead(() => route, controller).catch(() => {});
         backgroundWait = null;
+      }
+      if (target.ticketId || independent) {
         // A late 401 from the counters must still stop background reads.
         void activity.then(() => {
           if (!this.needsAuth && !this._appDestroyed) this._startBackgroundReads();

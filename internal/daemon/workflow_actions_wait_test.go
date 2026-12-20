@@ -29,7 +29,7 @@ func workflowWaitActionFixture(t *testing.T) *resultFixture {
 	}
 	require.NoError(t, f.tkt.SetField("graph_state", state))
 	f.write(t)
-	f.d.tickets[f.tkt.ID] = newTicketState(f.tkt, f.path)
+	f.d.installTicketLocked(f.tkt.ID, newTicketState(f.tkt, f.path))
 	return f
 }
 
@@ -83,7 +83,7 @@ func TestWorkflowWaitMoveDoesNotRetryUnobservedWait(t *testing.T) {
 	// a refusal from Run as permission for an implicit wait Retry.
 	cached := f.tkt.Clone()
 	cached.GraphState.Wait = nil
-	f.d.tickets[f.tkt.ID] = newTicketState(cached, f.path)
+	f.d.installTicketLocked(f.tkt.ID, newTicketState(cached, f.path))
 	before := f.h.readTask(f.tkt.ID + ".md")
 	require.ErrorIs(t, f.d.MoveTicket(f.tkt.ID, "todo"), web.ErrInvalidState)
 	assert.Equal(t, before, f.h.readTask(f.tkt.ID+".md"))
@@ -93,7 +93,7 @@ func TestWorkflowWaitDeleteAndClaimUseDurableAuthority(t *testing.T) {
 	f := workflowWaitActionFixture(t)
 	cached := f.tkt.Clone()
 	cached.GraphState.Wait = nil
-	f.d.tickets[f.tkt.ID] = newTicketState(cached, f.path)
+	f.d.installTicketLocked(f.tkt.ID, newTicketState(cached, f.path))
 	require.ErrorIs(t, f.d.DeleteTicket(f.tkt.ID), web.ErrInvalidState)
 	require.FileExists(t, f.path)
 	for _, disarmed := range []bool{false, true} {
@@ -245,7 +245,7 @@ func TestWorkflowWaitScheduleRefusesHandEditedOpenWait(t *testing.T) {
 	require.NoError(t, f.tkt.SetField("status", "open"))
 	require.NoError(t, f.tkt.SetSchedule(time.Now().Add(-time.Hour)))
 	f.write(t)
-	f.d.tickets[f.tkt.ID] = newTicketState(f.tkt, f.path)
+	f.d.installTicketLocked(f.tkt.ID, newTicketState(f.tkt, f.path))
 	f.d.promoteDueSchedules(time.Now())
 	got := f.h.readTask(f.tkt.ID + ".md")
 	assert.Equal(t, ticket.StatusOpen, got.Status)

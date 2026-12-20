@@ -22,7 +22,7 @@ func TestDaemonGuardedBodyHTTPUsesFreshBody(t *testing.T) {
 	const id = "guarded"
 	const original = "# Reviewed\r\n\n## Notes\n\n**2026-08-08**\n\nolder note\n## Later\nkeep  \r\n"
 	path := h.writeTicket(id+".md", "---\nid: "+id+"\nstatus: open\n---\n"+original)
-	d.tickets[id] = newTicketState(h.readTask(id+".md"), path)
+	d.installTicketLocked(id, newTicketState(h.readTask(id+".md"), path))
 	stop, err := d.startWebServer(config.Web{Enabled: new(true), Host: "127.0.0.1"}, nil)
 	require.NoError(t, err)
 	t.Cleanup(stop)

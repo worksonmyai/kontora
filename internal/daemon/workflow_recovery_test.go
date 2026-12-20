@@ -47,7 +47,7 @@ func newWorkflowRecoveryFixture(t *testing.T) *resultFixture {
 	f.rec.RepoCommonDir = common
 	f.write(t)
 	require.NoError(t, saveExecution(f.h.cfg, f.rec))
-	f.d.tickets[f.tkt.ID] = newTicketState(f.tkt, f.path)
+	f.d.installTicketLocked(f.tkt.ID, newTicketState(f.tkt, f.path))
 	return f
 }
 
@@ -564,7 +564,7 @@ func TestWorkflowHandoffJournalReplay(t *testing.T) {
 			f.rec.Invocation.DefinitionFingerprint = fingerprint
 			f.rec.Invocation.Verdicts = nil
 			f.write(t)
-			f.d.tickets[f.tkt.ID] = newTicketState(f.tkt, f.path)
+			f.d.installTicketLocked(f.tkt.ID, newTicketState(f.tkt, f.path))
 			path := graphLogPath(f.h.cfg, f.tkt)
 			if mode != "only visit log" {
 				require.NoError(t, os.WriteFile(path, []byte("original check diagnostic"), 0o600))

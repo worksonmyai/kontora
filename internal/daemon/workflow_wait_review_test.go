@@ -321,7 +321,7 @@ func TestWorkflowQueuedProbeReconciliationDeadline(t *testing.T) {
 	state.Wait.Deadline = clock.Now().Add(20 * time.Second)
 	require.NoError(t, before.SetField("graph_state", state))
 	saveWorkflowWaitTestTicket(t, path, before)
-	d.tickets[before.ID] = newTicketState(before, path)
+	d.installTicketLocked(before.ID, newTicketState(before, path))
 	require.Equal(t, 20*time.Second, d.nextWorkflowWait(clock.Now()))
 	clock.Advance(20 * time.Second)
 	d.reconcileWorkflowWaits(context.Background())

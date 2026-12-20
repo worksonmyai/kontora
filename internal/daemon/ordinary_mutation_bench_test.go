@@ -66,7 +66,7 @@ history:
 				b.StopTimer()
 				d.mu.Lock()
 				d.removeQueuedLocked(id)
-				d.tickets[id] = original
+				d.installTicketLocked(id, original)
 				d.mu.Unlock()
 				require.NoError(b, os.WriteFile(path, data, 0o600))
 				b.StartTimer()

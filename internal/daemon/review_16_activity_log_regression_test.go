@@ -42,7 +42,7 @@ history:
 `)
 	tk, err := ticket.ParseFile(path)
 	require.NoError(t, err)
-	d.tickets[tk.ID] = newTicketState(tk, path)
+	d.installTicketLocked(tk.ID, newTicketState(tk, path))
 	require.NoError(t, os.MkdirAll(session.TicketDir(h.logsDir, tk.ID), 0700))
 	exact := session.GraphLogPath(h.logsDir, tk.ID, "step1", "visit", "first")
 	require.NoError(t, os.WriteFile(exact, []byte("original invocation transcript"), 0600))

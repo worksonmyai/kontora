@@ -43,7 +43,7 @@ func TestExecutionClaimRespectsDiskCancellation(t *testing.T) {
 			data, err := tk.Marshal()
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(path, data, 0o644))
-			d.tickets[tk.ID] = newTicketState(tk, path)
+			d.installTicketLocked(tk.ID, newTicketState(tk, path))
 			require.NoError(t, cli.Cancel(h.cfg, tk.ID))
 			d.runTicket(context.Background(), tk.ID)
 			got := h.readTask("tst-claim.md")
@@ -98,7 +98,7 @@ func TestExecutionExceptionalFailuresPreserveMutations(t *testing.T) {
 					}
 					return result, errors.New("runner broke")
 				}))
-				d.tickets["tst-failure"] = newTicketState(h.readTask("tst-failure.md"), path)
+				d.installTicketLocked("tst-failure", newTicketState(h.readTask("tst-failure.md"), path))
 				d.runTicket(context.Background(), "tst-failure")
 				got := h.readTask("tst-failure.md")
 				want := ticket.StatusPaused
@@ -133,7 +133,7 @@ func TestExecutionResultRejectsChangedIdentity(t *testing.T) {
 				now := time.Now()
 				return process.Result{StartedAt: now, ExitedAt: now}, nil
 			}))
-			d.tickets["tst-stale"] = newTicketState(h.readTask("tst-stale.md"), path)
+			d.installTicketLocked("tst-stale", newTicketState(h.readTask("tst-stale.md"), path))
 			d.runTicket(context.Background(), "tst-stale")
 			got := h.readTask("tst-stale.md")
 			assert.Empty(t, got.History)
@@ -177,7 +177,7 @@ func TestExecutionPreparationOwnership(t *testing.T) {
 				}
 				return tc.err
 			}))
-			d.tickets["tst-preflight"] = newTicketState(h.readTask("tst-preflight.md"), path)
+			d.installTicketLocked("tst-preflight", newTicketState(h.readTask("tst-preflight.md"), path))
 			d.runTicket(context.Background(), "tst-preflight")
 			assert.False(t, launched)
 			got := h.readTask("tst-preflight.md")
@@ -220,7 +220,7 @@ func TestExecutionClaimWatcherSnapshot(t *testing.T) {
 			}
 			observed, data := snapshot()
 			d := h.newDaemon(h.cfg)
-			d.tickets[id] = newTicketState(h.readTask(id+".md"), path)
+			d.installTicketLocked(id, newTicketState(h.readTask(id+".md"), path))
 			ctx, cancel, claimed, filePath, branchKey, err := d.claimExecution(t.Context(), h.cfg, id, testLogger(t))
 			require.NoError(t, err)
 			defer d.finishOrdinaryRun(ctx, cancel, id, branchKey, filePath, testLogger(t))
@@ -256,7 +256,7 @@ func TestExecutionClaimRejectsFreshDependency(t *testing.T) {
 		launched = true
 		return process.Result{}, nil
 	}))
-	d.tickets["tst-dependent"] = newTicketState(h.readTask("tst-dependent.md"), path)
+	d.installTicketLocked("tst-dependent", newTicketState(h.readTask("tst-dependent.md"), path))
 	current := h.readTask("tst-dependent.md")
 	require.NoError(t, current.SetField("deps", []string{"tst-prereq"}))
 	data, err := current.Marshal()

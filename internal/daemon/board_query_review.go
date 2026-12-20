@@ -25,53 +25,66 @@ func (d *Daemon) QueryBoardReviewIDs(ctx context.Context, q web.BoardQueryReques
 	if q.Source != "" && q.Source != "primary" {
 		return web.BoardReviewIDs{IDs: []string{}}
 	}
-	partitions := newBoardPartitions(&q)
+	snapshot := d.captureBoard(ctx, &q, true)
+	if snapshot.reviewsPaged {
+		return web.BoardReviewIDs{Paged: true}
+	}
+	partitions := newBoardPartitions(&q, snapshot.now)
 	buckets := make(map[string][]*boardRow)
-	n, ok := d.collectBoardReviews(ctx, &q, &partitions, buckets)
+	n, ok := snapshot.collectReviews(ctx, &q, &partitions, buckets)
 	if !ok {
 		return web.BoardReviewIDs{Paged: true}
 	}
 	// Ordering uses only values captured under the ticket lock.
 	result := web.BoardReviewIDs{IDs: make([]string, 0, n), Groups: partitions.orderedGroups()}
-	appendGroup := func(rows []*boardRow) {
+	appendGroup := func(rows []*boardRow) bool {
+		if ctx.Err() != nil {
+			return false
+		}
 		slices.SortFunc(rows, func(a, b *boardRow) int { return boardColumnOrder(a, b, q.View == "desktop") })
 		for _, row := range rows {
+			if ctx.Err() != nil {
+				return false
+			}
 			result.IDs = append(result.IDs, row.id)
 		}
+		return true
 	}
 	if q.View == "desktop" {
-		appendGroup(buckets[""])
+		if !appendGroup(buckets[""]) {
+			return web.BoardReviewIDs{Paged: true}
+		}
 	} else {
 		for _, group := range result.Groups {
-			appendGroup(buckets[group.Key])
+			if !appendGroup(buckets[group.Key]) {
+				return web.BoardReviewIDs{Paged: true}
+			}
 		}
 	}
 	return result
 }
 
-func (d *Daemon) collectBoardReviews(ctx context.Context, q *web.BoardQueryRequest, partitions *boardPartitions, buckets map[string][]*boardRow) (int, bool) {
-	cfg, name := d.config(), d.boardMachineName()
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	filter := newBoardRowFilter(q)
+func unfilteredBoardReviews(q *web.BoardQueryRequest) bool {
+	return (q.Column == "" || q.Column == string(ticket.StatusHumanReview)) &&
+		q.Text == "" && !q.NeedsInput && q.AgentPick == "" && q.ProjectPick == "" &&
+		len(q.Activity) == 0 && len(q.Flags) == 0 && len(q.Project) == 0 && len(q.Agent) == 0 && len(q.Machine) == 0 && len(q.Epic) == 0
+}
+
+func (s *boardSnapshot) collectReviews(ctx context.Context, q *web.BoardQueryRequest, partitions *boardPartitions, buckets map[string][]*boardRow) (int, bool) {
+	filter := newBoardRowFilter(q, s.now)
 	count, size := 0, 0
-	var c boardCandidate
-	for _, ts := range d.tickets {
+	for c := range s.candidates {
 		if ctx.Err() != nil {
 			return 0, false
 		}
-		if ts.ticket.Status != ticket.StatusHumanReview || !primaryBoardVisible(cfg, ts.ticket) || ts.ticket.ID == "" {
-			continue
-		}
-		d.fillPrimaryBoardCandidate(&c, cfg, ts, name)
 		c.column = string(ticket.StatusHumanReview)
 		basename := c.setProject()
-		if !filter.matchAndCountFacets(nil, &c, basename, boardNeedsInput(c.info), true) {
+		if !filter.matchAndCountFacets(nil, c, basename, boardNeedsInput(c.info), true) {
 			continue
 		}
-		row := newBoardRow(&c)
+		row := newBoardRow(c)
 		if q.View == "phone-column" {
-			partitions.assignGroup(&c, &row)
+			partitions.assignGroup(c, &row)
 			if len(buckets[row.group]) == 0 {
 				size += len(row.group)
 			}
@@ -83,7 +96,7 @@ func (d *Daemon) collectBoardReviews(ctx context.Context, q *web.BoardQueryReque
 		}
 		buckets[row.group] = append(buckets[row.group], &row)
 	}
-	return count, true
+	return count, ctx.Err() == nil
 }
 
 // GetBoardReviewOutcome reads the primary ticket from disk even if the watcher has not seen the latest edit.

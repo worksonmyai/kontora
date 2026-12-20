@@ -179,13 +179,16 @@ func (d *Daemon) annotateRefusal(t *ticket.Ticket) error {
 	if err := refuseActionRun(t, "annotate"); err != nil {
 		return err
 	}
-	if d.isGraphTicket(t) {
-		return fmt.Errorf("%w: automatic ticket annotation is unavailable for graph workflows; edit the ticket manually", web.ErrInvalidState)
-	}
+	return annotationRefusal(d.config(), t.Pipeline, t.Status, t.GraphState != nil, t.AnnotationReturnStatus != "")
+}
+
+func annotationRefusal(cfg *config.Config, pipeline string, status ticket.Status, graph, pending bool) error {
 	switch {
-	case t.Status != annotateStatus:
-		return fmt.Errorf("%w: a ticket in %s cannot be annotated", web.ErrInvalidState, t.Status)
-	case t.AnnotationReturnStatus != "":
+	case graph || cfg.Pipelines[pipeline].IsGraph():
+		return fmt.Errorf("%w: automatic ticket annotation is unavailable for graph workflows; edit the ticket manually", web.ErrInvalidState)
+	case status != annotateStatus:
+		return fmt.Errorf("%w: a ticket in %s cannot be annotated", web.ErrInvalidState, status)
+	case pending:
 		// A second pass would overwrite the pending annotations and record the
 		// parked status as the one to return to.
 		return fmt.Errorf("%w: an annotation run is already pending", web.ErrInvalidState)

@@ -22,7 +22,7 @@ func TestOrdinaryMutationRejectsUnobservedOwnership(t *testing.T) {
 	const id = "tst-edit"
 	before := h.taskMD(id, "open", "one-stage")
 	path := h.writeTicket(id+".md", before)
-	d.tickets[id] = newTicketState(h.readTask(id+".md"), path)
+	d.installTicketLocked(id, newTicketState(h.readTask(id+".md"), path))
 	copyPath := h.writeTicket("foreign 2.md", "---\nid: foreign\ncustom1: null\n---\n# Copy\n")
 	require.NoError(t, ticket.CheckOrdinaryWrite(h.tasksDir))
 	info, err := os.Stat(copyPath)
@@ -62,12 +62,12 @@ func TestOrdinaryMutationRejectsOwnershipOnEitherRead(t *testing.T) {
 	plain := h.taskMD(id, "todo", "one-stage")
 	managed := strings.Replace(plain, "status:", "managed: null\nstatus:", 1)
 	path := h.writeTicket(id+".md", managed)
-	d.tickets[id] = newTicketState(h.readTask(id+".md"), path)
+	d.installTicketLocked(id, newTicketState(h.readTask(id+".md"), path))
 	h.writeTicket(id+".md", plain)
 	require.ErrorIs(t, d.RunTicket(id), ticket.ErrManaged)
 	require.False(t, d.queued[id])
 
-	d.tickets[id] = newTicketState(h.readTask(id+".md"), path)
+	d.installTicketLocked(id, newTicketState(h.readTask(id+".md"), path))
 	err := d.withTicketMutation(func(repo app.MutationRepository) error {
 		h.writeTicket(id+".md", managed)
 		_, err := repo.Get(id)
@@ -86,7 +86,7 @@ func TestOrdinaryMutationChecksOwnershipAfterWaiting(t *testing.T) {
 	d := h.newDaemon(h.cfg)
 	const id = "tst-writer"
 	path := h.writeTicket(id+".md", h.taskMD(id, "open", "one-stage"))
-	d.tickets[id] = newTicketState(h.readTask(id+".md"), path)
+	d.installTicketLocked(id, newTicketState(h.readTask(id+".md"), path))
 	done := make(chan error, 1)
 	require.NoError(t, ticket.WithBoardMutation(h.tasksDir, func() error {
 		lock, err := filepath.EvalSymlinks(filepath.Join(h.tasksDir, ".kontora", "mutation.lock"))
@@ -123,7 +123,7 @@ func TestMoveToTodoChoosesFromDisk(t *testing.T) {
 			d := h.newDaemon(h.cfg)
 			const id = "tst-move"
 			path := h.writeTicket(id+".md", h.taskMD(id, tc.cached, "one-stage"))
-			d.tickets[id] = newTicketState(h.readTask(id+".md"), path)
+			d.installTicketLocked(id, newTicketState(h.readTask(id+".md"), path))
 			h.writeTicket(id+".md", strings.Replace(h.taskMD(id, tc.disk, "one-stage"), "status:", "attempt: 3\nstatus:", 1))
 			require.NoError(t, d.MoveTicket(id, "todo"))
 			saved := h.readTask(id + ".md")

@@ -113,7 +113,7 @@ func TestWorkflowWaitFrozenSuspensionRecovery(t *testing.T) {
 			}))
 			path := h.writeTicket("tst-wait.md", h.taskMD("tst-wait", "todo", "wait-graph"))
 			t.Cleanup(func() { require.NoError(t, os.Chmod(path, 0o644)) })
-			first.tickets["tst-wait"] = newTicketState(h.readTask("tst-wait.md"), path)
+			first.installTicketLocked("tst-wait", newTicketState(h.readTask("tst-wait.md"), path))
 			first.runTicket(context.Background(), "tst-wait")
 			journal, err := loadExecution(cfg, "tst-wait")
 			require.NoError(t, err)

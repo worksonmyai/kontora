@@ -362,7 +362,9 @@ func TestMovingAChildDerivesBothEpics(t *testing.T) {
 				return h.readTask("epc-a.md").Status == ticket.StatusInProgress
 			}, 5*time.Second, 20*time.Millisecond)
 
+			assertTicketIndexesMatchScan(t, d)
 			require.NoError(t, tc.move(d))
+			assertTicketIndexesMatchScan(t, d)
 
 			// An epic with no children is open, whichever end it is.
 			assert.Equal(t, ticket.StatusOpen, h.readTask("epc-a.md").Status)

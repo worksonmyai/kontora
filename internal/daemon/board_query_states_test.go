@@ -78,10 +78,10 @@ func TestBoardQueryFilteredStates(t *testing.T) {
 
 func TestBoardQueryStatePages(t *testing.T) {
 	d := boardQueryFixture(0, 0)
-	d.tickets["question"] = &ticketState{ticket: &ticket.Ticket{ID: "question", Status: ticket.StatusInProgress, Kontora: true}}
+	d.installTicketLocked("question", &ticketState{ticket: &ticket.Ticket{ID: "question", Status: ticket.StatusInProgress, Kontora: true}})
 	d.waiting["question"] = waitingState{Since: time.Now()}
 	primary := &ticket.Ticket{ID: "pending", Status: ticket.StatusDone, Path: "/repo", Branch: "topic"}
-	d.tickets[primary.ID] = &ticketState{ticket: primary}
+	d.installTicketLocked(primary.ID, &ticketState{ticket: primary})
 	inputs, ok := d.mergeInputs(primary)
 	require.True(t, ok)
 	d.mergeStates = map[string]mergeStateEntry{primary.ID: {inputs: inputs, value: mergeStateResult{state: "unmerged", target: "main"}}}

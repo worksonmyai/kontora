@@ -1412,7 +1412,7 @@ func TestAnnotate_ConditionalPersistence(t *testing.T) {
 					t.Fatal("no agent should run")
 					return process.Result{}, nil
 				})
-				d.tickets[id] = newTicketState(snapshot.Clone(), path)
+				d.installTicketLocked(id, newTicketState(snapshot.Clone(), path))
 				claim := &executionClaim{expected: executionOf(snapshot), snapshot: snapshot}
 				d.executions[id] = claim
 				ctx := context.WithValue(context.Background(), executionContextKey{}, claim)

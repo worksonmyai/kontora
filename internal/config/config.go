@@ -1857,10 +1857,9 @@ func (c *Config) HooksFor(repoPath, event string) []Hook {
 // with: the prefix of the project that owns the path, or the top-level
 // branch_prefix when the project sets none or the path belongs to no project.
 func (c *Config) BranchPrefixFor(repoPath string) string {
-	if _, project, ok := c.ProjectFor(repoPath); ok && project.BranchPrefix != "" {
-		return project.BranchPrefix
-	}
-	return c.BranchPrefix
+	_, project, _ := c.ProjectFor(repoPath)
+	prefix, _ := c.BranchSettings(project)
+	return prefix
 }
 
 // ValidateNotifyFields accepts nil and empty lists. A resolved channel is
@@ -1954,14 +1953,25 @@ func validateTicketPrefix(prefix string) error {
 // BranchNamingFor returns the branch naming mode for repoPath. A project mode
 // overrides the top-level mode. Empty in-memory configs use the default mode.
 func (c *Config) BranchNamingFor(repoPath string) BranchNaming {
-	mode := c.BranchNaming.Mode
+	_, project, _ := c.ProjectFor(repoPath)
+	_, naming := c.BranchSettings(project)
+	return naming
+}
+
+// BranchSettings applies the overrides from an already resolved project.
+func (c *Config) BranchSettings(project Project) (string, BranchNaming) {
+	prefix := project.BranchPrefix
+	if prefix == "" {
+		prefix = c.BranchPrefix
+	}
+	mode := project.BranchNaming.Mode
+	if mode == "" {
+		mode = c.BranchNaming.Mode
+	}
 	if mode == "" {
 		mode = BranchNamingModeDefault
 	}
-	if _, project, ok := c.ProjectFor(repoPath); ok && project.BranchNaming.Mode != "" {
-		mode = project.BranchNaming.Mode
-	}
-	return BranchNaming{Mode: mode}
+	return prefix, BranchNaming{Mode: mode}
 }
 
 func validateBranchNamingMode(mode string) error {

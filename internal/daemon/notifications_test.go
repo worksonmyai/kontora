@@ -530,7 +530,7 @@ func TestNotifyWaitingFiresOncePerToolCall(t *testing.T) {
 	path := h.writeTicket("n-9.md", notifyTaskMD(h, "n-9", "open", "one-stage", []string{notify.StatusWaiting}, nil))
 	tkt, err := ticket.ParseFile(path)
 	require.NoError(t, err)
-	d.tickets["n-9"] = newTicketState(tkt, path)
+	d.installTicketLocked("n-9", newTicketState(tkt, path))
 
 	since := time.Now().UTC()
 	q1 := &waitingState{Tool: "ask", ToolCallID: "A", Since: since, Question: "first?"}
@@ -555,7 +555,7 @@ func TestNotifyWaitingIgnoresARewordedQuestion(t *testing.T) {
 	path := h.writeTicket("n-10.md", notifyTaskMD(h, "n-10", "open", "one-stage", []string{notify.StatusWaiting}, nil))
 	tkt, err := ticket.ParseFile(path)
 	require.NoError(t, err)
-	d.tickets["n-10"] = newTicketState(tkt, path)
+	d.installTicketLocked("n-10", newTicketState(tkt, path))
 
 	since := time.Now().UTC()
 	d.applyWaitMarker("n-10", &waitingState{Tool: "ask", ToolCallID: "A", Since: since, Question: "first?"})
@@ -869,7 +869,7 @@ func TestNotifyWaitingIgnoresAReturningQuestion(t *testing.T) {
 	path := h.writeTicket("n-11.md", notifyTaskMD(h, "n-11", "open", "one-stage", []string{notify.StatusWaiting}, nil))
 	tkt, err := ticket.ParseFile(path)
 	require.NoError(t, err)
-	d.tickets["n-11"] = newTicketState(tkt, path)
+	d.installTicketLocked("n-11", newTicketState(tkt, path))
 
 	since := time.Now().UTC()
 	mark := func(id, question string) {
@@ -1025,7 +1025,7 @@ func TestSpawnFieldsAreNotWrittenOverALateStatusChange(t *testing.T) {
 	path := h.writeTicket("n-15.md", notifyTaskMD(h, "n-15", "in_progress", "one-stage", []string{"in_progress"}, nil))
 	tkt, err := ticket.ParseFile(path)
 	require.NoError(t, err)
-	d.tickets["n-15"] = newTicketState(tkt, path)
+	d.installTicketLocked("n-15", newTicketState(tkt, path))
 
 	// What PauseTicket does while the run is still inside worktree.Create: it
 	// writes the file from its own re-read and cancels the run.

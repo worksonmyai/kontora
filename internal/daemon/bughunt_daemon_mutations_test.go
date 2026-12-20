@@ -49,7 +49,7 @@ func TestBugHuntDaemonRunningEpicMembership(t *testing.T) {
 				sibling: h.epicChildMD(sibling, "open", epic, "2026-01-02T00:00:00Z"),
 			} {
 				path := h.writeTicket(id+".md", md)
-				d.tickets[id] = newTicketState(h.readTask(id+".md"), path)
+				d.installTicketLocked(id, newTicketState(h.readTask(id+".md"), path))
 			}
 			d.runTicket(context.Background(), child)
 			got := h.readTask(child + ".md")
@@ -69,8 +69,8 @@ func TestBugHuntDaemonParentChangeWaitsForTeardown(t *testing.T) {
 	d := h.newDaemon(h.cfg)
 	epicPath := h.writeTicket("epic-a.md", h.epicMD("epic-a", "open"))
 	childPath := h.writeTicket("child-a.md", h.epicChildMD("child-a", "todo", "epic-a", "2026-01-02T00:00:00Z"))
-	d.tickets["epic-a"] = newTicketState(h.readTask("epic-a.md"), epicPath)
-	d.tickets["child-a"] = newTicketState(h.readTask("child-a.md"), childPath)
+	d.installTicketLocked("epic-a", newTicketState(h.readTask("epic-a.md"), epicPath))
+	d.installTicketLocked("child-a", newTicketState(h.readTask("child-a.md"), childPath))
 	log := testLogger(t)
 	ctx, cancel, _, path, branch, err := d.claimExecution(context.Background(), h.cfg, "child-a", log)
 	require.NoError(t, err)
@@ -108,7 +108,7 @@ func TestBugHuntDaemonExternalIdentityEditParksStoppedRun(t *testing.T) {
 					now := time.Now()
 					return process.Result{StartedAt: now, ExitedAt: now, Termination: process.TerminationProcessGroupGone}, nil
 				}))
-				d.tickets[id] = newTicketState(h.readTask(id+".md"), path)
+				d.installTicketLocked(id, newTicketState(h.readTask(id+".md"), path))
 				d.runTicket(context.Background(), id)
 				got := h.readTask(id + ".md")
 				require.Equal(t, ticket.StatusPaused, got.Status)
@@ -148,7 +148,7 @@ func TestBugHuntDaemonWatcherQueuesEditedSupervisorAfterChild(t *testing.T) {
 	epicPath := h.writeTicket("epic-a.md", h.agentEpicMD("epic-a", "in_progress"))
 	childPath := h.writeTicket("child-a.md", h.epicChildMD("child-a", "open", "epic-a", "2026-01-02T00:00:00Z"))
 	epic := h.readTask("epic-a.md")
-	d.tickets[epic.ID] = newTicketState(epic, epicPath)
+	d.installTicketLocked(epic.ID, newTicketState(epic, epicPath))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	d.running[epic.ID] = cancel
@@ -210,7 +210,7 @@ func TestBugHuntDaemonRetargetRestoresChildrenOnSaveFailure(t *testing.T) {
 				require.NoError(t, err)
 				require.NoError(t, os.WriteFile(path, data, 0644))
 				paths[id], originals[id] = path, data
-				d.tickets[id] = newTicketState(tk, path)
+				d.installTicketLocked(id, newTicketState(tk, path))
 			}
 			require.NoError(t, os.Chmod(paths[failed], 0444))
 			if f, err := os.OpenFile(paths[failed], os.O_WRONLY, 0); err == nil {

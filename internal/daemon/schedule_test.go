@@ -133,7 +133,7 @@ func TestPromoteDueSchedules(t *testing.T) {
 				require.NoError(t, err)
 				h.writeTicket("sch-a.md", string(data))
 				d.mu.Lock()
-				d.tickets["sch-a"] = newTicketState(tk, h.taskPath("sch-a.md"))
+				d.installTicketLocked("sch-a", newTicketState(tk, h.taskPath("sch-a.md")))
 				d.mu.Unlock()
 			},
 			wantStatus:     ticket.StatusOpen,
@@ -528,7 +528,7 @@ func TestScheduleTicketAction(t *testing.T) {
 				require.NoError(t, err)
 				h.writeTicket("sch-a.md", string(data))
 				d.mu.Lock()
-				d.tickets["sch-a"] = newTicketState(tk, h.taskPath("sch-a.md"))
+				d.installTicketLocked("sch-a", newTicketState(tk, h.taskPath("sch-a.md")))
 				d.mu.Unlock()
 			},
 			req:        web.ScheduleTicketRequest{ScheduledAt: at},

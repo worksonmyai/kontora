@@ -99,7 +99,7 @@ func TestWorkflowControlDiscoversLiteralLogsDir(t *testing.T) {
 	d := h.newDaemon(h.cfg, WithWorkflowWaitClock(newWorkflowWaitTestClock()))
 	const id = "tst-control"
 	path := h.writeTicket(id+".md", h.taskMD(id, "todo", "control"))
-	d.tickets[id] = newTicketState(h.readTask(id+".md"), path)
+	d.installTicketLocked(id, newTicketState(h.readTask(id+".md"), path))
 	d.runTicket(t.Context(), id)
 
 	journal := workflowControlPath(h.cfg, id)

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/worktree"
 )
@@ -41,18 +42,33 @@ type mergeStateInputs struct {
 	projectPath  string
 }
 
-func (d *Daemon) mergeInputs(t *ticket.Ticket) (mergeStateInputs, bool) {
-	if t.Status != ticket.StatusDone || t.Path == "" || t.Branch == "" {
-		return mergeStateInputs{}, false
-	}
-	inputs := mergeStateInputs{path: expandTilde(t.Path), branch: mergeBranch{t.Branch, ticketBase(t)}}
+func mergeStateApplies(t *ticket.Ticket) bool {
+	return t.Status == ticket.StatusDone && t.Path != "" && t.Branch != ""
+}
+
+func mergeDeliveryEvidence(t *ticket.Ticket) deliveryEvidence {
 	delivery := selectDelivery(t, t.GraphState, nil)
 	if delivery != (deliveryEvidence{}) && delivery.validate() == nil {
+		return delivery
+	}
+	return deliveryEvidence{}
+}
+
+func (d *Daemon) mergeInputs(t *ticket.Ticket) (mergeStateInputs, bool) {
+	if !mergeStateApplies(t) {
+		return mergeStateInputs{}, false
+	}
+	return d.mergeInputsFor(d.config(), t, mergeDeliveryEvidence(t)), true
+}
+
+func (d *Daemon) mergeInputsFor(cfg *config.Config, t *ticket.Ticket, delivery deliveryEvidence) mergeStateInputs {
+	inputs := mergeStateInputs{path: expandTilde(t.Path), branch: mergeBranch{t.Branch, ticketBase(t)}}
+	if delivery != (deliveryEvidence{}) {
 		inputs.delivery = delivery
 		pr := delivery.pullRequest
 		if pr.HeadBranch == t.Branch {
 			if link, ok := parseGitHubPRURL(pr.URL); ok {
-				if id, project, ok := d.config().ProjectForGitHubRepo(link.repo); ok {
+				if id, project, ok := cfg.ProjectForGitHubRepo(link.repo); ok {
 					inputs.pr, inputs.project, inputs.projectPath = link, id, expandTilde(project.Path)
 				}
 			}
@@ -64,7 +80,7 @@ func (d *Daemon) mergeInputs(t *ticket.Ticket) (mergeStateInputs, bool) {
 			inputs.epic = epic.branch
 		}
 	}
-	return inputs, true
+	return inputs
 }
 
 type mergeStateRefs struct {
@@ -146,10 +162,8 @@ func (d *Daemon) wakeTicketMergeStateLocked(id string) {
 	before := d.mergeStates[id].asEpic
 	d.markMergeStateLocked(id)
 	if before != d.mergeStates[id].asEpic {
-		for child, ts := range d.tickets {
-			if ts.ticket.Parent == id {
-				d.markMergeStateLocked(child)
-			}
+		for child := range d.ticketIndexes.children[id] {
+			d.markMergeStateLocked(child)
 		}
 	}
 }

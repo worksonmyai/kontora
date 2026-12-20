@@ -146,7 +146,7 @@ func TestResultLaunchCommitsBeforeRunner(t *testing.T) {
 		now := time.Now()
 		return process.Result{StartedAt: now, ExitedAt: now, Termination: process.TerminationWindowGone}, nil
 	}))
-	d.tickets[f.tkt.ID] = newTicketState(f.tkt, f.path)
+	d.installTicketLocked(f.tkt.ID, newTicketState(f.tkt, f.path))
 	d.runTicket(context.Background(), f.tkt.ID)
 	assert.Equal(t, 1, calls)
 	assert.Equal(t, ticket.StatusDone, f.h.readTask(resultTicketID+".md").Status)

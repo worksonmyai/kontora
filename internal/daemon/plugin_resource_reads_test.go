@@ -30,7 +30,7 @@ func TestPluginResourceTicketReads(t *testing.T) {
 	d := h.newDaemon(h.cfg)
 	for _, id := range []string{"test-a", "test-b", "other"} {
 		path := h.writeTicket(id+".md", h.taskMD(id, "open", "one-stage"))
-		d.tickets[id] = newTicketState(h.readTask(id+".md"), path)
+		d.installTicketLocked(id, newTicketState(h.readTask(id+".md"), path))
 	}
 	host := d.pluginHost("reader")
 	get := func() web.TicketInfo {
@@ -94,7 +94,7 @@ func TestPluginResourceReadSource(t *testing.T) {
 	})
 	local, err := ticket.ParseBytes([]byte(secondaryDocument("same", "Local", "history: [{stage: build, invocation_id: local}]\n")))
 	require.NoError(t, err)
-	d.tickets["same"] = newTicketState(local, "")
+	d.installTicketLocked("same", newTicketState(local, ""))
 	primary := readPluginResource(t, d, "tickets.query", `{}`)
 	require.Contains(t, primary, `"Local"`)
 	require.NotContains(t, primary, `"Remote"`)
@@ -176,7 +176,7 @@ graph_state:
 ---
 # Test
 `)
-	d.tickets["test"] = newTicketState(h.readTask("test.md"), path)
+	d.installTicketLocked("test", newTicketState(h.readTask("test.md"), path))
 	logDir := filepath.Join(h.logsDir, "test")
 	require.NoError(t, os.MkdirAll(logDir, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(logDir, "build.1.events.json"), []byte(`{"version":1,"agent":"claude","events":[{"kind":"tool","tool":"read","input":"secret","result":"secret"}]}`), 0o600))

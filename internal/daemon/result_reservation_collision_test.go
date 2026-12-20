@@ -42,7 +42,7 @@ func TestResultRecoveryOverlappingBranchReservations(t *testing.T) {
 				data, err := next.Marshal()
 				require.NoError(t, err)
 				f.h.writeTicket("tst-next.md", string(data))
-				f.d.tickets[next.ID] = newTicketState(next, path)
+				f.d.installTicketLocked(next.ID, newTicketState(next, path))
 				_, cancelNext, _, _, _, err := f.d.claimExecution(context.Background(), f.h.cfg, next.ID, f.d.ticketLog(next.ID))
 				if cancelNext != nil {
 					cancelNext()

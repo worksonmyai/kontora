@@ -21,21 +21,23 @@ func TestBoardReviewIDs(t *testing.T) {
 	d.cfg.Store(&config.Config{Projects: map[string]config.Project{"API": {Path: "/repos/server"}}})
 	edge := time.Date(2026, 3, 8, 5, 0, 0, 0, time.UTC)
 	before, later := edge.Add(-time.Minute), edge.Add(time.Hour)
-	add := func(id, title, repo string, at *time.Time) *ticket.Ticket {
+	add := func(id, title, repo string, at *time.Time, edit func(*ticket.Ticket)) {
 		tk := &ticket.Ticket{ID: id, Body: "# " + title, Path: repo, Status: ticket.StatusHumanReview,
 			CompletedAt: at, Agent: "Pi", Kontora: true}
-		d.tickets[id] = &ticketState{ticket: tk}
-		return tk
+		if edit != nil {
+			edit(tk)
+		}
+		d.installTicketLocked(id, &ticketState{ticket: tk})
 	}
-	add("newest", "Newest", "/repos/tools", &later).Agent = "other"
-	match := add("match", "Ready for review", "/repos/server", &edge)
-	match.Parent, match.Attempt = "epic", 1
-	add("read-only", "A read-only ticket", "/repos/server", &edge).Kontora = false
-	add("first", "Same title", "/repos/tools", &before)
-	add("second", "Same title", "/repos/tools", &before).Managed = &ticket.ManagedOwnership{}
-	add("no-date", "Undated", "", nil)
-	add("passive", "Hidden epic", "", &later).Kind = ticket.KindEpic
-	add("done", "Done", "", &later).Status = ticket.StatusDone
+	add("newest", "Newest", "/repos/tools", &later, func(t *ticket.Ticket) { t.Agent = "other" })
+	add("match", "Ready for review", "/repos/server", &edge, func(t *ticket.Ticket) { t.Parent, t.Attempt = "epic", 1 })
+	add("read-only", "A read-only ticket", "/repos/server", &edge, func(t *ticket.Ticket) { t.Kontora = false })
+	add("first", "Same title", "/repos/tools", &before, nil)
+	add("second", "Same title", "/repos/tools", &before, func(t *ticket.Ticket) { t.Managed = &ticket.ManagedOwnership{} })
+	add("no-date", "Undated", "", nil, nil)
+	add("passive", "Hidden epic", "", &later, func(t *ticket.Ticket) { t.Kind = ticket.KindEpic })
+	add("done", "Done", "", &later, func(t *ticket.Ticket) { t.Status = ticket.StatusDone })
+	add("archived", "Old review", "", &later, func(t *ticket.Ticket) { t.Status = ticket.StatusArchived })
 	for _, id := range []string{"match", "foreign"} {
 		d.secondary["team"].board[id] = web.TicketInfo{ID: id, Source: "team", Status: "human_review", FinishedAt: &later}
 	}
@@ -142,10 +144,21 @@ func TestBoardReviewIDLimits(t *testing.T) {
 		q := web.BoardQueryRequest{View: "desktop"}
 		for i := range boardReviewMaxIDs + 1 {
 			id := fmt.Sprintf("review-%05d", i)
-			d.tickets[id] = &ticketState{ticket: &ticket.Ticket{ID: id, Body: "# Review", Status: ticket.StatusHumanReview}}
+			d.installTicketLocked(id, &ticketState{ticket: &ticket.Ticket{ID: id, Body: "# Review", Status: ticket.StatusHumanReview}})
 		}
 		assert.Equal(t, web.BoardReviewIDs{Paged: true}, d.QueryBoardReviewIDs(t.Context(), q))
-		d.tickets["review-00000"].ticket.Status = ticket.StatusDone
+		captured := d.captureBoard(t.Context(), &q, true)
+		assert.True(t, captured.reviewsPaged)
+		assert.Empty(t, captured.primary)
+
+		filtered := q
+		filtered.Text = "review-00001"
+		assert.Equal(t, []string{"review-00001"}, d.QueryBoardReviewIDs(t.Context(), filtered).IDs)
+		assert.Equal(t, web.BoardReviewIDs{Paged: true}, d.QueryBoardReviewIDs(t.Context(), q))
+
+		show := d.tickets["review-00000"]
+		show.ticket.Status = ticket.StatusDone
+		d.installTicketLocked("review-00000", show)
 		got := d.QueryBoardReviewIDs(t.Context(), q)
 		require.Len(t, got.IDs, boardReviewMaxIDs)
 		assert.Equal(t, "review-00001", got.IDs[0])
@@ -156,10 +169,10 @@ func TestBoardReviewIDLimits(t *testing.T) {
 		q := web.BoardQueryRequest{View: "phone-column", Column: "human_review", GroupBy: "project"}
 		path := "/" + strings.Repeat("a", boardReviewMaxBytes-len("project:")-2)
 		for _, id := range []string{"a", "b", "c"} {
-			d.tickets[id] = &ticketState{ticket: &ticket.Ticket{ID: id, Body: "# Review", Path: path, Status: ticket.StatusHumanReview}}
+			d.installTicketLocked(id, &ticketState{ticket: &ticket.Ticket{ID: id, Body: "# Review", Path: path, Status: ticket.StatusHumanReview}})
 		}
 		assert.Equal(t, web.BoardReviewIDs{Paged: true}, d.QueryBoardReviewIDs(t.Context(), q))
-		delete(d.tickets, "c")
+		d.removeTicketLocked("c")
 		assert.Equal(t, []string{"a", "b"}, d.QueryBoardReviewIDs(t.Context(), q).IDs)
 	})
 }

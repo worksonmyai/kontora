@@ -779,91 +779,123 @@ func setGraphHistoryProvenance(h *ticket.HistoryEntry, rec *executionRecord) {
 	h.Continuation = rec.Continuation
 }
 
-func (d *Daemon) reconcileRetainedExecutionLocked(t *ticket.Ticket, path string) bool {
-	if _, retained := d.recoveredReservations[t.ID]; !retained {
-		return false
+// readTicketWithID binds a reread to the registered ticket, not just its path.
+func readTicketWithID(path, id string) (*ticket.Ticket, error) {
+	t, err := ticket.ParseFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if t.ID != id {
+		return nil, fmt.Errorf("%w: %s has ID %q, expected %q", errExecutionChanged, path, t.ID, id)
+	}
+	return t, nil
+}
+
+func (d *Daemon) reconcileRetainedExecutionLocked(t *ticket.Ticket, path string) (handled bool, err error) {
+	id := t.ID
+	if _, retained := d.recoveredReservations[id]; !retained {
+		return false, nil
+	}
+	current := new(*t)
+	reconciled, err := d.reconcileExecutionLocked(current, path)
+	if err != nil {
+		return true, err
 	}
 	recovered := false
-	if !d.reconcileExecutionLocked(t, path) {
-		recovered = d.recoverRetainedOrdinaryExecutionLocked(t, path)
+	if !reconciled {
+		recovered, err = d.recoverRetainedOrdinaryExecutionLocked(current, path)
+		if err != nil {
+			return true, err
+		}
 	}
-	d.tickets[t.ID] = newTicketState(t, path)
+	*t = *current
+	d.installTicketLocked(id, newTicketState(t, path))
 	if recovered {
-		d.broadcastTicketUpdate(t.ID)
+		d.broadcastTicketUpdate(id)
 	}
 	if t.Status == ticket.StatusTodo && *d.config().AutoPickUp {
 		d.enqueueAutomatic(t)
 	}
-	return true
+	return true, nil
 }
 
-func (d *Daemon) recoverRetainedOrdinaryExecutionLocked(t *ticket.Ticket, path string) bool {
+func (d *Daemon) recoverRetainedOrdinaryExecutionLocked(t *ticket.Ticket, path string) (bool, error) {
 	expected := executionOf(t)
 	if !d.confirmRecoveryTerminationLocked(t) {
-		return false
+		return false, nil
 	}
 	// Disk edits can arrive while termination confirmation blocks, even with d.mu held.
-	current, err := ticket.ParseFile(path)
+	current, err := readTicketWithID(path, expected.id)
 	if err != nil {
-		return false
+		d.ticketLog(expected.id).Warn("retained execution recovery: reread refused", "err", err)
+		return false, err
 	}
 	*t = *current
 	if d.claimedElsewhere(t) || t.HasOwnershipMetadata() {
-		return false
+		return false, nil
 	}
 	if executionOf(t) != expected {
 		if !t.IsRunning() || !t.Kontora {
-			d.releaseRecoveredExecutionLocked(t.ID)
+			d.releaseRecoveredExecutionLocked(expected.id)
 		}
-		return false
+		return false, nil
 	}
 	before := t.Clone()
 	_ = t.SetField("status", string(ticket.StatusTodo))
-	if err := d.writeTicketLocked(t, path, notify.OriginObserved); err != nil {
-		*t = *before
-		return false
+	if d.writeTicketLocked(t, path, notify.OriginObserved) == nil {
+		d.releaseRecoveredExecutionLocked(expected.id)
+		return true, nil
 	}
-	d.releaseRecoveredExecutionLocked(t.ID)
-	return true
+	*t = *before
+	return false, nil
 }
 
 // reconcileExecutionLocked is shared by startup and stale self-claim recovery.
-func (d *Daemon) reconcileExecutionLocked(t *ticket.Ticket, path string) bool {
-	cfg := d.config()
-	fresh, readErr := ticket.ParseFile(path)
-	if readErr != nil {
+// Work on the reread ticket until recovery finishes: further reads can still
+// fail, and t can point at the registered state.
+func (d *Daemon) reconcileExecutionLocked(t *ticket.Ticket, path string) (bool, error) {
+	current, err := readTicketWithID(path, t.ID)
+	if err != nil {
+		d.ticketLog(t.ID).Warn("execution recovery: reread refused", "err", err)
 		d.reserveRecoveredExecutionLocked(t)
-		return true
+		return true, err
 	}
-	*t = *fresh
-	if d.launchBlocksRecovery(t.ID) || d.recoveredReservations[t.ID].finishing {
-		return true
+	handled, err := d.reconcileRecoveryTicketLocked(current, path)
+	if err != nil {
+		d.ticketLog(t.ID).Warn("execution recovery refused", "err", err)
+		return true, err
 	}
-	if d.reconcileClaimedExecutionLocked(cfg, t) {
-		return true
+	*t = *current
+	return handled, nil
+}
+
+func (d *Daemon) reconcileRecoveryTicketLocked(t *ticket.Ticket, path string) (bool, error) {
+	cfg := d.config()
+	if d.launchBlocksRecovery(t.ID) || d.recoveredReservations[t.ID].finishing || d.reconcileClaimedExecutionLocked(cfg, t) {
+		return true, nil
 	}
 	rec, err := loadExecution(cfg, t.ID)
-	if d.reconcileGraphExecutionLocked(cfg, t, path, rec, err) {
-		return true
+	if handled, graphErr := d.reconcileGraphExecutionLocked(cfg, t, path, rec, err); handled || graphErr != nil {
+		return handled, graphErr
 	}
 	return d.reconcileOrdinaryExecutionLocked(t, path, rec, err)
 }
 
-func (d *Daemon) reconcileOrdinaryExecutionLocked(t *ticket.Ticket, path string, rec *executionRecord, err error) bool {
+func (d *Daemon) reconcileOrdinaryExecutionLocked(t *ticket.Ticket, path string, rec *executionRecord, err error) (bool, error) {
 	if (!t.IsRunning() || !t.Kontora) && errors.Is(err, os.ErrNotExist) {
 		d.reconcileLegacyOverrideLocked(t)
-		return true
+		return true, nil
 	}
 	if errors.Is(err, os.ErrNotExist) && t.InvocationID == "" {
 		epicID, scopeErr := d.supervision(t, t.AnnotationReturnStatus != "")
 		if scopeErr == nil && epicID == "" {
-			return d.journalRunner && !d.confirmRecoveryTerminationLocked(t)
+			return d.journalRunner && !d.confirmRecoveryTerminationLocked(t), nil
 		}
 		if scopeErr != nil {
 			if d.confirmRecoveryTerminationLocked(t) {
-				d.pauseRecoveryLocked(t, path, scopeErr.Error())
+				return true, d.pauseRecoveryLocked(t, path, scopeErr.Error())
 			}
-			return true
+			return true, nil
 		}
 		rec = &executionRecord{Invocation: session.Invocation{TicketID: t.ID}, EpicID: epicID, Instance: d.instanceName,
 			TicketStage: t.Stage, Pipeline: t.Pipeline, Attempt: t.Attempt, Branch: t.Branch, RepoPath: t.Path, Phase: "legacy",
@@ -872,28 +904,28 @@ func (d *Daemon) reconcileOrdinaryExecutionLocked(t *ticket.Ticket, path string,
 	}
 	if err != nil {
 		if d.confirmRecoveryTerminationLocked(t) {
-			d.pauseRecoveryLocked(t, path, "invocation recovery: "+err.Error())
+			return true, d.pauseRecoveryLocked(t, path, "invocation recovery: "+err.Error())
 		}
-		return true
+		return true, nil
 	}
 	if rec.Instance != d.instanceName || d.claimedElsewhere(t) {
 		d.reserveRecoveredExecutionLocked(t)
-		return true
+		return true, nil
 	}
 	if t.InvocationID != "" && t.InvocationID != rec.Invocation.ID && !preparingExecutionBindingMatches(t, rec) {
 		d.reserveRecoveredExecutionLocked(t)
-		return true
+		return true, nil
 	}
 	if rec.Phase == "recovered" && t.Status == ticket.StatusTodo && t.InvocationID == rec.Invocation.ID &&
 		t.Stage == rec.TicketStage && t.Pipeline == rec.Pipeline && t.Attempt == rec.Attempt &&
 		t.Branch == rec.Branch && t.Path == rec.RepoPath {
 		d.releaseRecoveredExecutionLocked(t.ID)
-		return true
+		return true, nil
 	}
 	if !d.confirmRecoveryTerminationLocked(t) {
-		return true
+		return true, nil
 	}
-	return d.finishRecoveredExecutionLocked(t, path, rec)
+	return true, d.finishRecoveredExecutionLocked(t, path, rec)
 }
 
 // External claims prevent reconciliation, but do not prove our graph hooks stopped.
@@ -912,68 +944,64 @@ func (d *Daemon) reconcileClaimedExecutionLocked(cfg *config.Config, t *ticket.T
 }
 
 // A false result leaves ordinary and inactive journal-less recovery to the caller.
-func (d *Daemon) reconcileGraphExecutionLocked(cfg *config.Config, t *ticket.Ticket, path string, rec *executionRecord, err error) bool {
+func (d *Daemon) reconcileGraphExecutionLocked(cfg *config.Config, t *ticket.Ticket, path string, rec *executionRecord, err error) (bool, error) {
 	if err != nil {
 		missing := errors.Is(err, os.ErrNotExist)
-		if missing && d.reconcileWorkflowConditionLocked(cfg, t, path) {
-			return true
+		if missing {
+			if handled, readErr := d.reconcileWorkflowConditionLocked(cfg, t, path); handled || readErr != nil {
+				return handled, readErr
+			}
 		}
 		if t.GraphState == nil {
-			return false
+			return false, nil
 		}
 		if missing {
 			if t.InvocationID == "" {
 				if !t.IsRunning() {
-					return false
+					return false, nil
 				}
 				if d.journalRunner && d.ticketLaunchStopped(t) {
 					if matchingRecoveryGraph(cfg, t) {
-						return false
+						return false, nil
 					}
-					d.pauseRecoveryLocked(t, path, "workflow definition changed; inspect before Retry")
-					return true
+					return true, d.pauseRecoveryLocked(t, path, "workflow definition changed; inspect before Retry")
 				}
 			}
-			d.pauseMissingGraphExecutionLocked(cfg, t, path)
-		} else {
-			// An unreadable graph journal cannot prove that hook children stopped.
-			d.reserveRecoveredExecutionLocked(t)
-			d.pauseRecoveryLocked(t, path, "workflow recovery: "+err.Error()+"; inspect before Retry", true)
+			return true, d.pauseMissingGraphExecutionLocked(cfg, t, path)
 		}
-		return true
+		// An unreadable graph journal cannot prove that hook children stopped.
+		d.reserveRecoveredExecutionLocked(t)
+		return true, d.pauseRecoveryLocked(t, path, "workflow recovery: "+err.Error()+"; inspect before Retry", true)
 	}
 	if rec.GraphBefore == nil {
-		return false
+		return false, nil
 	}
 	if rec.Instance != d.instanceName || d.claimedElsewhere(t) {
 		d.reserveRecoveredExecutionLocked(t)
-		return true
+		return true, nil
 	}
 	if t.InvocationID != "" && t.InvocationID != rec.Invocation.ID && !preparingExecutionBindingMatches(t, rec) {
 		d.reserveRecoveredExecutionLocked(t)
-		return true
+		return true, nil
 	}
 	if d.reconcileWorkflowAcknowledgementLocked(t, rec, func(next *ticket.Ticket) error {
 		return d.writeTicketLocked(next, path, notify.OriginRequest)
 	}) {
-		return true
+		return true, nil
 	}
 	if rec.HookTermination == "pending" {
-		d.pauseGraphRecoveryLocked(t, path, rec, "workflow recovery: hook termination is unconfirmed; inspect hook processes before Retry", true)
-		return true
+		return true, d.pauseGraphRecoveryLocked(t, path, rec, "workflow recovery: hook termination is unconfirmed; inspect hook processes before Retry", true)
 	}
 	if openWorkflowRecoveryMatches(t, rec) && !actionLaunchUnconfirmed(rec) && d.workflowInvocationStopped(t, rec) {
-		d.reconcileMovedOpenWorkflowLocked(t, path, rec)
-		return true
+		return true, d.reconcileMovedOpenWorkflowLocked(t, path, rec)
 	}
 	if (!d.journalRunner && actionLaunchUnconfirmed(rec)) || !d.confirmRecoveryTerminationLocked(t) {
-		d.pauseGraphRecoveryLocked(t, path, rec, "workflow recovery: runner termination is unconfirmed; inspect before Retry", true)
-		return true
+		return true, d.pauseGraphRecoveryLocked(t, path, rec, "workflow recovery: runner termination is unconfirmed; inspect before Retry", true)
 	}
-	return d.finishRecoveredExecutionLocked(t, path, rec)
+	return true, d.finishRecoveredExecutionLocked(t, path, rec)
 }
 
-func (d *Daemon) pauseMissingGraphExecutionLocked(cfg *config.Config, t *ticket.Ticket, path string) {
+func (d *Daemon) pauseMissingGraphExecutionLocked(cfg *config.Config, t *ticket.Ticket, path string) error {
 	id := t.InvocationID
 	if id == "" {
 		id = newSessionID()
@@ -981,7 +1009,7 @@ func (d *Daemon) pauseMissingGraphExecutionLocked(cfg *config.Config, t *ticket.
 	resultPath, err := filepath.Abs(filepath.Join(expandTilde(cfg.LogsDir), t.ID, "results", id+".json"))
 	if err != nil {
 		d.reserveRecoveredExecutionLocked(t)
-		return
+		return err
 	}
 	rec := &executionRecord{Invocation: session.Invocation{Version: session.GraphResultVersion, ID: id, TicketID: t.ID,
 		Stage: t.Stage, ResultPath: resultPath, WorkflowExecutionID: t.GraphState.ExecutionID,
@@ -989,7 +1017,7 @@ func (d *Daemon) pauseMissingGraphExecutionLocked(cfg *config.Config, t *ticket.
 		Instance: d.instanceName, Pipeline: t.Pipeline, TicketStage: t.Stage, Attempt: t.Attempt,
 		Branch: t.Branch, RepoPath: t.Path, GraphBefore: t.GraphState.Clone(), Status: t.Status, RunningStatus: t.RunningStatus,
 		HookTermination: "pending", Inputs: resumeInputFingerprint(t)}
-	d.pauseGraphRecoveryLocked(t, path, rec, "workflow recovery: missing journal; effects are unknown; inspect before Retry", true)
+	return d.pauseGraphRecoveryLocked(t, path, rec, "workflow recovery: missing journal; effects are unknown; inspect before Retry", true)
 }
 
 func (d *Daemon) reconcileLegacyOverrideLocked(t *ticket.Ticket) {
@@ -1002,33 +1030,32 @@ func (d *Daemon) reconcileLegacyOverrideLocked(t *ticket.Ticket) {
 	d.releaseRecoveredExecutionLocked(t.ID)
 }
 
-func (d *Daemon) finishRecoveredExecutionLocked(t *ticket.Ticket, path string, rec *executionRecord) bool {
+func (d *Daemon) finishRecoveredExecutionLocked(t *ticket.Ticket, path string, rec *executionRecord) error {
 	cfg := d.config()
-	fresh, readErr := ticket.ParseFile(path)
+	fresh, readErr := readTicketWithID(path, t.ID)
 	if readErr != nil {
 		d.reserveRecoveredExecutionLocked(t)
-		return true
+		return readErr
 	}
 	*t = *fresh
 	if d.claimedElsewhere(t) || t.HasOwnershipMetadata() {
-		return true
+		return nil
 	}
 	before := t.Clone()
 	if committedExecutionMatches(t, rec) {
 		d.completeRecoveredExecutionLocked(t, rec)
-		return true
+		return nil
 	}
 	if rec.GraphBefore != nil && rec.Phase != "transition" {
 		if err := freezeWorkflowRestartRecovery(cfg, t, rec); err != nil {
 			d.ticketLog(t.ID).Error("persist workflow restart recovery", "err", err)
 			d.reserveRecoveredExecutionLocked(t)
-			return true
+			return nil
 		}
 	}
 	if rec.GraphBefore != nil && (rec.Phase != "transition" || rec.Transition == nil || rec.Transition.GraphState == nil ||
 		(!executionMatches(t, rec) && !preparingExecutionMatches(t, rec))) {
-		d.pauseGraphRecoveryLocked(t, path, rec, interruptedWorkflowRecoveryReason(t, rec), false)
-		return true
+		return d.pauseGraphRecoveryLocked(t, path, rec, interruptedWorkflowRecoveryReason(t, rec), false)
 	}
 	if !executionMatches(t, rec) && !preparingExecutionMatches(t, rec) {
 		// An older journal can precede the first ticket binding. Never apply its reports.
@@ -1040,22 +1067,22 @@ func (d *Daemon) finishRecoveredExecutionLocked(t *ticket.Ticket, path string, r
 			_ = t.SetField("invocation_id", "")
 		}
 		if err := d.writeTicketLocked(t, path, notify.OriginObserved); err != nil {
+			d.ticketLog(t.ID).Error("invocation recovery: write failed", "err", err)
 			*t = *before
 			d.reserveRecoveredExecutionLocked(t)
-			return true
+			return nil
 		}
 		retireExecution(cfg, rec)
 		delete(d.pendingFinalizations, rec.Invocation.ID)
 		d.releaseRecoveredExecutionLocked(t.ID)
-		return true
+		return nil
 	}
 	if rec.Phase == "transition" && rec.Transition == nil {
-		d.pauseRecoveryLocked(t, path, "invocation recovery: missing transition; inspect before Retry")
-		return true
+		return d.pauseRecoveryLocked(t, path, "invocation recovery: missing transition; inspect before Retry")
 	}
 	if !d.applyRecoveredExecutionLocked(t, rec) {
 		*t = *before
-		return true
+		return nil
 	}
 	if rec.Phase != "recovered" {
 		_ = t.SetField("invocation_id", "")
@@ -1064,10 +1091,10 @@ func (d *Daemon) finishRecoveredExecutionLocked(t *ticket.Ticket, path string, r
 		d.ticketLog(t.ID).Error("invocation recovery: write failed", "err", err)
 		*t = *before
 		d.reserveRecoveredExecutionLocked(t)
-		return true
+		return nil
 	}
 	d.completeRecoveredExecutionLocked(t, rec)
-	return true
+	return nil
 }
 
 func (d *Daemon) completeRecoveredExecutionLocked(t *ticket.Ticket, rec *executionRecord) {
@@ -1212,49 +1239,52 @@ func openWorkflowRecoveryMatches(t *ticket.Ticket, rec *executionRecord) bool {
 		t.GraphState != nil && t.GraphState.Wait == nil && executionLifecycleMatches(t, rec)
 }
 
-func (d *Daemon) reconcileMovedOpenWorkflowLocked(t *ticket.Ticket, path string, rec *executionRecord) {
-	current, err := ticket.ParseFile(path)
+func (d *Daemon) reconcileMovedOpenWorkflowLocked(t *ticket.Ticket, path string, rec *executionRecord) error {
+	current, err := readTicketWithID(path, t.ID)
 	if err != nil {
 		d.reserveRecoveredExecutionLocked(t)
-		return
+		return err
 	}
 	if d.claimedElsewhere(current) || executionOf(current) != executionOf(t) || !openWorkflowRecoveryMatches(current, rec) {
 		*t = *current
 		d.reserveRecoveredExecutionLocked(t)
-		return
+		return nil
 	}
 	*t = *current
 	if rec.Phase != "recovery_required" {
 		// The move superseded the old binding's result, even if a report exists.
 		rec.Phase, rec.Transition = "recovery_required", nil
 		if err := saveExecution(d.config(), rec); err != nil {
+			d.ticketLog(t.ID).Error("workflow recovery: save journal", "err", err)
 			d.reserveRecoveredExecutionLocked(t)
-			return
+			return nil
 		}
 	}
 	if current.LastError == "" {
 		next := current.Clone()
 		_ = next.SetField("last_error", workflowMoveStopReason(next.Status, rec.Invocation.Stage))
 		if err := d.writeTicketLocked(next, path, notify.OriginObserved); err != nil {
+			d.ticketLog(t.ID).Error("workflow recovery: write failed", "err", err)
 			d.reserveRecoveredExecutionLocked(t)
-			return
+			return nil
 		}
 		*t = *next
 	}
 	d.releaseRecoveredExecutionLocked(t.ID)
+	return nil
 }
 
 // Keep the binding and journal until the daemon can verify that Retry is safe.
-func (d *Daemon) pauseGraphRecoveryLocked(t *ticket.Ticket, path string, rec *executionRecord, reason string, retain bool) {
-	current, err := ticket.ParseFile(path)
+func (d *Daemon) pauseGraphRecoveryLocked(t *ticket.Ticket, path string, rec *executionRecord, reason string, retain bool) error {
+	current, err := readTicketWithID(path, t.ID)
 	if err != nil {
 		d.reserveRecoveredExecutionLocked(t)
-		return
+		return err
 	}
 	if d.claimedElsewhere(current) || current.HasOwnershipMetadata() || executionOf(current) != executionOf(t) {
 		*t = *current
 		d.reserveRecoveredExecutionLocked(t)
-		return
+		return nil
 	}
 	if !executionLifecycleMatches(current, rec) ||
 		(current.InvocationID != "" && current.InvocationID != rec.Invocation.ID && !preparingExecutionBindingMatches(current, rec)) ||
@@ -1265,7 +1295,7 @@ func (d *Daemon) pauseGraphRecoveryLocked(t *ticket.Ticket, path string, rec *ex
 		} else {
 			d.releaseRecoveredExecutionLocked(t.ID)
 		}
-		return
+		return nil
 	}
 	bind := current.InvocationID == "" || ((rec.Phase == "bound" || rec.Phase == "recovery_required") &&
 		rec.PreviousInvocationID != nil && current.InvocationID == *rec.PreviousInvocationID)
@@ -1279,8 +1309,9 @@ func (d *Daemon) pauseGraphRecoveryLocked(t *ticket.Ticket, path string, rec *ex
 	}
 	rec.Phase = "recovery_required"
 	if err := saveExecution(d.config(), rec); err != nil {
+		d.ticketLog(t.ID).Error("workflow recovery: save journal", "err", err)
 		d.reserveRecoveredExecutionLocked(t)
-		return
+		return nil
 	}
 	*t = *current.Clone()
 	_ = t.SetField("status", string(ticket.StatusPaused))
@@ -1289,40 +1320,44 @@ func (d *Daemon) pauseGraphRecoveryLocked(t *ticket.Ticket, path string, rec *ex
 		_ = t.SetField("invocation_id", rec.Invocation.ID)
 	}
 	if err := d.writeTicketLocked(t, path, notify.OriginObserved); err != nil {
+		d.ticketLog(t.ID).Error("workflow recovery: write failed", "err", err)
 		*t = *current
 		d.reserveRecoveredExecutionLocked(t)
-		return
+		return nil
 	}
 	if retain {
 		d.reserveRecoveredExecutionLocked(t)
 	} else {
 		d.releaseRecoveredExecutionLocked(t.ID)
 	}
+	return nil
 }
 
-func (d *Daemon) pauseRecoveryLocked(t *ticket.Ticket, path, reason string, retain ...bool) {
-	current, err := ticket.ParseFile(path)
+func (d *Daemon) pauseRecoveryLocked(t *ticket.Ticket, path, reason string, retain ...bool) error {
+	current, err := readTicketWithID(path, t.ID)
 	if err != nil {
 		d.reserveRecoveredExecutionLocked(t)
-		return
+		return err
 	}
 	if !current.IsRunning() || d.claimedElsewhere(current) || executionOf(current) != executionOf(t) || current.HasOwnershipMetadata() {
 		*t = *current
-		return
+		return nil
 	}
 	*t = *current.Clone()
 	_ = t.SetField("status", string(ticket.StatusPaused))
 	_ = t.SetField("last_error", reason)
 	if err := d.writeTicketLocked(t, path, notify.OriginObserved); err != nil {
+		d.ticketLog(t.ID).Error("invocation recovery: write failed", "err", err)
 		*t = *current
 		d.reserveRecoveredExecutionLocked(t)
-		return
+		return nil
 	}
 	if len(retain) != 0 && retain[0] {
 		d.reserveRecoveredExecutionLocked(t)
 	} else {
 		d.releaseRecoveredExecutionLocked(t.ID)
 	}
+	return nil
 }
 
 func (d *Daemon) confirmRecoveryTerminationLocked(t *ticket.Ticket) bool {
@@ -1412,18 +1447,21 @@ func (d *Daemon) reserveRecoveredExecutionLocked(t *ticket.Ticket, transferredTo
 	if d.recoveredReservations == nil {
 		d.recoveredReservations = make(map[string]recoveredReservation)
 	}
-	d.recoveredReservations[t.ID] = reservation
-	d.running[t.ID] = func() {
+	id := t.ID
+	d.recoveredReservations[id] = reservation
+	d.running[id] = func() {
 		d.background.Go(func() {
 			d.mu.Lock()
 			defer d.mu.Unlock()
-			if _, retained := d.recoveredReservations[t.ID]; !retained {
+			if _, retained := d.recoveredReservations[id]; !retained {
 				return
 			}
-			if ts, ok := d.tickets[t.ID]; ok {
+			if ts, ok := d.tickets[id]; ok {
 				current := ts.ticket.Clone()
-				d.reconcileRetainedExecutionLocked(current, ts.filePath)
-				d.setTicketState(t.ID, current, ts.filePath)
+				if _, err := d.reconcileRetainedExecutionLocked(current, ts.filePath); err != nil {
+					return
+				}
+				d.setTicketState(id, current, ts.filePath)
 				if current.Status == ticket.StatusTodo && *d.config().AutoPickUp {
 					d.enqueueAutomatic(current)
 				}
@@ -1621,8 +1659,10 @@ func (d *Daemon) recordStoppedInvocation(root, ctx context.Context, path, agent,
 		}
 		if run.Execution.GraphBefore != nil {
 			run.Execution.RunnerTermination = run.Result.Termination
-			d.pauseGraphRecoveryLocked(t, path, run.Execution, "workflow interrupted by operator; inspect before Retry", false)
-			d.setTicketState(t.ID, t, path)
+			if err := d.pauseGraphRecoveryLocked(t, path, run.Execution, "workflow interrupted by operator; inspect before Retry", false); err != nil {
+				return err
+			}
+			d.setTicketState(id, t, path)
 			return nil
 		}
 		run.Outcome, run.OutcomeReason = "failed", "execution cancelled by operator"

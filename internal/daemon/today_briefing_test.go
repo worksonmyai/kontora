@@ -116,9 +116,9 @@ func TestTodayBriefingUsesProjectScopedCounts(t *testing.T) {
 	})
 	for _, project := range []string{"alpha", "beta"} {
 		id := "test-review-" + project
-		d.tickets[id] = &ticketState{ticket: &ticket.Ticket{
+		d.installTicketLocked(id, &ticketState{ticket: &ticket.Ticket{
 			ID: id, Path: d.config().Projects[project].Path, Status: ticket.StatusHumanReview,
-		}}
+		}})
 	}
 	_, err := d.RewriteToday(t.Context(), "alpha")
 	require.NoError(t, err)

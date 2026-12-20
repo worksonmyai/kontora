@@ -82,11 +82,13 @@ func TestRefreshMergeStates(t *testing.T) {
 			case "base":
 				d.mu.Lock()
 				d.tickets[id].ticket.BaseBranch = "missing"
+				d.installTicketLocked(id, d.tickets[id])
 				d.mu.Unlock()
 				assertState("")
 			case "status":
 				d.mu.Lock()
 				d.tickets[id].ticket.Status = ticket.StatusHumanReview
+				d.installTicketLocked(id, d.tickets[id])
 				d.mu.Unlock()
 			}
 			d.refreshMergeStates(t.Context())
@@ -494,6 +496,7 @@ func TestRefreshMergeStatesDiscardsObsoletePR(t *testing.T) {
 				require.NoError(t, os.Symlink(h.repoDir, checkoutLink))
 				d.tickets[id].ticket.Path = checkoutLink
 			}
+			d.installTicketLocked(id, d.tickets[id])
 			setPRLookupReply(t, 42, "closed", "example/repo", "kontora/work", "release", sha, "Delivery", true)
 			proceed := filepath.Join(t.TempDir(), "proceed")
 			t.Setenv("KONTORA_TEST_PR_PROCEED", proceed)
@@ -567,7 +570,7 @@ func TestRefreshMergeStatesPRBudget(t *testing.T) {
 		if i > 0 {
 			tk.History[0].Outputs.PullRequest.URL = fmt.Sprintf("https://github.com/example/repo/pull/%d", 42+i)
 		}
-		d.tickets[id] = newTicketState(tk, "")
+		d.installTicketLocked(id, newTicketState(tk, ""))
 	}
 	now := time.Now()
 	d.refreshMergeStatesAt(t.Context(), now)
@@ -597,6 +600,7 @@ func TestRefreshMergeStatesAfterDeepening(t *testing.T) {
 	require.NoError(t, d.initialScan(h.tasksDir))
 	const id = "tst-merge"
 	d.tickets[id].ticket.Path = repo
+	d.installTicketLocked(id, d.tickets[id])
 	assertState := func(want string) {
 		t.Helper()
 		d.refreshMergeStates(t.Context())

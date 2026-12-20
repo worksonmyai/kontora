@@ -286,7 +286,7 @@ func storeRunPreviewTicket(t *testing.T, h *testHarness, d *Daemon, tk *ticket.T
 	data, err := tk.Marshal()
 	require.NoError(t, err)
 	path := h.writeTicket(tk.ID+".md", string(data))
-	d.tickets[tk.ID] = newTicketState(tk, path)
+	d.installTicketLocked(tk.ID, newTicketState(tk, path))
 	return path
 }
 

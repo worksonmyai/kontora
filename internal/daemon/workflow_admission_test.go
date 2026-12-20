@@ -315,7 +315,7 @@ func TestWorkflowAdmissionCapturedConfig(t *testing.T) {
 				return process.Result{StartedAt: now, ExitedAt: now, Termination: process.TerminationProcessGroupGone}, err
 			}))
 			path := h.writeTicket("tst-captured.md", h.taskMD("tst-captured", "todo", "graph"))
-			d.tickets["tst-captured"] = newTicketState(h.readTask("tst-captured.md"), path)
+			d.installTicketLocked("tst-captured", newTicketState(h.readTask("tst-captured.md"), path))
 			ctx, cancel := context.WithCancel(context.Background())
 			done := make(chan struct{})
 			go func() { defer close(done); d.runTicket(ctx, "tst-captured") }()
@@ -419,7 +419,7 @@ func TestWorkflowAdmissionStaleCompletion(t *testing.T) {
 				now := time.Now()
 				return process.Result{StartedAt: now, ExitedAt: now, Termination: process.TerminationProcessGroupGone}, nil
 			}))
-			d.tickets["tst-stale-graph"] = newTicketState(h.readTask("tst-stale-graph.md"), path)
+			d.installTicketLocked("tst-stale-graph", newTicketState(h.readTask("tst-stale-graph.md"), path))
 			d.runTicket(context.Background(), "tst-stale-graph")
 			require.Equal(t, 1, calls)
 			data, err := os.ReadFile(path)
@@ -484,7 +484,7 @@ func TestWorkflowAdmissionInterruptedNode(t *testing.T) {
 				return process.Result{StartedAt: now, ExitedAt: now, Termination: process.TerminationProcessGroupGone, Interruption: tc.interruption}, tc.runnerErr
 			}))
 			path := h.writeTicket("tst-interrupted.md", h.taskMD("tst-interrupted", "todo", "graph"))
-			d.tickets["tst-interrupted"] = newTicketState(h.readTask("tst-interrupted.md"), path)
+			d.installTicketLocked("tst-interrupted", newTicketState(h.readTask("tst-interrupted.md"), path))
 			d.runTicket(context.Background(), "tst-interrupted")
 			interrupted := h.readTask("tst-interrupted.md")
 			require.Equal(t, ticket.StatusPaused, interrupted.Status)

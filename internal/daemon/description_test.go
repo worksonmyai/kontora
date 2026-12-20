@@ -34,7 +34,7 @@ func TestDaemonDescriptionUpdate(t *testing.T) {
 			h := newHarness(t)
 			d := h.newDaemon(h.cfg)
 			path := h.writeTicket("tst-desc.md", "---\nid: tst-desc\nstatus: open\npipeline: one-stage\ncustom: keep\n---\n"+prefix+tail)
-			d.tickets["tst-desc"] = newTicketState(h.readTask("tst-desc.md"), path)
+			d.installTicketLocked("tst-desc", newTicketState(h.readTask("tst-desc.md"), path))
 			before, err := os.ReadFile(path)
 			require.NoError(t, err)
 			events, unsubscribe := d.Subscribe()
@@ -118,7 +118,7 @@ func TestDaemonDescriptionNoteOrder(t *testing.T) {
 			d := h.newDaemon(h.cfg)
 			const tail = "## Notes\n\n**2026-08-08**\n\nold note\n## Later\nkeep\n"
 			path := h.writeTicket("tst-order.md", "---\nid: tst-order\nstatus: open\n---\n# Old\n\n"+tail)
-			d.tickets["tst-order"] = newTicketState(h.readTask("tst-order.md"), path)
+			d.installTicketLocked("tst-order", newTicketState(h.readTask("tst-order.md"), path))
 			addNote := func() { require.NoError(t, d.AddNote("tst-order", web.AddNoteRequest{Text: "new note"})) }
 			if noteFirst {
 				addNote()

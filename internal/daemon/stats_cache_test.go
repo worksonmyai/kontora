@@ -21,7 +21,7 @@ func TestStatsReusesCompletedSidecarsAcrossPollsAndFilters(t *testing.T) {
 	const id = "history"
 	const completed = 64
 	tk := &ticket.Ticket{ID: id, Path: cfg.Projects["Alpha"].Path, Pipeline: "pipe"}
-	d.tickets[id] = &ticketState{ticket: tk}
+	d.installTicketLocked(id, &ticketState{ticket: tk})
 	write := func(run int, input int64) {
 		writeCostSidecar(t, cfg.LogsDir, id, "code", run, completeCostSidecar("claude-haiku-4-5", input, 0, 0, 0))
 	}
@@ -76,7 +76,7 @@ func TestStatsRevalidatesDirectoryChanges(t *testing.T) {
 	const id = "completed"
 	start := time.Now().Add(-time.Hour)
 	row := ticket.HistoryEntry{Stage: "code", StartedAt: &start, CompletedAt: new(start.Add(time.Minute))}
-	d.tickets[id] = &ticketState{ticket: &ticket.Ticket{ID: id, Pipeline: "pipe", History: []ticket.HistoryEntry{row, row}}}
+	d.installTicketLocked(id, &ticketState{ticket: &ticket.Ticket{ID: id, Pipeline: "pipe", History: []ticket.HistoryEntry{row, row}}})
 	path := statsSidecarPath(cfg.LogsDir, id, "code", 0)
 	write := func(run int, input int64) {
 		writeCostSidecar(t, cfg.LogsDir, id, "code", run, completeCostSidecar("claude-haiku-4-5", input, 0, 0, 0))
@@ -115,7 +115,7 @@ func TestStatsHistoryDoesNotDelayTicketCostOrToday(t *testing.T) {
 	const id = "priced"
 	now := time.Now().UTC().Truncate(24 * time.Hour).Add(36 * time.Hour)
 	row := ticket.HistoryEntry{Stage: "code", StartedAt: new(now.Add(-time.Hour)), CompletedAt: new(now.Add(-time.Minute))}
-	d.tickets[id] = &ticketState{ticket: &ticket.Ticket{ID: id, Pipeline: "pipe", History: []ticket.HistoryEntry{row}}}
+	d.installTicketLocked(id, &ticketState{ticket: &ticket.Ticket{ID: id, Pipeline: "pipe", History: []ticket.HistoryEntry{row}}})
 	write := func(input int64) {
 		writeCostSidecar(t, cfg.LogsDir, id, "code", 0, completeCostSidecar("claude-haiku-4-5", input, 0, 0, 0))
 	}
@@ -141,7 +141,7 @@ func TestStatsConcurrentQueriesShareWalk(t *testing.T) {
 	const id = "concurrent"
 	start := time.Now().Add(-time.Hour)
 	row := ticket.HistoryEntry{Stage: "code", StartedAt: &start, CompletedAt: new(start.Add(time.Minute))}
-	d.tickets[id] = &ticketState{ticket: &ticket.Ticket{ID: id, Pipeline: "pipe", History: []ticket.HistoryEntry{row}}}
+	d.installTicketLocked(id, &ticketState{ticket: &ticket.Ticket{ID: id, Pipeline: "pipe", History: []ticket.HistoryEntry{row}}})
 	writeCostSidecar(t, cfg.LogsDir, id, "code", 0, completeCostSidecar("claude-haiku-4-5", 42, 0, 0, 0))
 	dir := filepath.Join(cfg.LogsDir, id)
 	bothFilters, release := make(chan struct{}), make(chan struct{})

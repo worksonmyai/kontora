@@ -56,7 +56,7 @@ func TestMergeStateTicketWakes(t *testing.T) {
 	other := tk.Clone()
 	other.ID, other.Path = "tst-other", initRepo(t)
 	mustGit(t, other.Path, "branch", other.Branch)
-	d.tickets[other.ID] = newTicketState(other, "")
+	d.installTicketLocked(other.ID, newTicketState(other, ""))
 	d.refreshMergeStates(t.Context())
 	require.Equal(t, "unmerged", d.ticketMergeState(tk).state)
 	require.Equal(t, "merged", d.ticketMergeState(other).state)
@@ -65,11 +65,13 @@ func TestMergeStateTicketWakes(t *testing.T) {
 	mustGit(t, other.Path, "branch", "-D", other.Branch)
 	log := traceMergeRefs(t)
 	tk.Summary = "New summary"
+	d.installTicketLocked(tk.ID, d.tickets[tk.ID])
 	d.broadcastTicketUpdateLocking(tk.ID)
 	d.broadcastTicketUpdateLocking("tst-open")
 	require.Empty(t, d.mergeStateWake)
 
 	tk.BaseBranch = "missing"
+	d.installTicketLocked(tk.ID, d.tickets[tk.ID])
 	d.broadcastTicketUpdateLocking(tk.ID)
 	d.broadcastTicketUpdateLocking(tk.ID)
 	require.Empty(t, d.ticketMergeState(tk).state)
@@ -85,16 +87,20 @@ func TestMergeStateTicketWakes(t *testing.T) {
 	d.refreshMergeStates(t.Context())
 	require.Empty(t, d.ticketMergeState(other).state, "the periodic check sees external branch deletion")
 	tk.BaseBranch = "main"
+	d.installTicketLocked(tk.ID, d.tickets[tk.ID])
 	d.broadcastTicketUpdateLocking(tk.ID)
 	other.Branch, other.BaseBranch = "main", "main"
+	d.installTicketLocked(other.ID, d.tickets[other.ID])
 	d.broadcastTicketUpdateLocking(other.ID)
 	processMergeWake(t, d)
 	require.Equal(t, "unmerged", d.ticketMergeState(tk).state)
 	require.Equal(t, "merged", d.ticketMergeState(other).state, "one wake covers both changed repositories")
 	tk.Status = ticket.StatusHumanReview
+	d.installTicketLocked(tk.ID, d.tickets[tk.ID])
 	d.broadcastTicketUpdateLocking(tk.ID)
 	require.Empty(t, d.mergeStateWake)
 	tk.Status = ticket.StatusDone
+	d.installTicketLocked(tk.ID, d.tickets[tk.ID])
 	d.broadcastTicketUpdateLocking(tk.ID)
 	require.Empty(t, d.ticketMergeState(tk).state, "returning to Done must not restore stale results")
 	processMergeWake(t, d)
@@ -109,25 +115,30 @@ func TestMergeStateEpicWakes(t *testing.T) {
 	require.NoError(t, d.initialScan(h.tasksDir))
 	child := d.tickets["tst-merge"].ticket
 	child.Parent = "tst-epic"
+	d.installTicketLocked(child.ID, d.tickets[child.ID])
 	epic := &ticket.Ticket{ID: child.Parent, Path: child.Path, Kind: ticket.KindEpic, EpicExecution: ticket.EpicExecutionAgent,
 		Status: ticket.StatusHumanReview, Branch: "kontora/epic", BaseBranch: "release"}
-	d.tickets[epic.ID] = newTicketState(epic, "")
+	d.installTicketLocked(epic.ID, newTicketState(epic, ""))
 	d.refreshMergeStates(t.Context())
 	require.True(t, d.ticketMergeState(child).viaEpic)
 	epic.Summary = "New summary"
+	d.installTicketLocked(epic.ID, d.tickets[epic.ID])
 	d.broadcastTicketUpdateLocking(epic.ID)
 	require.Empty(t, d.mergeStateWake)
 
 	epic.BaseBranch = "missing"
+	d.installTicketLocked(epic.ID, d.tickets[epic.ID])
 	d.broadcastTicketUpdateLocking(epic.ID)
 	require.Empty(t, d.ticketMergeState(child).state)
 	processMergeWake(t, d)
 	require.Equal(t, "unmerged", d.ticketMergeState(child).state)
 	epic.BaseBranch = "release"
+	d.installTicketLocked(epic.ID, d.tickets[epic.ID])
 	d.broadcastTicketUpdateLocking(epic.ID)
 	processMergeWake(t, d)
 	require.True(t, d.ticketMergeState(child).viaEpic)
 	epic.Kind, epic.EpicExecution = "", ""
+	d.installTicketLocked(epic.ID, d.tickets[epic.ID])
 	d.broadcastTicketUpdateLocking(epic.ID)
 	processMergeWake(t, d)
 	require.Equal(t, "unmerged", d.ticketMergeState(child).state)
@@ -143,6 +154,7 @@ func TestMergeStateRetryAfterLocalFailure(t *testing.T) {
 	traceMergeRefs(t)
 	t.Setenv("KONTORA_TEST_FAIL_MERGE_BASE", "1")
 	tk.BaseBranch = "main"
+	d.installTicketLocked(tk.ID, d.tickets[tk.ID])
 	d.broadcastTicketUpdateLocking(tk.ID)
 	processMergeWake(t, d)
 	require.Empty(t, d.ticketMergeState(tk).state)
@@ -167,6 +179,7 @@ func TestMergeStateDeliveryWake(t *testing.T) {
 
 	d.mu.Lock()
 	tk.History[0].InvocationID = "new-delivery"
+	d.installTicketLocked(tk.ID, d.tickets[tk.ID])
 	d.broadcastTicketUpdate(tk.ID)
 	d.mu.Unlock()
 	require.NoError(t, os.WriteFile(proceed, nil, 0o600))

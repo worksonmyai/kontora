@@ -19,7 +19,7 @@ func activityWatchFixture(t *testing.T, id string) (*Daemon, func(wantUpdate boo
 	t.Helper()
 	h := newHarness(t)
 	d := h.newDaemon(h.cfg)
-	d.tickets[id] = &ticketState{ticket: &ticket.Ticket{ID: id, Stage: "step1", Status: ticket.StatusInProgress}}
+	d.installTicketLocked(id, &ticketState{ticket: &ticket.Ticket{ID: id, Stage: "step1", Status: ticket.StatusInProgress}})
 	events, unsubscribe := d.Subscribe()
 	t.Cleanup(unsubscribe)
 	var watcher activityWatcher
@@ -128,6 +128,7 @@ func TestActivityWatcherLogs(t *testing.T) {
 	tk := d.tickets[id].ticket
 	tk.GraphState = &ticket.GraphState{VisitID: "visit"}
 	tk.InvocationID = "invocation"
+	d.installTicketLocked(id, d.tickets[id])
 	d.running[id] = func() {}
 	appendFile(t, shared, "old run")
 	poll(false)
@@ -145,7 +146,7 @@ func TestActivityWatcherSubscriberAndBatchLimits(t *testing.T) {
 	const count = activityBatch + 3
 	for i := range count {
 		id := fmt.Sprintf("tst-%02d", i)
-		d.tickets[id] = &ticketState{ticket: &ticket.Ticket{ID: id, Stage: "step1", Status: ticket.StatusInProgress}}
+		d.installTicketLocked(id, &ticketState{ticket: &ticket.Ticket{ID: id, Stage: "step1", Status: ticket.StatusInProgress}})
 		path := session.LogPath(h.logsDir, id, "step1")
 		d.setLiveRun(id, liveRun{stage: "step1", rawPath: path})
 		appendFile(t, path, "output")
@@ -175,7 +176,7 @@ func TestActivityWatcherLoopStops(t *testing.T) {
 	const id = "tst-loop"
 	h := newHarness(t)
 	d := h.newDaemon(h.cfg)
-	d.tickets[id] = &ticketState{ticket: &ticket.Ticket{ID: id, Stage: "step1", Status: ticket.StatusInProgress}}
+	d.installTicketLocked(id, &ticketState{ticket: &ticket.Ticket{ID: id, Stage: "step1", Status: ticket.StatusInProgress}})
 	path := session.LogPath(h.logsDir, id, "step1")
 	d.setLiveRun(id, liveRun{stage: "step1", rawPath: path})
 	events, unsubscribe := d.Subscribe()
@@ -218,7 +219,7 @@ func BenchmarkActivityWatcher(b *testing.B) {
 		},
 	}
 	for id := range d.liveRuns {
-		d.tickets[id] = &ticketState{ticket: &ticket.Ticket{ID: id}}
+		d.installTicketLocked(id, &ticketState{ticket: &ticket.Ticket{ID: id}})
 	}
 	events, unsubscribe := d.Subscribe()
 	defer unsubscribe()

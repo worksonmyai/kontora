@@ -48,7 +48,7 @@ func TestCompanionObservation(t *testing.T) {
 				d.waiting[task.ID] = waitingState{Tool: "ask_user_question", ToolCallID: "question-1", Question: "Which branch?"}
 			}
 			d.mu.Lock()
-			d.tickets[task.ID] = &ticketState{ticket: task}
+			d.installTicketLocked(task.ID, &ticketState{ticket: task})
 			d.mu.Unlock()
 			stop := d.startCompanion()
 			defer stop()
@@ -108,7 +108,7 @@ func TestCompanionRestart(t *testing.T) {
 	now := time.Now().UTC()
 	task := &ticket.Ticket{ID: "kon-test", Status: ticket.StatusHumanReview, Created: &now, Body: "# Review"}
 	d := h.newDaemon(cfg)
-	d.tickets[task.ID] = &ticketState{ticket: task}
+	d.installTicketLocked(task.ID, &ticketState{ticket: task})
 	stop := d.startCompanion()
 	s := d.CompanionSnapshot()
 	require.Len(t, s.Items, 1)
@@ -117,7 +117,7 @@ func TestCompanionRestart(t *testing.T) {
 	require.NoError(t, err)
 	stop()
 	next := h.newDaemon(cfg)
-	next.tickets[task.ID] = &ticketState{ticket: task}
+	next.installTicketLocked(task.ID, &ticketState{ticket: task})
 	stop = next.startCompanion()
 	defer stop()
 	s = next.CompanionSnapshot()
@@ -155,7 +155,7 @@ func TestCompanionLateCompletion(t *testing.T) {
 			cfg.Assistant.Companion.Enabled = true
 			d := h.newDaemon(cfg)
 			task := &ticket.Ticket{ID: "kon-late", Status: ticket.StatusInProgress}
-			d.tickets[task.ID] = &ticketState{ticket: task}
+			d.installTicketLocked(task.ID, &ticketState{ticket: task})
 			d.reconcileCompanion(true)
 			t.Cleanup(func() { require.NoError(t, d.companion.store.Close()) })
 			observed := d.CompanionSnapshot().ObservedAt
@@ -185,7 +185,7 @@ func TestCompanionExpiredCompletionRestart(t *testing.T) {
 	d := h.newDaemon(cfg)
 	then := time.Now().UTC().Add(-31 * 24 * time.Hour)
 	task := &ticket.Ticket{ID: "kon-expired", Status: ticket.StatusDone, CompletedAt: &then}
-	d.tickets[task.ID] = &ticketState{ticket: task}
+	d.installTicketLocked(task.ID, &ticketState{ticket: task})
 	var saved companion.State
 	saved.Reconcile(companionObservations(d.companionTickets()), then, true)
 	require.Len(t, saved.Items, 1)
@@ -213,7 +213,7 @@ func TestCompanionCompletionCountRetention(t *testing.T) {
 		completed := now.Add(-time.Duration(n+1) * time.Minute)
 		task.History = append(task.History, ticket.HistoryEntry{Stage: fmt.Sprintf("stage-%d", n), CompletedAt: &completed})
 	}
-	d.tickets[task.ID] = &ticketState{ticket: task}
+	d.installTicketLocked(task.ID, &ticketState{ticket: task})
 	d.reconcileCompanion(true)
 	t.Cleanup(func() { require.NoError(t, d.companion.store.Close()) })
 	snapshot := d.CompanionSnapshot()
@@ -243,7 +243,7 @@ func TestCompanionCompletionCountRetention(t *testing.T) {
 	require.NoError(t, d.companion.store.Close())
 
 	next := h.newDaemon(cfg)
-	next.tickets[task.ID] = &ticketState{ticket: task}
+	next.installTicketLocked(task.ID, &ticketState{ticket: task})
 	next.reconcileCompanion(true)
 	defer func() { require.NoError(t, next.companion.store.Close()) }()
 	require.Equal(t, snapshot.Items, next.CompanionSnapshot().Items)
@@ -255,7 +255,7 @@ func TestCompanionStorageMutationFailure(t *testing.T) {
 	cfg := h.defaultConfig("true", "true")
 	cfg.Assistant.Companion.Enabled = true
 	d := h.newDaemon(cfg)
-	d.tickets["kon-paused"] = &ticketState{ticket: &ticket.Ticket{ID: "kon-paused", Status: ticket.StatusPaused}}
+	d.installTicketLocked("kon-paused", &ticketState{ticket: &ticket.Ticket{ID: "kon-paused", Status: ticket.StatusPaused}})
 	d.reconcileCompanion(true)
 	defer func() { require.NoError(t, d.companion.store.Close()) }()
 	snapshot := d.CompanionSnapshot()
@@ -324,7 +324,7 @@ func TestCompanionQuestionIdentity(t *testing.T) {
 			cfg := h.defaultConfig("true", "true")
 			cfg.Assistant.Companion.Enabled = true
 			d := h.newDaemon(cfg)
-			d.tickets["kon-test"] = &ticketState{ticket: &ticket.Ticket{ID: "kon-test", Status: ticket.StatusInProgress}}
+			d.installTicketLocked("kon-test", &ticketState{ticket: &ticket.Ticket{ID: "kon-test", Status: ticket.StatusInProgress}})
 			d.reconcileCompanion(true)
 			t.Cleanup(func() { require.NoError(t, d.companion.store.Close()) })
 			for _, id := range []string{"a", "b", "a"} {

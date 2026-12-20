@@ -498,7 +498,7 @@ func TestPlannotator_ReworkConditionalExit(t *testing.T) {
 				}
 				return process.Result{ExitCode: 0, ExitedAt: time.Now()}, nil
 			})
-			d.tickets[id] = newTicketState(snapshot.Clone(), path)
+			d.installTicketLocked(id, newTicketState(snapshot.Clone(), path))
 			claim := &executionClaim{expected: executionOf(snapshot), snapshot: snapshot}
 			d.executions[id] = claim
 			ctx := context.WithValue(context.Background(), executionContextKey{}, claim)
@@ -971,7 +971,7 @@ func TestPlannotator_ReviewRefusals(t *testing.T) {
 			if tc.graph {
 				require.NoError(t, tk.SetField("graph_state", &ticket.GraphState{ExecutionID: "test"}))
 			}
-			d.tickets[id] = newTicketState(tk, path)
+			d.installTicketLocked(id, newTicketState(tk, path))
 			err = d.StartPlannotatorReview(id)
 			require.ErrorIs(t, err, tc.want)
 			if tc.graph {

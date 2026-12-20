@@ -144,7 +144,7 @@ func TestWorkflowDaemonRestartResumesVisit(t *testing.T) {
 			}))
 			first.journalRunner = true
 			path := h.writeTicket(file, h.taskMD(resumeTicketID, "todo", "graph"))
-			first.tickets[resumeTicketID] = newTicketState(h.readTask(file), path)
+			first.installTicketLocked(resumeTicketID, newTicketState(h.readTask(file), path))
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			stopped := make(chan struct{})
@@ -313,7 +313,7 @@ func TestWorkflowDaemonRestartAfterUncertainStop(t *testing.T) {
 			}))
 			first.journalRunner = true
 			path := h.writeTicket(file, h.taskMD(resumeTicketID, "todo", "graph"))
-			first.tickets[resumeTicketID] = newTicketState(h.readTask(file), path)
+			first.installTicketLocked(resumeTicketID, newTicketState(h.readTask(file), path))
 			ctx, cancel := context.WithCancel(t.Context())
 			stop := sync.OnceFunc(func() { cancel(); close(release) })
 			defer stop()
@@ -469,7 +469,7 @@ func TestWorkflowInterruptedCheckRecoveryIntegration(t *testing.T) {
 		return result, nil
 	}))
 	path := h.writeTicket("tst-recover.md", h.taskMD("tst-recover", "todo", "graph"))
-	d.tickets["tst-recover"] = newTicketState(h.readTask("tst-recover.md"), path)
+	d.installTicketLocked("tst-recover", newTicketState(h.readTask("tst-recover.md"), path))
 	d.runTicket(context.Background(), "tst-recover")
 	before := h.readTask("tst-recover.md")
 	require.Equal(t, ticket.StatusPaused, before.Status)

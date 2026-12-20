@@ -390,6 +390,7 @@ func TestSecondaryClaim(t *testing.T) {
 			info, err := d.GetSecondaryTicket(source, "claim")
 			require.NoError(t, err)
 			got, err := d.ClaimSecondaryTicket(source, "claim", web.SecondaryClaimRequest{Revision: info.Revision})
+			assertTicketIndexesMatchScan(t, d)
 			if tc.conflict {
 				require.Error(t, err)
 				assert.Nil(t, info.RunPreview)
@@ -422,6 +423,7 @@ func TestSecondaryClaim(t *testing.T) {
 			d.mu.Lock()
 			assert.Empty(t, d.running)
 			assert.Empty(t, d.queue)
+			assert.Equal(t, []string{"claim"}, d.dependentsLocked("missing-dep"))
 			d.mu.Unlock()
 		})
 	}

@@ -46,7 +46,7 @@ func workflowActionFixture(t *testing.T) *resultFixture {
 	f.rec.Phase = "recovery_required"
 	f.write(t)
 	require.NoError(t, saveExecution(f.h.cfg, f.rec))
-	f.d.tickets[f.tkt.ID] = newTicketState(f.tkt, f.path)
+	f.d.installTicketLocked(f.tkt.ID, newTicketState(f.tkt, f.path))
 	return f
 }
 
@@ -588,7 +588,7 @@ func TestWorkflowUnsupportedAutomation(t *testing.T) {
 			}
 			require.NoError(t, f.tkt.SetField("status", status))
 			f.write(t)
-			f.d.tickets[f.tkt.ID] = newTicketState(f.tkt, f.path)
+			f.d.installTicketLocked(f.tkt.ID, newTicketState(f.tkt, f.path))
 			before := f.h.readTask(f.tkt.ID + ".md")
 			var err error
 			switch action {
@@ -628,7 +628,7 @@ func workflowRestartFromFixture(t *testing.T) *resultFixture {
 		DefinitionFingerprint: fingerprint, Visit: 4, VisitID: "old-execution.4", LoopCounts: map[string]int{"fix-budget": 1},
 		Transitions: []ticket.GraphTransition{{From: "fix-budget", Port: "exhausted", To: "stop", LoopCount: 1, Revision: 9}}}))
 	f.write(t)
-	f.d.tickets[f.tkt.ID] = newTicketState(f.tkt, f.path)
+	f.d.installTicketLocked(f.tkt.ID, newTicketState(f.tkt, f.path))
 	return f
 }
 
@@ -703,7 +703,7 @@ func TestWorkflowRestartFrom(t *testing.T) {
 		}, want: "claimed by another owner"},
 		{name: "blocked by dependency", node: "fix-review", setup: func(t *testing.T, f *resultFixture) {
 			path := f.h.writeTicket("tst-dep.md", f.h.taskMD("tst-dep", "open", ""))
-			f.d.tickets["tst-dep"] = newTicketState(f.h.readTask("tst-dep.md"), path)
+			f.d.installTicketLocked("tst-dep", newTicketState(f.h.readTask("tst-dep.md"), path))
 			require.NoError(t, f.tkt.SetField("deps", []string{"tst-dep"}))
 		}, previewFails: true, want: "blocked by dependencies"},
 		{name: "no saved execution", node: "fix-review", setup: func(t *testing.T, f *resultFixture) {
@@ -715,7 +715,7 @@ func TestWorkflowRestartFrom(t *testing.T) {
 			if tc.setup != nil {
 				tc.setup(t, f)
 				f.write(t)
-				f.d.tickets[f.tkt.ID] = newTicketState(f.tkt, f.path)
+				f.d.installTicketLocked(f.tkt.ID, newTicketState(f.tkt, f.path))
 			}
 			before := f.h.readTask(f.tkt.ID + ".md")
 			preview, err := f.d.WorkflowRestartPreview(f.tkt.ID, tc.node)
@@ -760,7 +760,7 @@ func TestWorkflowRestartFromFencesOlderSnapshots(t *testing.T) {
 	f := workflowRestartFromFixture(t)
 	require.NoError(t, f.tkt.SetField("status", "done"))
 	f.write(t)
-	f.d.tickets[f.tkt.ID] = newTicketState(f.tkt, f.path)
+	f.d.installTicketLocked(f.tkt.ID, newTicketState(f.tkt, f.path))
 	finished := f.h.readTask(f.tkt.ID + ".md")
 	require.NoError(t, f.d.persistControlCleanup(finished))
 	staleCfg := f.d.config()
@@ -797,7 +797,7 @@ func TestWorkflowRestartFromFencesOlderSnapshots(t *testing.T) {
 	require.NoError(t, err)
 	restarted = f.h.readTask(f.tkt.ID + ".md")
 	require.NotEqual(t, firstRestart.GraphState.ExecutionID, restarted.GraphState.ExecutionID)
-	f.d.tickets[f.tkt.ID] = newTicketState(firstRestart, f.path)
+	f.d.installTicketLocked(f.tkt.ID, newTicketState(firstRestart, f.path))
 	_, cancelClaim, claimed, claimedPath, _, err = f.d.claimExecution(context.Background(), f.d.config(), f.tkt.ID, f.d.ticketLog(f.tkt.ID))
 	if cancelClaim != nil {
 		cancelClaim()

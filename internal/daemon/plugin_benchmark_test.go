@@ -67,9 +67,9 @@ func seedProviderBoard(d *Daemon) web.BoardQueryRequest {
 	for i := range 100 {
 		id := fmt.Sprintf("tst-%03d", i)
 		created := time.Unix(1700000000+int64(i), 0).UTC()
-		d.tickets[id] = &ticketState{modTime: created, ticket: &ticket.Ticket{
+		d.installTicketLocked(id, &ticketState{modTime: created, ticket: &ticket.Ticket{
 			ID: id, Body: "# Check " + id, Status: ticket.StatusOpen, Created: &created, Kontora: true,
-		}}
+		}})
 	}
 	return web.BoardQueryRequest{View: "desktop", Windows: []web.BoardWindow{{Column: "open", Limit: 100}}}
 }

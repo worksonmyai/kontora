@@ -328,7 +328,7 @@ func TestWorkflowQuestionAtRunnerStop(t *testing.T) {
 				return result, nil
 			}))
 			path := h.writeTicket(id+".md", h.taskMD(id, "todo", "graph"))
-			d.tickets[id] = newTicketState(h.readTask(id+".md"), path)
+			d.installTicketLocked(id, newTicketState(h.readTask(id+".md"), path))
 			d.runTicket(context.Background(), id)
 			got := h.readTask(id + ".md")
 			require.Equal(t, 1, calls)

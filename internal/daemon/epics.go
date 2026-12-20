@@ -71,16 +71,6 @@ Keep your work scoped to this child ticket; the epic provides shared context.`,
 		parentID, parent.ticket.Title(), shellQuote(parentID))
 }
 
-// ticketIndexLocked snapshots the tracked tickets as a dependency index. Must
-// be called with d.mu held.
-func (d *Daemon) ticketIndexLocked() map[string]*ticket.Ticket {
-	index := make(map[string]*ticket.Ticket, len(d.tickets))
-	for id, ts := range d.tickets {
-		index[id] = ts.ticket
-	}
-	return index
-}
-
 type epicPluginChange struct {
 	writer       string
 	beforeChild  *ticket.Ticket
@@ -148,7 +138,11 @@ func (d *Daemon) rederiveEpicLocked(epicID, lastChild string, change epicPluginC
 		return
 	}
 
-	index := d.ticketIndexLocked()
+	children := d.ticketIndexes.children[epicID]
+	index := make(map[string]*ticket.Ticket, len(children)+1)
+	for id := range children {
+		index[id] = d.tickets[id].ticket
+	}
 	index[epicID] = t2
 	derived := ticket.DeriveEpicStatus(index, epicID)
 	if derived == t2.Status {

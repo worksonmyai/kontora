@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/watcher"
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
@@ -47,6 +49,13 @@ pipeline: review
 stage: check
 path: %s
 branch: WIP/archive
+history:
+  - stage: check
+    started_at: 2026-05-30T00:00:00Z
+    completed_at: 2026-05-30T00:05:00Z
+  - stage: check
+    started_at: 2026-05-30T01:00:00Z
+    completed_at: 2026-05-30T01:20:00Z
 ---
 # Old Archive Work
 `, cutoff.Add(time.Nanosecond).Format(time.RFC3339Nano), h.repoDir))
@@ -61,23 +70,28 @@ branch: WIP/archive
 	count, err := d.ArchiveCount(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, 2, count)
-	legacy := d.ListArchivedTickets()
-	require.Len(t, legacy, 2)
-	for i := range legacy {
-		if legacy[i].ID == "arc-legacy" {
-			legacy[i].Project = "legacy" // The old browser used the path's basename.
-			require.True(t, legacy[i].ArchivedAt.Equal(cutoff))
-		} else {
-			require.Equal(t, "agent2", legacy[i].Agent)
-			require.Equal(t, "Core API", legacy[i].Project)
-			require.True(t, legacy[i].ArchivedAt.Equal(cutoff.Add(time.Nanosecond)))
-		}
+	stat, err := os.Stat(mtimeOnly)
+	require.NoError(t, err)
+	legacy := []web.ArchivedTicketInfo{
+		{ID: "arc-legacy", Title: "Before archive stamps", Path: "/repos/legacy///", ArchivedAt: new(stat.ModTime())},
+		{ID: "arc-stamp", Title: "Old Archive Work", Project: "Core API", Pipeline: "review", Agent: "agent2",
+			Branch: "WIP/archive", Path: h.repoDir, Status: "superseded", WallSeconds: 4800,
+			ArchivedAt: new(cutoff.Add(time.Nanosecond))},
 	}
+	require.ElementsMatch(t, legacy, d.ListArchivedTickets())
+	legacy[0].Project = "legacy" // The old browser used the path's basename.
 	page, err := d.QueryArchive(t.Context(), web.ArchiveQueryRequest{CutoffMS: new(cutoff.UnixMilli())})
 	require.NoError(t, err)
 	require.Equal(t, []string{"arc-legacy", "arc-stamp"}, archiveIDs(page.Tickets), "date ties use the same millisecond precision as the browser")
 	require.ElementsMatch(t, legacy, page.Tickets)
 	require.Equal(t, web.ArchiveFacets{Status: []string{"superseded", "unknown"}, Project: []string{"Core API", "legacy"}, Pipeline: []string{"review"}, Agent: []string{"agent2"}}, page.Facets)
+
+	batch := web.ArchiveQueryRequest{Pages: 1}
+	want, err := queryArchive(t.Context(), legacy, batch)
+	require.NoError(t, err)
+	got, err := d.QueryArchive(t.Context(), batch)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
 
 	page, err = d.QueryArchive(t.Context(), web.ArchiveQueryRequest{CutoffMS: new(cutoff.UnixMilli() + 1)})
 	require.NoError(t, err)
@@ -88,11 +102,154 @@ branch: WIP/archive
 
 	cfg := *h.cfg
 	cfg.Projects = map[string]config.Project{"Renamed API": {Path: h.repoDir}}
+	cfg.Pipelines = map[string]config.PipelineDefinition{"review": {Legacy: config.Pipeline{{Stage: "check", Agent: "agent1"}}}}
 	d.cfg.Store(&cfg)
-	page, err = d.QueryArchive(t.Context(), web.ArchiveQueryRequest{Project: "Renamed API"})
+	page, err = d.QueryArchive(t.Context(), web.ArchiveQueryRequest{Project: "Renamed API", Agent: "agent1"})
 	require.NoError(t, err)
 	require.Equal(t, []string{"arc-stamp"}, archiveIDs(page.Tickets))
 	require.Equal(t, []string{"Renamed API", "legacy"}, page.Facets.Project)
+	require.Equal(t, []string{"agent1"}, page.Facets.Agent)
+}
+
+func TestDaemonArchiveQueryTransitions(t *testing.T) {
+	h := newHarness(t)
+	d := h.newDaemon(h.cfg)
+	const id = "arc-edit"
+	path := h.writeTicket(id+".md", "---\nid: "+id+"\nstatus: done\n---\n# Original title\n")
+	require.NoError(t, d.initialScan(h.tasksDir))
+	read := func(wantCount int) web.ArchiveQueryResponse {
+		t.Helper()
+		count, err := d.ArchiveCount(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, wantCount, count)
+		batch, err := d.QueryArchive(t.Context(), web.ArchiveQueryRequest{Pages: 1})
+		require.NoError(t, err)
+		require.Equal(t, wantCount, batch.Total)
+		require.Equal(t, wantCount, batch.Shown)
+		require.Len(t, batch.Pages, wantCount)
+		return batch
+	}
+	empty := read(0)
+	require.NoError(t, d.ArchiveTicket(id, ""))
+	first := read(1)
+	row := first.Pages[0].Tickets[0]
+	require.Equal(t, id, row.ID)
+	require.Equal(t, "done", row.Status)
+	require.Equal(t, "Original title", row.Title)
+	require.NotNil(t, row.ArchivedAt)
+	*row.ArchivedAt = time.Time{}
+
+	req := web.ArchiveQueryRequest{Pages: 1, Snapshot: first.Snapshot, Revisions: []string{first.Pages[0].Revision}}
+	unchanged, err := d.QueryArchive(t.Context(), req)
+	require.NoError(t, err)
+	require.True(t, unchanged.Pages[0].Unchanged, "the returned timestamp must not alias the cached ticket")
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	edited := strings.Replace(string(data), "# Original title", "# Edited title", 1)
+	require.NoError(t, atomicWriteFile(path, []byte(edited), 0o644))
+	d.handleEvent(watcher.Event{Path: path, Op: watcher.OpChanged})
+	_, err = d.QueryArchive(t.Context(), req)
+	require.ErrorIs(t, err, web.ErrArchiveSnapshot)
+	req.Snapshot = ""
+	refreshed, err := d.QueryArchive(t.Context(), req)
+	require.NoError(t, err)
+	require.Equal(t, 1, refreshed.Total)
+	require.NotEqual(t, first.Pages[0].Revision, refreshed.Pages[0].Revision)
+	require.Equal(t, "Edited title", refreshed.Pages[0].Tickets[0].Title)
+
+	require.NoError(t, d.RestoreTicket(id))
+	require.Equal(t, empty.Snapshot, read(0).Snapshot)
+	require.NoError(t, d.ArchiveTicket(id, ""))
+	read(1)
+	require.NoError(t, d.DeleteTicket(id))
+	require.Equal(t, empty.Snapshot, read(0).Snapshot)
+}
+
+func TestDaemonArchiveQueryAcceptedDate(t *testing.T) {
+	h := newHarness(t)
+	d := h.newDaemon(h.cfg)
+	path := h.writeTicket("arc-mtime.md", "")
+	mtime := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	require.NoError(t, os.Chtimes(path, mtime, mtime))
+	cached := mtime.Add(-time.Hour)
+	for _, tc := range []struct {
+		name, path string
+		cached     time.Time
+		want       *time.Time
+	}{
+		{name: "uncached existing file", path: path},
+		{name: "cached", path: path, cached: cached, want: &cached},
+		{name: "missing", path: filepath.Join(h.tasksDir, "gone.md")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const id = "arc-mtime"
+			d.mu.Lock()
+			d.installTicketLocked(id, &ticketState{ticket: &ticket.Ticket{ID: id, Status: ticket.StatusArchived}, filePath: tc.path, modTime: tc.cached})
+			d.mu.Unlock()
+			page, err := d.QueryArchive(t.Context(), web.ArchiveQueryRequest{})
+			require.NoError(t, err)
+			require.Len(t, page.Tickets, 1)
+			got := page.Tickets[0].ArchivedAt
+			if tc.want == nil {
+				require.Nil(t, got)
+			} else {
+				require.NotNil(t, got)
+				require.True(t, got.Equal(*tc.want), "archived at %v, want %v", got, tc.want)
+			}
+
+			// The cutoff is earlier than both mtimes, so it only excludes unknown dates.
+			filtered, err := d.QueryArchive(t.Context(), web.ArchiveQueryRequest{CutoffMS: new(cached.Add(-time.Hour).UnixMilli())})
+			require.NoError(t, err)
+			require.Equal(t, 1, filtered.Total)
+			if tc.want == nil {
+				require.Empty(t, filtered.Tickets)
+			} else {
+				require.Equal(t, page.Tickets, filtered.Tickets)
+			}
+		})
+	}
+}
+
+func TestDaemonArchiveQueryAgent(t *testing.T) {
+	d := &Daemon{}
+	d.cfg.Store(&config.Config{
+		DefaultAgent: "default", ReworkIsBuiltin: true,
+		Pipelines: map[string]config.PipelineDefinition{
+			"legacy": {Legacy: config.Pipeline{{Stage: "work", Agent: "planner"}}},
+			"graph":  {Graph: &config.WorkflowGraph{Nodes: []config.WorkflowNode{{ID: "check", Type: "check"}}}},
+		},
+	})
+	cases := []struct {
+		name   string
+		ticket ticket.Ticket
+		want   string
+	}{
+		{"standalone", ticket.Ticket{Kontora: true}, "default"},
+		{"passive-epic", ticket.Ticket{Kontora: true, Kind: ticket.KindEpic}, ""},
+		{"supervisor", ticket.Ticket{Kontora: true, Kind: ticket.KindEpic, EpicExecution: ticket.EpicExecutionAgent}, "default"},
+		{"graph-check", ticket.Ticket{Pipeline: "graph", Stage: "check", Agent: "worker"}, ""},
+		{"rework", ticket.Ticket{Pipeline: "legacy", Stage: config.ReworkStageName,
+			History: []ticket.HistoryEntry{{Agent: "planner"}, {Agent: "worker"}, {}}}, "worker"},
+	}
+	d.mu.Lock()
+	for _, tc := range cases {
+		tt := tc.ticket
+		tt.ID, tt.Status = tc.name, ticket.StatusArchived
+		d.installTicketLocked(tt.ID, &ticketState{ticket: &tt})
+	}
+	d.mu.Unlock()
+
+	page, err := d.QueryArchive(t.Context(), web.ArchiveQueryRequest{})
+	require.NoError(t, err)
+	agents := make(map[string]string, len(page.Tickets))
+	for _, row := range page.Tickets {
+		agents[row.ID] = row.Agent
+	}
+	for _, tc := range cases {
+		require.Contains(t, agents, tc.name)
+		require.Equal(t, tc.want, agents[tc.name], tc.name)
+	}
 }
 
 func TestArchiveFilteringAndSorting(t *testing.T) {
@@ -162,7 +319,14 @@ func TestArchiveQueryPageLimit(t *testing.T) {
 }
 
 func TestDaemonArchiveBatchPaging(t *testing.T) {
-	d := boardQueryFixture(10, 250)
+	d := &Daemon{}
+	d.cfg.Store(&config.Config{})
+	d.mu.Lock()
+	for i := range 250 {
+		id := fmt.Sprintf("arc-%03d", i)
+		d.installTicketLocked(id, &ticketState{ticket: &ticket.Ticket{ID: id, Status: ticket.StatusArchived}})
+	}
+	d.mu.Unlock()
 	req := web.ArchiveQueryRequest{Pages: 2}
 	first, err := d.QueryArchive(t.Context(), req)
 	require.NoError(t, err)

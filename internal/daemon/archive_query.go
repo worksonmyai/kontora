@@ -12,14 +12,16 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/ticket/app"
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
 var _ web.ArchiveQueryService = (*Daemon)(nil)
 
-// ArchiveCount reads only primary ticket statuses. Opening phone More need
-// not resolve projects or agents, format titles, or inspect run history.
+// ArchiveCount uses the primary archive index so opening phone More does not
+// need to build archive rows.
 func (d *Daemon) ArchiveCount(ctx context.Context) (int, error) {
 	if err := lockWithContext(ctx, &d.mu); err != nil {
 		return 0, err
@@ -29,13 +31,7 @@ func (d *Daemon) ArchiveCount(ctx context.Context) (int, error) {
 }
 
 func (d *Daemon) archiveCountLocked() int {
-	count := 0
-	for _, ts := range d.tickets {
-		if ts.ticket.ID != "" && ts.ticket.Status == ticket.StatusArchived {
-			count++
-		}
-	}
-	return count
+	return len(d.ticketIndexes.archived)
 }
 
 func (d *Daemon) QueryArchive(ctx context.Context, req web.ArchiveQueryRequest) (web.ArchiveQueryResponse, error) {
@@ -44,6 +40,86 @@ func (d *Daemon) QueryArchive(ctx context.Context, req web.ArchiveQueryRequest) 
 		return web.ArchiveQueryResponse{}, err
 	}
 	return queryArchive(ctx, rows, req)
+}
+
+type archiveAgentFacts struct {
+	row                             int
+	stage, epicExecution, lastAgent string
+	kind                            ticket.Kind
+	kontora                         bool
+}
+
+func (a archiveAgentFacts) resolve(cfg *config.Config, row *web.ArchivedTicketInfo) string {
+	t := ticket.Ticket{Agent: row.Agent, Pipeline: row.Pipeline, Stage: a.stage,
+		Kontora: a.kontora, Kind: a.kind, EpicExecution: a.epicExecution}
+	// Built-in rework uses only the last nonempty agent from history.
+	if a.lastAgent != "" {
+		t.History = []ticket.HistoryEntry{{Agent: a.lastAgent}}
+	}
+	return app.ResolveViewAgent(cfg, &t)
+}
+
+func (d *Daemon) listArchivedTickets(ctx context.Context) ([]web.ArchivedTicketInfo, error) {
+	if err := lockWithContext(ctx, &d.mu); err != nil {
+		return nil, err
+	}
+	cfg := d.config()
+	rows := make([]web.ArchivedTicketInfo, 0, d.archiveCountLocked())
+	var agents []archiveAgentFacts
+	for _, ts := range d.ticketIndexes.archived {
+		if err := ctx.Err(); err != nil {
+			d.mu.Unlock()
+			return nil, err
+		}
+		t := ts.ticket
+		row := web.ArchivedTicketInfo{ID: t.ID, Title: t.Title(), Path: t.Path, Branch: t.Branch,
+			Pipeline: t.Pipeline, Agent: t.Agent, Status: string(t.ArchivedFrom), ArchivedBy: t.ArchivedBy,
+			WallSeconds: historyWallSeconds(t.History)}
+		// Use only accepted state; a live file's mtime may not match the cached ticket.
+		switch {
+		case t.ArchivedAt != nil:
+			row.ArchivedAt = new(*t.ArchivedAt)
+		case !ts.modTime.IsZero():
+			row.ArchivedAt = new(ts.modTime)
+		}
+		// A graph node can ignore the ticket's agent. Standalone work can use the default.
+		if _, pipeline := cfg.Pipelines[t.Pipeline]; pipeline || t.Agent == "" && t.Pipeline == "" && t.Kontora {
+			a := archiveAgentFacts{row: len(rows), stage: t.Stage, epicExecution: t.EpicExecution, kind: t.Kind, kontora: t.Kontora}
+			if cfg.ReworkIsBuiltin && t.Stage == config.ReworkStageName && t.Agent == "" {
+				for _, h := range slices.Backward(t.History) {
+					if h.Agent != "" {
+						a.lastAgent = h.Agent
+						break
+					}
+				}
+			}
+			agents = append(agents, a)
+		}
+		rows = append(rows, row)
+	}
+	d.mu.Unlock()
+
+	projects := make(map[string]string)
+	for i := range rows {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		row := &rows[i]
+		project, ok := projects[row.Path]
+		if !ok {
+			project, _, _ = cfg.ProjectFor(row.Path)
+			projects[row.Path] = project
+		}
+		row.Project = project
+	}
+	for _, a := range agents {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		row := &rows[a.row]
+		row.Agent = a.resolve(cfg, row)
+	}
+	return rows, ctx.Err()
 }
 
 type archiveFields struct {

@@ -691,7 +691,7 @@ created: 2026-01-01T00:00:00Z
 	d.enqueue(tkt)
 	queued := d.queued[tkt.ID]
 	queueLen := d.queue.Len()
-	d.tickets[tkt.ID] = &ticketState{ticket: tkt, filePath: path}
+	d.installTicketLocked(tkt.ID, &ticketState{ticket: tkt, filePath: path})
 	d.mu.Unlock()
 
 	assert.False(t, queued)
@@ -2416,7 +2416,7 @@ path: %s
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(path, data, 0o444))
 	t.Cleanup(func() { _ = os.Chmod(path, 0o644) })
-	d.tickets[tkt.ID] = newTicketState(tkt, path)
+	d.installTicketLocked(tkt.ID, newTicketState(tkt, path))
 	d.runTicket(context.Background(), tkt.ID)
 
 	got := h.readTask("tst-write.md")
@@ -2595,13 +2595,13 @@ func TestDaemon_ListTickets_HidesNonBoardStatuses(t *testing.T) {
 		return &ticketState{ticket: tk, filePath: filepath.Join(h.tasksDir, id+".md")}
 	}
 
-	d.tickets["t-todo"] = parse("t-todo", "todo")
-	d.tickets["t-done"] = parse("t-done", "done")
-	d.tickets["t-cancelled"] = parse("t-cancelled", "cancelled")
-	d.tickets["t-arch"] = parse("t-arch", "archived")
+	d.installTicketLocked("t-todo", parse("t-todo", "todo"))
+	d.installTicketLocked("t-done", parse("t-done", "done"))
+	d.installTicketLocked("t-cancelled", parse("t-cancelled", "cancelled"))
+	d.installTicketLocked("t-arch", parse("t-arch", "archived"))
 	// Foreign statuses from the external ticket CLI map to no board column.
-	d.tickets["t-closed"] = parse("t-closed", "closed")
-	d.tickets["t-tomb"] = parse("t-tomb", "tombstone")
+	d.installTicketLocked("t-closed", parse("t-closed", "closed"))
+	d.installTicketLocked("t-tomb", parse("t-tomb", "tombstone"))
 
 	ids := make([]string, 0, 3)
 	for _, ti := range d.ListTickets(web.ListTicketsOptions{}) {
@@ -2625,7 +2625,7 @@ func TestDaemon_Relations(t *testing.T) {
 		md := fmt.Sprintf("---\nid: %s\nkontora: true\nstatus: %s\n%s---\n# %s\n", id, status, fm, title)
 		tk, err := ticket.ParseBytes([]byte(md))
 		require.NoError(t, err)
-		d.tickets[id] = &ticketState{ticket: tk, filePath: filepath.Join(h.tasksDir, id+".md")}
+		d.installTicketLocked(id, &ticketState{ticket: tk, filePath: filepath.Join(h.tasksDir, id+".md")})
 	}
 
 	// rel-main waits on one archived and one absent ticket, is related to one,
@@ -2717,7 +2717,7 @@ func TestDaemon_ListTickets_OmitsDetailFields(t *testing.T) {
 		"---\n# t-detail\n"
 	tk, err := ticket.ParseBytes([]byte(md))
 	require.NoError(t, err)
-	d.tickets["t-detail"] = &ticketState{ticket: tk, filePath: filepath.Join(h.tasksDir, "t-detail.md")}
+	d.installTicketLocked("t-detail", &ticketState{ticket: tk, filePath: filepath.Join(h.tasksDir, "t-detail.md")})
 
 	list := d.ListTickets(web.ListTicketsOptions{})
 	require.Len(t, list, 1)
@@ -2743,7 +2743,7 @@ func TestDaemon_UpdatedAt_ReflectsFileModTime(t *testing.T) {
 	path := h.writeTicket("t-mtime.md", md)
 	tk, err := ticket.ParseFile(path)
 	require.NoError(t, err)
-	d.tickets["t-mtime"] = newTicketState(tk, path)
+	d.installTicketLocked("t-mtime", newTicketState(tk, path))
 
 	st, err := os.Stat(path)
 	require.NoError(t, err)

@@ -749,8 +749,9 @@ func (d *Daemon) reconcileStoppedLaunch(j *launchjournal.Journal, r launchjourna
 }
 
 func (d *Daemon) reconcileStoppedTicketLocked(r launchjournal.Record, authority launchAuthority, retained bool) {
-	path := filepath.Join(expandTilde(d.config().TicketsDir), r.TicketID+".md")
-	t, err := ticket.ParseFile(path)
+	id := r.TicketID
+	path := filepath.Join(expandTilde(d.config().TicketsDir), id+".md")
+	t, err := readTicketWithID(path, id)
 	if err != nil {
 		d.reserveUnparsedExecutionLocked(path)
 		return
@@ -759,9 +760,13 @@ func (d *Daemon) reconcileStoppedTicketLocked(r launchjournal.Record, authority 
 		return
 	}
 	if retained {
-		d.reconcileRetainedExecutionLocked(t, path)
-	} else if t.IsRunning() && t.Kontora && !t.IsPassiveEpic() {
-		if !d.reconcileExecutionLocked(t, path) {
+		_, _ = d.reconcileRetainedExecutionLocked(t, path)
+		return // Retained recovery handles its own publication and queueing.
+	}
+	if t.IsRunning() && t.Kontora && !t.IsPassiveEpic() {
+		if handled, err := d.reconcileExecutionLocked(t, path); err != nil {
+			return
+		} else if !handled {
 			before := t.Clone()
 			_ = t.SetField("status", string(ticket.StatusTodo))
 			if err := d.writeTicketLocked(t, path, notify.OriginObserved); err != nil {
@@ -769,7 +774,7 @@ func (d *Daemon) reconcileStoppedTicketLocked(r launchjournal.Record, authority 
 				d.reserveRecoveredExecutionLocked(t)
 			}
 		}
-		d.setTicketState(t.ID, t, path)
+		d.setTicketState(id, t, path)
 	}
 	if t.Status == ticket.StatusTodo && *d.config().AutoPickUp {
 		d.enqueueAutomatic(t)

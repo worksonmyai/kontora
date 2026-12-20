@@ -33,7 +33,7 @@ func TestFinishAgentExitConcurrentMutation(t *testing.T) {
 			path := h.writeTicket("tst-exit.md", h.taskMD("tst-exit", "todo", "one-stage"))
 			tk, err := ticket.ParseFile(path)
 			require.NoError(t, err)
-			d.tickets[tk.ID] = newTicketState(tk, path)
+			d.installTicketLocked(tk.ID, newTicketState(tk, path))
 			d.running[tk.ID] = func() {}
 			written := tk.Clone()
 			tc.change(t, d, tk)

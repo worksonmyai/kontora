@@ -281,7 +281,7 @@ func TestPullRequestCheckoutPreflightOffersDoneTicketCheckout(t *testing.T) {
 	data, err := source.Marshal()
 	require.NoError(t, err)
 	file := h.writeTicket("tst-source.md", string(data))
-	d.tickets[source.ID] = newTicketState(source, file)
+	d.installTicketLocked(source.ID, newTicketState(source, file))
 	path := filepath.Join(h.wtDir, h.repoName, source.ID)
 	mustGit(t, h.repoDir, "worktree", "add", "-b", "feature/review", path)
 	require.NoError(t, rememberTicketCheckout(h.cfg, worktree.CreateOpts{RepoPath: h.repoDir, TaskID: source.ID, Branch: "feature/review"}, path))
@@ -294,7 +294,7 @@ func TestPullRequestCheckoutPreflightOffersDoneTicketCheckout(t *testing.T) {
 
 	reviewing := source.Clone()
 	require.NoError(t, reviewing.SetField("status", string(ticket.StatusHumanReview)))
-	d.tickets[source.ID] = newTicketState(reviewing, file)
+	d.installTicketLocked(source.ID, newTicketState(reviewing, file))
 	queued = preview()
 	require.Len(t, queued.Blockers, 1)
 	require.Contains(t, queued.Blockers[0], "Branch feature/review is checked out for ticket tst-source")

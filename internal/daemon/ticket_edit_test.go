@@ -40,7 +40,7 @@ func TestTicketEditorMutation(t *testing.T) {
 					return d.EditSecondaryTicket(source, "same", req)
 				}
 			} else {
-				d.tickets["same"] = newTicketState(h.readTask("same.md"), path)
+				d.installTicketLocked("same", newTicketState(h.readTask("same.md"), path))
 			}
 			before, err := get()
 			require.NoError(t, err)

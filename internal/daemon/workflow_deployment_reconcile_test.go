@@ -37,7 +37,7 @@ func TestAcceptedReleaseKeepsAuthorityPastDeadline(t *testing.T) {
 			}
 			require.NoError(t, f.tkt.SetField("graph_state", s))
 			f.write(t)
-			f.d.tickets[f.tkt.ID] = newTicketState(f.tkt, f.path)
+			f.d.installTicketLocked(f.tkt.ID, newTicketState(f.tkt, f.path))
 			receipt := &ticket.WorkflowReceipt{ID: workflowEventKey(kind, "accepted"), AcceptedAt: clock.Now().UTC(),
 				Repository: s.Wait.Repository, Commit: s.Wait.RequiredCommit, Environment: s.Wait.Environment}
 			application, err := f.d.releaseApplication(f.tkt, journalTicketAlias(t, f.path), receipt, "released")
@@ -154,7 +154,7 @@ func TestDeploymentReconciliationSharesOnlyPassLocalProof(t *testing.T) {
 			data, err := second.Marshal()
 			require.NoError(t, err)
 			secondPath := f.h.writeTicket("tst-second.md", string(data))
-			f.d.tickets[second.ID] = newTicketState(second, secondPath)
+			f.d.installTicketLocked(second.ID, newTicketState(second, secondPath))
 			for i := range 3 {
 				req := web.DeploymentReleaseRequest{Repository: f.h.repoDir, Environment: "production", Commit: deployed, EventID: fmt.Sprintf("historical-%d", i)}
 				event := &workflowEvent{Version: 1, Kind: "deployment", Deployment: &req, Receipt: &ticket.WorkflowReceipt{
@@ -263,7 +263,7 @@ func TestDeploymentHistoryDoesNotBlockWaitDeadline(t *testing.T) {
 	s.Wait.Deadline = clock.Now().Add(time.Second)
 	require.NoError(t, f.tkt.SetField("graph_state", s))
 	f.write(t)
-	f.d.tickets[f.tkt.ID] = newTicketState(f.tkt, f.path)
+	f.d.installTicketLocked(f.tkt.ID, newTicketState(f.tkt, f.path))
 	for _, kind := range []string{"timer", "check"} {
 		other := f.tkt.Clone()
 		require.NoError(t, other.SetField("id", "tst-"+kind))
@@ -285,7 +285,7 @@ func TestDeploymentHistoryDoesNotBlockWaitDeadline(t *testing.T) {
 		data, err := other.Marshal()
 		require.NoError(t, err)
 		otherPath := f.h.writeTicket(other.ID+".md", string(data))
-		f.d.tickets[other.ID] = newTicketState(other, otherPath)
+		f.d.installTicketLocked(other.ID, newTicketState(other, otherPath))
 	}
 	eventTestGit(t, f.h.repoDir, "commit", "--allow-empty", "-m", "descendant")
 	deployed := eventTestGit(t, f.h.repoDir, "rev-parse", "HEAD")

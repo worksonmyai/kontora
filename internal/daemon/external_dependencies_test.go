@@ -51,6 +51,7 @@ func TestSecondaryDependencyResolution(t *testing.T) {
 			require.NoError(t, err)
 			defer stop()
 			require.NoError(t, d.initialScan(h.tasksDir))
+			assertTicketIndexesMatchScan(t, d)
 
 			info, err := d.GetTicket("dep-a")
 			require.NoError(t, err)
@@ -131,6 +132,7 @@ func TestSecondaryDependencyRefresh(t *testing.T) {
 			} else {
 				d.refreshSecondary(source)
 			}
+			assertTicketIndexesMatchScan(t, d)
 			info, err := d.GetTicket("dep-a")
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantReady, info.Ready)

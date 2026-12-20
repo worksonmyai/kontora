@@ -31,9 +31,9 @@ func TestBoardQueryInProgressWaitingOrder(t *testing.T) {
 	}
 	d.cfg.Store(&config.Config{})
 	add := func(id, title string, status ticket.Status, start time.Time, since *time.Time) {
-		d.tickets[id] = &ticketState{ticket: &ticket.Ticket{
+		d.installTicketLocked(id, &ticketState{ticket: &ticket.Ticket{
 			ID: id, Body: "# " + title, Status: status, Kontora: true, Created: &start, StartedAt: &start,
-		}}
+		}})
 		if since != nil {
 			d.waiting[id] = waitingState{Since: *since}
 		}
@@ -101,12 +101,11 @@ func TestBoardColumnOrderWaitingTimestampFallback(t *testing.T) {
 }
 
 func TestBoardQueryAndTicketLookupUnicodeParity(t *testing.T) {
-	d := &Daemon{instanceName: "İzmir", tickets: map[string]*ticketState{
-		"travel": {ticket: &ticket.Ticket{
-			ID: "travel", Body: "# İstanbul", Status: ticket.StatusDone,
-			Agent: "ΟΣ", Path: "/repos/travel", Parent: "ΟΔΟΣ",
-		}},
-	}}
+	d := &Daemon{instanceName: "İzmir"}
+	d.installTicketLocked("travel", &ticketState{ticket: &ticket.Ticket{
+		ID: "travel", Body: "# İstanbul", Status: ticket.StatusDone,
+		Agent: "ΟΣ", Path: "/repos/travel", Parent: "ΟΔΟΣ",
+	}})
 	d.cfg.Store(&config.Config{Projects: map[string]config.Project{"İzmir UI": {Path: "/repos/travel"}}})
 
 	for _, tc := range []struct {
@@ -185,7 +184,7 @@ func TestBoardQueryTodayFlagsMatchTicketLookup(t *testing.T) {
 	d.cfg.Store(&config.Config{})
 	add := func(id string, tk ticket.Ticket) {
 		tk.ID, tk.Body, tk.Kontora = id, "# "+id, true
-		d.tickets[id] = &ticketState{ticket: &tk, modTime: now}
+		d.installTicketLocked(id, &ticketState{ticket: &tk, modTime: now})
 	}
 	add("shipped", ticket.Ticket{Status: ticket.StatusDone, CompletedAt: &start})
 	add("only-edited", ticket.Ticket{Status: ticket.StatusDone, Created: &start})
@@ -210,7 +209,10 @@ func TestBoardQueryTodayFlagsMatchTicketLookup(t *testing.T) {
 	add("malformed", ticket.Ticket{Status: ticket.StatusOpen, ScheduledAt: "in an hour"})
 	add("remotely-managed", ticket.Ticket{Status: ticket.StatusOpen, ScheduledAt: later.Format(time.RFC3339Nano), Managed: &ticket.ManagedOwnership{}})
 	failure := ticket.HistoryEntry{StartedAt: &start, CompletedAt: &start, RunOutcome: ticket.RunOutcomeFailed}
-	add("failed", ticket.Ticket{Status: ticket.StatusPaused, History: []ticket.HistoryEntry{failure, failure}})
+	futureFailure := failure
+	futureFailure.CompletedAt = new(next.Add(time.Hour))
+	add("failed", ticket.Ticket{Status: ticket.StatusPaused, History: []ticket.HistoryEntry{futureFailure, failure, futureFailure}})
+	add("future-failure", ticket.Ticket{Status: ticket.StatusPaused, History: []ticket.HistoryEntry{futureFailure}})
 	add("archived-failure", ticket.Ticket{Status: ticket.StatusArchived, History: []ticket.HistoryEntry{failure}})
 	add("hidden-failure", ticket.Ticket{Status: "foreign", History: []ticket.HistoryEntry{failure}})
 	add("imported-failure", ticket.Ticket{Status: ticket.StatusPaused, ImportedHistoryCount: 1, History: []ticket.HistoryEntry{failure}})
@@ -290,15 +292,18 @@ func TestBoardQueryTodayDayEdges(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			// Stored timestamps are often in UTC; day's zone is still the daemon's.
 			at := tc.at.UTC()
-			assert.Equal(t, tc.observed, filter.matches("shipped-today", boardTodayTicket{ticket: &ticket.Ticket{
+			matches := func(flag string, tk *ticket.Ticket) bool {
+				return filter.matches(flag, newBoardEntry(&ticketState{ticket: tk}).record, false, false)
+			}
+			assert.Equal(t, tc.observed, matches("shipped-today", &ticket.Ticket{
 				Status: ticket.StatusDone, CompletedAt: &at,
-			}}, false))
-			assert.Equal(t, tc.observed, filter.matches("failed-today", boardTodayTicket{ticket: &ticket.Ticket{
+			}))
+			assert.Equal(t, tc.observed, matches("failed-today", &ticket.Ticket{
 				Status: ticket.StatusPaused, History: []ticket.HistoryEntry{{CompletedAt: &at, ExitCode: 1}},
-			}}, false))
-			assert.Equal(t, tc.scheduledForToday, filter.matches("scheduled-today", boardTodayTicket{ticket: &ticket.Ticket{
+			}))
+			assert.Equal(t, tc.scheduledForToday, matches("scheduled-today", &ticket.Ticket{
 				Status: ticket.StatusOpen, Kontora: true, ScheduledAt: at.Format(time.RFC3339Nano),
-			}}, false))
+			}))
 		})
 	}
 }

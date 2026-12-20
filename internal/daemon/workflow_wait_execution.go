@@ -389,9 +389,19 @@ func (d *Daemon) reconcileRecoveredWorkflowProbeLocked(id string, t *ticket.Tick
 		return
 	}
 	valid = valid && j.WaitID == w.ID && j.Repository == w.Repository
-	if valid && d.replayWorkflowProbeLocked(t, j, func(next *ticket.Ticket) error {
-		return d.writeTicketLocked(next, path, notify.OriginDaemon)
-	}) {
+	saved := false
+	save := func(next *ticket.Ticket) error {
+		err := d.writeTicketLocked(next, path, notify.OriginDaemon)
+		saved = saved || err == nil
+		return err
+	}
+	defer func() {
+		if saved {
+			// Replay copies the accepted state into the cached ticket in place.
+			d.installTicketLocked(id, d.tickets[id])
+		}
+	}()
+	if valid && d.replayWorkflowProbeLocked(t, j, save) {
 		d.releaseRecoveredProbeLocked(id, j.PollID)
 		return
 	}
@@ -409,7 +419,7 @@ func (d *Daemon) reconcileRecoveredWorkflowProbeLocked(id string, t *ticket.Tick
 	_ = next.SetField("graph_state", state)
 	_ = next.SetField("status", string(ticket.StatusPaused))
 	_ = next.SetField("last_error", "previous workflow probe did not finish; Retry checks whether it stopped")
-	if d.writeTicketLocked(next, path, notify.OriginDaemon) == nil {
+	if save(next) == nil {
 		*t = *next
 	}
 }

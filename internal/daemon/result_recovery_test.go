@@ -20,6 +20,92 @@ import (
 	"github.com/worksonmyai/kontora/internal/worktree"
 )
 
+func TestResultRecoveryRejectsChangedTicketID(t *testing.T) {
+	for _, reread := range []string{"startup", "after termination"} {
+		t.Run(reread, func(t *testing.T) {
+			f := newResultFixture(t)
+			const replacementID = "tst-replacement"
+			require.NoError(t, f.tkt.SetField("deps", []string{"old-dep"}))
+			f.write(t)
+			f.d.installTicketLocked(resultTicketID, newTicketState(f.tkt, f.path))
+			accepted := f.d.tickets[resultTicketID]
+			replacement := f.h.depTaskMD(replacementID, "archived", "2026-01-02T00:00:00Z", "new-dep")
+			replace := func() { f.h.writeTicket(filepath.Base(f.path), replacement) }
+			if reread == "startup" {
+				replace()
+			} else {
+				// The initial reread succeeds, but its edits should not be
+				// published if the later reread cannot verify the same ticket.
+				edited := f.tkt.Clone()
+				require.NoError(t, edited.SetField("deps", []string{"edited-dep"}))
+				data, err := edited.Marshal()
+				require.NoError(t, err)
+				f.h.writeTicket(filepath.Base(f.path), string(data))
+				f.d.windows.list = func(string) ([]string, error) {
+					replace()
+					return nil, nil
+				}
+			}
+
+			f.d.mu.Lock()
+			f.d.recoverInitialTicketLocked(f.h.cfg, accepted.ticket)
+			oldDeps, newDeps := f.d.dependentsLocked("old-dep"), f.d.dependentsLocked("new-dep")
+			f.d.mu.Unlock()
+
+			assert.Same(t, accepted, f.d.tickets[resultTicketID])
+			assert.Equal(t, resultTicketID, accepted.ticket.ID, "do not overwrite the registered ticket pointer")
+			assert.Equal(t, []string{"old-dep"}, accepted.ticket.Deps)
+			assert.Equal(t, ticket.StatusInProgress, accepted.ticket.Status)
+			assert.NotContains(t, f.d.tickets, replacementID)
+			assert.Equal(t, []string{resultTicketID}, oldDeps)
+			assert.Empty(t, newDeps)
+			assert.Contains(t, f.d.recoveredReservations, resultTicketID)
+			assert.FileExists(t, executionPath(f.h.cfg, resultTicketID))
+			count, err := f.d.ArchiveCount(t.Context())
+			require.NoError(t, err)
+			assert.Zero(t, count)
+			disk, err := os.ReadFile(f.path)
+			require.NoError(t, err)
+			assert.Equal(t, replacement, string(disk), "recovery must leave the replacement untouched")
+		})
+	}
+}
+
+func TestResultRetainedRecoveryRejectsChangedTicketID(t *testing.T) {
+	h := newHarness(t)
+	d := h.newDaemon(h.cfg)
+	const id = "tst-retained"
+	const created = "2026-01-02T00:00:00Z"
+	path := h.writeTicket(id+".md", h.depTaskMD(id, "in_progress", created, "old-dep"))
+	d.handleFileChanged(path)
+	accepted := d.tickets[id]
+	// The first reread is valid but the file is replaced during the stop check.
+	// Do not leak either reread into the cached state without updating its indexes.
+	h.writeTicket(id+".md", h.depTaskMD(id, "in_progress", created, "edited-dep"))
+	replacement := h.depTaskMD("tst-replacement", "archived", created, "new-dep")
+	d.windows.list = func(string) ([]string, error) {
+		h.writeTicket(id+".md", replacement)
+		return nil, nil
+	}
+
+	d.mu.Lock()
+	d.reserveRecoveredExecutionLocked(accepted.ticket)
+	handled, err := d.reconcileRetainedExecutionLocked(accepted.ticket, path)
+	d.mu.Unlock()
+
+	require.ErrorIs(t, err, errExecutionChanged)
+	assert.True(t, handled)
+	assert.Same(t, accepted, d.tickets[id])
+	assert.Equal(t, id, accepted.ticket.ID)
+	assert.Equal(t, []string{"old-dep"}, accepted.ticket.Deps)
+	assert.Contains(t, d.recoveredReservations, id)
+	assert.NotContains(t, d.tickets, "tst-replacement")
+	assert.Empty(t, d.queuedIDs())
+	disk, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, replacement, string(disk))
+}
+
 func TestResultRecoveryReservationRelease(t *testing.T) {
 	for _, supervisor := range []bool{false, true} {
 		for _, trigger := range []string{"reconcile", "watcher", "pause and retry", "retry while unconfirmed"} {
@@ -110,7 +196,7 @@ func TestResultRecoveryOriginalResourcesAndStartupOverrides(t *testing.T) {
 				data, err := other.Marshal()
 				require.NoError(t, err)
 				otherPath := f.h.writeTicket(other.ID+".md", string(data))
-				f.d.tickets[other.ID] = newTicketState(other, otherPath)
+				f.d.installTicketLocked(other.ID, newTicketState(other, otherPath))
 				f.d.runTicket(context.Background(), other.ID)
 				assert.Contains(t, f.h.readTask(other.ID+".md").LastError, "in use by ticket")
 				f.d.windows.list = func(string) ([]string, error) { return nil, nil }
@@ -158,12 +244,13 @@ func TestResultRecoveryOverfullPool(t *testing.T) {
 			data, err := other.Marshal()
 			require.NoError(t, err)
 			otherPath := f.h.writeTicket(other.ID+".md", string(data))
-			f.d.tickets[other.ID] = newTicketState(other, otherPath)
+			f.d.installTicketLocked(other.ID, newTicketState(other, otherPath))
 			f.d.mu.Lock()
-			f.d.reconcileExecutionLocked(other, otherPath)
+			_, err = f.d.reconcileExecutionLocked(other, otherPath)
 			pool.used-- // The ordinary worker exits; both recovered executions still consume capacity.
 			assert.Equal(t, -1, f.d.availablePoolSlotsLocked(pool))
 			f.d.mu.Unlock()
+			require.NoError(t, err)
 			candidate := f.h.readTask(resultTicketID + ".md").Clone()
 			require.NoError(t, candidate.SetField("id", "tst-next"))
 			require.NoError(t, candidate.SetField("status", "todo"))
@@ -172,7 +259,7 @@ func TestResultRecoveryOverfullPool(t *testing.T) {
 				require.NoError(t, candidate.SetField("kind", "epic"))
 				require.NoError(t, candidate.SetField("epic_execution", "agent"))
 			}
-			f.d.tickets[candidate.ID] = newTicketState(candidate, "unused")
+			f.d.installTicketLocked(candidate.ID, newTicketState(candidate, "unused"))
 			f.d.mu.Lock()
 			f.d.enqueue(candidate)
 			assert.Equal(t, -1, f.d.readyOrdinaryJobLocked(), "released channel space is not available recovery capacity")
@@ -219,7 +306,7 @@ func TestResultSameDaemonTransitionReplay(t *testing.T) {
 				return process.Result{StartedAt: now, ExitedAt: now, Termination: process.TerminationWindowGone}, nil
 			}))
 			d.windows.list = func(string) ([]string, error) { return nil, nil }
-			d.tickets["tst-replay"] = newTicketState(h.readTask("tst-replay.md"), path)
+			d.installTicketLocked("tst-replay", newTicketState(h.readTask("tst-replay.md"), path))
 			d.runTicket(context.Background(), "tst-replay")
 			require.Equal(t, ticket.StatusInProgress, h.readTask("tst-replay.md").Status)
 			rec, err := loadExecution(h.cfg, "tst-replay")
@@ -262,7 +349,7 @@ func TestResultFailedFinalWriteRetainsDispatcherToken(t *testing.T) {
 		return process.Result{StartedAt: now, ExitedAt: now, Termination: process.TerminationWindowGone}, nil
 	}))
 	d.windows.list = func(string) ([]string, error) { return nil, nil }
-	d.tickets[f.tkt.ID] = newTicketState(f.tkt, f.path)
+	d.installTicketLocked(f.tkt.ID, newTicketState(f.tkt, f.path))
 	d.enqueue(f.tkt)
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
@@ -357,7 +444,7 @@ func TestResultRecoveryOverfullPoolBlocksLiveDispatch(t *testing.T) {
 	d.windows.list = func(string) ([]string, error) { return nil, errors.New("inspection unavailable") }
 	livePath := f.h.writeTicket("tst-live.md", f.h.taskMD("tst-live", "todo", "one-stage"))
 	live := f.h.readTask("tst-live.md")
-	d.tickets[live.ID] = newTicketState(live, livePath)
+	d.installTicketLocked(live.ID, newTicketState(live, livePath))
 	d.enqueue(live)
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup

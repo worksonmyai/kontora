@@ -143,7 +143,7 @@ func TestPluginWaitInputsRejectChangedProducer(t *testing.T) {
 			require.NoError(t, parked.SetField("history", parked.History))
 			require.NoError(t, parked.SetField("graph_state", parked.GraphState))
 			saveWorkflowWaitTestTicket(t, path, parked)
-			d.tickets[parked.ID] = newTicketState(parked, path)
+			d.installTicketLocked(parked.ID, newTicketState(parked, path))
 			switch action {
 			case "retry":
 				require.ErrorIs(t, d.RetryTicket(parked.ID), app.ErrInvalidState)

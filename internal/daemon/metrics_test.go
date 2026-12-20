@@ -823,7 +823,7 @@ func TestMetricsReworkStopsBeforeItsAgent(t *testing.T) {
 			data, err := tk.Marshal()
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(filePath, data, 0o644))
-			d.tickets[tk.ID] = newTicketState(tk, filePath)
+			d.installTicketLocked(tk.ID, newTicketState(tk, filePath))
 			d.runTicket(context.Background(), tt.id)
 
 			paused, err := ticket.ParseFile(filePath)

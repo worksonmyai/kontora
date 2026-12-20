@@ -17013,6 +17013,8 @@ test('the Summary separates the current blocker from recorded attempts', () => {
     { name: 'success ends a blocked streak', history: [blocked, { stage: 'code', run_outcome: 'complete' }, blocked], outcome: 'blocked', index: 2, count: 1, why: 'No keys configured.' },
     { name: 'latest run completed', history: [blocked, { stage: 'code', run_outcome: 'complete' }], ribbon: 'done' },
     { name: 'live retry', history: [blocked], ticket: { status: 'in_progress' }, ribbon: 'running' },
+    { name: 'newer attempt paused before reporting', history: [{ ...blocked, completed_at: '2026-10-10T12:00:00Z' }], ticket: { started_at: '2026-10-10T12:01:00Z' }, ribbon: 'blocked' },
+    { name: 'imported blocker', history: [{ ...blocked, imported: true }], ribbon: 'blocked' },
     { name: 'old visit', history: [{ ...blocked, node_visit_id: 'old-visit' }], ticket: { graph_execution: { visit_id: 'new-visit' } }, ribbon: 'blocked' },
     { name: 'no structured blocker', history: [{ stage: 'code', run_outcome: 'blocked' }], ribbon: 'blocked' },
   ];
@@ -17026,6 +17028,8 @@ test('the Summary separates the current blocker from recorded attempts', () => {
       continue;
     }
     const blocker = state.summaryBlocker;
+    assert.equal(state.summaryFirst(state.selectedTicket), true, c.name);
+    assert.equal(state.pauseMessage, blocker.nextStep || blocker.why, c.name);
     assert.equal(blocker.historyIndex, c.index, c.name);
     assert.equal(blocker.attempts, c.count, c.name);
     assert.equal(blocker.why, c.why, c.name);
@@ -18910,6 +18914,17 @@ test("_cardHTML shows a waiting ticket's question and elapsed time with a Reply 
   assert.equal(html.match(/data-since=/g)?.length, 1);
   assert.match(html, /class="card-ask-q" data-tip="ask_user_question: Which database should I use\?">Which database should I use\?</);
   assert.doesNotMatch(html, /pulse-dot|waiting-chip|card-ask-head|card-ask-label|card-ask-since/);
+});
+
+test('paused cards show the current hint as text and refresh it after a retry', () => {
+  const state = loadKontoraState();
+  const col = { key: 'in_progress' };
+  const card = { id: 'example', title: 'Build', status: 'paused', pause_hint: 'Start <Docker>.' };
+  const html = state._cardHTML(card, col);
+  assert.match(html, /class="card-pause-hint">Start &lt;Docker&gt;\.<\/p>/);
+  assert.doesNotMatch(html, /<Docker>/);
+  assert.notEqual(state._cardSig(card, col), state._cardSig({ ...card, pause_hint: 'Try again.' }, col));
+  assert.doesNotMatch(state._cardHTML({ ...card, status: 'todo' }, col), /Docker/);
 });
 
 test("_cardHTML falls back to the tool when the agent sends no question text", () => {

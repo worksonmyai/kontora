@@ -12,7 +12,8 @@ const BRANCH_SVG = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" 
 const REPLY_SVG = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>';
 
 function cardLabel(ticket, state, supervisor) {
-  return (supervisor ? 'Supervisor ' : 'Ticket ') + ticket.id + ', ' + state.spoken + ': ' + (ticket.title || '');
+  return (supervisor ? 'Supervisor ' : 'Ticket ') + ticket.id + ', ' + state.spoken + ': ' + (ticket.title || '') +
+    (ticket.status === 'paused' && ticket.pause_hint ? '. ' + ticket.pause_hint : '');
 }
 
 function mobileMergeRank(ticket) {
@@ -437,6 +438,7 @@ export function kontoraBoard() {
         +   epicBreadcrumb + '<p class="' + titleCls + '">' + esc(pt.rest) + '</p>'
         + '</div>'
         + trackHTML(st, st.progress, esc)
+        + (ticket.status === 'paused' && ticket.pause_hint ? '<p class="card-pause-hint">' + esc(ticket.pause_hint) + '</p>' : '')
         + ask
         + (notKontoraBadge ? '<div class="flex items-center gap-2 flex-wrap min-w-0">' + notKontoraBadge + '</div>' : '')
         + (this.pluginCardMarkup?.(ticket) || '')
@@ -483,7 +485,7 @@ export function kontoraBoard() {
               ticket.pipeline, ticket.path, ticket.agent, ticket.attempt,
               ticket.kontora ? 1 : 0, ticket.started_at, ticket.created_at,
               ticket.waiting_for_input ? 1 : 0, ticket.waiting_since,
-              ticket.waiting_tool, ticket.waiting_question,
+              ticket.waiting_tool, ticket.waiting_question, ticket.pause_hint,
               ticket.scheduled_at,
               ...(col.key === 'done' ? [ticket.merge_state, ticket.merge_target, ticket.merge_via_epic, ticket.branch, ticket.base_branch] : []),
               reviewAt, reviewAt && this._cardReviewTimeKind(ticket),

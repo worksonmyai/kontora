@@ -153,7 +153,19 @@ export function kontoraDetailView() {
       restore();
     },
 
+    showPauseDetails() {
+      if (this.isMobile) this.mobileSwitchPanel('ticket');
+      else this.switchTab('summary');
+      cancelScrollRestore?.();
+      const pane = this.detailViewRoot()?.querySelector(this.isMobile ? '.mobile-ticket-overview' : '.summary-scroll');
+      if (pane) pane.scrollTop = 0;
+    },
+
     async restoreDetailView() {
+      if (this.pauseMessage && !this.detailLoading) {
+        this.showPauseDetails();
+        return true;
+      }
       const ticket = this.selectedTicket;
       const key = this.ticketKey(ticket);
       const saved = views.get(key);

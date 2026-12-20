@@ -692,6 +692,7 @@ func secondaryStoredFile(dir, id string) (*app.StoredTicket, os.FileInfo, error)
 func (d *Daemon) secondaryTicketInfo(cfg *config.Config, source string, observed *secondaryObservation, snapshot *secondarySnapshot) web.TicketInfo {
 	t := observed.stored.Ticket
 	info := web.TicketInfoFromView(app.BuildView(cfg, t, true))
+	info.PauseHint = pauseHint(t)
 	info.Source = source
 	info.EditRevision = t.EditRevision()
 	info.Project, _, _ = cfg.ProjectFor(t.Path)

@@ -183,7 +183,7 @@ func (d *Daemon) pluginReadTicket(ctx context.Context, target pluginReadTarget) 
 func pluginTicketInfo(info web.TicketInfo) web.TicketInfo {
 	info.GraphDefinition, info.GraphExecution, info.PluginRelease = nil, nil, nil
 	info.History, info.ActionRun, info.RunPreview = nil, nil, nil
-	info.LastLog, info.LastError = "", ""
+	info.LastLog, info.LastError, info.PauseHint = "", "", ""
 	if info.Source != "primary" {
 		info.CanClaim, info.CanEdit, info.CanControl = false, false, false
 		info.ClaimWarnings, info.MoveStatuses, info.RefusalReason = nil, nil, ""

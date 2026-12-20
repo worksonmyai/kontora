@@ -163,6 +163,39 @@ func TestBoardQueryAndTicketLookupUnicodeParity(t *testing.T) {
 	assert.Zero(t, d.QueryBoard(t.Context(), board).Total)
 }
 
+func TestBoardPauseHint(t *testing.T) {
+	now := time.Now()
+	blocked := ticket.HistoryEntry{Stage: "build", RunOutcome: ticket.RunOutcomeBlocked, NextStep: "Start Docker.", OutcomeReason: "No socket.", CompletedAt: &now}
+	for _, tc := range []struct {
+		name string
+		edit func(*ticket.Ticket)
+		want string
+	}{
+		{"blocked", nil, "Start Docker."},
+		{"waiting", func(tk *ticket.Ticket) { tk.History[0].RunOutcome = ticket.RunOutcomeWaiting }, "Start Docker."},
+		{"reason only", func(tk *ticket.Ticket) { tk.History[0].NextStep = "" }, "No socket."},
+		{"before launch", func(tk *ticket.Ticket) { tk.History, tk.LastError = nil, "No worktree." }, "No worktree."},
+		{"running again", func(tk *ticket.Ticket) { tk.Status = ticket.StatusInProgress }, ""},
+		{"newer attempt", func(tk *ticket.Ticket) { tk.StartedAt = new(now.Add(time.Second)) }, ""},
+		{"another visit", func(tk *ticket.Ticket) { tk.GraphState = &ticket.GraphState{VisitID: "other"} }, ""},
+		{"imported", func(tk *ticket.Ticket) { tk.ImportedHistoryCount = 1 }, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tk := &ticket.Ticket{ID: "example", Status: ticket.StatusPaused, Stage: "build", History: []ticket.HistoryEntry{blocked}}
+			if tc.edit != nil {
+				tc.edit(tk)
+			}
+			d := &Daemon{tickets: map[string]*ticketState{tk.ID: {ticket: tk}}}
+			d.cfg.Store(&config.Config{})
+			card := d.buildTicketInfo(d.config(), d.tickets[tk.ID], false)
+			assert.Equal(t, tc.want, card.PauseHint)
+			assert.Empty(t, card.History)
+			assert.Empty(t, card.LastError)
+			assert.Empty(t, pluginTicketInfo(card).PauseHint)
+		})
+	}
+}
+
 func TestBoardQueryTodayFlagsMatchTicketLookup(t *testing.T) {
 	now := time.Now()
 	start, next := todayDayBounds(now)

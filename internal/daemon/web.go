@@ -2850,6 +2850,7 @@ func (d *Daemon) buildTicketInfo(cfg *config.Config, ts *ticketState, includeBod
 
 func (d *Daemon) projectTicketInfo(cfg *config.Config, ts *ticketState, v app.View, detail bool) web.TicketInfo {
 	info := web.TicketInfoFromView(v)
+	info.PauseHint = pauseHint(ts.ticket)
 	info.WorkflowCardProgress = d.workflowCardProgressLocked(ts)
 	if info.Supervisor = supervisorInfo(ts.ticket); info.Supervisor != nil {
 		info.Supervisor.Branch = epicBranch(cfg, ts.ticket)

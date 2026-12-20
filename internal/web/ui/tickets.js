@@ -804,7 +804,7 @@ export function kontoraTickets() {
       var current = tickets.find(t => this.sameTicket(t, selected));
       if (current) {
         // An omitted claim in the list clears the previous owner.
-        const projection = { ...selected, ...current, claimed_by: current.claimed_by };
+        const projection = { ...selected, ...current, claimed_by: current.claimed_by, pause_hint: current.pause_hint };
         if (!secondary) {
           // The list omits empty refs; a missing field clears the stored value.
           Object.assign(projection, this.liveWaitFields(current), this.changesRefs(current));
@@ -1477,6 +1477,7 @@ export function kontoraTickets() {
             this.selectedTicket._pluginReleaseExpiresAt = ticket._pluginReleaseExpiresAt;
             this.selectedTicket._graphDetailPending = ticket._graphDetailPending;
             this.selectedTicket.last_error = ticket.last_error;
+            this.selectedTicket.pause_hint = ticket.pause_hint;
             this.selectedTicket.can_control = ticket.can_control;
             this.selectedTicket.invocation_id = ticket.invocation_id;
             this.selectedTicket.started_at = ticket.started_at;

@@ -1352,6 +1352,19 @@
     .ticket-desc > h1:first-of-type { display: none; }
     .ticket-desc > h1:first-child + * { margin-top: 0; }
 
+    .card-pause-hint, .pause-notice span {
+      display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+      overflow: hidden; overflow-wrap: anywhere; color: rgb(var(--tx-2));
+    }
+    .card-pause-hint { border-inline-start: 2px solid hsl(var(--st-paused)); padding-inline-start: 8px; font-size: 13px; line-height: 1.4; }
+    .pause-notice {
+      display: flex; flex: none; align-items: baseline; gap: 10px; text-align: left;
+      width: 100%; padding: 8px 24px; background: hsl(var(--st-paused) / .08);
+      color: hsl(var(--st-paused)); font-size: 13px; line-height: 1.4;
+    }
+    .pause-notice strong { flex: none; font-weight: 600; }
+    .pause-notice:hover strong { text-decoration: underline; }
+    .mobile-detail-header .pause-notice { padding: 8px 14px; font-size: 14px; }
     .summary-blocker { display: grid; gap: 18px; overflow-wrap: anywhere; }
     .summary-blocker-status { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; }
     .summary-blocker-status h2 { font-size: 13.5px; font-weight: 600; color: hsl(var(--st-paused)); }
@@ -3454,6 +3467,9 @@
       </div>
 
       <div class="shrink-0" data-workflow-release-slot x-html="detailWorkflowReleaseMarkup"></div>
+      <button type="button" class="pause-notice" x-show="!detailLoading && pauseMessage && activeTab !== 'summary'" @click="showPauseDetails()">
+        <strong>View pause details</strong><span x-text="pauseMessage"></span>
+      </button>
 
       <!-- Body: content column + fixed-width rail. The tab bar and the rail's
            header cell share one stretched row that carries the rule itself, so
@@ -3735,7 +3751,7 @@
                       <p class="text-tx-log text-xs font-mono mt-1" x-text="isSecondary(selectedTicket) ? (ticketCanClaim(selectedTicket) ? 'Select Run here… to review the move and run settings.' : 'This daemon cannot run this ticket from its current folder.') : 'Select Run… to set up the ticket and request pickup.'"></p>
                     </div>
                   </template>
-                  <template x-if="selectedTicket?.last_error">
+                  <template x-if="selectedTicket?.last_error && !pauseMessage">
                     <div class="border-l-[3px] border-err pl-3 text-xs">
                       <span class="text-err text-xs font-mono font-semibold">Error: </span>
                       <span class="text-err/80 text-xs font-mono break-words whitespace-pre-wrap" x-text="selectedTicket.last_error"></span>
@@ -8281,6 +8297,7 @@
                     <template x-if="mobileSelecting"><span class="mobile-ios-selection-circle" aria-hidden="true" x-text="mobileIsSelected(ticket) ? '✓' : ''"></span></template>
                     <span class="mobile-card-title" :title="ticket.title" x-text="parseTitleTag(ticket).rest || ticket.id"></span>
                     <span x-show="!mobileSelecting && needsLiveInput(ticket)" class="mobile-ios-row-question" x-text="liveQuestion(ticket)"></span>
+                    <template x-if="!mobileSelecting && ticket.status === 'paused' && ticket.pause_hint"><span class="card-pause-hint" x-text="ticket.pause_hint"></span></template>
                     <span class="mobile-card-row mobile-ios-meta">
                       <span x-show="ticketProjectName(ticket)" class="mobile-ios-dot" aria-hidden="true"></span>
                       <span x-show="ticketProjectName(ticket)" x-text="ticketProjectName(ticket)"></span>
@@ -8670,6 +8687,9 @@
           </div>
           <button type="button" data-mobile-ticket-menu data-mobile-action="ticket-menu" @click="openTicketMenu()" aria-label="Ticket menu" aria-haspopup="dialog"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button>
         </div>
+        <button type="button" class="pause-notice" x-show="!detailLoading && pauseMessage && detailTab !== 'ticket'" @click="showPauseDetails()">
+          <strong>View pause details</strong><span x-text="pauseMessage"></span>
+        </button>
         <nav class="mobile-detail-tabs" aria-label="Ticket panels" :style="pluginTabs().length ? { gridTemplateColumns: 'none', gridAutoFlow: 'column', gridAutoColumns: 'minmax(84px, max-content)', overflowX: 'auto' } : {}">
           <button type="button" class="mobile-tab" @click="mobileSwitchPanel('ticket')" :aria-pressed="mobilePanel() === 'ticket'">Ticket</button>
           <button type="button" class="mobile-tab" @click="mobileSwitchPanel('output')" :aria-pressed="mobilePanel() === 'output'"><i x-show="executionActive(selectedTicket)" class="mobile-ticket-pulse" aria-hidden="true"></i>Output</button>
@@ -8900,6 +8920,8 @@
               <p id="mobile-ticket-run-input-warning" x-show="ticketRunInputBlock()" role="status" class="text-sm text-warn" x-text="ticketRunInputBlock()"></p>
               <button type="button" x-show="scheduleLabel(selectedTicket)" @click="openScheduleSheet(selectedTicket)" class="mobile-ticket-text-button self-start" :disabled="!canSchedule(selectedTicket)" x-text="'Starts ' + scheduleLabel(selectedTicket)"></button>
             </div>
+            <div x-show="summaryBlocker" x-html="detailBlockerMarkup"></div>
+            <p x-show="!summaryBlocker && selectedTicket?.last_error" class="mobile-ticket-error" role="alert" x-text="selectedTicket?.last_error"></p>
             <template x-if="detailTab === 'ticket' && needsLiveInput(selectedTicket)">
               <section class="mobile-ticket-callout mobile-ticket-question">
                 <div class="mobile-ticket-section-head"><h2>Waiting for you</h2><small x-show="selectedTicket.waiting_since" x-text="'Asked ' + noteAgo(selectedTicket.waiting_since)"></small></div>
@@ -8952,9 +8974,7 @@
                 </button>
               </section>
             </template>
-            <div x-show="summaryBlocker" x-html="detailBlockerMarkup"></div>
             <p x-show="selectedTicket?.launch_delay" role="status" class="text-xs text-warn" x-text="selectedTicket?.launch_delay"></p>
-            <p x-show="!summaryBlocker && selectedTicket?.last_error" class="mobile-ticket-error" role="alert" x-text="selectedTicket?.last_error"></p>
           </section>
           <template x-if="!isSecondary(selectedTicket) && pluginViews('ticket_panel', 'workflow_evidence').length">
             <div class="space-y-4" x-html="pluginMarkup('ticket')" @click="pluginViewClick($event)"></div>

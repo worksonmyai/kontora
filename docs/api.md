@@ -2149,6 +2149,8 @@ Each window accepts a limit from 1 to 100. Send its `continue` value with the sa
 
 The response reports column, source, and facet counts before limiting rows. Column `unfiltered` counts respect only the source selection. Facet counts omit the filter for that facet. `statuses` lists additional columns discovered in ticket folders. Check `sources[].available` before treating counts as complete. If a folder is unavailable, the response excludes its rows and counts. Set `retry: true` to request a fresh observation of the selected folders.
 
+Paused cards can include `pause_hint`. It previews the current blocked or waiting run's next step, then falls back to the reason or `last_error`. Open the ticket for the full text.
+
 For `desktop`, `columns.<column>.states` counts matching cards by display state across all pages of `open`, `in_progress`, `human_review`, and `done`. The API omits zero counts. For example, `in_progress` lists cards in this order: `waiting`, `running`, `queued`, `paused`, `idle`. A ticket with status `in_progress` and no active execution counts as `idle`. A review becomes `stale` after seven days.
 
 For `desktop`, `project_status` breaks down the project facet totals into `running`, `open`, and `human_review`. `has_running` reports whether the project has any running tickets in available folders, regardless of board filters. The API omits zero counts and false flags.

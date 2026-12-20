@@ -43,6 +43,21 @@ func (d *Daemon) primaryBoardInfo(cfg *config.Config, ts *ticketState) web.Ticke
 	return info
 }
 
+func pauseHint(t *ticket.Ticket) string {
+	if t.Status != ticket.StatusPaused {
+		return ""
+	}
+	hint := strings.TrimSpace(t.LastError)
+	if h := currentPausedRun(t); h != nil && (h.RunOutcome == ticket.RunOutcomeBlocked || h.RunOutcome == ticket.RunOutcomeWaiting) {
+		if next := strings.TrimSpace(h.NextStep); next != "" {
+			hint = next
+		} else if reason := strings.TrimSpace(h.OutcomeReason); reason != "" {
+			hint = reason
+		}
+	}
+	return truncate(hint, 240, "…")
+}
+
 func secondaryBoardCard(info web.TicketInfo) web.TicketInfo {
 	info.Body, info.Description, info.DescriptionTail, info.EditRevision = "", nil, nil, ""
 	info.History, info.Notes, info.Blocks, info.Children = nil, nil, nil, nil

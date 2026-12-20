@@ -419,7 +419,7 @@ export function kontoraDetail() {
       if (this.isSecondary(this.selectedTicket)) {
         this.activeTab = 'ticket';
         this.detailTab = 'ticket';
-        await this._activateTicketPane('ticket');
+        if (!this.pauseMessage) await this._activateTicketPane('ticket');
         if (!mine()) return;
         await this.restoreDetailView();
         if (!mine()) return;
@@ -482,10 +482,16 @@ export function kontoraDetail() {
       hydration.controller.abort();
     },
 
-    // Whether the detail panel should open on the summary (ticket tab): the
-    // ticket finished and a stage run recorded a summary.
     summaryFirst(t) {
+      if (t?.status === 'paused') return this.showSummaryTab();
       return !!t && ['human_review', 'done'].includes(t.status) && !!t.summary;
+    },
+
+    get pauseMessage() {
+      const t = this.selectedTicket;
+      if (t?.status !== 'paused' || this.executionActive(t)) return '';
+      const blocker = this.summaryBlocker;
+      return blocker?.nextStep || blocker?.why || t.last_error?.trim() || '';
     },
 
     // The ticket-level outcome the daemon synthesized from every run summary.
@@ -530,17 +536,20 @@ export function kontoraDetail() {
       const t = this.selectedTicket;
       if (!t || !['paused', 'in_progress'].includes(t.status) || this.executionActive(t)) return null;
       const history = t.history || [];
-      const latest = history.at(-1);
-      const visit = t.graph_execution?.visit_id;
-      if (!['blocked', 'waiting'].includes(latest?.run_outcome) ||
-          (t.stage && t.stage !== latest.stage) || (visit && visit !== latest.node_visit_id)) return null;
+      const historyIndex = history.findLastIndex(h => !h.kind);
+      const latest = history[historyIndex];
+      const graph = t.graph_execution;
+      if (!['blocked', 'waiting'].includes(latest?.run_outcome) || latest.imported ||
+          (t.stage && t.stage !== latest.stage) || (graph?.visit_id && graph.visit_id !== latest.node_visit_id) ||
+          (graph?.execution_id && graph.execution_id !== latest.workflow_execution_id) ||
+          Math.max(Date.parse(latest.started_at) || 0, Date.parse(latest.completed_at) || 0) < Date.parse(t.started_at)) return null;
       const nextStep = latest.next_step?.trim() || '';
       const why = this.whyStopped(latest);
       if (!nextStep && !why) return null;
       let attempts = 0;
-      for (let i = history.length - 1; i >= 0; i--) {
+      for (let i = historyIndex; i >= 0; i--) {
         const h = history[i];
-        if (h.stage !== latest.stage || h.node_visit_id !== latest.node_visit_id ||
+        if (h.imported || h.stage !== latest.stage || h.node_visit_id !== latest.node_visit_id ||
             !['blocked', 'waiting'].includes(h.run_outcome)) break;
         attempts++;
       }
@@ -548,7 +557,7 @@ export function kontoraDetail() {
       const error = t.last_error?.trim() || '';
       const split = error.indexOf(': ');
       const errorKind = split > 0 && error !== reason && error !== why ? error.slice(0, split) : '';
-      return { historyIndex: history.length - 1, outcome: latest.run_outcome, nextStep, why, attempts, reason, errorKind };
+      return { historyIndex, outcome: latest.run_outcome, nextStep, why, attempts, reason, errorKind };
     },
 
     shortId(id) {

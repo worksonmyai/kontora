@@ -242,6 +242,13 @@ func todayShipped(t *ticket.Ticket) bool {
 // Blocked is a current pause with an explicit blocked outcome, not any ticket
 // with a dependency or any ticket that happened to be blocked earlier.
 func todayBlockedRun(t *ticket.Ticket) *ticket.HistoryEntry {
+	if h := currentPausedRun(t); h != nil && h.RunOutcome == ticket.RunOutcomeBlocked {
+		return h
+	}
+	return nil
+}
+
+func currentPausedRun(t *ticket.Ticket) *ticket.HistoryEntry {
 	if t.Status != ticket.StatusPaused {
 		return nil
 	}
@@ -250,7 +257,7 @@ func todayBlockedRun(t *ticket.Ticket) *ticket.HistoryEntry {
 		if h.Kind != "" {
 			continue
 		}
-		if h.RunOutcome != ticket.RunOutcomeBlocked || t.Stage != "" && t.Stage != h.Stage ||
+		if t.Stage != "" && t.Stage != h.Stage ||
 			t.StartedAt != nil && todayTime(h.StartedAt).Before(*t.StartedAt) && todayTime(h.CompletedAt).Before(*t.StartedAt) {
 			return nil
 		}

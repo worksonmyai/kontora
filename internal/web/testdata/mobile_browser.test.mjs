@@ -2769,11 +2769,21 @@ for (const [width, theme] of [[390, 'dark'], [768, 'light'], [1440, 'dark']]) {
     ];
     const phone = width < 768;
     await withPage(t, width, theme, async (page, fixture) => {
-      await openTicket(page, 'kon-draft');
-      if (!phone) await detailPanel(page, 'Summary');
-      else await detailPanel(page, 'Ticket');
+      const card = phone ? phoneRow(page, 'kon-draft') : page.locator('#board-cols [data-ticket-id="kon-draft"]');
+      await expect(card.locator('.card-pause-hint')).toHaveText(next);
+      await card.click();
       const detail = page.locator(phone ? '.mobile-detail' : '[data-ticket-detail]').filter({ visible: true });
       const blocker = detail.getByRole('region', { name: 'Run blocker' });
+      await expect(blocker).toBeVisible();
+      await detailPanel(page, 'Notes');
+      const notice = detail.getByRole('button', { name: /^View pause details/ });
+      await expect(notice).toContainText(next);
+      await notice.click();
+      await expect(notice).toBeHidden();
+      await expect(blocker).toBeInViewport();
+      await detailPanel(page, 'Notes');
+      await backToBoard(page);
+      await openTicket(page, 'kon-draft');
       await expect(blocker.getByRole('heading', { name: 'Blocked after 2 attempts' })).toBeVisible();
       await expect(blocker.getByText('executable blocked', { exact: true })).toBeVisible();
       await expect(blocker.getByText(next, { exact: true })).toBeVisible();
@@ -2833,7 +2843,7 @@ for (const [width, theme] of [[390, 'dark'], [768, 'light'], [1440, 'dark']]) {
       await expect.poll(() => page.evaluate(() => Alpine.$data(document.body).activeTab)).toBe('activity');
       await expect(rows.last()).toHaveAttribute('aria-current', 'true');
       assert.ok(fixture.requests.some(r => activityRead(r, 'kon-draft', 'code', 1)));
-    }, { ticket: { status: 'paused', execution_active: false, stage: 'code', stages: ['code'], summary, history,
+    }, { ticket: { status: 'paused', execution_active: false, stage: 'code', stages: ['code'], summary, history, pause_hint: next,
       branch: 'fixture/blocked', last_error: 'executable blocked: ' + history[1].outcome_reason },
     costs: { 'kon-draft': { id: 'kon-draft', cost_usd: '0.65', tracked_runs: 2, priced_runs: 2, stages: [], runs: [
       { history_index: 0, cost_usd: '0.41' }, { history_index: 1, cost_usd: '0.24' },

@@ -839,6 +839,7 @@ type TicketInfo struct {
 	WaitingTool     string     `json:"waiting_tool,omitempty"`
 	WaitingQuestion string     `json:"waiting_question,omitempty"`
 
+	PauseHint            string                `json:"pause_hint,omitempty"`
 	WorkflowCardProgress *WorkflowCardProgress `json:"workflow_card_progress,omitempty"`
 	// Supervisor is present for activated epics that ran a supervisor turn.
 	Supervisor *SupervisorInfo `json:"supervisor,omitempty"`

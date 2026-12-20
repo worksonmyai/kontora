@@ -80,7 +80,7 @@ export function kontoraBoardQuery() {
       this.boardPageLoading = false;
     },
 
-    scopedBoardQueryChanged() {
+    scopedBoardQueryChanged({ navigation = false } = {}) {
       const key = this.scopedBoardSignature();
       if (!key) {
         if (pending || firstRead) this.boardQueryDirty = true;
@@ -93,10 +93,10 @@ export function kontoraBoardQuery() {
         return;
       }
       if (firstRead?.key === key && !firstRead.controller.signal.aborted) return;
-      if (this.boardQueryDirty || key !== accepted?.key) this.invalidateBoardQuery();
+      if (this.boardQueryDirty || key !== accepted?.key) this.invalidateBoardQuery({ navigation });
     },
 
-    invalidateBoardQuery() {
+    invalidateBoardQuery({ navigation = false } = {}) {
       revision++;
       this.boardQueryDirty = true;
       const plan = this.scopedBoardPlan();
@@ -107,6 +107,11 @@ export function kontoraBoardQuery() {
         refreshDelay = search.delay(text);
         clearTimeout(refreshTimer);
         refreshTimer = null;
+      }
+      if (navigation) {
+        clearTimeout(refreshTimer);
+        refreshTimer = null;
+        refreshDelay = 0;
       }
       if (plan && accepted?.scope !== plan.scope) {
         let changed = false;

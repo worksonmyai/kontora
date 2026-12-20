@@ -285,6 +285,31 @@ function coordinator(readBoardQuery) {
 
 const page = (group, tickets, cursor) => ({ column: 'open', group, tickets, total: tickets.length, continue: cursor });
 
+test('phone Home and column navigation skip the event timer without duplicating the reactive read', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const reads = [];
+  const app = coordinator(async body => { reads.push(body.view); return { windows: [] }; });
+  t.after(() => app.destroyScopedBoard());
+  app.$nextTick = () => {};
+  await app.refreshScopedBoard();
+  app.invalidateBoardQuery();
+  app.mobileColumnKey = '';
+  app.mobileRestoreList(null);
+  assert.deepEqual(reads, ['phone-column', 'phone-home']);
+  app.scopedBoardQueryChanged();
+  await setImmediate();
+  app.mobileColumnKey = 'open';
+  app.mobileRestoreList(null);
+  assert.deepEqual(reads, ['phone-column', 'phone-home', 'phone-column']);
+  await setImmediate();
+  t.mock.timers.tick(100);
+  assert.equal(reads.length, 3);
+  app.invalidateBoardQuery();
+  assert.equal(reads.length, 3);
+  t.mock.timers.tick(40);
+  assert.equal(reads.length, 4);
+});
+
 for (const view of ['desktop', 'phone-home', 'phone-column']) {
   test(`${view} starts a pasted search immediately and coalesces edits without delaying board events`, async t => {
     t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });

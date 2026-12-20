@@ -13922,6 +13922,50 @@ test('startup defers secondary screens and reuses their templates on return', as
   });
 });
 
+test('a short hidden Board visit defers windows and epic lookups but keeps counters current', async t => {
+  const item = ticket('kon-hidden', 'Before the edit');
+  await withPage(t, 1280, 'dark', async (page, fixture) => {
+    const card = page.locator('[data-ticket-id="kon-hidden"]');
+    await expect(card).toContainText(item.title);
+    const start = fixture.requests.length;
+    const count = request => fixture.requests.slice(start).filter(r => r === request).length;
+    const windows = () => count(`POST ${boardQueryPath}`) + count('POST /api/bootstrap');
+    const edited = { ...item, title: 'Edited while hidden' };
+    fixture.records.set('primary/kon-hidden', edited);
+    await page.evaluate(row => {
+      Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.__fixtureSSE.at(-1).emit('ticket_updated', row);
+    }, edited);
+    await expect.poll(() => count('GET /api/board/activity')).toBe(1);
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 300)));
+    assert.equal(windows(), 0);
+    assert.equal(count(`POST ${ticketLookupPath}`), 0);
+    const latest = { ...edited, title: 'Latest disk version' };
+    fixture.records.set('primary/kon-hidden', latest);
+    await page.evaluate(() => {
+      delete document.hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await expect(card).toContainText(latest.title);
+    await expect.poll(() => count(`POST ${ticketLookupPath}`)).toBe(1);
+    assert.equal(windows(), 1);
+  }, { records: [item], onlyRecords: true });
+});
+
+test('visible ticket updates refresh Board rows and counters in one request', async t => {
+  const item = ticket('kon-pair', 'Before the edit');
+  await withPage(t, 1280, 'dark', async (page, fixture) => {
+    const start = fixture.requests.length;
+    const edited = { ...item, title: 'Current snapshot' };
+    fixture.records.set('primary/kon-pair', edited);
+    await page.evaluate(row => window.__fixtureSSE.at(-1).emit('ticket_updated', row), item);
+    await expect(page.locator('[data-ticket-id="kon-pair"]')).toContainText(edited.title);
+    const reads = fixture.requests.slice(start).filter(r => ['POST /api/bootstrap', `POST ${boardQueryPath}`, 'GET /api/board/activity'].includes(r));
+    assert.deepEqual(reads, ['POST /api/bootstrap']);
+  }, { records: [item], onlyRecords: true });
+});
+
 for (const changed of [false, true]) test(`board bootstrap waits for replay (changed: ${changed})`, async t => {
   const item = ticket('kon-boot', 'At subscription');
   await withPage(t, 1280, 'dark', async (page, fixture) => {

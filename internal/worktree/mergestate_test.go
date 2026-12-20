@@ -210,6 +210,62 @@ func TestReadRefs(t *testing.T) {
 	require.Equal(t, []string{"refs/heads/main", "refs/remotes/origin/main"}, bases)
 }
 
+func TestReadRefsGitCalls(t *testing.T) {
+	realGit, err := exec.LookPath("git")
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, target string
+		setup        func(*testing.T, string)
+		fallback     bool
+	}{
+		{name: "attached", target: "main"},
+		{name: "origin HEAD wins", target: "develop", setup: func(t *testing.T, repo string) {
+			mustGit(t, repo, "update-ref", "refs/remotes/origin/develop", "HEAD")
+			mustGit(t, repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop")
+		}},
+		{name: "unborn with tracking ref", target: "next", fallback: true, setup: func(t *testing.T, repo string) {
+			mustGit(t, repo, "update-ref", "refs/remotes/origin/next", "HEAD")
+			mustGit(t, repo, "switch", "--orphan", "next")
+		}},
+		{name: "HEAD outside local branches", fallback: true, setup: func(t *testing.T, repo string) {
+			mustGit(t, repo, "update-ref", "refs/remotes/origin/other", "HEAD")
+			mustGit(t, repo, "symbolic-ref", "HEAD", "refs/remotes/origin/other")
+		}},
+		{name: "detached", fallback: true, setup: func(t *testing.T, repo string) {
+			mustGit(t, repo, "switch", "--detach")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := initRepoWithBranch(t, "main")
+			if tc.setup != nil {
+				tc.setup(t, repo)
+			}
+			bin := t.TempDir()
+			calls := filepath.Join(bin, "calls")
+			script := fmt.Sprintf(`#!/bin/sh
+for arg do
+  case "$arg" in rev-parse|for-each-ref|symbolic-ref) break ;; esac
+done
+echo "$arg" >> %q
+exec %q "$@"
+`, calls, realGit)
+			require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700))
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			refs, err := ReadRefs(t.Context(), repo)
+			require.NoError(t, err)
+			target, _ := refs.MergeBases("", "work")
+			require.Equal(t, tc.target, target)
+			got, err := os.ReadFile(calls)
+			require.NoError(t, err)
+			want := "rev-parse\nfor-each-ref\n"
+			if tc.fallback {
+				want += "symbolic-ref\n"
+			}
+			require.Equal(t, want, string(got))
+		})
+	}
+}
+
 func TestMergeStateRestrictedGit(t *testing.T) {
 	repo := initRepoWithBranch(t, "main")
 	realGit, err := exec.LookPath("git")

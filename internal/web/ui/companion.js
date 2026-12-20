@@ -97,9 +97,9 @@ export function kontoraCompanion() {
 
     async companionInit() {
       this.companionDestroyed = false;
-      this.companionFocus = () => this.companionRefresh();
+      this.companionFocus = () => this.companionResume();
       window.addEventListener('focus', this.companionFocus);
-      this.companionTimer = setInterval(() => this.companionRefresh(), 30000);
+      this.companionTimer = setInterval(this.companionFocus, 30000);
       await this.companionRefresh();
       if (!this.companionDestroyed) this._assistantDefaultInbox();
     },
@@ -111,6 +111,13 @@ export function kontoraCompanion() {
       this.companionTimer = null;
       if (this.companionFocus) window.removeEventListener('focus', this.companionFocus);
       this.companionFocus = null;
+    },
+
+    companionResume() {
+      if (this.companionTimer === null || document.hidden || this._appDestroyed || this.needsAuth) return;
+      // Focus and visibility can both signal the same return. Only an update or a write needs a follow-up read.
+      if (this.companionFetchPending) return this.companionFetchPromise;
+      return this.companionRefresh();
     },
 
     async companionRefresh({ join = false } = {}) {

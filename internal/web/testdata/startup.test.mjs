@@ -601,6 +601,136 @@ test('a current board 401 stops the stream and asks the user to sign in', async 
   assert.equal(h.streams.length, 1);
 });
 
+for (const [hash, width, view] of [['#/', 1200, 'desktop'], ['#/', 390, 'phone-home'], ['#/column/open', 390, 'phone-column']]) {
+  test(`${view} shares the first page and counters for ticket updates and deletes`, async () => {
+    const h = harness({ hash, width });
+    await openStartup(h);
+    const ticket = h.tickets.get('kon-1');
+    Object.assign(ticket, { kontora: true, execution_active: true, waiting_for_input: true });
+    h.streams[0].emit('ticket_updated', ticket);
+    h.streams[0].emit('ticket_updated', ticket);
+    assert.equal(h.count(BOOTSTRAP), 0);
+    await h.flushWork();
+    assert.equal(h.count(BOOTSTRAP), 1);
+    assert.equal(h.boardRequests.at(-1).view, view);
+    assert.equal(h.state.runningAgents, 1);
+    assert.equal(h.state.globalNeedsInputCount, 1);
+    assert.equal(h.document.title, '(1 needs input) kontora');
+
+    ticket.notes = [{ text: 'New note' }];
+    h.streams[0].emit('ticket_updated', ticket);
+    await h.flushWork();
+    assert.equal(h.count(BOOTSTRAP), 2);
+
+    h.tickets.delete(ticket.id);
+    h.streams[0].emit('ticket_deleted', ticket);
+    await h.flushWork();
+    assert.equal(h.count(BOOTSTRAP), 3);
+    assert.equal(h.count(BOARD), 1);
+    assert.equal(h.count(ACTIVITY), 1);
+    assert.equal(h.state.runningAgents, 0);
+    assert.equal(h.state.globalNeedsInputCount, 0);
+    assert.deepEqual(ids(h.state.tickets), []);
+  });
+}
+
+test('a hidden tab still reads global activity after a ticket event', async () => {
+  const h = harness();
+  await openStartup(h);
+  h.setVisibility(true);
+  const ticket = h.tickets.get('kon-1');
+  Object.assign(ticket, { kontora: true, status: 'in_progress' });
+  h.streams[0].emit('ticket_updated', ticket);
+  await h.flushWork();
+  assert.equal(h.count(BOOTSTRAP), 0);
+  assert.equal(h.count(ACTIVITY), 2);
+  assert.equal(h.state.runningAgents, 1);
+});
+
+for (const first of [BOOTSTRAP, ACTIVITY]) {
+  test(`slow event bootstrap keeps its board read when ${first} finishes first`, async () => {
+    let release, signal, finish;
+    const h = harness({ read(url, options, query) {
+      if (url === BOOTSTRAP) {
+        signal = options.signal;
+        return { ok: true, json: () => new Promise(resolve => { release = () => resolve({
+          board: { ...h.queries.board(query), running_agents: 3 }, config_revision: 1,
+        }); }) };
+      }
+      if (url === ACTIVITY && signal) return new Promise(resolve => { finish = () => resolve(json(boardActivityFixture(h.tickets, h.config))); });
+    } });
+    await openStartup(h);
+    const ticket = h.tickets.get('kon-1');
+    h.streams[0].emit('ticket_updated', ticket);
+    await h.flushWork();
+    assert.equal(h.count(BOOTSTRAP), 1);
+    Object.assign(ticket, { title: 'After timeout', kontora: true, status: 'in_progress' });
+    h.fireTimer(250);
+    await settle();
+    assert.equal(signal.aborted, false);
+    assert.equal(h.count(ACTIVITY), 2);
+    assert.equal(h.count(BOARD), 1);
+    if (first === ACTIVITY) finish(); else release();
+    await settle();
+    if (first === ACTIVITY) assert.equal(h.state.runningAgents, 1);
+    else assert.equal(h.state.tickets[0].title, ticket.title);
+    if (first === ACTIVITY) release(); else finish();
+    await h.flushWork();
+    assert.equal(h.state.runningAgents, 1);
+    assert.equal(h.state.tickets[0].title, ticket.title);
+    assert.equal(h.state.ticketsLoadError, null);
+  });
+}
+
+for (const change of ['event', 'activity', 'route', 'config', 'stream', '409', '401', 'network']) {
+  test(`event bootstrap handles ${change} before the response arrives`, async () => {
+    let release;
+    const h = harness({ read(url, options, query) {
+      if (url === ACTIVITY && h.count(ACTIVITY) > 1) return json({ running_agents: 9 });
+      if (url !== BOOTSTRAP || h.count(BOOTSTRAP) > 1) return;
+      const board = { ...h.queries.board(query), running_agents: 3 };
+      return new Promise((resolve, reject) => {
+        release = () => {
+          if (change === 'network') reject(new Error('Offline'));
+          else if (['409', '401', 'stream'].includes(change)) resolve({ ok: false, status: change === '409' ? 409 : 401 });
+          else resolve(json({ board, config_revision: 1 }));
+        };
+      });
+    } });
+    await openStartup(h);
+    const ticket = h.tickets.get('kon-1');
+    h.streams[0].emit('ticket_updated', ticket);
+    await h.flushWork();
+    assert.equal(typeof release, 'function');
+    ticket.title = 'Newer';
+    if (change === 'event') h.streams[0].emit('ticket_updated', ticket);
+    if (change === 'activity') await h.state.refreshBoardActivity();
+    if (change === 'route') {
+      h.state.currentView = 'archive';
+      h.flushBoardWatch();
+    }
+    if (change === 'config') h.state.invalidateConfigReads();
+    if (change === 'stream') h.streams[0].fail();
+    if (change === '409') h.config.revision++;
+    release();
+    await h.flushWork();
+    assert.equal(h.state.needsAuth, change === '401');
+    assert.notEqual(h.state.runningAgents, 3);
+    if (change === '409') assert.equal(h.state.configCache.revision, 2);
+    if (['401', 'stream'].includes(change)) {
+      assert.equal(h.count(ACTIVITY), 1);
+      assert.equal(h.count(BOARD), 1);
+    } else {
+      assert.equal(h.state.runningAgents, 9);
+      if (['route', 'activity'].includes(change)) assert.equal(h.count(BOARD), 1);
+      else {
+        assert.equal(h.count(BOARD), 2);
+        assert.equal(h.state.tickets[0].title, ticket.title);
+      }
+    }
+  });
+}
+
 test('a burst of ticket events during a board decode coalesces one trailing query', async () => {
   let release;
   const h = harness({ read(url, _options, query) {

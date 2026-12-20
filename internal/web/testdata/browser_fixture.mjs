@@ -615,7 +615,8 @@ export function fixtures({ base, assets, engine }, options = {}) {
     if (method === 'POST' && path === '/api/plugins/run' && options.pluginRun) {
       return json(route, await options.pluginRun(request.postDataJSON()));
     }
-    if (options.bootstrap && method === 'POST' && path === '/api/bootstrap') {
+    if (method === 'POST' && path === '/api/bootstrap') {
+      if (pocketID) assert.equal(await request.headerValue('origin'), base);
       const { config_revision, board } = request.postDataJSON();
       assert.equal(config_revision, config.revision);
       boardQueries.push(board);

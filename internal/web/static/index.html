@@ -8124,8 +8124,10 @@
   <template x-if="isMobile">
   <div x-show="!loading && currentView === 'board'" class="mobile-board-layer">
 
-    <template x-if="currentView === 'board' && mobileBoardListVisible()">
-    <div data-mobile-board-background x-ref="mobileCardList" class="mobile-ticket-list mobile-ios-list" tabindex="-1" data-compact-scroll>
+    <!-- Keep the column mounted behind ticket detail so Back can restore the exact row and scroll offset. -->
+    <template x-if="currentView === 'board' && (mobileBoardListVisible() || (mobileColumnKey && selectedTicket && !selectedEpic))">
+    <div data-mobile-board-background x-ref="mobileCardList" class="mobile-ticket-list mobile-ios-list" tabindex="-1" data-compact-scroll
+         :hidden="!mobileBoardListVisible()">
       <template x-if="!mobileColumnKey">
         <header class="mobile-ios-home-header">
           <div class="mobile-ios-top">
@@ -8220,8 +8222,9 @@
       </template>
       <p x-show="!mobileColumnKey && !mobileBoardEmpty() && !ticketsLoadError && !ticketSourcesFailed() && !mobileHomeTotal() && !mobileTicketList().epics.length"
          class="mobile-list-empty" role="status" x-text="needsInputOnly ? 'No agents need input among tickets matching your filters.' : 'No tickets match the current filters and search.'"></p>
-      <div class="mobile-ios-groups" :class="{ 'is-filtered': mobileHomeFiltered() || mobileColumnKey }">
-      <template x-for="group in mobileListGroups()" :key="group.key">
+      <div class="mobile-ios-groups" :class="{ 'is-filtered': mobileHomeFiltered() || mobileColumnKey }"
+           x-data="mobileGroupList()" x-effect="syncMobileGroups()" @keydown.tab.window="finishMobileGroups()">
+      <template x-for="group in renderedGroups" :key="group.key">
         <section class="mobile-ios-section" :data-mobile-section="!mobileColumnKey ? group.key : null">
           <template x-if="!mobileColumnKey">
             <header class="mobile-ios-section-header">
@@ -8234,7 +8237,7 @@
               <span aria-hidden="true" x-text="group.expanded ? '⌄' : '›'"></span><span x-text="group.label"></span><span class="mobile-ios-count" x-text="group.count"></span>
             </button></h2>
           </template>
-          <ul class="mobile-ios-inset" x-show="!mobileColumnKey || group.expanded">
+          <ul class="mobile-ios-inset" x-show="!mobileColumnKey || group.expanded" :aria-busy="group.pending || null">
             <template x-for="ticket in group.rows" :key="ticketKey(ticket)">
               <li class="mobile-ios-row" :data-pipe-color="pipelineColorByName(ticketProjectName(ticket))" :class="{ 'is-selected': mobileSelecting && mobileIsSelected(ticket) }"
                   @pointerdown="mobileRowPointerDown($event, ticket)" @pointermove="mobileRowPointerMove($event)" @pointerup="mobileRowPointerUp($event)"
@@ -8245,25 +8248,27 @@
                           :aria-pressed="mobileSelecting ? mobileIsSelected(ticket) : null" :disabled="mobileSelecting && !mobileSelectionAllowed(ticket)"
                           :aria-description="mobileSelecting && mobileSelectionReason(ticket) || null"
                           :aria-current="mobileLayout === 'duo-split' && sameTicket(ticket, selectedTicket) ? 'true' : null">
-                    <span x-show="mobileSelecting" class="mobile-ios-selection-circle" aria-hidden="true" x-text="mobileIsSelected(ticket) ? '✓' : ''"></span>
+                    <template x-if="mobileSelecting"><span class="mobile-ios-selection-circle" aria-hidden="true" x-text="mobileIsSelected(ticket) ? '✓' : ''"></span></template>
                     <span class="mobile-card-title" :title="ticket.title" x-text="parseTitleTag(ticket).rest || ticket.id"></span>
                     <span x-show="!mobileSelecting && needsLiveInput(ticket)" class="mobile-ios-row-question" x-text="liveQuestion(ticket)"></span>
                     <span class="mobile-card-row mobile-ios-meta">
                       <span x-show="ticketProjectName(ticket)" class="mobile-ios-dot" aria-hidden="true"></span>
                       <span x-show="ticketProjectName(ticket)" x-text="ticketProjectName(ticket)"></span>
                       <span class="mobile-card-id" x-show="mobileSelecting || !ticketSafePRURL(ticketStoredPR(ticket)?.url)" :title="ticket.id" x-text="ticket.id"></span>
-                      <span x-show="isSecondary(ticket) || remoteRunOwner(ticket)" class="mobile-ios-machine" :data-pipe-color="machineHue(ticket)" :title="mobileMachineTooltip(ticket)">
-                        <span class="contents" aria-hidden="true" x-html="mobileListIcon('monitor')"></span>
-                        <span class="truncate" x-text="remoteRunOwner(ticket) || sourceName(ticket)"></span>
-                      </span>
+                      <template x-if="isSecondary(ticket) || remoteRunOwner(ticket)">
+                        <span class="mobile-ios-machine" :data-pipe-color="machineHue(ticket)" :title="mobileMachineTooltip(ticket)">
+                          <span class="contents" aria-hidden="true" x-html="mobileListIcon('monitor')"></span>
+                          <span class="truncate" x-text="remoteRunOwner(ticket) || sourceName(ticket)"></span>
+                        </span>
+                      </template>
                       <span class="mobile-card-state" x-show="!['open', 'in_progress'].includes(ticket.status) || (ticket.status === 'in_progress' && !executionActive(ticket))" x-text="mobileTicketStatus(ticket)"></span>
                       <span x-show="epicIsAgent(ticket)">Supervisor</span>
                       <span x-show="ticket._boardStale" class="text-warn">Stale</span>
-                      <span x-show="needsLiveInput(ticket) && ticket.waiting_since" x-text="noteAgo(ticket.waiting_since)"></span>
+                      <template x-if="needsLiveInput(ticket) && ticket.waiting_since"><span x-text="noteAgo(ticket.waiting_since)"></span></template>
                     </span>
                     <template x-if="!mobileSelecting && pluginCardMarkup(ticket)"><span class="flex max-w-full flex-wrap gap-1" x-html="pluginCardMarkup(ticket)"></span></template>
-                    <span x-show="isSecondary(ticket)" class="sr-only" x-text="'From ' + sourceLabel(ticket)"></span>
-                    <span x-show="mobileSelecting && mobileSelectionReason(ticket)" class="mobile-ios-selection-reason" aria-hidden="true" x-text="mobileSelecting ? mobileSelectionReason(ticket) : ''"></span>
+                    <template x-if="isSecondary(ticket)"><span class="sr-only" x-text="'From ' + sourceLabel(ticket)"></span></template>
+                    <template x-if="mobileSelecting && mobileSelectionReason(ticket)"><span class="mobile-ios-selection-reason" aria-hidden="true" x-text="mobileSelecting ? mobileSelectionReason(ticket) : ''"></span></template>
                     <template x-if="executionActive(ticket)">
                       <span class="mobile-ios-stage">
                         <span x-show="cardStageProgress(ticket)" class="mobile-ios-segments" role="img" :aria-label="cardStageProgress(ticket)?.label">
@@ -8307,8 +8312,8 @@
               </li>
             </template>
             <li x-show="!mobileColumnKey && !ticketsLoadError && !group.rows.length" class="mobile-ios-list-note" x-text="mobileIncompleteCount() ? 'No matches from available folders.' : 'No ' + group.label.toLowerCase() + ' tickets.'"></li>
-            <li x-show="mobileColumnKey && (boardScoped ? group.hasMore : group.count > group.size)">
-              <button type="button" class="mobile-ios-list-link" @click="mobileShowMoreInGroup(group, $event)" :disabled="boardPageLoading" x-text="'Show ' + Math.min(100, group.count - group.rows.filter(ticket => !ticket._boardStale).length) + ' more'"></button>
+            <li x-show="mobileColumnKey && !group.pending && (boardScoped ? group.hasMore : group.count > group.size)">
+              <button type="button" class="mobile-ios-list-link" @click="mobileShowMoreInGroup(group, $event)" :disabled="boardPageLoading" x-text="group.hasMore && !group.pending ? 'Show ' + Math.min(100, group.count - group.rows.filter(ticket => !ticket._boardStale).length) + ' more' : ''"></button>
             </li>
             <li x-show="!mobileColumnKey && group.hasMore">
               <button type="button" class="mobile-ios-list-link" @click="showMoreBoardWindow(group.windowColumn)" :disabled="boardPageLoading">Show more</button>

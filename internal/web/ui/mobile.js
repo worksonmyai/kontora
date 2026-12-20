@@ -1,6 +1,7 @@
 // The phone ticket list, detail panels, and navigation and action sheets.
 import { activeDialog, blockingInteraction, canReturnInteractionFocus, dialogFocusable, focusAvailable, stepDialogTab, syncInteractionCoverage } from './dialogs.js';
 import { boardDateInput } from './board_filter_time.js';
+import { mobileGroupList } from './mobile_groups.js';
 import { isoWithOffset, localScheduleText, parseScheduleInput, pickerToScheduleText, schedulePresets } from './format.js';
 
 function intersectsList(el, bounds) {
@@ -17,7 +18,6 @@ export function kontoraMobile() {
   let listProjection;
   let columnProjection;
   let listRestoreSequence = 0;
-  let restoringList = false;
   let listFocusObserver;
   const stopListFocusRecovery = () => {
     listFocusObserver?.disconnect();
@@ -44,6 +44,7 @@ export function kontoraMobile() {
     mobileAgentFilter: '',
     _mobileWindowSize: listPageSize,
     mobileColumnPreferences: {},
+    _mobileListRestore: '',
     mobileSelecting: false,
     mobileSelection: [],
     mobileSelectAllMatching: false,
@@ -287,6 +288,8 @@ export function kontoraMobile() {
         return rows.length ? [{ ...group, rows }] : [];
       });
     },
+
+    mobileGroupList,
 
     mobileListGroups() {
       if (this.mobileColumnKey) return this.mobileColumnGroups();
@@ -627,7 +630,7 @@ export function kontoraMobile() {
     },
 
     restoreMobileList() {
-      return restoringList;
+      return !!this._mobileListRestore;
     },
 
     _mobileListFocusFallback(list) {
@@ -642,12 +645,13 @@ export function kontoraMobile() {
       stopListFocusRecovery();
       const sequence = ++listRestoreSequence;
       const column = this.mobileColumnKey;
-      restoringList = true;
+      // A history entry can point past the first batch even on a fresh page load.
+      this._mobileListRestore = position ? 'position' : 'start';
       // An SSE update can invalidate the opener before the pending board render.
       if (this._boardDirty) this.flushTicketUpdates();
       this.$nextTick(() => {
         if (sequence !== listRestoreSequence) return;
-        restoringList = false;
+        this._mobileListRestore = '';
         if (this._appDestroyed || !this.isMobile || this.currentView !== 'board' || this.mobileColumnKey !== column ||
             !this.mobileBoardListVisible() || (focus && blockingInteraction(this))) return;
         const list = this.$refs?.mobileCardList;

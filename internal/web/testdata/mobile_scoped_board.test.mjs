@@ -121,6 +121,108 @@ test('scoped columns use local-day metadata and page both implicit and explicit 
   assert.equal(project.windows[0].group, ':first');
 });
 
+function columnList(t) {
+  const frames = new Map();
+  let sequence = 0;
+  const request = globalThis.requestAnimationFrame, cancel = globalThis.cancelAnimationFrame;
+  globalThis.requestAnimationFrame = callback => { frames.set(++sequence, callback); return sequence; };
+  globalThis.cancelAnimationFrame = id => frames.delete(id);
+  t.after(() => {
+    if (request) globalThis.requestAnimationFrame = request; else delete globalThis.requestAnimationFrame;
+    if (cancel) globalThis.cancelAnimationFrame = cancel; else delete globalThis.cancelAnimationFrame;
+  });
+  const tickets = Array.from({ length: 100 }, (_, i) => row(`draft-${i}`));
+  const page = { tickets, continue: 'next' };
+  const app = state({ mobileColumnKey: 'open', mobileLayout: 'phone',
+    scopedBoard: { groups: [{ key: 'today', count: 103 }, { key: 'week', count: 1 }] },
+    _scopedBoardPages: { [pageKey('open', 'today')]: page },
+    _lifecycleCanQueueSaved: () => true,
+  });
+  const list = Object.assign(Object.create(app), app.mobileGroupList());
+  const advance = () => {
+    assert.equal(frames.size, 1);
+    const [id, callback] = frames.entries().next().value;
+    frames.delete(id);
+    callback();
+  };
+  list.syncMobileGroups();
+  return { app, page, list, frames, advance };
+}
+
+test('phone columns mount in batches without limiting selection, continuations or refreshed rows', t => {
+  const { app, page, list, frames, advance } = columnList(t);
+  const first = list.renderedGroups[0];
+  assert.ok(first.rows.length > 0 && first.rows.length < page.tickets.length);
+  assert.equal(first.pending, true);
+  list.syncMobileGroups();
+  assert.equal(list.renderedGroups[0], first, 'a refresh does not mount another batch in the same frame');
+  app.mobileStartSelection();
+  assert.equal(app.mobileEligibleSelection().length, 100);
+  for (let i = 0; i < 10 && frames.size; i++) advance();
+  const groups = list.renderedGroups;
+  assert.equal(groups[0].pending, false);
+  assert.equal(groups[0].rows, page.tickets);
+  assert.equal(groups[0].hasMore, true);
+  assert.deepEqual(groups[1].rows, []);
+  list.syncMobileGroups();
+  assert.equal(list.renderedGroups, groups, 'equal group metadata keeps the same scopes');
+  page.tickets = [...page.tickets, row('next'), row('last'), row('stale', 'open', { _boardStale: true })];
+  list.syncMobileGroups();
+  assert.equal(list.renderedGroups[0].rows, page.tickets, 'Show more can focus any added row on the next tick');
+  page.tickets = page.tickets.map((ticket, i) => i === 95 ? { ...ticket, can_control: false } : ticket);
+  list.syncMobileGroups();
+  assert.equal(list.renderedGroups[0].rows[95].can_control, false);
+  assert.equal(list.renderedGroups[0].rows[94], groups[0].rows[94]);
+  assert.equal(list.renderedGroups[1], groups[1]);
+  assert.equal(frames.size, 0);
+});
+
+test('switching to Home cancels a column batch without truncating filtered results', t => {
+  const { app, page, list, frames } = columnList(t);
+  app.mobileColumnKey = '';
+  app.mobileStatusFilter = 'open';
+  app.scopedBoard = { total: page.tickets.length };
+  app._scopedBoardPages = { [pageKey(':results')]: page };
+  list.syncMobileGroups();
+  assert.equal(frames.size, 0);
+  assert.equal(list.renderedGroups[0].key, 'open');
+  assert.deepEqual(list.renderedGroups[0].rows, page.tickets);
+});
+
+test('phone columns stop mounting behind detail and restore deep rows before focus moves', t => {
+  const { app, page, list, frames, advance } = columnList(t);
+  advance();
+  const before = list.renderedGroups;
+  app.selectedTicket = page.tickets[1];
+  list.syncMobileGroups();
+  assert.equal(frames.size, 0);
+  assert.equal(list.renderedGroups, before);
+  app.selectedTicket = null;
+  let restore;
+  app.$nextTick = callback => { restore = callback; };
+  app.mobileRestoreList({ anchor: 'draft-90', opener: 'draft-95', filter: app.mobileListSignature() });
+  list.syncMobileGroups();
+  assert.equal(list.renderedGroups[0].rows[95].id, 'draft-95');
+  assert.equal(frames.size, 0);
+  restore();
+  assert.equal(app.restoreMobileList(), false);
+});
+
+test('Tab finishes a partial column and folding or leaving cancels the queued batch', t => {
+  const { app, list, frames } = columnList(t);
+  list.finishMobileGroups();
+  assert.equal(frames.size, 0);
+  assert.equal(list.renderedGroups[0].rows.length, 100);
+  for (const expanded of [false, true, false, true]) {
+    app.mobileSetColumnGroup(list.renderedGroups[0], { expanded });
+    list.syncMobileGroups();
+    assert.equal(frames.size, expanded ? 1 : 0);
+    if (!expanded) assert.deepEqual(list.renderedGroups[0].rows, []);
+  }
+  list.destroy();
+  assert.equal(frames.size, 0);
+});
+
 test('bulk review materializes eligible pages lazily and keeps the reviewed identities after refresh', async () => {
   const a = row('skip');
   const b = row('off-page', 'open', { title: 'Reviewed title' });

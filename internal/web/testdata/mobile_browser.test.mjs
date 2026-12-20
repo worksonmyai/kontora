@@ -7728,13 +7728,17 @@ describe('phone ticket navigation and recovery', () => {
       await row.scrollIntoViewIfNeeded();
       const offset = await scroll();
       assert.ok(offset > 0);
+      const opener = await row.elementHandle();
       await row.click();
       await expect(page).toHaveURL(/#\/t\/kon-window-102$/);
+      assert.equal(await opener.evaluate(el => el.isConnected && !el.getClientRects().length), true);
       await page.goBack();
       await expect(page).toHaveURL(/#\/column\/human_review$/);
       await expect(search).toHaveValue('Review fixture');
       await expect(rows).toHaveCount(103);
       await expect(row).toBeFocused();
+      assert.equal(await row.evaluate((el, original) => el === original, opener), true);
+      await opener.dispose();
       assert.equal(await scroll(), offset);
       await page.goForward();
       await expect(page).toHaveURL(/#\/t\/kon-window-102$/);

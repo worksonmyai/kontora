@@ -111,12 +111,43 @@ export function kontoraTickets() {
       startRead(app.ticketURL(ticket) + '?view=' + app.ticketOpeningView(ticket), current);
       return;
     }
+    if (route.view === 'board' && !route.ticketId && !route.epicId && !app.createLink?.()) {
+      app.mobileColumnKey = route.columnKey || '';
+      app._deriveColumns();
+      const plan = app.scopedBoardPlan({ startup: true });
+      const revision = app.configCache?.revision;
+      if (plan && Number.isSafeInteger(revision)) {
+        const matches = () => current() && revision === app.configCache?.revision &&
+          plan.key === app.scopedBoardPlan({ startup: true })?.key;
+        startRead('/api/bootstrap', matches, app.boardRequestOptions({ config_revision: revision, board: app.boardSnapshotQuery(plan) }));
+        return;
+      }
+    }
     startRead('/api/board/activity', current);
-    if (route.view !== 'board' || route.ticketId || route.epicId || app.createLink?.()) return;
-    app.mobileColumnKey = route.columnKey || '';
-    app._deriveColumns();
-    const plan = app.scopedBoardPlan({ startup: true });
-    if (plan) startRead('/api/board/query', current, app.boardRequestOptions(app.boardSnapshotQuery(plan)));
+  }
+  async function takeBootstrap(app) {
+    const read = startupReads.get('/api/bootstrap');
+    if (!read?.current()) return;
+    try {
+      const result = await app.ticketRead(async signal => {
+        const response = await read.response;
+        if (!response || !read.current() || signal.aborted) return;
+        app.rememberBoardAuthMode(response);
+        if (response.status === 401) app.requireBoardSignIn(response);
+        if (response.status === 409) return { reload: true };
+        if (!response.ok) return;
+        const data = await response.json();
+        if (!read.current() || signal.aborted) return;
+        if (data.config_revision !== app.configCache?.revision) return { reload: true };
+        if (Array.isArray(data.board?.windows)) return { board: data.board, current: read.current };
+      }, read.controller);
+      if (!result?.reload) return result;
+      if (read.current()) await readStartupConfig(app);
+    } catch {
+      // A missed event, timeout or failed early read falls back to fresh queries.
+    } finally {
+      startupReads.delete('/api/bootstrap');
+    }
   }
   function discardStartupReads() {
     startupEpoch++;
@@ -135,6 +166,7 @@ export function kontoraTickets() {
   let refreshFlight = null;
   let refreshAgain = false;
   let refreshRetrySources = false;
+  let activityGeneration = 0;
   let activityFlight = null;
   let activityAgain = false;
   let activityTimer = null;
@@ -578,7 +610,11 @@ export function kontoraTickets() {
       await subscribed;
       if (startupConfig.promise !== config) await latestConfig();
       if (this._appDestroyed) return;
-      const activity = this.refreshBoardActivity();
+      const counters = activityGeneration;
+      const initial = await takeBootstrap(this);
+      if (this._appDestroyed) return;
+      const bootstrap = initial?.current() ? initial : null;
+      const activity = bootstrap ? null : this.refreshBoardActivity();
       const initialRoute = this.parseHash(location.hash);
       const boardRoute = !this.createLink?.() && initialRoute.view === 'board';
       const opensBoard = boardRoute && !initialRoute.ticketId && !initialRoute.epicId;
@@ -586,7 +622,11 @@ export function kontoraTickets() {
       if (initialRoute.columnKey) await latestConfig();
       this._deriveColumns();
       if (opensBoard) this._boardScopeStarting = false;
-      await Promise.all([opensBoard ? this.refreshTickets() : null, latestConfig()]);
+      await Promise.all([opensBoard ? this.refreshTickets({ bootstrap }) : null, latestConfig()]);
+      if (bootstrap && !this._appDestroyed && !this.needsAuth && counters === activityGeneration && !activityFlight) {
+        if (bootstrap.accepted && bootstrap.current()) this.applyBoardActivity(bootstrap.board);
+        else await this.refreshBoardActivity();
+      }
       // These views don't use board counters or join the shared startup reads.
       // If config failed, the counters still have to confirm access first.
       let target = this.parseHash(location.hash);
@@ -627,7 +667,7 @@ export function kontoraTickets() {
       }
       if (target.ticketId || independent) {
         // A late 401 from the counters must still stop background reads.
-        void activity.then(() => {
+        void Promise.resolve(activity).then(() => {
           if (!this.needsAuth && !this._appDestroyed) this._startBackgroundReads();
         });
       } else this._startBackgroundReads();
@@ -799,19 +839,24 @@ export function kontoraTickets() {
       }
     },
 
+    applyBoardActivity(data) {
+      this._statusCounts = data.status_counts || {};
+      this._agentRunning = Object.assign(Object.create(null), data.agent_running);
+      this.runningAgents = data.running_agents ?? 0;
+      this.globalNeedsInputCount = data.global_needs_input ?? 0;
+      this.updateFavicon();
+    },
+
     refreshBoardActivity() {
       if (this.needsAuth || this._appDestroyed) return;
+      activityGeneration++;
       clearTimeout(activityTimer);
       activityTimer = null;
       if (activityFlight) return activityFlight;
       activityFlight = this.ticketRead(signal => this.readTicketJSON('/api/board/activity', signal, 'Failed to load activity'))
         .then(data => {
           if (this._appDestroyed || this.needsAuth) return;
-          this._statusCounts = data.status_counts || {};
-          this._agentRunning = Object.assign(Object.create(null), data.agent_running);
-          this.runningAgents = data.running_agents ?? 0;
-          this.globalNeedsInputCount = data.global_needs_input ?? 0;
-          this.updateFavicon();
+          this.applyBoardActivity(data);
         }).catch(() => {
           // Keep the last metadata until a ticket event or refresh retries it.
         }).finally(() => {
@@ -833,7 +878,7 @@ export function kontoraTickets() {
       return this.refreshTickets({ afterEvent: true });
     },
 
-    refreshTickets({ afterEvent = false, retrySources = false } = {}) {
+    refreshTickets({ afterEvent = false, retrySources = false, bootstrap } = {}) {
       if (this._appDestroyed || this.needsAuth) return;
       if (this.boardScoped) {
         // A visible board is read below; a hidden board stays dirty until it opens.
@@ -854,7 +899,8 @@ export function kontoraTickets() {
           const config = this._runOwnerIdentityStale ? this.readTicketColumnConfig() : null;
           const retry = refreshRetrySources;
           refreshRetrySources = false;
-          const board = this.boardScoped ? this.refreshScopedBoard({ retry }) : this.fetchTasks();
+          const board = this.boardScoped ? this.refreshScopedBoard({ retry, bootstrap }) : this.fetchTasks();
+          bootstrap = null;
           const folders = this.boardScoped
             ? this.isSecondary(this.selectedTicket) ? this.refreshScopedSourceHealth() : null
             : this.fetchTicketSources();

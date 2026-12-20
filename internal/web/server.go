@@ -149,6 +149,7 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	s.registerSecondaryRoutes(mux)
 	s.registerAutomationRoutes(mux)
 	s.registerBotRoutes(mux)
+	mux.HandleFunc("POST /api/bootstrap", s.handleBootstrap)
 	mux.HandleFunc("POST /api/board/query", s.handleBoardQuery)
 	mux.HandleFunc("GET /api/board/activity", s.handleBoardActivity)
 	mux.HandleFunc("POST /api/archive/query", s.handleArchiveQuery)

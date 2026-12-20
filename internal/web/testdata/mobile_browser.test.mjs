@@ -13836,6 +13836,27 @@ test('startup defers secondary screens and reuses their templates on return', as
   });
 });
 
+for (const changed of [false, true]) test(`board bootstrap waits for replay (changed: ${changed})`, async t => {
+  const item = ticket('kon-boot', 'At subscription');
+  await withPage(t, 1280, 'dark', async (page, fixture) => {
+    await expect(page.locator('[data-ticket-id="kon-boot"]')).toContainText(changed ? 'After edit' : 'At subscription');
+    assert.equal(fixture.requests.filter(r => r === 'POST /api/bootstrap').length, 1);
+    assert.equal(fixture.requests.filter(r => r === `POST ${boardQueryPath}`).length, changed ? 1 : 0);
+    if (!changed) assert.ok(!fixture.requests.includes('GET /api/board/activity'));
+  }, { bootstrap: true, records: [item], onlyRecords: true, beforeReady: async (page, fixture) => {
+    await page.waitForFunction(() => window.__fixtureSSE.some(s => s.opened && s.url === '/api/events?startup=1&after=fixture.42'));
+    await expect.poll(() => fixture.requests.includes('POST /api/bootstrap')).toBe(true);
+    assert.equal(await page.evaluate(() => Alpine.$data(document.body).scopedBoard), null);
+    const next = { ...item, title: 'After edit' };
+    if (changed) fixture.records.set('primary/kon-boot', next);
+    await page.evaluate(update => {
+      const stream = window.__fixtureSSE.at(-1);
+      if (update) stream.emit('ticket_updated', update);
+      stream.emit('caught_up');
+    }, changed ? next : null);
+  } });
+});
+
 for (const width of [390, 1280]) test(`startup reads the board first and each background resource once / ${width}px`, async t => {
   await withPage(t, width, 'dark', async (page, fixture) => {
     const board = fixture.holdSnapshot();

@@ -30,6 +30,7 @@ When the web server is enabled, the following endpoints are exposed:
 | `POST /api/tickets` | Create a new ticket (JSON body: `title`, `path`, optional `pipeline`, `agent`, `status`, `body`, `branch`, `base_branch`, `scheduled_at`, `kind`, `parent`, `notify`, `notify_channels`). The notify fields are arrays; an absent `notify` inherits project then global status defaults for ordinary tickets, while `[]` stores persistent Off. Unknown statuses or channels return 400. A `scheduled_at` creates the ticket `open` and cannot be combined with another status; one that is malformed or already past answers 400. |
 | `GET /api/tickets/{id}` | Get [ticket details](#ticket-detail-views) as JSON. The reserved `archived` path lists Archive rows. |
 | `GET /api/ticket/{id}` | Get one primary ticket, including a ticket with the ID `archived`. |
+| `POST /api/bootstrap` | Read the first board windows and global activity counts for the applied config revision. See [Board startup](#board-startup). |
 | `POST /api/board/query` | Read card pages and counts. See [Board query](#board-query). |
 | `GET /api/board/activity` | Read primary activity counts without card pages. |
 | `POST /api/tickets/lookup` | Search for tickets, resolve source-qualified references, or read epic and Settings counts. See [Ticket lookup](#ticket-lookup). |
@@ -2085,6 +2086,18 @@ The daemon can also use the latest successful delivery report with a `commit` or
 GitHub lookups run during background refresh, not during board or ticket reads. An open or closed-unmerged pull request, a mismatch, or a request failure leaves the local result unchanged.
 
 If the checked commit and base share history and no check finds a match, the state is `unmerged`. Without enough evidence to decide, the API omits all merge fields. Uncommitted changes do not affect the result.
+
+## Board startup
+
+After `GET /api/config`, send its `revision` and the visible [board query](#board-query) to `POST /api/bootstrap`:
+
+```json
+{"config_revision":123,"board":{"view":"desktop","windows":[{"column":"open","limit":50}]}}
+```
+
+The response contains `config_revision` and `board`. The board includes the first card pages and the same global counters as `GET /api/board/activity`. Filters do not narrow those counters. Use ordinary board queries for later pages, source retries and review projections. A 409 means the configuration or board changed. Reload the config and rebuild the query.
+
+The browser starts this read alongside [event replay](#ticket-event-stream) from the config cursor. It waits for `caught_up` before using the response. If the route, filters, config or tickets changed during replay, it reads the current data again. Do not reuse the response on a later navigation.
 
 ## Board query
 

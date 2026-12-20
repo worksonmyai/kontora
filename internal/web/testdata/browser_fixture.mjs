@@ -577,7 +577,8 @@ export function fixtures({ base, assets, engine }, options = {}) {
   async function api(route, url) {
     const request = route.request(), method = request.method(), path = url.pathname;
     requests.push(`${method} ${path}`);
-    const allowedQuery = /\/reactions(?:\/[^/]+)?$/.test(path) ? ['actor']
+    const allowedQuery = options.bootstrap && path === '/api/events' ? ['after', 'startup']
+      : /\/reactions(?:\/[^/]+)?$/.test(path) ? ['actor']
       : method === 'GET' && /^\/api\/tickets?\/[^/]+$/.test(path) ? ['view']
       : path === '/api/stats' ? ['range', 'project', 'pipeline']
       : ['/api/today', '/api/today/briefing'].includes(path) ? ['project']
@@ -594,7 +595,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
       assert.ok(!['/api/tickets', '/api/tickets/archived'].includes(path) &&
         !/^\/api\/sources\/[^/]+\/tickets$/.test(path), `Unexpected legacy scope read: ${path}`);
     }
-    if (pocketID ? !pocketID.signedIn : behavior.authRequired && ['/api/config', '/api/assistant', '/api/whats-new', boardQueryPath, boardActivityPath, archiveQueryPath, archiveCountPath, ticketLookupPath].includes(path)) {
+    if (pocketID ? !pocketID.signedIn : behavior.authRequired && ['/api/config', '/api/assistant', '/api/whats-new', '/api/bootstrap', boardQueryPath, boardActivityPath, archiveQueryPath, archiveCountPath, ticketLookupPath].includes(path)) {
       pocketID?.rejectedAPI.push(`${method} ${path}`);
       expectedHTTPFailures.push(url.href);
       return json(route, { error: 'Fixture authentication required' }, 401);
@@ -609,6 +610,12 @@ export function fixtures({ base, assets, engine }, options = {}) {
     }
     if (method === 'POST' && path === '/api/plugins/run' && options.pluginRun) {
       return json(route, await options.pluginRun(request.postDataJSON()));
+    }
+    if (options.bootstrap && method === 'POST' && path === '/api/bootstrap') {
+      const { config_revision, board } = request.postDataJSON();
+      assert.equal(config_revision, config.revision);
+      boardQueries.push(board);
+      return readResponse(route, path, { config_revision, board: { ...scoped.board(board), ...boardActivityFixture(records, config) } });
     }
     if (method === 'POST' && path === boardQueryPath) {
       if (pocketID) assert.equal(await request.headerValue('origin'), base);
@@ -886,6 +893,8 @@ export function fixtures({ base, assets, engine }, options = {}) {
           }
           if (configWait) await configWait;
           if (behavior.configRefreshWait) await behavior.configRefreshWait;
+          if (options.bootstrap) return route.fulfill({ contentType: 'application/json', body: JSON.stringify(config),
+            headers: { ...authHeaders, 'X-Kontora-Event-Cursor': 'fixture.42' } });
           return readResponse(route, path, config);
         // Selected secondary details still refresh folder health independently;
         // board views receive the same catalog as part of the scoped reply.
@@ -1593,7 +1602,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
       held.signalDecoding(); await held.body.promise;
     });
     const startupMethods = {
-      [boardQueryPath]: 'POST', [ticketLookupPath]: 'POST', '/api/automations': 'GET',
+      [boardQueryPath]: 'POST', '/api/bootstrap': 'POST', [ticketLookupPath]: 'POST', '/api/automations': 'GET',
       '/api/assistant': 'GET', '/api/assistant/companion': 'GET', '/api/whats-new': 'GET',
     };
     await context.addInitScript(({ base, materializeBodies, startupMethods, testName }) => {
@@ -1835,7 +1844,7 @@ export function fixtureSession(context, environment, options = {}, fixture = fix
           fetch(url).then(response => {
             if (this.closed) return;
             if (pocketID && !response.ok) this.onerror?.();
-            else this.emit('open');
+            else { this.emit('open'); this.opened = true; }
           });
         }
         emit(type, data = {}) { if (!this.closed) this.dispatchEvent(new MessageEvent(type, { data: JSON.stringify(data) })); }

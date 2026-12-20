@@ -44,6 +44,7 @@ function themeSaved(config) {
   }) };
 }
 
+const BOOTSTRAP = '/api/bootstrap';
 const BOARD = '/api/board/query';
 const COMPANION = '/api/assistant/companion';
 const AUTOMATIONS = '/api/automations';
@@ -135,10 +136,14 @@ function harness({ status = 200, preference = 'system', dark = true, width = 120
     async fetch(url, options) {
       requests.push(url);
       let query;
-      if (url === BOARD) {
+      if (url === BOARD || url === BOOTSTRAP) {
         assert.equal(options?.method, 'POST');
         assert.equal(new Headers(options?.headers).get('Content-Type'), 'application/json');
         query = JSON.parse(options.body);
+        if (url === BOOTSTRAP) {
+          assert.equal(query.config_revision, config.revision);
+          query = query.board;
+        }
         boardRequests.push(query);
       }
       if (wait) await wait(url);
@@ -155,6 +160,8 @@ function harness({ status = 200, preference = 'system', dark = true, width = 120
       const override = read?.(url, options, query);
       if (override) return override;
       switch (url) {
+      case BOOTSTRAP: return json({ config_revision: config.revision,
+        board: { ...queries.board(query), ...boardActivityFixture(tickets, config) } });
       case BOARD: return json(queries.board(query));
       case ACTIVITY:
         assert.equal(options?.method ?? 'GET', 'GET');
@@ -888,7 +895,7 @@ for (const [hash, width, view] of [['#/', 1200, 'desktop'], ['#/', 390, 'phone-h
     const h = preloaded({ hash, width });
     const init = h.state.init();
     await settle();
-    const early = ['/api/config', ACTIVITY, ...(view ? [BOARD] : [])];
+    const early = ['/api/config', view ? BOOTSTRAP : ACTIVITY];
     assert.deepEqual(h.requests, early);
     if (view) assert.equal(h.boardRequests[0].view, view);
     assert.equal(h.state.scopedBoard, null);
@@ -897,8 +904,11 @@ for (const [hash, width, view] of [['#/', 1200, 'desktop'], ['#/', 390, 'phone-h
     await init;
     await h.flushWork();
     for (const url of early) assert.equal(h.count(url), 1, url);
-    if (view) assert.deepEqual(ids(h.state.tickets), ['kon-1']);
-    else assert.deepEqual(ids(h.state.archiveRows), ['archived']);
+    if (view) {
+      assert.deepEqual(ids(h.state.tickets), ['kon-1']);
+      assert.equal(h.count(BOARD) + h.count(ACTIVITY), 0);
+      assert.deepEqual({ ...h.state._statusCounts }, boardActivityFixture(h.tickets, h.config).status_counts);
+    } else assert.deepEqual(ids(h.state.archiveRows), ['archived']);
   });
 }
 
@@ -906,7 +916,7 @@ for (const change of ['event', 'filter', 'pagehide', '401']) {
   test(`preloaded board handles ${change} before replay finishes`, async () => {
     let early;
     const h = preloaded({ background: true, read(url, options) {
-      if (url !== BOARD || early) return;
+      if (url !== BOOTSTRAP || early) return;
       early = options.signal;
       if (change === '401') return { ok: false, status: 401 };
     } });
@@ -928,11 +938,49 @@ for (const change of ['event', 'filter', 'pagehide', '401']) {
     if (change === '401') {
       assert.equal(h.state.needsAuth, true);
       assert.deepEqual(background(h), none);
-      assert.equal(h.count(BOARD), 1);
+      assert.equal(h.count(BOARD), 0);
     } else {
       assert.equal(early.aborted, true);
-      assert.equal(h.count(BOARD), 2);
+      assert.equal(h.count(BOOTSTRAP), 1);
+      assert.equal(h.count(BOARD), 1);
       assert.equal(h.state.tickets[0]?.title, 'After subscription');
+    }
+  });
+}
+
+for (const change of ['ticket', 'counters', '409', 'network']) {
+  test(`bootstrap handles ${change} while loading the board`, async () => {
+    let release;
+    const h = preloaded({ read(url, options, query) {
+      if (url === ACTIVITY) return json({ running_agents: 9 });
+      if (url !== BOOTSTRAP) return;
+      if (change === '409') {
+        h.config.revision++;
+        h.config.custom_statuses = ['qa'];
+        return { status: 409, ok: false };
+      }
+      if (change === 'network') throw new Error('Offline');
+      const board = { ...h.queries.board(query), running_agents: 3 };
+      return { ok: true, json: () => new Promise(resolve => { release = () => resolve({ board, config_revision: 1 }); }) };
+    } });
+    const init = h.state.init();
+    await settle();
+    h.streams[0].emit('caught_up');
+    await settle();
+    if (change === 'ticket') {
+      h.tickets.get('kon-1').title = 'Newer';
+      h.streams[0].emit('ticket_updated', h.tickets.get('kon-1'));
+    }
+    if (change === 'counters') await h.state.refreshBoardActivity();
+    release?.();
+    await init;
+    await h.flushWork();
+    assert.equal(h.state.runningAgents, 9);
+    assert.equal(h.count(BOARD), change === 'counters' ? 0 : 1);
+    if (change === 'ticket') assert.equal(h.state.tickets[0].title, 'Newer');
+    if (change === '409') {
+      assert.equal(h.count('/api/config'), 2);
+      assert.ok(h.boardRequests.at(-1).windows.some(w => w.column === 'qa'));
     }
   });
 }

@@ -497,12 +497,36 @@ func (d *Daemon) reconcileTicketLaunchesContext(ctx context.Context, startup boo
 	return d.reconcileTicketLaunchesWithInspection(ctx, startup, inspect)
 }
 
+// A stopped launch can still release capacity after the first poll that saw it.
+func (d *Daemon) heldLaunchIDs() map[string]bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	held := make(map[string]bool)
+	for id := range d.launchHeld {
+		held[id] = true
+	}
+	for id := range d.recoveredReservations {
+		held[id] = true
+	}
+	for id, probe := range d.workflowProbes {
+		if probe != nil && probe.retained {
+			held[id] = true
+		}
+	}
+	return held
+}
+
 func (d *Daemon) reconcileTicketLaunchesWithInspection(ctx context.Context, startup bool, inspect func(tmux.WindowIdentity) (bool, error)) error {
 	j, err := d.ticketLaunchJournal()
 	if err != nil {
 		return err
 	}
-	records, err := j.List()
+	var records []launchjournal.Record
+	if startup {
+		records, err = j.List()
+	} else {
+		records, err = j.ListForReconciliation(d.heldLaunchIDs())
+	}
 	if err != nil {
 		return err
 	}

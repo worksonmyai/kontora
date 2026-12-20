@@ -81,8 +81,9 @@ type entry struct {
 }
 
 type Journal struct {
-	scope scope
-	root  string
+	scope   scope
+	root    string
+	stopped stoppedCache
 }
 
 // Open resolves the local board and lock scope without creating a journal.
@@ -176,7 +177,7 @@ func (j *Journal) load(id string) (entry, error) {
 	if !ticket.IsSafeID(id) {
 		return entry{}, errors.New("invalid ticket id")
 	}
-	records, err := j.find(id)
+	records, err := j.find(id, nil)
 	if err != nil {
 		return entry{}, err
 	}
@@ -187,7 +188,11 @@ func (j *Journal) load(id string) (entry, error) {
 }
 
 func (j *Journal) List() ([]Record, error) {
-	entries, err := j.find("")
+	return j.list(nil)
+}
+
+func (j *Journal) list(p *poll) ([]Record, error) {
+	entries, err := j.find("", p)
 	if err != nil {
 		return nil, err
 	}
@@ -201,7 +206,7 @@ func (j *Journal) List() ([]Record, error) {
 // Legacy directories included the mutable instance name in their hash. Read
 // them only when their persisted scope agrees with both local paths and the
 // directory hash. A competing generation must not be hidden by a tombstone.
-func (j *Journal) find(id string) ([]entry, error) {
+func (j *Journal) find(id string, p *poll) ([]entry, error) {
 	dirs, err := os.ReadDir(j.root)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -210,7 +215,7 @@ func (j *Journal) find(id string) ([]entry, error) {
 		return nil, err
 	}
 	var records []entry
-	seen := make(map[string]bool)
+	scan := &journalScan{seen: make(map[string]bool), poll: p}
 	for _, d := range dirs {
 		if len(d.Name()) != sha256.Size*2 {
 			continue
@@ -222,15 +227,14 @@ func (j *Journal) find(id string) ([]entry, error) {
 		if !d.IsDir() {
 			return nil, fmt.Errorf("invalid ticket launch directory %s", dir)
 		}
-		entries, err := j.findInDir(dir, id)
+		entries, err := j.findInDir(dir, id, scan)
 		if err != nil {
 			return nil, err
 		}
 		for _, e := range entries {
-			if seen[e.TicketID] {
-				return nil, fmt.Errorf("%w: multiple launch journals for %s under %s", ErrReserved, e.TicketID, j.root)
+			if err := scan.visit(j.root, e.TicketID); err != nil {
+				return nil, err
 			}
-			seen[e.TicketID] = true
 			if e.Instance == "" {
 				e.Instance = e.Scope.Instance
 			}
@@ -243,7 +247,20 @@ func (j *Journal) find(id string) ([]entry, error) {
 	return records, nil
 }
 
-func (j *Journal) findInDir(dir, id string) ([]entry, error) {
+type journalScan struct {
+	seen map[string]bool
+	poll *poll
+}
+
+func (s *journalScan) visit(root, id string) error {
+	if s.seen[id] {
+		return fmt.Errorf("%w: multiple launch journals for %s under %s", ErrReserved, id, root)
+	}
+	s.seen[id] = true
+	return nil
+}
+
+func (j *Journal) findInDir(dir, id string, scan *journalScan) ([]entry, error) {
 	if id != "" {
 		path := filepath.Join(dir, id+".json")
 		info, err := os.Lstat(path)
@@ -261,13 +278,13 @@ func (j *Journal) findInDir(dir, id string) ([]entry, error) {
 			return nil, nil
 		}
 		if filepath.Base(dir) != j.scope.key() {
-			if _, foreign, scanErr := j.scanDir(dir, id); foreign && scanErr == nil {
+			if _, foreign, scanErr := j.scanDir(dir, id, nil); foreign && scanErr == nil {
 				return nil, nil
 			}
 		}
 		return nil, fmt.Errorf("read ticket launch %s: %v", path, err)
 	}
-	entries, _, err := j.scanDir(dir, "")
+	entries, _, err := j.scanDir(dir, "", scan)
 	return entries, err
 }
 
@@ -276,7 +293,7 @@ func (j *Journal) matches(s scope) bool { return s.Board == j.scope.Board && s.L
 // A valid sibling can prove a directory belongs to another board: all entries
 // that agree with the directory hash necessarily have the same scope. Never
 // use a malformed or misplaced entry as evidence, and never skip our own hash.
-func (j *Journal) scanDir(dir, skip string) (entries []entry, foreign bool, firstErr error) {
+func (j *Journal) scanDir(dir, skip string, scan *journalScan) (entries []entry, foreign bool, firstErr error) {
 	files, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, false, fmt.Errorf("read ticket launch directory %s: %v", dir, err)
@@ -286,10 +303,17 @@ func (j *Journal) scanDir(dir, skip string) (entries []entry, foreign bool, firs
 		if !ok || (skip != "" && name == skip) {
 			continue
 		}
-		e, err := readEntry(dir, name, f.Type())
+		e, omitted, err := j.scanEntry(scan, dir, name, f.Type())
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
+			}
+			continue
+		}
+		if omitted {
+			// A stopped launch still conflicts with a second generation in a legacy directory.
+			if err := scan.visit(j.root, name); err != nil {
+				return nil, false, err
 			}
 			continue
 		}
@@ -312,6 +336,10 @@ func readEntry(dir, id string, mode os.FileMode) (entry, error) {
 	if err != nil {
 		return entry{}, fmt.Errorf("read ticket launch %s: %v", path, err)
 	}
+	return decodeEntry(dir, id, path, data)
+}
+
+func decodeEntry(dir, id, path string, data []byte) (entry, error) {
 	var e entry
 	if err := json.Unmarshal(data, &e); err != nil {
 		return entry{}, fmt.Errorf("read ticket launch %s: %w", path, err)

@@ -48,12 +48,10 @@ func bootstrapRequestForTest(body string) *http.Request {
 
 func TestBootstrapBoard(t *testing.T) {
 	result := BoardQueryResponse{
-		Windows: []BoardPage{{Column: "done", Total: 8, Continue: "next", Tickets: []TicketInfo{{ID: "task", Source: "team"}}}},
-		Total:   8,
-		BoardActivity: BoardActivity{
-			StatusCounts: map[string]int{"in_progress": 3}, RunningAgents: 2,
-			AgentRunning: map[string]int{"dev": 3}, GlobalNeedsInput: 1,
-		},
+		Windows:      []BoardPage{{Column: "done", Total: 8, Continue: "next", Tickets: []TicketInfo{{ID: "task", Source: "team"}}}},
+		Total:        8,
+		StatusCounts: map[string]int{"in_progress": 3}, RunningAgents: 2,
+		AgentRunning: map[string]int{"dev": 3}, GlobalNeedsInput: 1,
 	}
 	for _, tc := range []struct {
 		name, origin string

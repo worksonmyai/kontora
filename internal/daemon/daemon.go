@@ -1012,9 +1012,11 @@ func (d *Daemon) run(ctx context.Context, ready chan<- struct{}) error {
 	}
 
 	var wg sync.WaitGroup
-	wg.Go(func() {
-		d.discoverTmuxSocket(ctx, 5*time.Second, 5*time.Second)
-	})
+	if d.webAddr.Load() != nil {
+		wg.Go(func() {
+			d.discoverTmuxSocket(ctx, 5*time.Second, 5*time.Second)
+		})
+	}
 
 	wg.Go(func() { d.runPluginDeliveries(ctx) })
 	wg.Go(func() { d.runPluginSchedules(ctx) })

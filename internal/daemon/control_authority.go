@@ -30,6 +30,31 @@ func discoverControlAuthority(dir string) error {
 	return fmt.Errorf("%w: board %s has durable orchestrator authority; managed execution remains disabled pending authority and integration support", ticket.ErrManaged, authority.BoardID)
 }
 
+// Keep routing admission through the post-save queue and notification work.
+// Only use this preflight for requests that enter withTicketMutationScope
+// before making any change. That scope checks all Markdown under mutation.lock.
+func (d *Daemon) ordinaryMutationPreflight(ctx context.Context, id string) (func(), error) {
+	return d.lockOrdinaryMutation(ctx, id, ticket.LockOrdinaryPreflight)
+}
+
+func (d *Daemon) lockOrdinaryMutation(ctx context.Context, id string, lock func(string) (func(), error)) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	release, err := lock(expandTilde(d.config().TicketsDir))
+	if errors.Is(err, ticket.ErrManaged) {
+		return nil, fmt.Errorf("%w: %w", web.ErrInvalidState, err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := d.ordinaryMutationAllowedContext(ctx, id); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}
+
 func (d *Daemon) ordinaryMutationAllowedContext(ctx context.Context, id string) error {
 	if err := ticket.CheckBoardControl(expandTilde(d.config().TicketsDir)); err != nil {
 		return fmt.Errorf("%w: %w", web.ErrInvalidState, err)

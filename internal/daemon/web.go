@@ -883,21 +883,7 @@ func (d *Daemon) ordinaryMutationAdmission(id string) (func(), error) {
 }
 
 func (d *Daemon) ordinaryMutationAdmissionContext(ctx context.Context, id string) (func(), error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	release, err := ticket.LockOrdinaryRouting(expandTilde(d.config().TicketsDir))
-	if errors.Is(err, ticket.ErrManaged) {
-		return nil, fmt.Errorf("%w: %w", web.ErrInvalidState, err)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if err := d.ordinaryMutationAllowedContext(ctx, id); err != nil {
-		release()
-		return nil, err
-	}
-	return release, nil
+	return d.lockOrdinaryMutation(ctx, id, ticket.LockOrdinaryRouting)
 }
 
 // DeleteTicket removes the ticket markdown file without triggering worktree cleanup.
@@ -1054,7 +1040,7 @@ func (d *Daemon) PauseTicket(id string) error {
 }
 
 func (d *Daemon) pauseTicketRequest(ctx context.Context, id string) error {
-	release, admissionErr := d.ordinaryMutationAdmissionContext(ctx, id)
+	release, admissionErr := d.ordinaryMutationPreflight(ctx, id)
 	if admissionErr != nil {
 		return admissionErr
 	}
@@ -1124,7 +1110,7 @@ func (d *Daemon) retryTicket(ctx context.Context, id string) error {
 }
 
 func (d *Daemon) prepareActiveEpicRun(svc *app.Service, cfg *config.Config, id string) (*app.PreparedExecutionSettings, error) {
-	initial, err := store.NewDiskRepo(cfg.TicketsDir).Get(id)
+	initial, err := store.NewDiskRepo(cfg.TicketsDir).GetRegular(id)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, web.ErrTicketNotFound
 	}
@@ -1132,11 +1118,15 @@ func (d *Daemon) prepareActiveEpicRun(svc *app.Service, cfg *config.Config, id s
 		return nil, err
 	}
 	t := initial.Ticket
-	if t.ID != id {
-		return nil, fmt.Errorf("ticket id does not match destination")
+	if err := ticket.RejectImportedOwnership(t); err != nil {
+		return nil, err
 	}
 	if !t.IsAgentEpic() || (t.Status != ticket.StatusOpen && t.Status != ticket.StatusTodo) {
 		return nil, nil
+	}
+	// Epic preparation reads other tickets before the mutation lock.
+	if err := ticket.CheckOrdinaryWrite(expandTilde(cfg.TicketsDir)); err != nil {
+		return nil, err
 	}
 	return svc.PrepareExecutionSettings(t)
 }
@@ -1152,7 +1142,7 @@ func (d *Daemon) RunTicket(id string) error {
 }
 
 func (d *Daemon) runTicketRequest(ctx context.Context, id string) error {
-	release, admissionErr := d.ordinaryMutationAdmissionContext(ctx, id)
+	release, admissionErr := d.ordinaryMutationPreflight(ctx, id)
 	if admissionErr != nil {
 		return admissionErr
 	}
@@ -1384,7 +1374,7 @@ func (d *Daemon) MoveTicket(id string, newStatus string) error {
 }
 
 func (d *Daemon) moveTicket(ctx context.Context, id string, newStatus string) error {
-	release, admissionErr := d.ordinaryMutationAdmissionContext(ctx, id)
+	release, admissionErr := d.ordinaryMutationPreflight(ctx, id)
 	if admissionErr != nil {
 		return admissionErr
 	}
@@ -1403,23 +1393,21 @@ func (d *Daemon) moveTicket(ctx context.Context, id string, newStatus string) er
 	case "paused":
 		return d.pauseTicketRequest(ctx, id)
 	case "todo", "in_progress":
-		var status ticket.Status
-		err := d.withTicketMutationContext(ctx, func(repo app.MutationRepository) error {
-			st, err := repo.Get(id)
-			if err != nil {
-				return err
-			}
-			if workflowWait(st.Ticket) != nil {
-				return fmt.Errorf("%w: use retry to re-arm the workflow wait", web.ErrInvalidState)
-			}
-			status = st.Ticket.Status
-			return nil
-		})
+		t, err := d.readTicketForMove(ctx, id)
 		if err != nil {
-			return mapAppError(err)
+			return err
 		}
-		if status == ticket.StatusOpen || status == ticket.StatusTodo {
+		if workflowWait(t) != nil {
+			return fmt.Errorf("%w: use retry to re-arm the workflow wait", web.ErrInvalidState)
+		}
+		if t.Status == ticket.StatusOpen || t.Status == ticket.StatusTodo {
 			return d.runTicketRequest(ctx, id)
+		}
+		// Retry reads related tickets before it takes the mutation lock.
+		if t.IsAgentEpic() || t.Parent != "" {
+			if err := ticket.CheckOrdinaryWrite(expandTilde(d.config().TicketsDir)); err != nil {
+				return mapAppError(err)
+			}
 		}
 		return d.retryTicketRequest(ctx, id, false)
 	default:
@@ -1612,7 +1600,7 @@ func (d *Daemon) AddNote(id string, req web.AddNoteRequest) error {
 }
 
 func (d *Daemon) addNote(ctx context.Context, id string, req web.AddNoteRequest) error {
-	release, admissionErr := d.ordinaryMutationAdmissionContext(ctx, id)
+	release, admissionErr := d.ordinaryMutationPreflight(ctx, id)
 	if admissionErr != nil {
 		return admissionErr
 	}
@@ -1638,7 +1626,7 @@ func (d *Daemon) EditNote(id, noteID, text string) error {
 }
 
 func (d *Daemon) editNote(ctx context.Context, id, noteID, text string) error {
-	release, admissionErr := d.ordinaryMutationAdmissionContext(ctx, id)
+	release, admissionErr := d.ordinaryMutationPreflight(ctx, id)
 	if admissionErr != nil {
 		return admissionErr
 	}
@@ -1655,7 +1643,7 @@ func (d *Daemon) DeleteNote(id, noteID string) error {
 }
 
 func (d *Daemon) deleteNote(ctx context.Context, id, noteID string) error {
-	release, admissionErr := d.ordinaryMutationAdmissionContext(ctx, id)
+	release, admissionErr := d.ordinaryMutationPreflight(ctx, id)
 	if admissionErr != nil {
 		return admissionErr
 	}
@@ -1717,7 +1705,7 @@ func (d *Daemon) SetSummary(id string, text string) error {
 }
 
 func (d *Daemon) setSummary(ctx context.Context, id, text string) error {
-	release, admissionErr := d.ordinaryMutationAdmissionContext(ctx, id)
+	release, admissionErr := d.ordinaryMutationPreflight(ctx, id)
 	if admissionErr != nil {
 		return admissionErr
 	}
@@ -1902,7 +1890,7 @@ func (d *Daemon) updateTicketWithinMutation(ctx context.Context, id string, req 
 	if err := req.ValidateDescription(); err != nil {
 		return "", err
 	}
-	release, admissionErr := d.ordinaryMutationAdmissionContext(ctx, id)
+	release, admissionErr := d.ordinaryMutationPreflight(ctx, id)
 	if admissionErr != nil {
 		return "", admissionErr
 	}
@@ -1979,9 +1967,22 @@ func (d *Daemon) prepareTicketUpdate(ctx context.Context, cfg *config.Config, id
 	}
 	path := ts.filePath
 	d.mu.Unlock()
-	before, err := ticket.ParseFile(path)
+	st, err := store.NewDiskRepo(cfg.TicketsDir).GetRegular(id)
 	if err != nil {
 		return nil, nil, err
+	}
+	if filepath.Clean(path) != filepath.Clean(st.FilePath) {
+		return nil, nil, fmt.Errorf("ticket path changed")
+	}
+	before := st.Ticket
+	if err := ticket.RejectImportedOwnership(before); err != nil {
+		return nil, nil, mapAppError(err)
+	}
+	// Check the board before remote input lookups or reads of related tickets.
+	if needsInputUpdate(cfg, before, req) || before.IsAgentEpic() || before.Parent != "" {
+		if err := ticket.CheckOrdinaryWrite(expandTilde(cfg.TicketsDir)); err != nil {
+			return nil, nil, mapAppError(err)
+		}
 	}
 	inputUpdate, err := prepareInputUpdate(ctx, cfg, before, req, d.findBranchHandover(cfg, before.ID))
 	if err != nil {
@@ -3025,6 +3026,9 @@ func (e *mappedError) Is(target error) bool {
 func mapAppError(err error) error {
 	if err == nil {
 		return nil
+	}
+	if errors.Is(err, ticket.ErrManaged) && !errors.Is(err, web.ErrInvalidState) {
+		return fmt.Errorf("%w: %w", web.ErrInvalidState, err)
 	}
 	for _, m := range []struct{ from, to error }{
 		{app.ErrNotFound, web.ErrTicketNotFound},

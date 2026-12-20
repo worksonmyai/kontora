@@ -53,6 +53,47 @@ func (d *Daemon) withTicketMutationContext(ctx context.Context, fn func(app.Muta
 	return d.withTicketMutationScope(ctx, notify.OriginRequest, fn)
 }
 
+func (d *Daemon) lockTicketAdmission(ctx context.Context) (func(), error) {
+	unlockBot, err := d.lockBotMutation(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockWithContext(ctx, &d.mu); err != nil {
+		unlockBot()
+		return nil, err
+	}
+	return func() {
+		d.mu.Unlock()
+		unlockBot()
+	}, nil
+}
+
+// Move chooses Run or Retry from disk, even when the watcher has not caught up.
+// Wait for any writer and check the caller's revision before preparing either
+// operation. The selected mutation checks the entire board and rereads the ticket.
+func (d *Daemon) readTicketForMove(ctx context.Context, id string) (*ticket.Ticket, error) {
+	dir := expandTilde(d.config().TicketsDir)
+	var t *ticket.Ticket
+	err := ticket.WithBoardMutationContext(ctx, dir, func() error {
+		if err := ticket.CheckBoardControl(dir); err != nil {
+			return err
+		}
+		unlock, err := d.lockTicketAdmission(ctx)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		pluginWrite, _ := ctx.Value(pluginTicketWriteKey{}).(*pluginTicketWrite)
+		st, err := d.readMutationTicketLocked(store.NewDiskRepo(dir), pluginWrite, id)
+		if err != nil {
+			return err
+		}
+		t = st.Ticket
+		return nil
+	})
+	return t, mapAppError(err)
+}
+
 // Lock order is the board mutation lock, its routing admission, automationMu
 // (only for bot calls), then d.mu. Callbacks must use the scoped repository,
 // not public daemon methods.
@@ -60,15 +101,11 @@ func (d *Daemon) withTicketMutationScope(ctx context.Context, origin notify.Orig
 	dir := expandTilde(d.config().TicketsDir)
 	var restored string
 	err := ticket.WithOfflineWriteContext(ctx, dir, func() error {
-		unlock, err := d.lockBotMutation(ctx)
+		unlock, err := d.lockTicketAdmission(ctx)
 		if err != nil {
 			return err
 		}
 		defer unlock()
-		if err := lockWithContext(ctx, &d.mu); err != nil {
-			return err
-		}
-		defer d.mu.Unlock()
 		repo := &daemonMutationRepository{d: d, disk: store.NewDiskRepo(dir), dir: dir, origin: origin, ctx: ctx}
 		repo.pluginWrite, _ = ctx.Value(pluginTicketWriteKey{}).(*pluginTicketWrite)
 		mutationErr := fn(repo)
@@ -183,21 +220,31 @@ func (r *daemonMutationRepository) Resolve(id string) (string, error) {
 }
 
 func (r *daemonMutationRepository) Get(id string) (*app.StoredTicket, error) {
-	if err := r.d.checkTransferAdmissionLocked(id); err != nil {
+	return r.d.readMutationTicketLocked(r.disk, r.pluginWrite, id)
+}
+
+func (d *Daemon) readMutationTicketLocked(disk *store.DiskRepo, pluginWrite *pluginTicketWrite, id string) (*app.StoredTicket, error) {
+	if err := d.checkTransferAdmissionLocked(id); err != nil {
 		return nil, err
 	}
-	st, err := r.disk.GetRegular(id)
+	st, err := disk.GetRegular(id)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, app.ErrNotFound
 	}
+	if err != nil {
+		return nil, err
+	}
 	// Save reads the file again through Get. Run and workflow release can
 	// accept a request without saving a ticket, so check the first read too.
-	if err == nil && r.pluginWrite != nil {
-		if err := r.pluginWrite.check(r.d, st.Ticket); err != nil {
+	if err := ticket.RejectImportedOwnership(st.Ticket); err != nil {
+		return nil, err
+	}
+	if pluginWrite != nil {
+		if err := pluginWrite.check(d, st.Ticket); err != nil {
 			return nil, err
 		}
 	}
-	return st, err
+	return st, nil
 }
 
 func (r *daemonMutationRepository) List() ([]*app.StoredTicket, error) {
@@ -241,9 +288,6 @@ func (r *daemonMutationRepository) Save(st *app.StoredTicket) error {
 		return err
 	}
 	if err := st.CheckReviewPrecondition(current.Ticket); err != nil {
-		return err
-	}
-	if err := ticket.RejectImportedOwnership(current.Ticket); err != nil {
 		return err
 	}
 	if cached, ok := r.d.tickets[st.Ticket.ID]; ok && filepath.Clean(cached.filePath) != filepath.Clean(st.FilePath) {

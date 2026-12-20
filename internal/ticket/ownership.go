@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -81,30 +80,7 @@ func CheckOrdinaryWrite(dir string) error {
 	if err != nil {
 		return err
 	}
-	for _, path := range paths {
-		f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		st, err := f.Stat()
-		if err != nil || !st.Mode().IsRegular() {
-			_ = f.Close()
-			return fmt.Errorf("unsafe nonregular ticket file %s", path)
-		}
-		data, err := io.ReadAll(f)
-		_ = f.Close()
-		if err != nil {
-			return err
-		}
-		t, err := ParseBytes(data)
-		if err == nil && t.HasOwnershipMetadata() {
-			return fmt.Errorf("%w: %s", ErrManaged, t.ID)
-		}
-	}
-	return nil
+	return checkOrdinaryFiles(paths)
 }
 
 func WithOfflineWrite(dir string, fn func() error) error {
@@ -136,16 +112,23 @@ func WithOrdinaryRouting(dir string, fn func() error) error {
 // LockOrdinaryRouting excludes authority acquisition through the disk write and cache update.
 // It must not wait for authority while a caller holds a daemon admission mutex.
 func LockOrdinaryRouting(dir string) (release func(), err error) {
-	return lockRouting(dir, syscall.LOCK_SH)
+	return lockRouting(dir, syscall.LOCK_SH, CheckOrdinaryWrite)
+}
+
+// LockOrdinaryPreflight blocks authority acquisition and transfers out of the
+// board while the daemon prepares a request. It does not authorize writes.
+// The daemon must use WithOfflineWriteContext for the mutation itself.
+func LockOrdinaryPreflight(dir string) (release func(), err error) {
+	return lockRouting(dir, syscall.LOCK_SH, CheckBoardControl)
 }
 
 // LockTransferSource excludes scheduled writes as well as authority acquisition.
 // Callers must acquire both board mutation locks before taking this admission.
 func LockTransferSource(dir string) (release func(), err error) {
-	return lockRouting(dir, syscall.LOCK_EX)
+	return lockRouting(dir, syscall.LOCK_EX, CheckOrdinaryWrite)
 }
 
-func lockRouting(dir string, mode int) (release func(), err error) {
+func lockRouting(dir string, mode int, check func(string) error) (release func(), err error) {
 	if err := os.MkdirAll(filepath.Join(dir, ".kontora"), 0o755); err != nil {
 		return nil, err
 	}
@@ -164,7 +147,7 @@ func lockRouting(dir string, mode int) (release func(), err error) {
 		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 		_ = f.Close()
 	}
-	if err := CheckOrdinaryWrite(dir); err != nil {
+	if err := check(dir); err != nil {
 		release()
 		return nil, err
 	}

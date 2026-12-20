@@ -433,7 +433,7 @@ const compact = { id: overview.id, description: '\n# Description\r\n', descripti
   notes: [{ id: 'a', text: 'Text' }, { id: 'b', parent_id: 'a', text: 'Reply' }] };
 const turn = () => new Promise(resolve => setImmediate(resolve));
 
-function documentApp() {
+function documentApp({ evidence = false } = {}) {
   app();
   globalThis.window = { innerWidth: 1200 };
   globalThis.localStorage = { getItem: () => null };
@@ -442,15 +442,197 @@ function documentApp() {
     currentView: 'board', configCache: {}, selectedTicket: { ...overview }, activeTab: 'summary',
     $nextTick(cb) { cb?.(); return Promise.resolve(); },
     writeHash() {}, syncDetailCoverage() {}, _pushRecentTicket() {}, closeTerminal() {}, _destroyTerminal() {},
-    fetchChain() {}, fetchTicketCost() {}, fetchChanges() {}, scheduleBoardFlush() {},
+    fetchTicketCost() {}, scheduleBoardFlush() {},
     mobileBreakpointChanged() {}, _mountBoard() {}, closeAgentPicker() {},
   });
+  if (!evidence) state.fetchChain = state.fetchChanges = () => {};
   const reads = [];
-  globalThis.fetch = (url, { signal }) => new Promise(resolve => {
-    reads.push({ url, signal, reply: (data, status = 200) => resolve({ ok: status === 200, status, json: async () => structuredClone(data) }) });
+  globalThis.fetch = (url, { signal, priority } = {}) => new Promise(resolve => {
+    reads.push({ url, signal, priority, reply: (data, status = 200) => resolve({ ok: status === 200, status, json: async () => structuredClone(data) }) });
   });
   return { state, reads };
 }
+
+const review = { id: 'kon-review', status: 'human_review', summary: 'Ready', history: [{ stage: 'code' }],
+  path: '/repo', branch: 'feature', base_branch: 'main', body: 'Review' };
+const reviewURL = '/api/tickets/' + review.id;
+
+function reviewApp({ mobile = false, saved } = {}) {
+  const { state, reads } = documentApp({ evidence: true });
+  Object.assign(state, { selectedTicket: null, isMobile: mobile, mobileAcceptDetail() {} });
+  if (saved) {
+    state.selectedTicket = { ...review };
+    state.activeTab = state.detailTab = saved;
+    state.closeDetail(false);
+  }
+  const requests = suffix => reads.filter(read => read.url === reviewURL + suffix);
+  return { state, reads, requests };
+}
+
+for (const [saved, mobile, result] of [
+  [undefined, false, 'pending'], ['diff', false, 'ready'], ['summary', false, 'failed'], ['diff', true, 'pending'],
+]) test(`opening ${saved || 'default'} on ${mobile ? 'phone' : 'desktop'} shares the ${result} comparison`, async () => {
+  const { state, reads, requests } = reviewApp({ saved, mobile });
+  const opening = state.selectTicket(state.boardEntry(review));
+  assert.equal(reads[0].url, reviewURL + '?view=' + (mobile ? 'compact' : 'overview'));
+  assert.equal(reads[0].priority, 'high');
+  assert.equal(requests('/chain').length, 1);
+  assert.equal(requests('/changes').length, 1);
+  assert.equal(state.detailLoading, true);
+  assert.equal(state.ticketChangesLoading, true);
+  const changes = requests('/changes')[0];
+  if (result === 'failed') changes.reply({ error: 'Git failed' }, 503);
+  if (result === 'ready') changes.reply({ files: [{ path: 'early' }] });
+  await turn();
+  assert.equal(state.detailLoading, true);
+  reads[0].reply(review);
+  await opening;
+  assert.equal(state.detailMode(), saved || 'summary');
+  assert.equal(state.detailLoading, false);
+  assert.equal(state.ticketChangesLoading, result === 'pending');
+  assert.equal(state.ticketChangesError, result === 'failed' ? 'Git failed' : null);
+  assert.equal(requests('/changes').length, 1);
+  assert.equal(requests('/chain').length, 1);
+  requests('/chain')[0].reply({ id: review.id, verdict: 'ready' });
+  if (result === 'pending') changes.reply({ files: [{ path: 'early' }] });
+  await turn();
+  assert.equal(state.chain.verdict, 'ready');
+  if (result !== 'failed') assert.equal(state.ticketChanges.files[0].path, 'early');
+  const select = tab => mobile ? state.mobileSwitchTab(tab) : state.switchTab(tab);
+  select('notes');
+  select(saved || 'summary');
+  assert.equal(requests('/changes').length, 2, 'a later tab visit refreshes the comparison');
+  requests('/changes')[1].reply({ files: [{ path: 'fresh' }] });
+  await turn();
+  assert.equal(state.ticketChanges.files[0].path, 'fresh');
+});
+
+for (const [label, card, full, before, after] of [
+  ['missing path', { path: '' }, { path: '' }, 0, 0],
+  ['branch only in detail', { branch: '' }, {}, 0, 1],
+  ['removed branch', {}, { branch: '' }, 1, 1],
+  ['new branch', {}, { branch: 'other' }, 1, 2],
+  ['new repository', {}, { path: '/other' }, 1, 2],
+  ['new base', {}, { base_branch: 'release' }, 1, 2],
+]) test(`restoring Overview compares only the current refs: ${label}`, async () => {
+  const { state, reads, requests } = reviewApp({ saved: 'summary' });
+  const opening = state.selectTicket({ ...review, ...card });
+  assert.equal(requests('/changes').length, before);
+  const early = requests('/changes')[0];
+  if (label === 'removed branch' || label === 'new base') {
+    early.reply({ files: [{ path: 'old' }] });
+    await turn();
+  }
+  reads[0].reply({ ...review, ...full });
+  await opening;
+  assert.equal(requests('/changes').length, after);
+  early?.reply({ error: 'stale' }, 503);
+  await turn();
+  assert.equal(state.ticketChanges, null);
+  assert.equal(state.ticketChangesError, null);
+  assert.equal(state.ticketChangesLoading, after > before);
+  if (after > before) {
+    requests('/changes').at(-1).reply({ files: [{ path: 'current' }] });
+    await turn();
+    assert.equal(state.ticketChanges.files[0].path, 'current');
+  } else assert.equal(state.ticketChangesOwner, null);
+});
+
+test('a live ticket queues detail and terminal assets first and attaches without waiting for evidence', async () => {
+  const { state, reads } = reviewApp();
+  const running = { ...review, status: 'in_progress' };
+  const events = [];
+  state.preloadTerminal = () => events.push(['preload', reads.length]);
+  state.openTerminal = () => events.push(['attach', reads.length]);
+  const opening = state.selectTicket(running);
+  assert.deepEqual(events, [['preload', 1]]);
+  assert.equal(reads[0].url, reviewURL + '?view=overview');
+  assert.equal(reads.length, 3);
+  reads[0].reply(running);
+  await opening;
+  assert.deepEqual(events, [['preload', 1], ['attach', 3]]);
+  assert.equal(state.ticketChangesLoading, true);
+});
+
+test('closing and reopening the same ticket rejects late evidence and errors from the previous opening', async () => {
+  const { state, reads, requests } = reviewApp();
+  const first = state.selectTicket(review);
+  reads[0].reply(review);
+  await first;
+  state.closeDetail(false);
+  const second = state.selectTicket(review);
+  requests('/chain')[0].reply({}, 401);
+  requests('/changes')[0].reply({ files: [{ path: 'old' }] });
+  await turn();
+  assert.equal(state.needsAuth, false);
+  assert.equal(state.ticketChanges, null);
+  assert.equal(state.ticketChangesLoading, true);
+  requests('?view=overview')[1].reply(review);
+  await second;
+  assert.equal(requests('/chain').length, 2);
+  assert.equal(requests('/changes').length, 2);
+});
+
+test('switching to a secondary namesake cancels the opening reads and never requests primary evidence', async () => {
+  const { state, reads } = reviewApp();
+  const opening = state.selectTicket(review);
+  const other = { ...review, source: 'other', body: 'Secondary' };
+  const switched = state.selectTicket(other);
+  assert.equal(reads.length, 4);
+  assert.equal(reads[3].url, '/api/sources/other/tickets/kon-review');
+  for (const read of reads.slice(0, 3)) {
+    assert.equal(read.signal.aborted, true);
+    read.reply({}, 401);
+  }
+  reads[3].reply(other);
+  await Promise.all([opening, switched]);
+  assert.equal(reads.length, 4);
+  assert.equal(state.needsAuth, false);
+  assert.equal(state.selectedTicket.source, 'other');
+  assert.equal(state.chain, null);
+  assert.equal(state.ticketChanges, null);
+});
+
+test('a full refresh replaces stalled opening reads without replacing a newer chain request', async () => {
+  const { state, reads, requests } = reviewApp();
+  const opening = state.selectTicket(review);
+  const refresh = state.reloadTicketDetail({ fresh: true });
+  const chain = state.fetchChain(review.id);
+  requests('')[0].reply({ ...review, body: 'Refreshed' });
+  await refresh;
+  await opening;
+  assert.equal(reads[0].signal.aborted, true);
+  assert.equal(requests('/chain').length, 2);
+  assert.equal(requests('/changes').length, 2);
+  requests('/chain')[1].reply({ id: review.id, verdict: 'ready' });
+  requests('/changes')[1].reply({ files: [{ path: 'fresh' }] });
+  await chain;
+  requests('/chain')[0].reply({}, 401);
+  requests('/changes')[0].reply({ files: [{ path: 'old' }] });
+  await turn();
+  assert.equal(state.needsAuth, false);
+  assert.equal(state.chain.verdict, 'ready');
+  assert.equal(state.ticketChanges.files[0].path, 'fresh');
+});
+
+for (const suffix of ['?view=overview', '/chain', '/changes']) test(`a current ${suffix} 401 stops the opening`, async () => {
+  const { state, reads, requests } = reviewApp();
+  const opening = state.selectTicket(review);
+  requests(suffix)[0].reply({}, 401);
+  await opening;
+  assert.equal(state.needsAuth, true);
+  assert.equal(state.detailLoading, false);
+  assert.equal(state.ticketDetailRefreshError, null);
+  assert.equal(state.ticketChangesLoading, false);
+  assert.equal(reads.length, 3);
+  for (const read of reads) {
+    assert.equal(read.signal.aborted, true);
+    read.reply(review);
+  }
+  await turn();
+  assert.equal(state.chain, null);
+  assert.equal(state.ticketChanges, null);
+});
 
 for (const tab of ['ticket', 'notes', 'run-settings']) test(`${tab} shares one deferred read with the other document panes`, async () => {
   const { state, reads } = documentApp();

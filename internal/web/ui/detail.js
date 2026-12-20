@@ -43,6 +43,7 @@ export function kontoraDetail() {
   // Retain its list position by entry identity until we can write it back.
   const mobileLists = new Map();
   let hydration = null;
+  let restoringDetail = null;
   let documentRead = null;
   let routeLookup = null;
   let unverifiedRoute = null;
@@ -233,7 +234,7 @@ export function kontoraDetail() {
     },
 
     async selectTicket(ticket, navigation = ++this._navigationSeq, lookupCurrent) {
-      if (navigation !== this._navigationSeq || this._appDestroyed) return;
+      if (navigation !== this._navigationSeq || this._appDestroyed || this.needsAuth) return;
       this.cancelTicketRouteLookup();
       if (this.currentView !== 'board') {
         if (await this.gotoView('board', navigation, { view: 'board', ticketId: ticket.id, source: ticket.source }) === false) return;
@@ -308,11 +309,12 @@ export function kontoraDetail() {
       this._pushRecentTicket(key);
       this.fetchTicketCost(ticket.id);
       this.detailLoading = true;
-      const opening = { controller: new AbortController(), detailSeq, replaced: false };
+      const opening = { controller: new AbortController(), detailSeq, replaced: false, update: this._selectedTicketUpdateSeq };
+      const waitForEditor = this._editorSaves[key]?.pending;
+      const pendingWrite = waitForEditor || this._noteHasTail?.(key);
       hydration = opening;
       try {
         const loading = this.ticketRead(async signal => {
-          const waitForEditor = this._editorSaves[key]?.pending;
           if (waitForEditor) await this._waitEditorSaves(key);
           const waitForNotes = this._noteHasTail?.(key);
           if (waitForNotes) await this._noteWaitForTail(key);
@@ -343,7 +345,9 @@ export function kontoraDetail() {
             const updated = { ...full, source: ticket.source || full.source };
             this._reconcileWorkflowReleaseReceipts?.(updated);
             this._noteReconcileTicket?.(updated);
+            const previousOwner = this.changesOwner(this.selectedTicket);
             this.selectedTicket = updated;
+            this.reconcileChanges(previousOwner);
             if (!this.hasLiveTerminal(ticket)) void this.preloadTerminal?.(updated);
             this._touchTicket(updated);
             const entries = this.isSecondary(ticket) ? this.secondaryTickets : this.tickets;
@@ -364,6 +368,15 @@ export function kontoraDetail() {
         }, opening.controller);
         // Queue the detail request before xterm can occupy the remaining HTTP/1.1 connections.
         void this.preloadTerminal?.(ticket);
+        // A pending save can change the branch or dependencies before the detail read starts.
+        if (ticket.id && !this.isSecondary(ticket) && !pendingWrite) {
+          this.fetchChain(ticket.id, opening.controller.signal);
+          opening.chainSeq = this._chainSeq;
+          if (this.canCompareChanges()) {
+            this.fetchChanges(ticket.id, opening.controller.signal);
+            opening.changesSeq = this._ticketChangesSeq;
+          }
+        }
         await loading;
       } catch (e) {
         if (mine() && !this.needsAuth && !opening.replaced) {
@@ -375,6 +388,10 @@ export function kontoraDetail() {
       }
       if (!mine()) return;
       this.detailLoading = false;
+      if (this.needsAuth) {
+        this.resetChanges();
+        return;
+      }
       if (this.runSettingsShown?.()) this._activateTicketPane('run-settings');
       if (this.isSecondary(this.selectedTicket)) {
         this.activeTab = 'ticket';
@@ -386,21 +403,28 @@ export function kontoraDetail() {
         this.writeHash();
         return;
       }
-      // The dependency chain includes tickets the board omits, so fetch it
-      // separately for each ticket opened.
-      if (this.selectedTicket?.id) {
+      // An event or a full refresh can overtake the opening reads. Keep any newer
+      // request that the event or an explicit tab switch already started.
+      const stale = opening.controller.signal.aborted || opening.update !== this._selectedTicketUpdateSeq;
+      if (this.selectedTicket.id && (opening.chainSeq === undefined || (stale && opening.chainSeq === this._chainSeq))) {
         this.fetchChain(this.selectedTicket.id);
+      }
+      if (stale && opening.changesSeq === this._ticketChangesSeq) this.resetChanges();
+      if (this.selectedTicket.id && this.canCompareChanges() && !this.ticketChangesOwner) {
+        this.fetchChanges(this.selectedTicket.id);
       }
       const explicitPane = this._notesDetailSeq === detailSeq || this._descriptionDetailSeq === detailSeq ||
         (phoneTicketDefault && this.isMobile && this.detailTab !== 'ticket' && this.executionActive(this.selectedTicket));
       if (explicitPane) this._activateTicketPane(this.detailMode());
-      const restored = explicitPane || await this.restoreDetailView();
-      if (!mine()) return;
-      // The changed-files sidebar needs the branch comparison on other tabs too.
-      // Restoring Changes or Overview already starts that read.
-      if (this.canCompareChanges() && !(restored && ['diff', 'summary'].includes(this.detailMode()))) {
-        this.fetchChanges(this.selectedTicket.id);
-      }
+      // Both tab handlers normally refresh Changes. Restoration uses the sidebar's
+      // opening read, even if it already finished or failed.
+      const restore = () => {
+        restoringDetail = detailSeq;
+        try { return this.restoreDetailView(); }
+        finally { restoringDetail = null; }
+      };
+      const restored = explicitPane || await restore();
+      if (!mine() || this.needsAuth) return;
       if (restored) {
         this.writeHash();
         return;
@@ -638,9 +662,10 @@ export function kontoraDetail() {
 
     // A slow read may not complete a newer read's loading state,
     // even for the same ticket or after close/reopen.
-    async fetchChanges(id) {
+    async fetchChanges(id, signal) {
       var t = this.selectedTicket;
-      if (!t || t.id !== id || this.isSecondary(t)) return false;
+      if (!t || t.id !== id || this.isSecondary(t) || this.needsAuth || this._appDestroyed) return false;
+      if (restoringDetail === this._ticketDetailSeq) return false;
       if (t.status === 'human_review' && !this.canCompareChanges(t)) {
         this.resetChanges();
         return false;
@@ -648,15 +673,20 @@ export function kontoraDetail() {
       var seq = ++this._ticketChangesSeq;
       var detail = this._ticketDetailSeq;
       var owner = this.changesOwner(t);
-      var mine = () => seq === this._ticketChangesSeq && detail === this._ticketDetailSeq &&
+      var current = () => !this._appDestroyed && seq === this._ticketChangesSeq && detail === this._ticketDetailSeq &&
         this.changesOwner(this.selectedTicket) === owner;
+      var mine = () => current() && !this.needsAuth && !signal?.aborted;
       if (this.ticketChangesOwner !== owner) this.ticketChanges = null;
       this.ticketChangesOwner = owner;
       this.ticketChangesLoading = true;
       this.ticketChangesError = null;
       try {
-        var res = await fetch('/api/tickets/' + encodeURIComponent(id) + '/changes');
+        var res = await fetch('/api/tickets/' + encodeURIComponent(id) + '/changes', { signal });
         if (!mine()) return false;
+        if (res.status === 401) {
+          this.requireBoardSignIn(res);
+          return false;
+        }
         if (!res.ok) {
           var err = await res.json().catch(() => ({}));
           if (mine()) this.ticketChangesError = err.error || 'Failed to load changes';
@@ -670,7 +700,7 @@ export function kontoraDetail() {
         if (mine()) this.ticketChangesError = 'Failed to load changes';
         return false;
       } finally {
-        if (mine()) this.ticketChangesLoading = false;
+        if (current()) this.ticketChangesLoading = false;
       }
     },
 
@@ -749,17 +779,19 @@ export function kontoraDetail() {
       return (this.currentTicketCost()?.runs || []).find(function (cost) { return cost.history_index === historyIndex; }) || null;
     },
 
-    // Guard the dependency chain by selection and request sequence: SSE can
-    // start another read for the same ticket before the older response lands.
-    async fetchChain(id) {
-      if (!id || this.isSecondary(this.selectedTicket)) return;
+    // An event can start another chain read for the same ticket before the first one finishes.
+    async fetchChain(id, signal) {
+      if (!id || this.selectedTicket?.id !== id || this.isSecondary(this.selectedTicket) || this.needsAuth || this._appDestroyed) return;
       var seq = ++this._chainSeq;
-      var mine = () => !this._appDestroyed && !this.isSecondary(this.selectedTicket) && this.selectedTicket?.id === id && seq === this._chainSeq;
+      var detail = this._ticketDetailSeq;
+      var mine = () => !this._appDestroyed && !this.needsAuth && !signal?.aborted && detail === this._ticketDetailSeq &&
+        !this.isSecondary(this.selectedTicket) && this.selectedTicket?.id === id && seq === this._chainSeq;
       this.chainError = null;
       this._chainActionSubject = null;
       try {
-        var res = await fetch('/api/tickets/' + id + '/chain');
+        var res = await fetch('/api/tickets/' + encodeURIComponent(id) + '/chain', { signal });
         if (!mine()) return;
+        if (res.status === 401) return this.requireBoardSignIn(res);
         if (!res.ok) {
           this.chainError = 'Failed to load the chain';
           return;

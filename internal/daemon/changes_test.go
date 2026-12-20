@@ -75,6 +75,41 @@ func TestChangesCacheConcurrentMiss(t *testing.T) {
 	}
 }
 
+func TestDaemon_GetOpeningChanges(t *testing.T) {
+	h := newHarness(t)
+	d := h.newDaemon(h.cfg)
+	mustGit(t, h.repoDir, "branch", "feature")
+	writeFileOnBranch(t, h.repoDir, "feature", "a.txt", "one\n")
+	for _, tc := range []struct {
+		name   string
+		base   string
+		status ticket.Status
+	}{
+		{name: "default base", status: ticket.StatusHumanReview},
+		{name: "explicit base", base: "main", status: ticket.StatusDone},
+		{name: "archive redirect", status: ticket.StatusArchived},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tk := &ticket.Ticket{ID: "tst-chg", Path: h.repoDir, Status: tc.status, Branch: "feature", BaseBranch: tc.base}
+			d.tickets[tk.ID] = &ticketState{ticket: tk}
+			ordinary, err := d.GetChanges(tk.ID)
+			require.NoError(t, err)
+			require.Len(t, ordinary.Files, 1)
+			trace := filepath.Join(t.TempDir(), "git.trace")
+			t.Setenv("GIT_TRACE", trace)
+			got, err := d.GetOpeningChanges(tk.ID)
+			require.NoError(t, err)
+			if tc.status == ticket.StatusArchived {
+				assert.Empty(t, got)
+				assert.NoFileExists(t, trace)
+				return
+			}
+			assert.Equal(t, web.OpeningChanges{ID: tk.ID, Path: tk.Path, BaseBranch: tc.base, ChangesInfo: ordinary}, got)
+			assert.Equal(t, "main", got.Base)
+		})
+	}
+}
+
 func TestDaemon_GetChangesConcurrent(t *testing.T) {
 	h := newHarness(t)
 	d := h.newDaemon(h.cfg)

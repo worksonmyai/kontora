@@ -12111,6 +12111,29 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
     }, { records: [ticket('kon-empty', 'Empty Changes fixture')] });
   });
 
+  for (const width of [390, 1280]) test(`off-page ticket renders while Changes is pending / ${width}px`, async t => {
+    await withPage(t, width, 'dark', async (page, fixture) => {
+      const id = 'kon-outside';
+      const path = `/api/tickets/${id}`;
+      fixture.records.set('primary/' + id, ticket(id, 'Outside the loaded board', { branch: 'feature' }));
+      const detail = fixture.holdDetail('primary', id);
+      const changes = fixture.holdRead(path + '/changes');
+      try {
+        await page.evaluate(id => { location.hash = '#/t/' + id; }, id);
+        await expect.poll(() => detail.claimed && changes.claimed).toBe(true);
+        detail.release();
+        await visible(page.getByText('Outside the loaded board', { exact: true }).filter({ visible: true }).first());
+        await expect.poll(() => page.evaluate(() => Alpine.$data(document.body).ticketChangesLoading)).toBe(true);
+        changes.release();
+        await expect.poll(() => page.evaluate(() => Alpine.$data(document.body).ticketChanges?.branch)).toBe('feature');
+        assert.deepEqual(fixture.requests.filter(r => r.startsWith(`GET ${path}/changes`)), [`GET ${path}/changes?view=opening`]);
+      } finally {
+        detail.release();
+        changes.release();
+      }
+    });
+  });
+
   for (const [width, theme] of [[320, 'dark'], [1440, 'light']]) test(`worktree handoff with empty or missing evidence / ${width}px`, async t => {
     const branch = 'fixture/no-commits';
     await withPage(t, width, theme, async (page, fixture) => {
@@ -12127,8 +12150,11 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
         await expect(panel.getByText('git diff HEAD', { exact: true })).toHaveCount(id === 'kon-empty-review' ? 1 : 0);
         await noPageOverflow(page);
       }
-      assert.ok(fixture.requests.includes('GET /api/tickets/kon-empty-review/changes'));
-      assert.ok(!fixture.requests.includes('GET /api/tickets/kon-no-branch/changes'));
+      assert.ok(fixture.requests.some(r => r.startsWith('GET /api/tickets/kon-empty-review/changes')));
+      for (const id of ['kon-no-branch', 'kon-no-path']) {
+        const path = `GET /api/tickets/${id}/changes`;
+        assert.deepEqual(fixture.requests.filter(r => r.startsWith(path)), width === 320 ? [path + '?view=opening'] : []);
+      }
       assert.deepEqual(fixture.mutations, []);
     }, { records: [
       ticket('kon-empty-review', 'Review without commits', { status: 'human_review', branch }),

@@ -961,8 +961,40 @@ func (s *Server) handleGetStats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, info)
 }
 
+// The resolved base can differ from the ticket's base_branch. The browser
+// needs the original fields to match an early comparison to the exact read.
+type OpeningChanges struct {
+	ChangesInfo
+	ID         string `json:"id"`
+	Path       string `json:"path"`
+	BaseBranch string `json:"base_branch"`
+}
+
+type openingChangesService interface {
+	GetOpeningChanges(id string) (OpeningChanges, error)
+}
+
 func (s *Server) handleGetChanges(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if r.URL.Query().Get("view") == "opening" {
+		w.Header().Set("Cache-Control", "private, no-store")
+		svc, ok := s.svc.(openingChangesService)
+		if !ok {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		result, err := svc.GetOpeningChanges(id)
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		if result.ID == "" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
 	changes, err := s.svc.GetChanges(id)
 	if err != nil {
 		writeServiceError(w, err)

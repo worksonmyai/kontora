@@ -34,9 +34,8 @@ function historyPosition() {
   return Number.isSafeInteger(index) && index >= 0 ? index : null;
 }
 
-// Cost and Chain need only the ID. Changes must wait for the repository and
-// refs. Let selectTicket handle the responses, including any 401, after the
-// exact read confirms the ticket belongs on the board.
+// Only selectTicket may use these responses, including a 401. The exact
+// read can still redirect to Archive or reject a different source.
 function startRelatedReads(id) {
   const controller = new AbortController();
   const url = '/api/tickets/' + encodeURIComponent(id);
@@ -44,7 +43,7 @@ function startRelatedReads(id) {
     try { return await fetch(url + suffix, { signal: controller.signal }); }
     catch { return null; }
   };
-  return { controller, cost: read('/cost'), chain: read('/chain') };
+  return { controller, cost: read('/cost'), chain: read('/chain'), changes: read('/changes?view=opening') };
 }
 
 // The ticket detail panel: summary, stage rail, inline editing, stage logs
@@ -56,6 +55,7 @@ export function kontoraDetail() {
   // Retain its list position by entry identity until we can write it back.
   const mobileLists = new Map();
   let hydration = null;
+  let openingReads = null;
   let restoringDetail = null;
   let documentRead = null;
   let routeLookup = null;
@@ -326,7 +326,8 @@ export function kontoraDetail() {
       const lookup = !pendingWrite && acceptLookup?.();
       const opening = { controller: lookup?.controller ?? new AbortController(), detailSeq,
         replaced: false, update: this._selectedTicketUpdateSeq };
-      this.fetchTicketCost(ticket.id, lookup?.controller?.signal, lookup?.cost);
+      openingReads?.abort();
+      openingReads = opening.controller;
       this.detailLoading = true;
       hydration = opening;
       try {
@@ -386,10 +387,12 @@ export function kontoraDetail() {
         void this.preloadTerminal?.(ticket);
         // A pending save can change the branch or dependencies before the detail read starts.
         if (ticket.id && !this.isSecondary(ticket) && !pendingWrite) {
+          this.fetchTicketCost(ticket.id, opening.controller.signal, lookup?.cost);
+          opening.costSeq = this._ticketCostSeq;
           this.fetchChain(ticket.id, opening.controller.signal, lookup?.chain);
           opening.chainSeq = this._chainSeq;
           if (this.canCompareChanges()) {
-            this.fetchChanges(ticket.id, opening.controller.signal);
+            this.fetchChanges(ticket.id, opening.controller.signal, lookup?.changes);
             opening.changesSeq = this._ticketChangesSeq;
           }
         }
@@ -422,6 +425,7 @@ export function kontoraDetail() {
       // An event or a full refresh can overtake the opening reads. Keep any newer
       // request that the event or an explicit tab switch already started.
       const stale = opening.controller.signal.aborted || opening.update !== this._selectedTicketUpdateSeq;
+      if (pendingWrite || (stale && opening.costSeq === this._ticketCostSeq)) this.fetchTicketCost(this.selectedTicket.id);
       if (this.selectedTicket.id && (opening.chainSeq === undefined || (stale && opening.chainSeq === this._chainSeq))) {
         this.fetchChain(this.selectedTicket.id);
       }
@@ -678,7 +682,7 @@ export function kontoraDetail() {
 
     // A slow read may not complete a newer read's loading state,
     // even for the same ticket or after close/reopen.
-    async fetchChanges(id, signal) {
+    async fetchChanges(id, signal, openingResponse) {
       var t = this.selectedTicket;
       if (!t || t.id !== id || this.isSecondary(t) || this.needsAuth || this._appDestroyed) return false;
       if (restoringDetail === this._ticketDetailSeq) return false;
@@ -697,19 +701,23 @@ export function kontoraDetail() {
       this.ticketChangesLoading = true;
       this.ticketChangesError = null;
       try {
-        var res = await fetch('/api/tickets/' + encodeURIComponent(id) + '/changes', { signal });
+        const res = await (openingResponse ?? fetch('/api/tickets/' + encodeURIComponent(id) + '/changes', { signal }));
         if (!mine()) return false;
-        if (res.status === 401) {
+        if (res?.status === 401) {
           this.requireBoardSignIn(res);
           return false;
         }
-        if (!res.ok) {
-          var err = await res.json().catch(() => ({}));
-          if (mine()) this.ticketChangesError = err.error || 'Failed to load changes';
+        if (!res?.ok || res.status === 204) {
+          const err = await res?.json().catch(() => null);
+          if (mine()) this.ticketChangesError = err?.error || 'Failed to load changes';
           return false;
         }
         var changes = await res.json();
         if (!mine()) return false;
+        if (openingResponse && this.changesOwner(changes) !== owner) {
+          this.ticketChangesError = 'The ticket changed. Refresh the ticket to compare its branches.';
+          return false;
+        }
         this.ticketChanges = changes;
         return true;
       } catch (e) {
@@ -893,6 +901,8 @@ export function kontoraDetail() {
       this.cancelTicketRouteLookup();
       this.cancelTicketDocument();
       this.supersedeTicketHydration();
+      openingReads?.abort();
+      openingReads = null;
       // A phone column owns the return route even after widening to desktop.
       const returnToList = writeRoute && this.boardDetailOpen() && (this.isMobile || this.mobileColumnKey);
       this.rememberDetailView();

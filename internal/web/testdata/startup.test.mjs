@@ -187,6 +187,7 @@ function harness({ status = 200, preference = 'system', dark = true, width = 120
         return json(detail);
       case `${DETAIL}/cost`: return json({ id: detail.id });
       case `${DETAIL}/chain`: return json({});
+      case `${DETAIL}/changes?view=opening`: return json({ id: detail.id, path: detail.path, branch: detail.branch, base_branch: detail.base_branch, files: [] });
       case `${DETAIL}/changes`: return json({ files: [] });
       default: throw new Error(`Unexpected startup fetch: ${options?.method ?? 'GET'} ${url}`);
       }
@@ -748,7 +749,7 @@ test('a phone column deep link starts with a grouped query instead of Home', asy
 
 for (const [name, hash, endpoints, verify] of [
   ['Archive', '#/archive', ['/api/archive/query'], h => assert.deepEqual(ids(h.state.archiveRows), ['archived'])],
-  ['ticket detail', '#/t/kon-detail', [OVERVIEW, `${DETAIL}/cost`, `${DETAIL}/chain`], h => assert.equal(h.state.selectedTicket?.body, h.detail.body)],
+  ['ticket detail', '#/t/kon-detail', [OVERVIEW, `${DETAIL}/cost`, `${DETAIL}/chain`, `${DETAIL}/changes?view=opening`], h => assert.equal(h.state.selectedTicket?.body, h.detail.body)],
 ]) {
   test(`${name} startup reads its own data and global activity, not board windows`, async () => {
     const h = harness({ hash });

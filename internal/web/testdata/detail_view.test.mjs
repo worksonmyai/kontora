@@ -477,10 +477,13 @@ function routeApp(mobile = false) {
   return { ...fixture, open: (source = 'primary') => state.navigateDestination({ view: 'board', ticketId: review.id, source }) };
 }
 
-for (const mobile of [false, true]) test(`off-page ${mobile ? 'phone' : 'desktop'} detail starts Cost and Chain with the exact read`, async () => {
+const openingChanges = '/changes?view=opening';
+const relatedURLs = ['/cost', '/chain', openingChanges].map(suffix => reviewURL + suffix);
+
+for (const mobile of [false, true]) test(`off-page ${mobile ? 'phone' : 'desktop'} detail starts all related reads together`, async () => {
   const { state, reads, requests, open } = routeApp(mobile);
   const opening = open();
-  assert.deepEqual(reads.map(read => read.url), [reviewURL + (mobile ? '?view=compact' : '?view=overview'), reviewURL + '/cost', reviewURL + '/chain']);
+  assert.deepEqual(reads.map(read => read.url), [reviewURL + (mobile ? '?view=compact' : '?view=overview'), ...relatedURLs]);
   const finish = () => {
     requests('/cost')[0].reply({ id: review.id, cost_usd: '1' });
     requests('/chain')[0].reply({ id: review.id, verdict: 'ready' });
@@ -493,18 +496,44 @@ for (const mobile of [false, true]) test(`off-page ${mobile ? 'phone' : 'desktop
   reads[0].reply(review);
   assert.equal(await opening, true);
   assert.equal(state.selectedTicket.body, review.body);
-  assert.equal(requests('/changes').length, 1);
+  assert.equal(state.ticketChangesLoading, true);
   assert.equal(reads.length, 4);
   if (mobile) finish();
   await turn();
   assert.equal(state.ticketCost.cost_usd, '1');
   assert.equal(state.chain.verdict, 'ready');
   state.applyTicketUpdate({ ...review, base_branch: 'release' });
-  requests('/changes')[0].reply({}, 401);
-  requests('/changes')[1].reply({ files: [{ path: 'current' }] });
+  requests(openingChanges)[0].reply({}, 401);
+  requests('/changes')[0].reply({ files: [{ path: 'current' }] });
   await turn();
   assert.equal(state.needsAuth, false);
   assert.equal(state.ticketChanges.files[0].path, 'current');
+});
+
+for (const [label, refs] of [
+  ['matching refs', {}], ['different ticket', { id: 'other' }], ['different source', { source: 'other' }],
+  ['different repository', { path: '/other' }], ['different branch', { branch: 'old' }],
+  ['different base', { base_branch: '' }],
+]) test(`an early comparison waits for the exact ticket: ${label}`, async () => {
+  const { state, reads, requests, open } = routeApp();
+  const opening = open();
+  requests(openingChanges)[0].reply({ id: review.id, branch: review.branch, path: review.path,
+    base_branch: review.base_branch, ...refs, files: [{ path: 'file.txt' }] });
+  await turn();
+  assert.equal(state.ticketChanges, null);
+  reads[0].reply(review);
+  await opening;
+  await turn();
+  assert.equal(state.selectedTicket.body, review.body);
+  assert.equal(state.ticketChangesLoading, false);
+  if (label === 'matching refs') {
+    assert.equal(state.ticketChanges.files[0].path, 'file.txt');
+    assert.equal(state.ticketChangesError, null);
+  } else {
+    assert.equal(state.ticketChanges, null);
+    assert.match(state.ticketChangesError, /ticket changed/);
+  }
+  assert.equal(reads.length, 4);
 });
 
 for (const write of ['edit', 'note']) test(`off-page reads wait for a pending ${write}`, async () => {
@@ -526,13 +555,14 @@ for (const write of ['edit', 'note']) test(`off-page reads wait for a pending ${
   reads[0].reply({ error: 'Write failed' }, 503);
   await saving;
   await turn();
-  assert.deepEqual(reads.slice(1).map(read => read.url), [reviewURL + '?view=compact', reviewURL + '/cost', reviewURL + '/chain']);
+  assert.deepEqual(reads.slice(1).map(read => read.url), [reviewURL + '?view=compact', ...relatedURLs]);
   reads[1].reply({ ...review, branch: '' });
   await opening;
-  assert.equal(reads.length, 4, 'the current ticket has no branch to compare');
+  assert.equal(reads.length, 5);
+  assert.equal(state.ticketChangesOwner, null, 'the current ticket has no branch to compare');
 });
 
-test('an event during the off-page lookup replaces all three reads before selection', async () => {
+test('an event during the off-page lookup replaces all four reads before selection', async () => {
   const { state, reads, open } = routeApp();
   const opening = open();
   state.applyTicketUpdate({ ...review, branch: '' });
@@ -541,16 +571,16 @@ test('an event during the off-page lookup replaces all three reads before select
   reads[0].reply(review);
   await turn();
   assert.equal(state.selectedTicket, null);
-  assert.ok(reads[1].signal.aborted && reads[2].signal.aborted);
-  assert.equal(reads.length, 6);
-  reads[3].reply({ ...review, branch: '' });
-  reads[4].reply({ id: review.id, cost_usd: 'new' });
-  reads[5].reply({ id: review.id, verdict: 'blocked' });
+  assert.ok(reads.slice(1, 4).every(r => r.signal.aborted));
+  assert.equal(reads.length, 8);
+  reads[4].reply({ ...review, branch: '' });
+  reads[5].reply({ id: review.id, cost_usd: 'new' });
+  reads[6].reply({ id: review.id, verdict: 'blocked' });
   await opening;
   assert.equal(state.needsAuth, false);
   assert.equal(state.ticketCost.cost_usd, 'new');
   assert.equal(state.chain.verdict, 'blocked');
-  assert.equal(reads.length, 6);
+  assert.equal(reads.length, 8);
 });
 
 for (const outcome of ['secondary', 'archive', 'missing', 'wrong source', 'auth']) test(`discard off-page board evidence on ${outcome}`, async () => {
@@ -558,11 +588,11 @@ for (const outcome of ['secondary', 'archive', 'missing', 'wrong source', 'auth'
   const opening = open();
   if (outcome === 'secondary') {
     const switched = open('other');
-    assert.equal(reads[3].url, '/api/sources/other/tickets/kon-review');
-    reads[3].reply({ ...review, source: 'other' });
+    assert.equal(reads[4].url, '/api/sources/other/tickets/kon-review');
+    reads[4].reply({ ...review, source: 'other' });
     await switched;
     assert.equal(state.selectedTicket.source, 'other');
-    assert.equal(reads.length, 4);
+    assert.equal(reads.length, 5);
   } else if (outcome === 'archive') {
     state.gotoView = view => { state.currentView = view; };
     state.archiveOpenRow = row => { assert.equal(row.status, 'archived'); };
@@ -570,7 +600,8 @@ for (const outcome of ['secondary', 'archive', 'missing', 'wrong source', 'auth'
   } else if (outcome === 'wrong source') reads[0].reply({ ...review, source: 'other' });
   else reads[0].reply({}, outcome === 'auth' ? 401 : 404);
   await opening;
-  assert.ok(reads[1].signal.aborted && reads[2].signal.aborted);
+  assert.ok(reads.slice(1, 4).every(r => r.signal.aborted));
+  reads[3].reply({}, 401);
   reads[1].reply({ id: review.id, cost_usd: 'old' });
   reads[2].reply({}, 401);
   await turn();
@@ -581,26 +612,30 @@ for (const outcome of ['secondary', 'archive', 'missing', 'wrong source', 'auth'
   assert.equal(state.ticketChanges, null);
 });
 
-test('reopening an off-page ticket rejects late Cost and Chain from the accepted first lookup', async () => {
+test('reopening an off-page ticket cancels outstanding reads from the accepted first lookup', async () => {
   const { state, reads, open } = routeApp();
   const first = open();
-  reads[0].reply({ ...review, branch: '' });
+  reads[0].reply(review);
   await first;
   state.closeDetail(false);
+  assert.ok(reads.slice(1, 4).every(r => r.signal.aborted));
   const second = open();
-  reads[3].reply({ ...review, branch: '' });
+  reads[4].reply(review);
   await second;
+  reads[3].reply({}, 401);
   reads[1].reply({ id: review.id, cost_usd: 'old' });
   reads[2].reply({}, 401);
   await turn();
   assert.equal(state.needsAuth, false);
   assert.equal(state.ticketCost, null);
   assert.equal(state.chain, null);
-  assert.equal(reads.length, 6);
+  assert.equal(state.ticketChangesLoading, true);
+  assert.equal(reads.length, 8);
 });
 
 for (const [status, suffix] of [
   [401, '/cost'], [401, '/chain'], [503, '/chain'], ['offline', '/chain'],
+  [401, openingChanges], [503, openingChanges], ['offline', openingChanges],
 ]) test(`off-page ${suffix} handles ${status} only after selection`, async () => {
   const { state, reads, requests, open } = routeApp();
   const opening = open();
@@ -610,12 +645,13 @@ for (const [status, suffix] of [
   await turn();
   assert.equal(state.needsAuth, false);
   assert.equal(state.chainError, null);
-  reads[0].reply({ ...review, branch: '' });
+  reads[0].reply(review);
   await opening;
   assert.equal(state.needsAuth, status === 401);
   assert.equal(state.ticketCost, null);
-  assert.equal(state.chainError, status === 401 ? null : 'Failed to load the chain');
-  assert.equal(reads.length, 3);
+  if (status !== 401 && suffix === openingChanges) assert.equal(state.ticketChangesError, 'Failed to load changes');
+  else assert.equal(state.chainError, status === 401 ? null : 'Failed to load the chain');
+  assert.equal(reads.length, 4);
 });
 
 for (const [saved, mobile, result] of [

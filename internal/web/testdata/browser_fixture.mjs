@@ -578,10 +578,12 @@ export function fixtures({ base, assets, engine }, options = {}) {
 
   async function api(route, url) {
     const request = route.request(), method = request.method(), path = url.pathname;
-    requests.push(`${method} ${path}`);
+    const openingChanges = method === 'GET' && /^\/api\/tickets\/[^/]+\/changes$/.test(path) && url.searchParams.get('view') === 'opening';
+    requests.push(`${method} ${path}${openingChanges ? url.search : ''}`);
     const allowedQuery = options.bootstrap && path === '/api/events' ? ['after', 'startup']
       : /\/reactions(?:\/[^/]+)?$/.test(path) ? ['actor']
       : method === 'GET' && /^\/api\/tickets?\/[^/]+$/.test(path) ? ['view']
+      : openingChanges ? ['view']
       : path === '/api/stats' ? ['range', 'project', 'pipeline']
       : ['/api/today', '/api/today/briefing'].includes(path) ? ['project']
       : path === '/api/whats-new' ? ['since']
@@ -1327,7 +1329,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
       if (folder === 'primary' && method === 'GET' && action === 'review-outcome' && record) {
         return readResponse(route, path, reviewOutcome(record));
       }
-      const missingRoute = id === 'kon-deleted' && (!action || action === 'cost' || action === 'chain');
+      const missingRoute = id === 'kon-deleted' && (!action || action === 'cost' || action === 'chain' || openingChanges);
       if (folder === 'primary' && !record && method === 'GET' && (action === 'review-outcome' || exactPrimary || missingRoute)) {
         expectedHTTPFailures.push(url.href);
         return json(route, { error: 'Ticket not found' }, 404);
@@ -1422,13 +1424,16 @@ export function fixtures({ base, assets, engine }, options = {}) {
             priced_runs: record.history.length || (active(record) ? 1 : 0), stages: [], runs: [] });
           case 'chain': return json(route, options.chains?.[id] || { id, nodes: [], verdict: 'ready', total: 0, done: 0, position: 0, path_length: 0, goal: '', cycle: [] });
           case 'changes': {
+            if (openingChanges && isArchived(record)) return route.fulfill({ status: 204 });
+            const refs = openingChanges ? { id, path: record.path || '', base_branch: record.base_branch || '' } : {};
             const failure = behavior.changesFailure;
             if (behavior.changesWait) await behavior.changesWait;
             if (failure) {
-              expectedHTTPFailures.push(base + path);
+              expectedHTTPFailures.push(url.href);
               return json(route, { error: failure }, 503);
             }
-            return readResponse(route, path, options.changes?.[id] || { base: 'main', branch: record.branch || '', files: [], commits: [] });
+            const changes = options.changes?.[id] || { base: 'main', branch: record.branch || '', files: [], commits: [] };
+            return readResponse(route, path, { ...changes, ...refs });
           }
           case 'logs': {
             if (!options.distinctRaw) return readResponse(route, path, { content: `${id} ${url.searchParams.get('stage') || 'code'} fixture log revision ${behavior.outputRevision}\n` });

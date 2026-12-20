@@ -2434,17 +2434,37 @@ func (d *Daemon) GetChain(id string) (web.ChainInfo, error) {
 // default branch. A missing branch returns no changes because the user may
 // have deleted the branch after merging it.
 func (d *Daemon) GetChanges(id string) (web.ChangesInfo, error) {
+	result, err := d.ticketChanges(id, false)
+	return result.ChangesInfo, err
+}
+
+func (d *Daemon) GetOpeningChanges(id string) (web.OpeningChanges, error) {
+	return d.ticketChanges(id, true)
+}
+
+func (d *Daemon) ticketChanges(id string, opening bool) (web.OpeningChanges, error) {
 	d.mu.Lock()
 	ts, ok := d.tickets[id]
 	if !ok {
 		d.mu.Unlock()
-		return web.ChangesInfo{}, web.ErrTicketNotFound
+		return web.OpeningChanges{}, web.ErrTicketNotFound
 	}
-	branch := ts.ticket.Branch
-	ticketPath := ts.ticket.Path
-	base := ticketBase(ts.ticket)
+	t := ts.ticket
+	// The browser has not yet learned whether this link redirects to Archive.
+	if opening && t.Status == ticket.StatusArchived {
+		d.mu.Unlock()
+		return web.OpeningChanges{}, nil
+	}
+	result := web.OpeningChanges{ID: id, Path: t.Path, BaseBranch: t.BaseBranch}
+	branch, base := t.Branch, ticketBase(t)
 	d.mu.Unlock()
 
+	var err error
+	result.ChangesInfo, err = d.compareBranches(result.Path, branch, base)
+	return result, err
+}
+
+func (d *Daemon) compareBranches(ticketPath, branch, base string) (web.ChangesInfo, error) {
 	info := web.ChangesInfo{
 		Branch:  branch,
 		Commits: []web.CommitInfo{},
@@ -2463,13 +2483,15 @@ func (d *Daemon) GetChanges(id string) (web.ChangesInfo, error) {
 		base = baseRef
 	}
 	info.Base = base
-	info.Remote = gitRemoteURL(repoPath)
+	remote := make(chan string, 1)
+	go func() { remote <- gitRemoteURL(repoPath) }()
 
 	// A replacement or a shallow boundary can change the comparison without
 	// moving either branch. Ask Git about both while resolving the tips.
 	out, err := runGit(repoPath, "rev-parse", "--path-format=absolute", "--git-common-dir",
 		"--glob=refs/replace/*", "--is-shallow-repository", "--revs-only", "--end-of-options",
 		baseRef+"^{commit}", "refs/heads/"+branch+"^{commit}", "--")
+	info.Remote = <-remote
 	if err != nil {
 		if !gitBranchExists(repoPath, branch) {
 			return info, nil

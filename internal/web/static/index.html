@@ -1488,6 +1488,7 @@
 
 <body class="app-shell bg-surface-950 text-tx font-sans overflow-hidden" x-data="kontora()" x-cloak
       x-init="$watch('sessionDrawerScope', () => { sessionDrawerOpen = false })"
+      @compositionstart.capture="editorComposition($event, true)" @compositionend.capture="editorComposition($event, false)"
       :data-mobile-layout="mobileLayout" :data-mobile-rail="mobileRailSide || null"
       :data-bb-desktop="uiBB && !isMobile && !sessionFocused() ? '' : null"
       :data-mobile-ticket="currentView === 'board' && selectedTicket ? '' : null"
@@ -1516,7 +1517,7 @@
   <script src="/tips.js"></script>
 
   <!-- Error toast -->
-  <div x-show="error"
+  <div x-show="error && error !== editorFailure()"
        x-transition
        x-effect="if (error) setTimeout(() => error = null, 10000)"
        @click="error = null"
@@ -2659,10 +2660,11 @@
     <button type="button" class="min-h-11 text-accent" @click="pluginLoadCatalog()">Reload plugins</button>
   </div>
   <div x-show="isMobile && !loading && currentView === 'board' && mobileBoardListVisible()" x-cloak class="mobile-board-safe-top" aria-hidden="true"></div>
-  <div x-show="!loading && currentView === 'board' && !selectedTicket && !selectedEpic && (ticketsRefreshing || boardAwaitingRefresh || ticketsLoadError || ticketSourcesFailed() || epicRailError)" x-cloak
+  <div x-show="!loading && currentView === 'board' && !selectedTicket && !selectedEpic && (ticketsRefreshing || boardAwaitingRefresh || ticketsLoadError || ticketSourcesFailed() || epicRailError || (isMobile && mobileFreshnessMessage))" x-cloak
        class="ticket-refresh-banner shrink-0 px-4 py-2 font-mono text-[12px] text-warn border-b border-surface-700" data-mobile-sheet-background>
-    <div role="status" aria-label="Ticket refresh status" :tabindex="isMobile && (ticketsLoadError || ticketSourcesFailed() || epicRailError) ? 0 : null">
-      <p x-show="ticketsRefreshing || (boardAwaitingRefresh && !ticketsLoadError)">Refreshing tickets…</p>
+    <div role="status" aria-label="Ticket refresh status" :tabindex="isMobile && (ticketsLoadError || ticketSourcesFailed() || epicRailError || mobileFreshnessRetry) ? 0 : null">
+      <p x-show="isMobile && mobileFreshnessMessage && !ticketsLoadError" x-text="mobileFreshnessMessage"></p>
+      <p x-show="(!isMobile || !mobileFreshnessMessage) && (ticketsRefreshing || (boardAwaitingRefresh && !ticketsLoadError))">Refreshing tickets…</p>
       <p x-show="epicRailError">Could not refresh epics.</p>
       <p x-show="ticketsLoadError">Could not refresh the board.</p>
       <p x-show="ticketsLoadError && ticketsLastLoaded !== null && !boardAwaitingRefresh" x-text="'Showing results from ' + new Date(ticketsLastLoaded).toLocaleString()"></p>
@@ -2672,7 +2674,9 @@
       </template>
     </div>
     <button type="button" x-show="epicRailError" @click="_epicRefreshRail()" class="px-2 py-2 text-accent underline">Retry epics</button>
-    <button type="button" x-show="ticketsLoadError || ticketSourcesFailed()" @click="refreshTickets({ retrySources: true })" :disabled="ticketsRefreshing" class="px-2 py-2 text-accent underline">Retry</button>
+    <button type="button" x-show="ticketsLoadError || ticketSourcesFailed() || (isMobile && mobileFreshnessRetry)"
+            @click="isMobile && mobileFreshnessRetry ? retryMobileFreshness() : refreshTickets({ retrySources: true })"
+            :disabled="ticketsRefreshing" class="px-2 py-2 text-accent underline">Retry</button>
   </div>
   <p x-show="!isMobile && currentView === 'board' && (selectedTicket || selectedEpic) && ticketDetailRefreshError" x-cloak
      x-text="ticketDetailRefreshError" role="alert" class="px-4 py-2 text-sm text-warn"></p>
@@ -3187,6 +3191,9 @@
          before removing the pane and keeps the renderer for reuse. -->
     <template x-if="selectedTicket">
     <div data-ticket-detail tabindex="-1" class="ticket-detail-shell absolute inset-0 z-30 flex flex-col bg-surface-950">
+      <template x-if="editorFailure()">
+        <div class="shrink-0 overflow-y-auto" style="max-height:40%" x-html="editorRecoveryMarkup"></div>
+      </template>
 
       <template x-if="sessionFocused()">
         <div class="shrink-0">
@@ -4014,6 +4021,9 @@
          epics embed supervisor output while keeping the brief alongside it. -->
     <template x-if="selectedEpic">
     <div class="epic-view absolute inset-0 z-30 flex flex-col bg-surface-950">
+      <template x-if="editorFailure()">
+        <div class="shrink-0 overflow-y-auto" style="max-height:40%" x-html="editorRecoveryMarkup"></div>
+      </template>
 
       <!-- Identity block. The breadcrumb and the actions live in the app header. -->
       <div class="epic-identity shrink-0 px-6 pt-[15px] pb-[14px] flex flex-col gap-2.5 border-b border-surface-700/60 min-w-0">
@@ -8256,7 +8266,7 @@
               <span aria-hidden="true" x-text="group.expanded ? '⌄' : '›'"></span><span x-text="group.label"></span><span class="mobile-ios-count" x-text="group.count"></span>
             </button></h2>
           </template>
-          <ul class="mobile-ios-inset" x-show="!mobileColumnKey || group.expanded" :aria-busy="group.pending || null">
+          <ul class="mobile-ios-inset" x-show="!mobileColumnKey || group.expanded">
             <template x-for="ticket in group.rows" :key="ticketKey(ticket)">
               <li class="mobile-ios-row" :data-pipe-color="pipelineColorByName(ticketProjectName(ticket))" :class="{ 'is-selected': mobileSelecting && mobileIsSelected(ticket) }"
                   @pointerdown="mobileRowPointerDown($event, ticket)" @pointermove="mobileRowPointerMove($event)" @pointerup="mobileRowPointerUp($event)"
@@ -8332,6 +8342,9 @@
               </li>
             </template>
             <li x-show="!mobileColumnKey && !ticketsLoadError && !group.rows.length" class="mobile-ios-list-note" x-text="mobileIncompleteCount() ? 'No matches from available folders.' : 'No ' + group.label.toLowerCase() + ' tickets.'"></li>
+            <li x-show="mobileColumnKey && group.pending">
+              <button type="button" class="mobile-ios-list-link" @click="revealMobileGroup(group, $event)">Show remaining loaded tickets</button>
+            </li>
             <li x-show="mobileColumnKey && !group.pending && (boardScoped ? group.hasMore : group.count > group.size)">
               <button type="button" class="mobile-ios-list-link" @click="mobileShowMoreInGroup(group, $event)" :disabled="boardPageLoading" x-text="group.hasMore && !group.pending ? 'Show ' + Math.min(100, group.count - group.rows.filter(ticket => !ticket._boardStale).length) + ' more' : ''"></button>
             </li>
@@ -8409,6 +8422,13 @@
             <button type="button" @click="openActionsSheet(selectedEpic)" aria-label="More epic actions" aria-haspopup="dialog"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button>
           </div>
         </header>
+        <div x-show="mobileFreshnessMessage" class="shrink-0 flex items-center justify-between gap-2 px-4 py-1 text-sm text-warn">
+          <span role="status" aria-atomic="true" x-text="mobileFreshnessMessage"></span>
+          <button type="button" class="mobile-control text-accent" x-show="mobileFreshnessRetry" @click="retryMobileFreshness()">Retry</button>
+        </div>
+        <template x-if="editorFailure()">
+          <div class="shrink-0 overflow-y-auto" style="max-height:40%" x-html="editorRecoveryMarkup"></div>
+        </template>
         <p x-show="ticketDetailRefreshError" x-text="ticketDetailRefreshError" role="alert" class="shrink-0 px-4 py-2 text-sm text-warn"></p>
         <nav class="mobile-detail-tabs epic-mobile-tabs" aria-label="Epic tabs">
           <button type="button" x-show="epicIsAgent(selectedEpic)" @click="epicSwitchTab('supervisor')" :aria-pressed="epicTab === 'supervisor'" class="mobile-tab">Supervisor</button>
@@ -8659,6 +8679,13 @@
             <button type="button" class="mobile-tab" @click="mobileSwitchTab('plugin:' + view.id)" :aria-pressed="detailTab === 'plugin:' + view.id" x-text="view.label"></button>
           </template>
         </nav>
+        <div x-show="mobileFreshnessMessage" class="flex items-center justify-between gap-2 px-4 py-1 text-sm text-warn">
+          <span role="status" aria-atomic="true" x-text="mobileFreshnessMessage"></span>
+          <button type="button" class="mobile-control text-accent" x-show="mobileFreshnessRetry" @click="retryMobileFreshness()">Retry</button>
+        </div>
+        <template x-if="selectedTicket && editorFailure()">
+          <div class="overflow-y-auto" style="max-height:calc(var(--mobile-vv-height, 100dvh) * .4)" x-html="editorRecoveryMarkup"></div>
+        </template>
       </div>
 
       <!-- content -->
@@ -8939,7 +8966,7 @@
           <template x-if="ticketDocumentReady() && isSecondary(selectedTicket) && editing && editorCanEdit(selectedTicket)">
             <fieldset :disabled="editorClaimLocked() || lifecycleBusy(selectedTicket)" class="flex flex-col gap-3 mb-4">
               <label for="mobile-secondary-description" class="font-mono text-[12px] text-tx-3">Description</label>
-              <textarea id="mobile-secondary-description" x-model="editForm.body" @input="debounceSaveEdit()" @blur="saveEdit()" rows="8"
+              <textarea id="mobile-secondary-description" x-model="editForm.body" @input="debounceSaveEdit()" @blur="flushEditSave()" rows="8"
                         class="w-full bg-surface-900 border border-edge-input rounded px-3 py-2 text-[13px] text-tx-2"></textarea>
               <span x-show="editSubmitting" class="font-mono text-[11px] text-tx-3">saving…</span>
               <div x-show="descriptionTail(selectedTicket)" class="ticket-prose text-sm" x-effect="setProse($el, descriptionTail(selectedTicket))"></div>
@@ -8953,7 +8980,7 @@
                             @input="mobileDescriptionInput($event.target.value)" @blur="mobileFinishDescriptionEdit()"
                             @keydown.escape.stop.prevent="mobileFinishDescriptionEdit()" aria-label="Description"
                             class="w-full bg-surface-900 border border-edge-input rounded px-3 py-2 font-mono text-tx-2"></textarea>
-                  <div :style="{ display: error ? 'block' : 'none' }" x-cloak role="alert" class="mobile-editor-error" x-text="error"></div>
+                  <div :style="{ display: editorFailure() || error ? 'block' : 'none' }" x-cloak role="alert" class="mobile-editor-error" x-text="editorFailure() || error"></div>
                 </div>
               </template>
               <div class="mobile-ticket-section-head"><h2>Description</h2><button type="button" x-show="mobileCanEditDescription()" @click="mobileBeginDescriptionEdit()" :disabled="lifecycleBusy(selectedTicket)" class="mobile-ticket-text-button" aria-label="Edit description">Edit</button></div>

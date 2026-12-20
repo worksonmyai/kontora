@@ -1,8 +1,10 @@
 import { createSettingsCodec } from './settings_codec.js';
+import { createStatsCharts } from './stats_charts.js';
 
-// Development keeps the templates and codec inline. Production gets the codec
-// from the same import as the Settings template, before the router opens it.
-export let settingsCodecFactory = typeof KONTORA_LAZY_SETTINGS === 'undefined' ? createSettingsCodec : null;
+// Development keeps the templates and their code inline. Production loads
+// each factory with its template before the router opens the screen.
+export let settingsCodecFactory = typeof KONTORA_LAZY_SCREENS === 'undefined' ? createSettingsCodec : null;
+export let statsChartsFactory = typeof KONTORA_LAZY_SCREENS === 'undefined' ? createStatsCharts : null;
 
 const screens = new Map();
 const retries = new Map();
@@ -33,6 +35,9 @@ export function loadScreen(view) {
       if (view === 'settings') {
         if (typeof module.createSettingsCodec !== 'function') throw new Error('Missing Settings codec');
         settingsCodecFactory = module.createSettingsCodec;
+      } else if (view === 'stats') {
+        if (typeof module.createStatsCharts !== 'function') throw new Error('Missing Stats charts');
+        statsChartsFactory = module.createStatsCharts;
       }
       template.innerHTML = module.default;
       delete template.dataset.module;

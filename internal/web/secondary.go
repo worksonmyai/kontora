@@ -83,6 +83,7 @@ func (s *Server) registerSecondaryRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/sources/{source}/tickets", s.handleSecondaryList)
 	mux.HandleFunc("GET /api/sources/{source}/tickets/{id}", s.handleSecondaryGet)
 	mux.HandleFunc("PUT /api/sources/{source}/tickets/{id}", s.handleSecondaryUpdate)
+	mux.HandleFunc("PUT /api/sources/{source}/tickets/{id}/edit", s.handleEditTicket)
 	mux.HandleFunc("POST /api/sources/{source}/tickets/{id}/claim", s.handleSecondaryClaim)
 	for pattern, action := range map[string]string{
 		"POST /api/sources/{source}/tickets/{id}/note":                               SecondaryAddNote,
@@ -283,7 +284,7 @@ func (s *Server) handleSecondaryClaim(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "revision is required")
 		return
 	}
-	if err := validateClaimFieldSyntax(r.Context(), &req.Settings); err != nil {
+	if err := validateTicketSettingsSyntax(r.Context(), &req.Settings); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -302,7 +303,7 @@ var rejectJSONNull = jsonv2.WithUnmarshalers(jsonv2.UnmarshalFromFunc(func(dec *
 	return errors.ErrUnsupported
 }))
 
-func validateClaimFieldSyntax(ctx context.Context, settings *ticket.TransferSettings) error {
+func validateTicketSettingsSyntax(ctx context.Context, settings *ticket.TransferSettings) error {
 	for _, field := range []struct {
 		name   string
 		value  **string

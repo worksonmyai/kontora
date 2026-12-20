@@ -21,6 +21,13 @@ export function kontoraDetailView() {
         ? 'compact' : 'overview';
     },
 
+    recheckOnShortReturn() {
+      if (this.currentView !== 'board') return false;
+      const ticket = this.selectedTicket || this.selectedEpic;
+      if (!ticket) return this.reviewQueueOpen || (this.isMobile && this.mobileColumnKey === 'human_review');
+      return this.editing || this.epicEditingBrief || this.editorCanEdit(ticket) || ticket.status === 'human_review';
+    },
+
     notesMounted() {
       return this._notesDetailSeq === this._ticketDetailSeq && this.ticketDocumentReady();
     },

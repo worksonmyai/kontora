@@ -37,6 +37,7 @@ func optimizeStartupAssets(assets map[string]*staticAsset, html []byte) ([]byte,
   <link rel="manifest"`), 1)
 	// Let CSS request fonts after the browser has dispatched the startup reads.
 	html = regexp.MustCompile(`<link rel="preload" as="font" [^>]+>`).ReplaceAll(html, nil)
+	entries := map[string]string{"settings": settingsEntry, "stats": statsEntry}
 	for _, view := range []string{"automations", "stats", "settings", "bots"} {
 		tag := `<template x-if="!loading && currentView === '` + view + `'"`
 		before, rest, found := bytes.Cut(html, []byte(tag+">"))
@@ -52,8 +53,8 @@ func optimizeStartupAssets(assets map[string]*staticAsset, html []byte) ([]byte,
 			return nil, err
 		}
 		module := append([]byte("export default "), markup...)
-		if view == "settings" {
-			module, err = settingsModule(assets, module)
+		if entry := entries[view]; entry != "" {
+			module, err = screenModule(assets, view, entry, module)
 			if err != nil {
 				return nil, err
 			}
@@ -70,18 +71,18 @@ func optimizeStartupAssets(assets map[string]*staticAsset, html []byte) ([]byte,
 	return html, nil
 }
 
-// Ship the codec with the template so opening Settings needs no extra request.
-// Keep the codec first so its source positions still match the map.
-func settingsModule(assets map[string]*staticAsset, template []byte) ([]byte, error) {
-	codec, err := buildSettingsCodec()
+// Send the code and template in one request. Keep the code first so its
+// source positions match the map.
+func screenModule(assets map[string]*staticAsset, view, entry string, template []byte) ([]byte, error) {
+	bundle, err := buildScreenBundle(view, entry)
 	if err != nil {
 		return nil, err
 	}
-	version := strings.Trim(ContentETag(codec.sourceMap, ""), `"`)[:16]
-	mapName := "settings-" + version + ".js.map"
-	sourceMap := newSourceMapAsset(mapName, codec.sourceMap)
+	version := strings.Trim(ContentETag(bundle.sourceMap, ""), `"`)[:16]
+	mapName := view + "-" + version + ".js.map"
+	sourceMap := newSourceMapAsset(mapName, bundle.sourceMap)
 	sourceMap.cacheControl, sourceMap.version = cacheImmutable, version
 	assets["bundle/"+mapName] = sourceMap
 	link := []byte("//# sourceMappingURL=" + mapName + "\n")
-	return bytes.Join([][]byte{codec.js, template, link}, []byte("\n")), nil
+	return bytes.Join([][]byte{bundle.js, template, link}, []byte("\n")), nil
 }

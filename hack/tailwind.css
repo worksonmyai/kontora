@@ -2975,7 +2975,7 @@ body:has(#assistant-launcher, #assistant-pane) :is(#stats-view, #settings-view .
 .mobile-management-empty button { min-height:44px; color:rgb(var(--accent-bright)); font-weight:600; }
 .mobile-archive-chips { display:flex; gap:6px; overflow-x:auto; margin-inline-end:-16px; padding-inline-end:16px; scrollbar-width:none; }
 .mobile-archive-chips button {
-  display:flex; flex:none; align-items:center; gap:5px; min-height:36px; max-width:85%; padding:0 12px; white-space:nowrap;
+  display:flex; flex:none; align-items:center; gap:5px; min-height:44px; max-width:85%; padding:0 12px; white-space:nowrap;
   border:1px solid rgb(var(--edge-card)); border-radius:18px; background:rgb(var(--surface-900)); color:rgb(var(--tx-2)); font:500 14px var(--font-body);
 }
 .mobile-archive-chips button > span:first-child { overflow:hidden; text-overflow:ellipsis; }
@@ -3221,7 +3221,7 @@ body:has(#assistant-launcher, #assistant-pane) :is(#stats-view, #settings-view .
 .mobile-nav-badge { position:absolute; top:-4px; right:-9px; }
 
 .mobile-assistant-page {
-  display:flex; flex:1; flex-direction:column; gap:10px; min-width:0; min-height:0;
+  display:flex; flex:1; flex-direction:column; gap:clamp(2px, calc(var(--mobile-vv-height, 100dvh) - 234px), 10px); min-width:0; min-height:0;
   max-height:var(--mobile-vv-height, 100dvh); margin-top:var(--mobile-vv-top, 0px);
   padding:calc(4px + env(safe-area-inset-top)) 16px 12px;
   container:assistant-page / size; overflow:hidden;
@@ -3244,7 +3244,7 @@ body:has(#assistant-launcher, #assistant-pane) :is(#stats-view, #settings-view .
   border-radius:11px; background:rgb(var(--surface-900));
 }
 .mobile-assistant-segments button {
-  display:flex; align-items:center; justify-content:center; gap:6px; min-width:0; min-height:34px;
+  display:flex; align-items:center; justify-content:center; gap:6px; min-width:0; min-height:44px;
   border-radius:8px; color:rgb(var(--tx-3)); font:600 14px var(--font-body);
 }
 .mobile-assistant-segments button[aria-pressed=true] { background:rgb(var(--surface-850)); color:rgb(var(--tx-hi)); box-shadow:inset 0 0 0 1px rgb(var(--edge-hover)); }

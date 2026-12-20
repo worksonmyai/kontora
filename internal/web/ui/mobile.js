@@ -646,7 +646,7 @@ export function kontoraMobile() {
       const sequence = ++listRestoreSequence;
       const column = this.mobileColumnKey;
       // A history entry can point past the first batch even on a fresh page load.
-      this._mobileListRestore = position ? 'position' : 'start';
+      this._mobileListRestore = position || 'start';
       // An SSE update can invalidate the opener before the pending board render.
       if (this._boardDirty) this.flushTicketUpdates();
       if (focus && this.boardScoped && !this.loading) this.scopedBoardQueryChanged?.({ navigation: true });

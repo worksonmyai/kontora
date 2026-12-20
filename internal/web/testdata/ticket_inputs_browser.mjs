@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { expect } from 'playwright/test';
-import { ticket } from './browser_fixture.mjs';
+import { editRevision, ticket } from './browser_fixture.mjs';
 
 const workflow = 'check-pr';
 const pr = {
@@ -28,8 +28,9 @@ function storedPR(info) {
 }
 
 function savedTicket(record, info, patch) {
-  return { ...record, pipeline: patch.pipeline || record.pipeline, path: info.path,
+  const saved = { ...record, pipeline: patch.pipeline || record.pipeline, path: info.path,
     branch: info.head, base_branch: info.base, inputs: { ...record.inputs, ...patch.inputs, pull_request: storedPR(info) } };
+  return { ...saved, edit_revision: editRevision(saved) };
 }
 
 export function registerTicketInputTests(test, withPage) {

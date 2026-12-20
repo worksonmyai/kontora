@@ -28,7 +28,7 @@ import { registerPluginTests } from './plugins_browser.mjs';
 import {
   fixtureSession, fixtures as createFixtures, servePocketIDFixture, unloadFixtureDocuments, boardQueryPath, archiveQueryPath, archiveCountPath, ticketLookupPath,
   source, sourcePath, sourceName, secondSource, unavailablePath, longID, tail, stamp, liveTitle, liveBranch, liveAgent,
-  supervisorID, ticket, settingsRaw, deferred, detailPath, ready, routeTo, openTicket, populatedStats, activityRead, mixedActivityEvents,
+  supervisorID, ticket, editRevision, settingsRaw, deferred, detailPath, ready, routeTo, openTicket, populatedStats, activityRead, mixedActivityEvents,
 } from './browser_fixture.mjs';
 import {
   assistantSurface, automationDetailReady, detailPanel, inViewport, iosPwa, iosPwaOptions, openAssistantControl, ordinaryThreadID,
@@ -7543,6 +7543,7 @@ describe('phone ticket navigation and recovery', () => {
       await expect(description).toHaveValue('Secondary-only description.\n');
       const recovered = await refresh();
       const value = { ...fixture.records.get(`${source}/kon-draft`), title: 'Refreshed secondary namesake' };
+      value.edit_revision = editRevision(value);
       await settleRead(page, recovered, { value });
       await expect(error).toBeHidden();
       await expect(detail.locator('.mobile-ticket-title')).toHaveText(value.title);
@@ -7696,6 +7697,9 @@ describe('phone ticket navigation and recovery', () => {
       });
       await expect(epic.getByText(draft, { exact: true })).toBeVisible();
       fixture.behavior.descriptionFailure = null;
+      await page.getByRole('button', { name: 'Review my changes' }).click();
+      await page.getByRole('button', { name: 'Save my changes' }).click();
+      await expect.poll(() => fixture.records.get('primary/kon-epic').description).toBe(draft);
       await epic.getByRole('button', { name: 'Back', exact: true }).click();
       await page.waitForURL('**/#/');
       await expect(epic).toBeHidden();
@@ -7733,6 +7737,10 @@ describe('phone ticket navigation and recovery', () => {
       const more = list.getByRole('button', { name: 'Show 3 more', exact: true });
       await expect(today).toHaveAttribute('aria-expanded', 'true');
       await expect(older).toHaveAttribute('aria-expanded', 'false');
+      await expect(rows).toHaveCount(20);
+      const remaining = list.getByRole('button', { name: 'Show remaining loaded tickets' });
+      await remaining.focus();
+      await remaining.press('Enter');
       await expect(rows).toHaveCount(100);
       assert.ok(fixture.boardQueries.some(q => q.view === 'phone-column' && q.column === 'human_review' &&
         q.windows.some(w => w.column === q.column && w.group && w.limit <= 100)));
@@ -9232,7 +9240,7 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
           const saved = fixture.records.get(`${source}/kon-draft`);
           assert.equal(saved.description_tail, tail);
           assert.ok(saved.body.endsWith(tail));
-          assert.ok(fixture.mutations.some(m => m.method === 'PUT' && m.path === `/api/sources/${source}/tickets/kon-draft`));
+          assert.ok(fixture.mutations.some(m => m.method === 'PUT' && m.path === `/api/sources/${source}/tickets/kon-draft/edit`));
           await backToBoard(page);
           await openTicket(page, 'kon-draft', source);
           await visible(editor.or(preview));
@@ -10596,7 +10604,10 @@ describe('phone inline terminal and focused description', { concurrency: 2 }, ()
           await page.keyboard.type('Draft before details arrive');
           await expect(mobileComposer(page)).toBeFocused();
           const description = 'Supervisor description refreshed while composing.';
-          await settleRead(page, refresh, { value: { ...fixture.records.get('primary/' + supervisorID), description } });
+          const value = { ...fixture.records.get('primary/' + supervisorID), description };
+          value.body = description + value.description_tail;
+          value.edit_revision = editRevision(value);
+          await settleRead(page, refresh, { value });
           await page.waitForFunction(description => Alpine.$data(document.body).selectedTicket?.description === description, description);
           await page.waitForFunction(() => !Alpine.$data(document.body).detailLoading && Alpine.$data(document.body).terminalConnected);
           assert.deepEqual(await page.evaluate(() => {
@@ -10804,6 +10815,45 @@ describe('phone inline terminal and focused description', { concurrency: 2 }, ()
 });
 
 describe('focused phone description save lifecycle', { concurrency: 2 }, () => {
+  for (const dirty of [false, true]) test(`phone resume after an external description edit / dirty=${dirty}`, async t => {
+    await withPage(t, 390, 'dark', async (page, fixture) => {
+      await openTicket(page, 'kon-draft');
+      const record = fixture.records.get('primary/kon-draft');
+      const surface = page.locator('.mobile-detail');
+      const edit = surface.getByRole('button', { name: 'Edit description', exact: true });
+      const editor = surface.locator('#mobile-description-editor');
+      const local = 'My unsaved draft';
+      const remote = '# Changed elsewhere\n\nNew text\n';
+      if (dirty) {
+        await edit.click();
+        await editor.fill(local);
+      }
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      Object.assign(record, { title: 'Changed elsewhere', description: remote, body: remote + record.description_tail });
+      await page.evaluate(() => {
+        delete document.hidden;
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.dispatchEvent(new Event('online'));
+      });
+      if (dirty) {
+        await expect(page.getByText('Copy draft', { exact: true }).first()).toBeVisible();
+        await expect(editor).toHaveValue(local);
+        assert.equal(record.description, remote);
+        assert.equal(fixture.mutations.length, 0);
+      } else {
+        await expect(surface.locator('.mobile-ticket-title')).toHaveText('Changed elsewhere');
+        await edit.click();
+        await expect(editor).toHaveValue(remote);
+        await editor.fill(remote + local);
+        await expect.poll(() => record.description).toBe(remote + local);
+        assert.equal(fixture.mutations.length, 1);
+      }
+    });
+  });
+
   for (const width of [320, 390, 402]) for (const theme of themes) {
     test(`focused editor geometry and acknowledged saves / ${width}px / ${theme}`, { timeout: 45000 }, async t => {
       const original = 'Original native description.\n\n' + 'Long description paragraph with selectable text.\n'.repeat(100);
@@ -10860,7 +10910,7 @@ describe('focused phone description save lifecycle', { concurrency: 2 }, () => {
           await expect.poll(() => fixture.descriptionWrites.length).toBe(3);
           await expect(status).toHaveText('Saving…');
           releaseFailure();
-          await expect(surface.locator('.mobile-editor-error')).toHaveText(fixture.behavior.descriptionFailure);
+          await expect(surface.locator('.mobile-editor-error')).toContainText('Could not confirm the save');
           await expect(status).toHaveText('');
           await focusedEditorGeometry(page, 360, 12, true);
           if (captureDirectory && width === 402) await mobileCapture(page, width, theme, 'focused-description-save-error');
@@ -10873,7 +10923,7 @@ describe('focused phone description save lifecycle', { concurrency: 2 }, () => {
           await visible(surface.locator('.mobile-ticket-status-line'));
           await visible(surface.locator('.mobile-detail-tabs'));
           await expect(surface.locator('.mobile-detail-actions:visible')).toHaveCount(1);
-          await expect.poll(() => fixture.descriptionWrites.length).toBeGreaterThanOrEqual(4);
+          assert.equal(fixture.descriptionWrites.length, 3, 'Done must not replay an uncertain write');
           await page.waitForFunction(() => !Alpine.$data(document.body).editSubmitting);
           await surface.getByRole('button', { name: 'Edit description', exact: true }).click();
           await expect(editor).toHaveValue(failed);
@@ -10882,6 +10932,9 @@ describe('focused phone description save lifecycle', { concurrency: 2 }, () => {
           fixture.behavior.descriptionWait = null;
           await editor.press('Escape');
           await expect(surface).not.toHaveClass(/mobile-editor-focus/);
+          assert.equal(fixture.descriptionWrites.length, 3, 'Escape must not replay an uncertain write');
+          await page.getByRole('button', { name: 'Review my changes' }).click();
+          await page.getByRole('button', { name: 'Save my changes' }).click();
           await page.waitForFunction(() => !Alpine.$data(document.body).editSubmitting && Alpine.$data(document.body).selectedTicket.description.startsWith('Recoverable failed description.'));
           assert.equal(new URL(page.url()).hash, '#/t/kon-draft');
           assert.equal(fixture.records.get('primary/kon-draft').description_tail, tail);
@@ -11509,7 +11562,7 @@ test('phone bulk review includes eligible tickets beyond its first page and keep
   const late = ticket('kon-late', 'Eligible after review', { status: 'todo' });
   await withPage(t, 390, 'dark', async (page, fixture) => {
     const list = phoneList(page);
-    await expect(phoneRows(page)).toHaveCount(100);
+    await expect(phoneRows(page)).toHaveCount(20);
     await list.getByRole('button', { name: 'Select', exact: true }).click();
     await list.getByRole('button', { name: 'Select All', exact: true }).click();
     await expect(list.getByRole('status').filter({ hasText: '102 selected' })).toBeVisible();
@@ -11534,7 +11587,11 @@ test('phone rows stay untouched by an unrelated event and still follow their own
   const drafts = Array.from({ length: 120 }, (_, i) => ticket(`kon-row-${i}`, `Row ${String(i).padStart(3, '0')}`));
   const queued = ticket('kon-queued', 'Queued elsewhere', { status: 'todo' });
   await withPage(t, 390, 'dark', async (page, fixture) => {
-    await expect(phoneRows(page)).toHaveCount(100);
+    await expect(phoneRows(page)).toHaveCount(20);
+    for (const count of [40, 60, 80, 100]) {
+      await phoneRows(page).last().scrollIntoViewIfNeeded();
+      await expect(phoneRows(page)).toHaveCount(count);
+    }
     await phoneList(page).getByRole('button', { name: 'Show 20 more', exact: true }).click();
     await expect(phoneRows(page)).toHaveCount(120);
     const settled = async before => {
@@ -12093,7 +12150,7 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
         assert.ok(!fixture.requests.includes('POST /api/tickets/kon-draft/retry'));
         latest.resolve();
         if (fail) {
-          await visible(page.getByText('Latest draft save refused', { exact: false }).filter({ visible: true }).first());
+          await visible(page.getByText('Could not confirm the save', { exact: false }).filter({ visible: true }).first());
           await expect.poll(() => page.evaluate(() => Alpine.$data(document.body).lifecycleBusy(Alpine.$data(document.body).selectedTicket))).toBe(false);
           assert.ok(!fixture.requests.includes('POST /api/tickets/kon-draft/retry'));
           await page.getByRole('button', { name: 'Edit description', exact: true }).click();
@@ -12418,8 +12475,9 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
         assert.equal(primary.stage, 'code'); assert.equal(primary.attempt, 3);
         assert.equal(primary.description_tail, tail); assert.equal(primary.body, primary.description + tail);
         assert.deepEqual(fixture.enqueued, []);
-        assert.ok(fixture.mutations.every(m => m.method === 'PUT' && m.path === '/api/tickets/kon-draft'));
-        assert.deepEqual(fixture.mutations.map(m => Object.keys(m.body).sort()), [['pipeline'], ['agent'], ['branch']]);
+        assert.ok(fixture.mutations.every(m => m.method === 'PUT' && m.path === '/api/tickets/kon-draft/edit'));
+        assert.deepEqual(fixture.mutations.map(m => Object.keys(m.body).sort()),
+          [['expected_edit_revision', 'pipeline'], ['agent', 'expected_edit_revision'], ['branch', 'expected_edit_revision']]);
         if (width < 768) await page.keyboard.press('Escape');
         await openTicket(page, 'kon-draft', source); await detailPanel(page, 'Ticket');
         if (width < 768) await settingsRow.click(); else await openRunSettings(page);
@@ -12430,7 +12488,7 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
         await metadata.getByRole('textbox', { name: 'Branch', exact: true }).press('Tab');
         await expect.poll(() => fixture.records.get('secondary/kon-draft').branch).toBe('fixture/secondary-only');
         assert.equal(primary.branch, 'fixture/save-only');
-        assert.equal(fixture.mutations.at(-1).path, '/api/sources/secondary/tickets/kon-draft');
+        assert.equal(fixture.mutations.at(-1).path, '/api/sources/secondary/tickets/kon-draft/edit');
         assert.ok(!fixture.requests.some(r => /GET \/api\/tickets\/kon-draft\/(activity|logs)/.test(r)));
         await noPageOverflow(page);
       }, { ticket: { status: 'paused', stage: 'code', attempt: 3 }, nativeAgentPicker: true,

@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,7 +21,18 @@ import (
 
 func TestStaticIndexJS(t *testing.T) {
 	cmd := nodeTest(t, "index_html.test.mjs")
-	cmd.Env = append(os.Environ(), "KONTORA_BUNDLE="+writeBundle(t))
+	// The Stats tests call statsDerive without opening the screen. Use the
+	// development bundle, which includes the charts and needs no imports.
+	sources, err := fs.Sub(uiFS, "ui")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := buildUIBundle(sources, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkUISourceMap(t, bundle.sourceMap, statsEntry)
+	cmd.Env = append(os.Environ(), "KONTORA_BUNDLE="+saveBundle(t, bundle))
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("node static JS tests failed:\n%s", out)
 	}
@@ -259,6 +271,11 @@ func writeBundle(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("building the UI bundle: %v", err)
 	}
+	return saveBundle(t, bundle)
+}
+
+func saveBundle(t *testing.T, bundle uiBuild) string {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "app.js")
 	if err := os.WriteFile(path, bundle.js, 0o600); err != nil {
 		t.Fatal(err)

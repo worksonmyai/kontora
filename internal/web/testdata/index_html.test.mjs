@@ -5308,7 +5308,8 @@ test('focused phone description uses the shared editor and acknowledgement state
   assert.match(html, /'mobile-editor-focus': mobileDescriptionFocused\(\)/);
   assert.match(html, /x-show="mobileDescriptionFocused\(\)" class="mobile-editor-bar"/);
   assert.match(html, /role="status" x-text="editSubmitting \? 'Saving…' : \(editSaved \? 'Saved' : ''\)"/);
-  assert.match(html, /role="alert" class="mobile-editor-error" x-text="error"/);
+  assert.match(html, /role="alert" class="mobile-editor-error" x-text="editorFailure\(\) \|\| error"/);
+  assert.match(html, /x-if="selectedTicket && editorFailure\(\)"[^>]*>\s*<div[^>]*x-html="editorRecoveryMarkup"/);
 });
 
 test("mobile typography, focus and motion contracts stay phone-scoped", () => {
@@ -5934,8 +5935,19 @@ test("leaving edit mode puts the caret's block back at the same screen position"
   }
 });
 
+// The editor must not use the source's Claim revision.
+const editRevision = 'opaque:base/+=';
+const savedRevision = n => `opaque:saved/${n}+=`;
+
+function editedTicket(ticket, request, revision) {
+  const { expected_edit_revision, ...changes } = request;
+  const updated = { ...ticket, ...changes, edit_revision: revision };
+  if (Object.hasOwn(changes, 'description')) updated.body = changes.description + (ticket.description_tail || '');
+  return updated;
+}
+
 test("a save that lands after the panel closed does not reopen it", async () => {
-  const updated = { id: "kon-1", title: "One", status: "paused", kontora: true, body: "typed" };
+  const updated = { id: "kon-1", title: "One", status: "paused", kontora: true, body: "typed", description: "typed", edit_revision: savedRevision(1) };
   let sent = null;
   const state = loadKontoraState({
     fetch: async (url, options) => {
@@ -5944,7 +5956,7 @@ test("a save that lands after the panel closed does not reopen it", async () => 
     },
   });
   state.tickets = [{ id: "kon-1", title: "One", status: "todo", kontora: true }];
-  state.selectedTicket = { id: "kon-1", title: "One", status: "todo", kontora: true, body: "old" };
+  state.selectedTicket = { id: "kon-1", title: "One", status: "todo", kontora: true, body: "old", edit_revision: editRevision };
   state.configCache = {};
   state.$nextTick = async () => {};
   await state.startEditing();
@@ -5960,14 +5972,14 @@ test("a save that lands after the panel closed does not reopen it", async () => 
 
   assert.equal(state.selectedTicket, null);
   assert.equal(state.editSubmitting, false);
-  assert.equal(sent.description, "typed");
+  assert.deepEqual(sent, { expected_edit_revision: editRevision, description: 'typed' });
   assert.equal(state._editorSaves['kon-1'].ack.description, 'typed');
 });
 
 function descriptionEditorUI(kind = '', id = 'kon-desc', source = '') {
   let stored = {
     ...(source ? { source, revision: 'reviewed', can_edit: true, can_claim: true, can_control: false } : {}),
-    id, title: 'Description', status: 'open', kontora: true, kind,
+    id, title: 'Description', status: 'open', kontora: true, kind, edit_revision: editRevision,
     description: '# Description\n\n',
     description_tail: '## Notes\r\n\r\n**custom · person · a1b2**\r\nkeep raw\r\n\r\n## Later\r\nkeep later\r\n',
     notes: [{ id: 'a1b2', text: 'keep raw' }],
@@ -5983,15 +5995,13 @@ function descriptionEditorUI(kind = '', id = 'kon-desc', source = '') {
       if (opts?.method === 'PUT') {
         const request = JSON.parse(opts.body);
         writes.push(request);
-        if (!await intercept(request, writes.length)) return { ok: false, json: async () => ({ error: 'save rejected' }) };
-        stored = { ...stored, ...request };
-        if (Object.hasOwn(request, 'body')) {
-          const prefix = request.body.split(/^[^\S\n]*## Notes[^\S\n]*$/m)[0];
-          stored.description = prefix;
-          stored.description_tail = request.body.slice(prefix.length);
-          stored.notes = stored.notes.filter(note => request.body.includes(note.text));
+        const base = stored.source ? `/api/sources/${stored.source}` : '/api';
+        if (url !== `${base}/tickets/${stored.id}/edit`) return { ok: false, status: 404 };
+        if (!await intercept(request, writes.length)) return { ok: false, status: 400, json: async () => ({ error: 'save rejected' }) };
+        if (request.expected_edit_revision !== stored.edit_revision) {
+          return { ok: false, status: 409, json: async () => ({ error: 'edit conflict' }) };
         }
-        stored.body = stored.description + stored.description_tail;
+        stored = editedTicket(stored, request, savedRevision(writes.length));
       } else if (opts?.method === 'POST' && url.endsWith('/note')) {
         const note = { id: 'c3d4', text: JSON.parse(opts.body).text };
         stored = { ...stored, notes: [...stored.notes, note], description_tail: stored.description_tail + '\n' + note.text };
@@ -6059,6 +6069,8 @@ for (const mobile of [false, true]) {
       assert.equal(state.editorCanEdit({ ...state.selectedTicket, status, execution_active: true }), true, 'secondary editing remains independent of lifecycle');
     }
     assert.ok(ui.requests.every(r => r.url.startsWith('/api/sources/team/tickets/same')));
+    assert.equal(ui.requests.find(r => r.opts?.method === 'PUT').url, '/api/sources/team/tickets/same/edit');
+    assert.deepEqual(ui.writes, [{ expected_edit_revision: editRevision, description: '# Secondary draft' }]);
     state.applyTicketUpdate({ id: 'same', title: 'Changed primary', status: 'open' });
     assert.equal(state.selectedTicket.source, 'team');
     assert.equal(state.editForm.body, '# Secondary draft');
@@ -6402,7 +6414,7 @@ for (const source of ['', 'team', 'other']) {
       assert.equal(state._editorGeneration, generation);
       state.editForm.body = 'Source draft after scheduling';
       await state.saveEdit();
-      assert.equal(ui.requests.at(-1).url, `/api/sources/${source}/tickets/same`);
+      assert.equal(ui.requests.at(-1).url, `/api/sources/${source}/tickets/same/edit`);
       assert.equal(state.tickets[0].description, undefined);
     } else {
       assert.equal(state.selectedTicket.scheduled_at, undefined);
@@ -6430,7 +6442,7 @@ test('a schedule started before navigating to a secondary namesake cannot change
   assert.equal(state.selectedTicket.source, 'team');
   assert.equal(state._editorGeneration, generation);
   await state.saveEdit();
-  assert.equal(ui.requests.at(-1).url, '/api/sources/team/tickets/same');
+  assert.equal(ui.requests.at(-1).url, '/api/sources/team/tickets/same/edit');
   assert.equal(ui.writes.at(-1).description, 'Secondary input while primary schedule waits');
 });
 
@@ -6579,9 +6591,19 @@ for (const mobile of [false, true]) {
       state.isMobile = mobile;
       const claimed = deferred();
       const primary = { ...ui.stored(), source: undefined, can_control: true };
-      const other = { ...ui.stored(), id: 'other-ticket', source: source || undefined, description: 'Other body' };
-      ui.respond(async (url, _opts, full) => url.endsWith('/claim') ? claimed.promise
-        : { ok: true, json: async () => url.endsWith('/other-ticket') ? other : full });
+      const other = { ...ui.stored(), id: 'other-ticket', source: source || undefined, description: 'Other body', edit_revision: 'other:base' };
+      other.body = other.description + other.description_tail;
+      const address = source ? '/api/sources/other/tickets/other-ticket' : '/api/tickets/other-ticket';
+      const fetch = ui.ctx.fetch, writes = [];
+      ui.ctx.fetch = async (url, opts) => {
+        if (url === address) return { ok: true, json: async () => other };
+        if (url === address + '/edit' && opts?.method === 'PUT') {
+          const request = JSON.parse(opts.body);
+          writes.push(request);
+          return { ok: true, json: async () => editedTicket(other, request, 'other:saved') };
+        }
+        return url.endsWith('/claim') ? claimed.promise : fetch(url, opts);
+      };
       const pending = state.claimTicket();
       await flushMicrotasks();
       if (mobile) await state.openMobileTicket(other);
@@ -6599,8 +6621,8 @@ for (const mobile of [false, true]) {
       assert.equal(state._editDebounce, timer);
       clearTimeout(timer);
       assert.equal(await state.flushEditSave(), true);
-      assert.equal(ui.requests.at(-1).url, source ? '/api/sources/other/tickets/other-ticket' : '/api/tickets/other-ticket');
-      assert.equal(ui.writes.at(-1).description, 'Unrelated pending input');
+      assert.deepEqual(writes, [{ expected_edit_revision: 'other:base', description: 'Unrelated pending input' }]);
+      assert.deepEqual(ui.writes, [], 'the claimed ticket was not edited');
     });
   }
 }
@@ -6696,7 +6718,11 @@ for (const mode of ['ordinary', 'epic', 'mobile']) {
     }
     assert.equal(ui.stored().description, '# Newer typing\n\n');
     assert.equal(ui.stored().description_tail, tail);
-    assert.ok(ui.writes.every(request => !Object.hasOwn(request, 'body')));
+    assert.deepEqual(ui.writes, [
+      { expected_edit_revision: editRevision, description: '# Submitted\n\n' },
+      { expected_edit_revision: savedRevision(1), description: '# Newer typing\n\n' },
+    ]);
+    assert.ok(ui.requests.filter(r => r.opts?.method === 'PUT').every(r => r.url === '/api/tickets/kon-desc/edit'));
     await ui.close();
   });
 
@@ -6722,7 +6748,7 @@ for (const mode of ['ordinary', 'epic', 'mobile']) {
     await ui.close();
   });
 
-  test(`failed description draft can be retried without replacing newer text: ${mode}`, async () => {
+  test(`description validation rejection allows a corrected draft on the same revision: ${mode}`, async () => {
     const ui = editorUI();
     await ui.open();
     ui.intercept(async () => false);
@@ -6737,8 +6763,10 @@ for (const mode of ['ordinary', 'epic', 'mobile']) {
       assert.equal(ui.state.editForm.body, '# Recover me\n');
     }
     ui.intercept(async () => true);
+    ui.state.editForm.body = '# Corrected\n';
     assert.equal(await ui.save(), true);
-    assert.equal(ui.stored().description, '# Recover me\n');
+    assert.deepEqual(ui.writes.at(-1), { expected_edit_revision: editRevision, description: '# Corrected\n' });
+    assert.equal(ui.stored().description, '# Corrected\n');
     await ui.close();
   });
 }
@@ -6770,7 +6798,7 @@ test('mobile paused-with-history description starts an editor and focuses withou
   assert.equal(ui.stored().description, '# Phone draft\n');
   assert.equal(ui.stored().description_tail, tail);
   assert.deepEqual(vmValue(ui.stored().notes), notes);
-  assert.deepEqual(ui.writes, [{ description: '# Phone draft\n' }]);
+  assert.deepEqual(ui.writes, [{ expected_edit_revision: editRevision, description: '# Phone draft\n' }]);
   ui.close();
 });
 
@@ -6821,8 +6849,8 @@ test('phone description editing permits a successfully loaded empty description'
 for (const boundary of ['breakpoint', 'navigation', 'destroy']) {
   test(`Archive selection cannot submit another ticket's editor on ${boundary}`, async () => {
     const writes = [];
-    const a = { id: 'kon-a', title: 'A', status: 'open', description: '# A\n', path: '/repo' };
-    const b = { id: 'kon-b', title: 'B', status: 'done', kind: 'epic', epic_mode: 'passive', description: '# B\n', path: '/repo', can_edit: true };
+    const a = { id: 'kon-a', title: 'A', status: 'open', description: '# A\n', path: '/repo', edit_revision: editRevision };
+    const b = { id: 'kon-b', title: 'B', status: 'done', kind: 'epic', epic_mode: 'passive', description: '# B\n', path: '/repo', can_edit: true, edit_revision: editRevision };
     const state = loadKontoraState({ fetch: async (url, opts = {}) => {
       const record = url.endsWith('/kon-b') ? b : a;
       if (opts.method === 'PUT') {
@@ -6937,7 +6965,7 @@ for (const boundary of ['tab', 'close', 'selection', 'breakpoint']) {
     if (['close', 'selection'].includes(boundary)) assert.equal(state.editForm.body, '');
     else assert.equal(state.editForm, form);
     await flushMicrotasks();
-    assert.deepEqual(ui.writes, [{ description: '# Flush this draft\n' }]);
+    assert.deepEqual(ui.writes, [{ expected_edit_revision: editRevision, description: '# Flush this draft\n' }]);
     pending.resolve();
     await state._waitEditorSaves('kon-desc');
     assert.equal(ui.stored().description, '# Flush this draft\n');
@@ -7037,7 +7065,7 @@ for (const outcome of ['pending', 'http', 'json', 'identity']) {
     ui.respond(async (_url, opts, full) => {
       if (opts?.method !== 'PUT') return { ok: true, json: async () => full };
       if (outcome === 'pending') await wait.promise;
-      return { ok: outcome !== 'http', json: async () => {
+      return { ok: outcome !== 'http', status: outcome === 'http' ? 503 : 200, json: async () => {
         if (outcome === 'json') throw new Error('broken body');
         return outcome === 'identity' ? {} : full;
       } };
@@ -7058,8 +7086,11 @@ for (const outcome of ['pending', 'http', 'json', 'identity']) {
     if (outcome !== 'pending') {
       await ui.open();
       assert.equal(state.editForm.body, '# Recover me\n');
-      ui.respond(async (_url, _opts, full) => ({ ok: true, json: async () => full }));
-      await ui.save();
+      assert.ok(state.editorFailure());
+      await state.reviewEditorDraft();
+      assert.equal(state.editorReview.rows.length, 0, 'the server already stored this draft');
+      assert.equal(await state.confirmEditorReview(), true);
+      assert.equal(ui.writes.length, 1, 'acceptance does not replay a possibly committed edit');
       await ui.close();
     }
   });
@@ -7072,10 +7103,13 @@ for (const { failure, kind } of ['http', 'json', 'identity'].flatMap(failure =>
     await ui.open();
     const { state } = ui;
     const original = state.editForm.body;
-    ui.respond(async (_url, opts, full) => ({ ok: opts?.method !== 'PUT' || failure !== 'http', json: async () => {
-      if (opts?.method === 'PUT' && failure === 'json') throw new Error('bad body');
-      return opts?.method === 'PUT' && failure === 'identity' ? {} : full;
-    } }));
+    ui.respond(async (_url, opts, full) => {
+      if (opts?.method !== 'PUT') return { ok: true, json: async () => full };
+      return { ok: failure !== 'http', status: failure === 'http' ? 503 : 200, json: async () => {
+        if (failure === 'json') throw new Error('bad body');
+        return failure === 'identity' ? {} : full;
+      } };
+    });
     state.editForm.body = '# Unknown server result\n';
     assert.equal(await ui.save(), false);
     state.editForm.body = original;
@@ -7091,7 +7125,13 @@ for (const { failure, kind } of ['http', 'json', 'identity'].flatMap(failure =>
     assert.equal(state._editorSaves['kon-desc'].draft.description, original);
     if (kind !== 'epic') await ui.open();
     ui.respond(async (_url, _opts, full) => ({ ok: true, json: async () => full }));
-    assert.equal(await ui.save(), true);
+    assert.equal(await ui.save(), false);
+    await state.reviewEditorDraft();
+    assert.equal(state.editorReview.rows[0].current, '# Unknown server result\n');
+    assert.equal(state.editorReview.rows[0].draft, original);
+    assert.equal(ui.writes.length, 1);
+    assert.equal(await state.confirmEditorReview(), true);
+    assert.deepEqual(ui.writes[1], { expected_edit_revision: savedRevision(1), description: original });
     assert.equal(ui.stored().description, original);
     await ui.close();
     await flushMicrotasks();
@@ -7106,7 +7146,7 @@ for (const { failure, kind } of ['http', 'json', 'identity'].flatMap(failure =>
 for (const active of ['ticket', 'epic', 'claim', 'replacement', 'continuation']) {
   test(`editor retirement rechecks ${active} ownership and the latest queue tail`, async () => {
     const state = loadKontoraState();
-    const ticket = { id: 'constructor', description: 'body', status: 'open' };
+    const ticket = { id: 'constructor', description: 'body', status: 'open', edit_revision: editRevision };
     const first = state._loadEditorDraft(ticket, { description: 'body' });
     state._retireEditorState(ticket.id);
     let replacement;
@@ -7242,6 +7282,101 @@ test('description queues accept ticket IDs that match Object.prototype names', a
   }
 });
 
+test('a missing edit revision cannot be replaced with a Claim revision or an unconditional write', async () => {
+  const ui = descriptionEditorUI('', 'same', 'team');
+  delete ui.stored().edit_revision;
+  await ui.open();
+  const { state } = ui;
+  state.editForm.body = 'Retain until I decide';
+  assert.equal(await ui.save(), false);
+  assert.equal(state.editForm.body, 'Retain until I decide');
+  assert.ok(state.editorFailure());
+  ui.stored().edit_revision = 'available-again';
+  await state.reviewEditorDraft(true);
+  assert.equal(state.editForm.body, 'Retain until I decide');
+  assert.equal(await state.confirmEditorReview(), true);
+  assert.equal(state.editForm.body, ui.stored().description);
+  await ui.close();
+  assert.deepEqual(ui.writes, []);
+});
+
+for (const source of ['', 'team']) {
+  for (const outcome of ['409', 'lost response', 'missing revision']) {
+    test(`edit queue stops after ${outcome} until explicit review: ${source || 'primary'}`, async () => {
+      const ui = descriptionEditorUI('', 'same', source);
+      await ui.open();
+      const { state } = ui;
+      const gate = deferred();
+      ui.intercept(async () => { await gate.promise; return true; });
+      ui.respond(async (_url, opts, full) => {
+        if (opts?.method === 'PUT' && ui.writes.length === 1) {
+          if (outcome === 'lost response') throw new Error('offline');
+          if (outcome === 'missing revision') delete full.edit_revision;
+        }
+        return { ok: true, json: async () => full };
+      });
+      state.editForm.body = 'First draft';
+      const first = ui.save();
+      await flushMicrotasks();
+      state.editForm.body = 'Queued draft';
+      const second = ui.save();
+      if (outcome === '409') {
+        Object.assign(ui.stored(), { edit_revision: 'external:version', description: 'Elsewhere',
+          body: 'Elsewhere' + ui.stored().description_tail, branch: 'external-branch' });
+      }
+      gate.resolve();
+      assert.deepEqual(await Promise.all([first, second]), [false, false]);
+      assert.deepEqual(ui.writes, [{ expected_edit_revision: editRevision, description: 'First draft' }]);
+      assert.equal(state.editSaved, false);
+      assert.ok(state.editorFailure());
+      assert.equal(state.editForm.body, 'Queued draft');
+      await ui.close();
+      await ui.open();
+      assert.equal(state.editForm.body, 'Queued draft');
+      assert.equal(await state.flushEditSave(), false);
+      await state.reviewEditorDraft();
+      assert.equal(state.editorReview.rows[0].current, outcome === '409' ? 'Elsewhere' : 'First draft');
+      assert.equal(state.editorReview.rows[0].draft, 'Queued draft');
+      assert.equal(ui.writes.length, 1, 'neither reopen nor review retries a blocked save');
+      const reviewed = ui.stored().edit_revision;
+      assert.equal(await state.confirmEditorReview(), true);
+      assert.deepEqual(ui.writes.slice(1), [{ expected_edit_revision: reviewed, description: 'Queued draft' }]);
+      if (outcome === '409') assert.equal(ui.stored().branch, 'external-branch');
+      assert.equal(ui.stored().description, 'Queued draft');
+      await ui.close();
+    });
+  }
+}
+
+test('a refresh after SSE cannot authorize a queued edit against another writer’s revision', async () => {
+  const ui = descriptionEditorUI();
+  await ui.open();
+  const { state } = ui;
+  const gate = deferred();
+  ui.respond(async (_url, opts, full) => {
+    if (opts?.method === 'PUT' && ui.writes.length === 1) {
+      Object.assign(ui.stored(), { edit_revision: 'external', description: 'External edit',
+        body: 'External edit' + full.description_tail });
+      state.applyTicketUpdate(state.boardEntry(ui.stored()));
+      await gate.promise;
+    }
+    return { ok: true, json: async () => full };
+  });
+  state.editForm.body = 'First';
+  const first = ui.save();
+  await flushMicrotasks();
+  state.editForm.body = 'Second';
+  const second = ui.save();
+  gate.resolve();
+  assert.deepEqual(await Promise.all([first, second]), [true, false]);
+  assert.equal(state.selectedTicket.description, 'External edit');
+  assert.deepEqual(ui.writes[1], { expected_edit_revision: savedRevision(1), description: 'Second' });
+  assert.equal(ui.stored().description, 'External edit');
+  assert.equal(state.editForm.body, 'Second');
+  assert.ok(state.editorFailure());
+  await ui.close();
+});
+
 test('editor re-entry keeps changed saves and queued reverts in order', async () => {
   const ui = descriptionEditorUI();
   await ui.open();
@@ -7267,7 +7402,11 @@ test('editor re-entry keeps changed saves and queued reverts in order', async ()
   assert.equal(ui.writes.length, 1, 're-entry must not create a parallel queue');
   pending.resolve();
   assert.deepEqual(await Promise.all([changed, reverted, latest]), [true, true, true]);
-  assert.deepEqual(ui.writes.map(write => write.description), ['# Change\n', '# Description\n\n', '# Latest\n']);
+  assert.deepEqual(ui.writes, [
+    { expected_edit_revision: editRevision, description: '# Change\n' },
+    { expected_edit_revision: savedRevision(1), description: '# Description\n\n' },
+    { expected_edit_revision: savedRevision(2), description: '# Latest\n' },
+  ]);
   assert.equal(ui.stored().description, '# Latest\n');
   assert.equal(state.editForm.body, '# Latest\n');
   assert.equal(state._editorSaves['kon-desc'].ack.description, '# Latest\n');
@@ -7275,7 +7414,7 @@ test('editor re-entry keeps changed saves and queued reverts in order', async ()
 });
 
 for (const kind of ['', 'epic']) {
-  for (const failure of ['truncated', 'missing identity']) {
+  for (const failure of ['truncated', 'missing identity', 'missing revision', 'non-string revision', 'projection']) {
     test(`successful description response must decode a ticket: ${kind || 'ordinary'}, ${failure}`, async () => {
       const ui = descriptionEditorUI(kind);
       await ui.open();
@@ -7285,7 +7424,10 @@ for (const kind of ['', 'epic']) {
         json: async () => {
           if (opts?.method !== 'PUT') return full;
           if (failure === 'truncated') throw new Error('terminated');
-          return {};
+          if (failure === 'missing revision') delete full.edit_revision;
+          if (failure === 'non-string revision') full.edit_revision = 42;
+          if (failure === 'projection') return { id: full.id, edit_revision: full.edit_revision };
+          return failure === 'missing identity' ? {} : full;
         },
       }));
       ui.state.editForm.body = '# Persisted but unacknowledged\n';
@@ -7296,8 +7438,11 @@ for (const kind of ['', 'epic']) {
       assert.equal(ui.state._editorSaves[original.id].ack.description, '# Description\n\n');
       assert.equal(ui.state.editForm.body, '# Persisted but unacknowledged\n');
       assert.ok(ui.state.error);
-      ui.respond(async (_url, _opts, full) => ({ ok: true, json: async () => full }));
-      assert.equal(await ui.save(), true);
+      assert.equal(await ui.save(), false);
+      await ui.state.reviewEditorDraft();
+      assert.equal(ui.state.editorReview.rows.length, 0);
+      assert.equal(await ui.state.confirmEditorReview(), true);
+      assert.equal(ui.writes.length, 1);
       await ui.close();
     });
   }
@@ -7425,12 +7570,12 @@ test("the editor hides the newline the frontmatter left on the body", async () =
     const state = loadKontoraState({
       fetch: async (url, options) => {
         sent = JSON.parse(options.body);
-        return { ok: true, json: async () => ({ id: "kon-1", status: "open", body: c.body + "typed" }) };
+        return { ok: true, json: async () => editedTicket(state.selectedTicket, sent, savedRevision(1)) };
       },
     });
     state.configCache = { projects: [], pipelines: [], agents: [] };
     state.$nextTick = async () => {};
-    state.selectedTicket = { id: "kon-1", status: "open", body: c.body };
+    state.selectedTicket = { id: "kon-1", status: "open", body: c.body, edit_revision: editRevision };
     state.tickets = [{ id: "kon-1", status: "open" }];
 
     await state.startEditing();
@@ -7442,9 +7587,8 @@ test("the editor hides the newline the frontmatter left on the body", async () =
     assert.equal(sent, null, c.name);
 
     state.editForm.body += "typed";
-    await state.saveEdit();
-    assert.equal(sent.description, c.body + "typed", c.name);
-    assert.equal(Object.hasOwn(sent, 'body'), false, c.name);
+    assert.equal(await state.saveEdit(), true, c.name);
+    assert.deepEqual(sent, { expected_edit_revision: editRevision, description: c.body + 'typed' }, c.name);
   }
 });
 
@@ -7683,11 +7827,12 @@ test("init refreshes child membership on relevant events without changing explic
   for (const choice of ['inherit', 'none', 'pipeline:child']) {
     const listeners = {};
     const requests = [];
-    let fresh = { id: 'kon-child', status: 'open', path: '/repo', pipeline: '', description: '', parent: { id: 'kon-parent' }, epic_child: true };
+    let fresh = { id: 'kon-child', status: 'open', path: '/repo', pipeline: '', description: '', edit_revision: editRevision, parent: { id: 'kon-parent' }, epic_child: true };
     const state = loadKontoraState({
       EventSource: class { addEventListener(name, fn) { listeners[name] = fn; } close() {} },
       fetch: async (url, options = {}) => {
         requests.push({ url, ...options });
+        if (options.method === 'PUT') fresh = editedTicket(fresh, JSON.parse(options.body), savedRevision(1));
         return { ok: true, json: async () => ({ ...fresh }) };
       },
     });
@@ -7719,10 +7864,10 @@ test("init refreshes child membership on relevant events without changing explic
       assert.equal(state.editForm.pipeline, '', event);
       assert.equal(state.selectedTicket.pipeline, '', event);
     }
-    await state.saveEdit();
+    assert.equal(await state.saveEdit(), true);
     const put = requests.find(r => r.method === 'PUT');
-    assert.ok(put);
-    assert.equal(Object.hasOwn(JSON.parse(put.body), 'pipeline'), false, 'body autosave does not write the preview');
+    assert.equal(put.url, '/api/tickets/kon-child/edit');
+    assert.deepEqual(JSON.parse(put.body), { expected_edit_revision: editRevision, description: 'local body' }, 'body autosave does not write the preview');
     listeners.ticket_deleted({ data: JSON.stringify({ id: 'kon-child' }) });
     assert.equal(state.initModal, false, 'deleting the child closes its start form');
   }
@@ -7872,11 +8017,11 @@ test("edit path requests preserve pipelines, omit empty branches and send custom
     const state = loadKontoraState({
       fetch: async (_url, options) => {
         sent = JSON.parse(options.body);
-        return { ok: true, json: async () => ({ id: "kon-1", path: "~/projects/widget-api", branch: c.edited, pipeline: c.pipeline || '' }) };
+        return { ok: true, json: async () => editedTicket(state.selectedTicket, sent, savedRevision(1)) };
       },
     });
     state.configCache = { projects: EDIT_PROJECTS };
-    state.selectedTicket = { id: "kon-1", status: 'open', description: '', path: "~/projects/kontora", branch: c.selected, pipeline: c.pipeline || '' };
+    state.selectedTicket = { id: "kon-1", status: 'open', description: '', edit_revision: editRevision, path: "~/projects/kontora", branch: c.selected, pipeline: c.pipeline || '' };
     state.$nextTick = async () => {};
     await state.startEditing();
     state.editForm = {
@@ -7889,15 +8034,11 @@ test("edit path requests preserve pipelines, omit empty branches and send custom
     };
     state.tickets = [];
 
-    await state.onEditPathChange();
-
-    assert.ok(sent, c.name);
-    assert.equal(Object.hasOwn(sent, 'pipeline'), false, c.name);
-    if (c.wantBranch) {
-      assert.equal(sent.branch, c.wantBranch, c.name);
-    } else {
-      assert.equal(Object.hasOwn(sent, "branch"), false, c.name);
-    }
+    assert.equal(await state.onEditPathChange(), true, c.name);
+    assert.deepEqual(sent, {
+      expected_edit_revision: editRevision, path: '~/projects/widget-api', agent: 'pi-opus',
+      ...(c.wantBranch ? { branch: c.wantBranch } : {}),
+    }, c.name);
   }
 });
 
@@ -8351,15 +8492,15 @@ test("opening another ticket never writes the previous body onto it", async () =
       fetch: async (url, options) => {
         if (options?.method === "PUT") {
           puts.push({ url, body: JSON.parse(options.body) });
-          return { ok: true, json: async () => ({ id: url.split("/").pop() }) };
+          return { ok: true, json: async () => editedTicket(state.tickets[0], puts.at(-1).body, savedRevision(1)) };
         }
         return { ok: true, json: async () => other };
       },
     });
     state.closeTerminal = () => {};
     state.openTerminal = () => {};
-    state.tickets = [{ id: "kon-1", title: "One", status: "todo", kontora: true, body: "old" }, other];
-    state.selectedTicket = state.tickets[0];
+    state.tickets = [{ id: "kon-1", title: "One", status: "todo", kontora: true }, other];
+    state.selectedTicket = { ...state.tickets[0], body: 'old', edit_revision: editRevision };
     state.configCache = {};
     state.$nextTick = async () => {};
     await state.startEditing();
@@ -8371,7 +8512,7 @@ test("opening another ticket never writes the previous body onto it", async () =
     c.act(state);
     await new Promise((resolve) => setTimeout(resolve, c.wait));
 
-    assert.deepEqual(puts, [{ url: "/api/tickets/kon-1", body: { description: "typed" } }], c.name);
+    assert.deepEqual(puts, [{ url: '/api/tickets/kon-1/edit', body: { expected_edit_revision: editRevision, description: 'typed' } }], c.name);
     assert.equal(state._editDebounce, null, c.name);
     assert.equal(state.editing, false, c.name);
     assert.equal(state.editingBody, false, c.name);
@@ -11668,7 +11809,7 @@ test("init and detail edit the stored agent override, not the resolved agent", a
 
   state.selectedTicket = {
     id: "kon-edit", status: "open", path: "/work/other", pipeline: "default",
-    agent: "claude", body: "",
+    agent: "claude", body: "", edit_revision: editRevision,
   };
   await state.startEditing();
   assert.equal(state.editForm.agent, "");
@@ -11707,7 +11848,7 @@ test("path changes preserve an explicit override equal to the old project defaul
 
   state.selectedTicket = {
     id: "kon-edit", status: "open", path: "/work/old", pipeline: "default",
-    agent: "claude", agent_override: true, body: "",
+    agent: "claude", agent_override: true, body: "", edit_revision: editRevision,
   };
   await state.startEditing();
   state.editForm.path = "/work/new";
@@ -11716,7 +11857,7 @@ test("path changes preserve an explicit override equal to the old project defaul
 
   state.selectedTicket = {
     id: "kon-inherit", status: "open", path: "/work/old", pipeline: "default",
-    agent: "claude", body: "",
+    agent: "claude", body: "", edit_revision: editRevision,
   };
   await state.startEditing();
   state.editForm.path = "/work/new";
@@ -11751,7 +11892,7 @@ test("detail saves adding or clearing an override even when the resolved name is
           ok: true,
           json: async () => ({
             id: "kon-edit", status: "open", path: "/work/repo", pipeline: "default",
-            agent: agent || "claude", agent_override: !!agent, body: "",
+            agent: agent || "claude", agent_override: !!agent, body: "", edit_revision: savedRevision(requests.length),
           }),
         };
       },
@@ -11760,21 +11901,21 @@ test("detail saves adding or clearing an override even when the resolved name is
   state.tickets = [];
   state.selectedTicket = {
     id: "kon-edit", status: "open", path: "/work/repo", pipeline: "default",
-    agent: "claude", body: "",
+    agent: "claude", body: "", edit_revision: editRevision,
   };
   await state.startEditing();
   state.editForm.agent = "claude";
-  await state.saveEdit();
-  assert.equal(requests[0].agent, "claude");
+  assert.equal(await state.saveEdit(), true);
+  assert.deepEqual(requests[0], { expected_edit_revision: editRevision, agent: 'claude' });
 
   state.selectedTicket = {
     id: "kon-edit", status: "open", path: "/work/repo", pipeline: "default",
-    agent: "codex", agent_override: true, body: "",
+    agent: "codex", agent_override: true, body: "", edit_revision: 'fresh:codex',
   };
   await state.startEditing();
   state.editForm.agent = "";
-  await state.saveEdit();
-  assert.equal(requests[1].agent, "");
+  assert.equal(await state.saveEdit(), true);
+  assert.deepEqual(requests[1], { expected_edit_revision: 'fresh:codex', agent: '' });
 });
 
 test("agent picker keyboard movement wraps and scrolls with list scrollTop", () => {
@@ -21747,9 +21888,9 @@ test("the brief seeds the description editor and saves only the description", as
     fetch: async (url, opts) => {
       seen.push({ url, ...opts });
       if (!opts || !opts.method || opts.method === "GET") {
-        return { ok: true, json: async () => ({ ...EPIC_TICKETS[0], body: "\n# Epics\n\n## Description\n\nWhy.\n", notes: [] }) };
+        return { ok: true, json: async () => ({ ...EPIC_TICKETS[0], body: "\n# Epics\n\n## Description\n\nWhy.\n", notes: [], edit_revision: editRevision }) };
       }
-      return { ok: true, json: async () => ({ ...EPIC_TICKETS[0], body: JSON.parse(opts.body).description }) };
+      return { ok: true, json: async () => editedTicket(EPIC_TICKETS[0], JSON.parse(opts.body), savedRevision(1)) };
     },
   });
   state.tickets = EPIC_TICKETS;
@@ -21767,9 +21908,9 @@ test("the brief seeds the description editor and saves only the description", as
   await state.epicSaveBrief();
 
   assert.equal(seen.length, 1);
-  assert.equal(seen[0].url, "/api/tickets/kon-e7c1");
+  assert.equal(seen[0].url, "/api/tickets/kon-e7c1/edit");
   assert.equal(seen[0].method, "PUT");
-  assert.deepEqual(JSON.parse(seen[0].body), { description: "\n# Epics\n\n## Description\n\nBecause.\n" });
+  assert.deepEqual(JSON.parse(seen[0].body), { expected_edit_revision: editRevision, description: "\n# Epics\n\n## Description\n\nBecause.\n" });
   assert.equal(state.selectedEpic.body, "\n# Epics\n\n## Description\n\nBecause.\n");
   assert.equal(state.epicBriefSaved, true);
 
@@ -21808,7 +21949,8 @@ function epicSupervisorUI({ mobile = false, status = 'in_progress', mode = 'agen
   const epic = { id: 'kon-e7c1', title: 'Supervised epic', kind: 'epic', kontora: true, path: '/r/kontora',
     status, epic_execution: mode, agent: 'claude', agent_override: true,
     stage: mode === 'agent' ? 'default' : '', stages: mode === 'agent' ? ['default'] : [],
-    body: '\n# Brief\n', branch: 'epic/integration', history: [] };
+    body: '\n# Brief\n', branch: 'epic/integration', history: [], edit_revision: editRevision };
+  let edits = 0;
   const location = { protocol: 'http:', host: 'localhost:8080', hash: '#/' };
   const containers = Object.fromEntries([
     'terminal-session', 'terminal-container-mobile', 'epic-terminal-session', 'epic-terminal-mobile',
@@ -21831,9 +21973,10 @@ function epicSupervisorUI({ mobile = false, status = 'in_progress', mode = 'agen
     },
     fetch: async (url, opts = {}) => {
       requests.push({ url, ...opts });
-      if (opts.method === 'PUT') {
-        Object.assign(epic, JSON.parse(opts.body));
-        if (typeof epic.description === 'string') epic.body = epic.description;
+      if (opts.method === 'PUT' && url.endsWith('/edit')) {
+        const request = JSON.parse(opts.body);
+        if (request.expected_edit_revision !== epic.edit_revision) return { ok: false, status: 409, json: async () => ({ error: 'edit conflict' }) };
+        Object.assign(epic, editedTicket(epic, request, savedRevision(++edits)));
       }
       if (url.endsWith('/init')) Object.assign(epic, { status: 'todo', epic_execution: 'agent' });
       if (url.endsWith('/pause')) epic.status = 'paused';
@@ -22963,8 +23106,8 @@ test('brief navigation saves the previous epic draft and ignores late detail res
   requests.length = 0;
   await state.epicRunDetails();
   assert.equal(requests.filter(r => r.method === 'PUT').length, 1);
-  assert.equal(requests[0].url, '/api/tickets/' + epic.id);
-  assert.deepEqual(JSON.parse(requests[0].body), { description: '\n# Updated brief' });
+  assert.equal(requests[0].url, `/api/tickets/${epic.id}/edit`);
+  assert.deepEqual(JSON.parse(requests[0].body), { expected_edit_revision: editRevision, description: '\n# Updated brief' });
   assert.equal(state.selectedTicket.body, '\n# Updated brief');
   assert.equal(state.selectedEpic, null);
   assert.equal(state._epicBriefDebounce, null);
@@ -22986,7 +23129,7 @@ test('a failed brief save keeps the draft instead of starting or opening supervi
   await state.openEpic(epic.id);
   state.epicEditingBrief = true;
   state.editForm.body = 'Unsaved brief';
-  ctx.fetch = async () => ({ ok: false, json: async () => ({ error: 'save rejected' }) });
+  ctx.fetch = async () => ({ ok: false, status: 400, json: async () => ({ error: 'save rejected' }) });
   await state.epicStart();
   assert.equal(state.initModal, false);
   assert.equal(state.selectedEpic.id, epic.id);
@@ -23034,7 +23177,7 @@ for (const action of ['start', 'run details', 'ticket', 'epic', 'close', 'route'
         if (opts?.method === 'PUT') {
           puts++;
           await gate.promise;
-          if (!ok) return { ok: false, json: async () => ({ error: 'save rejected' }) };
+          if (!ok) return { ok: false, status: 400, json: async () => ({ error: 'save rejected' }) };
         }
         return originalFetch(url, opts);
       };
@@ -23114,7 +23257,7 @@ for (const ok of [true, false]) {
         const index = bodies.length;
         bodies.push(JSON.parse(opts.body).description);
         await gates[index].promise;
-        if (index === 1 && !ok) return { ok: false, json: async () => ({ error: 'new draft rejected' }) };
+        if (index === 1 && !ok) return { ok: false, status: 400, json: async () => ({ error: 'new draft rejected' }) };
       }
       return originalFetch(url, opts);
     };
@@ -23522,8 +23665,8 @@ test('switching epics flushes the previous brief without writing onto the next e
   await state.openEpic(other.id);
   assert.equal(state.selectedEpic.id, other.id);
   const saves = requests.filter(r => r.method === 'PUT');
-  assert.deepEqual(saves.map(r => r.url), ['/api/tickets/' + epic.id]);
-  assert.deepEqual(JSON.parse(saves[0].body), { description: '\n# Previous draft' });
+  assert.deepEqual(saves.map(r => r.url), [`/api/tickets/${epic.id}/edit`]);
+  assert.deepEqual(JSON.parse(saves[0].body), { expected_edit_revision: editRevision, description: '\n# Previous draft' });
   assert.equal(state.epicEditingBrief, false);
   state.closeEpic();
 });
@@ -25480,18 +25623,20 @@ for (const secondary of [false, true]) for (const editing of [false, true]) {
       if (url === '/api/sources/team/tickets?archived=include') return { ok: true, json: async () => ({ tickets: secondary ? [ticket] : [], archived_count: 0 }) };
       assert.equal(state.selectedTicket.history.length, 1, 'list snapshots preserve detail-only fields until detail refresh');
       assert.equal(state.selectedTicket.notes.length, 1);
-      return { ok: true, json: async () => ({ ...ticket, body: 'Current body', description: 'Current body', description_tail: '' }) };
+      return { ok: true, json: async () => ({ ...ticket, body: 'Current body', description: 'Current body', description_tail: '', edit_revision: 'current' }) };
     } });
     state._boardRaf = 1;
     state.updateFavicon = () => {};
-    state.selectedTicket = { ...ticket, revision: 'reviewed', body: 'Reviewed body', history: [{ stage: 'code' }], notes: [{ id: 'kept' }] };
+    state.selectedTicket = { ...ticket, revision: 'reviewed', edit_revision: editRevision, body: 'Reviewed body', history: [{ stage: 'code' }], notes: [{ id: 'kept' }] };
+    state.configCache = {};
+    if (editing) await state.startEditing();
     state.editForm.body = 'Unsaved draft';
-    state.editing = editing;
     if (secondary) state.secondaryTickets = [ticket];
     else state.tickets = [ticket];
     await state.resyncTickets();
     assert.equal(requests.filter(url => url.endsWith('/reviewed')).length, 1);
     assert.equal(state.selectedTicket.body, editing ? 'Reviewed body' : 'Current body');
+    assert.equal(state.selectedTicket.edit_revision, editing ? editRevision : 'current');
     assert.equal(state.editForm.body, 'Unsaved draft');
     assert.equal(state.selectedTicket.revision, secondary || editing ? 'reviewed' : 'new');
   });
@@ -25626,14 +25771,14 @@ for (const failure of ['unavailable', 'HTTP failure', 'rejection']) {
     let mode = failure, timer = 0, recovery;
     const sibling = deferred();
     const ticket = { id: 'draft', source: 'team', title: 'Draft', status: 'open', can_edit: true,
-      can_claim: true, revision: 'reviewed', description: 'Server text', description_tail: '' };
+      can_claim: true, revision: 'reviewed', edit_revision: editRevision, description: 'Server text', description_tail: '' };
     const { state } = loadKontoraContext({ EventSource: makeEventSourceFake(streams),
       setTimeout: cb => { timers.set(++timer, cb); return timer; },
       clearTimeout: id => timers.delete(id),
       fetch: async (url, options) => {
         if (options?.method === 'PUT') {
           writes.push({ url, body: JSON.parse(options.body) });
-          return { ok: true, json: async () => ({ ...ticket, ...writes.at(-1).body }) };
+          return { ok: true, json: async () => editedTicket(ticket, writes.at(-1).body, savedRevision(1)) };
         }
         if (url === '/api/tickets') return { ok: true, json: async () => ({ tickets: [] }) };
         if (url === '/api/sources/team/tickets/draft') return { ok: true, json: async () => ticket };
@@ -25699,7 +25844,7 @@ for (const failure of ['unavailable', 'HTTP failure', 'rejection']) {
     assert.equal(state.editing, true);
     assert.equal(state.editForm.body, 'Unsaved text');
     assert.equal(await state.flushEditSave(), true);
-    assert.deepEqual(writes, [{ url: '/api/sources/team/tickets/draft', body: { description: 'Unsaved text' } }]);
+    assert.deepEqual(writes, [{ url: '/api/sources/team/tickets/draft/edit', body: { expected_edit_revision: editRevision, description: 'Unsaved text' } }]);
     assert.equal(state._editorSaves['team/draft'].ack.description, 'Unsaved text');
     mode = 'deleted';
     streams[0].emit('ticket_sources_changed');
@@ -25725,8 +25870,9 @@ for (const secondary of [false, true]) for (const editing of [false, true]) {
     state._boardRaf = 1;
     state.updateFavicon = () => {};
     state.companionRefresh = () => {};
-    state.selectedTicket = { ...ticket, revision: 'reviewed', body: 'Reviewed body' };
-    state.editing = editing;
+    state.selectedTicket = { ...ticket, revision: 'reviewed', edit_revision: editRevision, body: 'Reviewed body' };
+    state.configCache = {};
+    if (editing) await state.startEditing();
     state.editForm.body = 'Unsaved draft';
     if (secondary) state.secondaryTickets = [ticket]; else state.tickets = [ticket];
     state.connectSSE();
@@ -25736,16 +25882,17 @@ for (const secondary of [false, true]) for (const editing of [false, true]) {
     assert.equal(detailReads.length, 1, 'overlapping resync readers share one detail decode');
     streams[0].emit(secondary ? 'secondary_ticket_updated' : 'ticket_updated', { ...ticket, title: 'Newer event' });
     state.editForm.body = 'Typed during decode';
-    detailReads[0].resolve({ ...ticket, body: 'Overtaken body' });
+    detailReads[0].resolve({ ...ticket, body: 'Overtaken body', edit_revision: 'overtaken' });
     await flushMicrotasks();
     assert.equal(detailReads.length, 2, 'one event requires one shared retry');
     const entries = secondary ? state.secondaryTickets : state.tickets;
     assert.equal(entries.find(t => t.id === 'shared').title, 'Newer event');
     if (secondary || !editing) assert.equal(state.selectedTicket.title, 'Newer event');
-    detailReads[1].resolve({ ...ticket, title: 'Latest', body: 'Latest body' });
+    detailReads[1].resolve({ ...ticket, title: 'Latest', body: 'Latest body', edit_revision: 'latest' });
     await flushMicrotasks();
     assert.equal(detailReads.length, 2, 'successful peers cannot invalidate each other');
     assert.equal(state.selectedTicket.body, editing ? 'Reviewed body' : 'Latest body');
+    assert.equal(state.selectedTicket.edit_revision, editing ? editRevision : 'latest');
     assert.equal(state.selectedTicket.revision, secondary || editing ? 'reviewed' : 'new');
     assert.equal(state.editForm.body, 'Typed during decode');
     streams[0].emit('open');
@@ -25753,7 +25900,7 @@ for (const secondary of [false, true]) for (const editing of [false, true]) {
     assert.equal(detailReads.length, 3, 'a later reconnect still refreshes detail');
     state.selectedTicket = { id: 'other', status: 'open', body: 'Other body' };
     state._ticketDetailSeq++;
-    detailReads[2].resolve({ ...ticket, body: 'Late body' });
+    detailReads[2].resolve({ ...ticket, body: 'Late body', edit_revision: 'late' });
     await flushMicrotasks();
     assert.equal(state.selectedTicket.body, 'Other body');
   });
@@ -25803,7 +25950,7 @@ test('a pending reconnect detail cannot close an editor after its source becomes
   state.updateFavicon = () => {};
   state.companionRefresh = () => {};
   state.secondaryTickets = [ticket];
-  state.selectedTicket = { ...ticket };
+  state.selectedTicket = { ...ticket, edit_revision: editRevision };
   await state.startEditing();
   state.editingBody = true;
   state.editForm.body = 'Pending draft';
@@ -25814,7 +25961,7 @@ test('a pending reconnect detail cannot close an editor after its source becomes
   available = false;
   streams[0].emit('ticket_sources_changed');
   await flushMicrotasks();
-  decoding.resolve({ ...ticket, description: 'Stale detail', revision: 'unreviewed' });
+  decoding.resolve({ ...ticket, description: 'Stale detail', revision: 'unreviewed', edit_revision: 'stale' });
   await flushMicrotasks();
   assert.equal(state.selectedTicket?.id, 'editing');
   assert.equal(state.selectedTicket.description, 'Reviewed');

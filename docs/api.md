@@ -87,6 +87,7 @@ When the web server is enabled, the following endpoints are exposed:
 | `POST /api/tickets/{id}/unparent-if` | Clear a child's parent only if `{"expected_parent":"EPIC_ID"}` matches. Use this route when a client must refuse older daemons that ignore the field on `/unparent`. |
 | `PUT /api/tickets/{id}/children` | Set an epic's display order (`{"children":["CHILD_ID"]}`). Does not change membership or execution order. |
 | `PUT /api/tickets/{id}` | Update an editable ticket's description, full body or frontmatter fields (`description`, `body`, `pipeline`, `path`, `agent`, `branch`, `base_branch`, `notify`, `notify_channels`). An absent notify key leaves that field unchanged. `notify: []` stores persistent Off; `notify_channels: []` removes the route override. Unknown statuses or channels return 400. See [notifications](tickets.md#notifications). |
+| `PUT /api/tickets/{id}/edit` | Save [editor changes](#guarded-ticket-edits) only if the edit revision matches. |
 | `PUT /api/tickets/{id}/body` | Replace the full body only if the expected body hash matches. See [Description and full-body updates](#description-and-full-body-updates). |
 | `POST /api/tickets/upload` | Import tickets from raw `.md` file content (multipart form). Requires `X-Kontora-Confirm: upload-tickets`. Every uploaded ticket arrives as an `open` draft: the status is clamped, and any `scheduled_at` and `supervisor_state` are dropped. |
 | `POST /api/tickets/{id}/plannotator-review` | Open the ticket's branch diff in Plannotator. Requires a non-graph ticket in `human_review`. Submitted feedback routes the ticket to the built-in rework stage. See [plannotator](configuration.md#plannotator). |
@@ -736,6 +737,7 @@ configured source ID, never a client-supplied filesystem path.
 | `GET /api/sources/{source}/tickets` | Secondary tickets across all statuses. |
 | `GET /api/sources/{source}/tickets/{id}` | Source-local detail, relations, revision, and capabilities. |
 | `PUT /api/sources/{source}/tickets/{id}` | Existing editable fields, regardless of status. Rejects unknown or lifecycle fields. |
+| `PUT /api/sources/{source}/tickets/{id}/edit` | Save [editor changes](#guarded-ticket-edits) in this source only. |
 | `POST /api/sources/{source}/tickets/{id}/claim` | Claim into primary using `{"revision":"REVIEWED_REVISION"}` and optional `settings`. Returns primary detail without starting execution. |
 
 The secondary list returns a JSON array of all tickets if you omit `archived`.
@@ -1797,9 +1799,29 @@ to check its current status. The original request may have succeeded. Do not
 replay the POST automatically or fall back to `/move`. Require a fresh inspection
 before offering another completion.
 
+## Guarded ticket edits
+
+Read the ticket before editing. Use `GET /api/ticket/{id}` or `GET /api/tickets/{id}` on the primary board. For a secondary board, use `GET /api/sources/{source}/tickets/{id}`. If `document_deferred` is true, fetch `?view=compact` first. Keep the opaque `edit_revision` from the detail response.
+
+Send `PUT /api/tickets/{id}/edit` or `PUT /api/sources/{source}/tickets/{id}/edit` to the same board. Copy `edit_revision` into `expected_edit_revision` and include only the fields you changed. For example, replace the revision below with the value you received:
+
+```json
+{
+  "expected_edit_revision": "revision-from-detail",
+  "description": "# Revised title\n\nNew description.\n",
+  "branch": "work/revised-title"
+}
+```
+
+Include at least one of `description`, `pipeline`, `path`, `agent`, `branch` or `base_branch`. The server rejects nulls, duplicate keys and other fields, including `body`, `inputs` and `notify`, with 400. The usual edit permissions and field checks still apply.
+
+The revision covers all six fields, including the exact whitespace before `## Notes`. Changes to Notes or later sections alone do not invalidate the revision. The server keeps the latest tail when it applies the edit. If any file bytes change between that read and the save-time check, the server refuses the write.
+
+On success, the server returns 200 with the full saved ticket and its `edit_revision`. Use those values for the next edit. A stale revision or a conflicting file change returns 409. Fetch the ticket again and compare your draft with the current fields. If the server omits `edit_revision` or lacks the `/edit` route, do not retry through the generic update route.
+
 ## Description and full-body updates
 
-Send `{"description":"# Title\n\nNew description.\n\n"}` to replace the prefix before the first recognized `## Notes` line. Recognition ignores surrounding whitespace. The server preserves everything from that heading onward, including later sections and unknown note formatting. Description and note writes share a transaction, so a stale description draft cannot remove acknowledged notes.
+On the generic ticket update routes, send `{"description":"# Title\n\nNew description.\n\n"}` to replace the prefix before the first recognized `## Notes` line. Recognition ignores surrounding whitespace. The server preserves everything from that heading onward, including later sections and unknown note formatting. Description and note writes share a transaction, so a stale description draft cannot remove acknowledged notes.
 
 - Omitted or null `description` makes no description-only update; an empty string clears the prefix.
 - A description containing a recognized `## Notes` line returns 400.
@@ -1814,7 +1836,7 @@ Use the exact detail endpoint, `GET /api/ticket/{id}`, to check for description 
 
 Full and compact detail responses include `description` and `description_tail`, even when empty. Board lists and ticket events omit both fields. `description_tail` runs from the `## Notes` heading through the end of the body, including later sections. Remote `kontora view --notes TICKET_ID` prints that field without a pager. Remote `kontora view --last 5 TICKET_ID` prints from the start of the fifth-last note in `body` and retains later sections. Legacy notes without bylines also count. See [view flags](cli.md#kontora-view-ticket_id) for limits and conflicts.
 
-Browser editors change only `description` and show the protected tail read-only. Saves for one ticket remain ordered across closing and reopening its editor. Failed description drafts remain recoverable in the current page, but do not survive a page reload. Independent browser sessions still use last-write-wins for description edits.
+Browser editors use [guarded ticket edits](#guarded-ticket-edits) and show the protected tail read-only. Saves for one ticket remain ordered across closing and reopening its editor. If a save conflicts or the browser cannot confirm it, the editor stops queued saves and keeps the draft for review. Copy the draft before reloading the page. A reload discards unsaved drafts. Generic updates do not check `edit_revision`.
 
 ## Pull request inputs
 

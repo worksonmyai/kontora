@@ -66,6 +66,9 @@ func (r secondaryMutationRepository) Save(st *app.StoredTicket) error {
 	if err := ticket.RejectImportedOwnership(current.Ticket); err != nil {
 		return err
 	}
+	if err := st.CheckFilePrecondition(current); err != nil {
+		return err
+	}
 	if err := validateSecondaryChanges(current.Ticket, st.Ticket,
 		"summary", "final_summary", "pipeline", "path", "agent", "branch", "base_branch",
 		"notify", "notify_channels", "deps", "links", "parent", "children"); err != nil {

@@ -407,19 +407,25 @@ test('draft barrier drains latest ordinary draft, epic debounce and notification
   }
 });
 
-test('new keystrokes during an ordinary save are acknowledged before execution', async () => {
-  const a = app(); const calls = []; const first = deferred();
-  a.selectedTicket = { ...a.tickets[0], description: 'old' };
+function editingApp() {
+  const a = app();
+  a.selectedTicket = { ...a.tickets[0], description: 'old', edit_revision: 'ticket:initial' };
   a.editing = true; a._editorGeneration = 1; a._editorTicketKey = 'a'; a._bodyLead = '';
   a.editForm = { body: 'old', path: '', agent: '', branch: '', base_branch: '', pipeline: '' };
   a._loadEditorDraft(a.selectedTicket, a._ordinaryEditorDraft());
+  return a;
+}
+
+test('new keystrokes during an ordinary save are acknowledged before execution', async () => {
+  const a = editingApp(); const calls = []; const first = deferred();
   a.editForm.body = 'first';
   const oldFetch = globalThis.fetch;
   globalThis.fetch = async (url, options) => {
     const body = options.body ? JSON.parse(options.body) : null;
     calls.push([options.method, url, body]);
     if (calls.length === 1) await first.promise;
-    return { ok: true, json: async () => ({ ...a.tickets[0], description: body?.description || 'latest', status: options.method === 'POST' ? 'todo' : 'paused' }) };
+    const edit_revision = calls.length === 1 ? 'ticket:intermediate' : 'ticket:latest';
+    return { ok: true, json: async () => ({ ...a.tickets[0], edit_revision, description: body?.description || 'latest', status: options.method === 'POST' ? 'todo' : 'paused' }) };
   };
   try {
     const save = a.saveEdit();
@@ -428,30 +434,64 @@ test('new keystrokes during an ordinary save are acknowledged before execution',
     a.editForm.body = 'latest';
     first.resolve(); await save;
     assert.equal((await execution).outcome, 'success');
-    assert.deepEqual(calls.map(([method, url]) => [method, url]), [['PUT', '/api/tickets/a'], ['PUT', '/api/tickets/a'], ['POST', '/api/tickets/a/retry']]);
-    assert.equal(calls[1][2].description, 'latest');
+    assert.deepEqual(calls, [
+      ['PUT', '/api/tickets/a/edit', { expected_edit_revision: 'ticket:initial', description: 'first' }],
+      ['PUT', '/api/tickets/a/edit', { expected_edit_revision: 'ticket:intermediate', description: 'latest' }],
+      ['POST', '/api/tickets/a/retry', null],
+    ]);
     assert.equal(a._editorSaves.a.ack.description, 'latest');
   } finally { globalThis.fetch = oldFetch; }
 });
+
+for (const failure of ['conflict', 'missing revision', 'wrong source', 'lost response']) {
+  test(`an edit ${failure} stops queued saves and blocks execution without losing the latest draft`, async t => {
+    const a = editingApp(), first = deferred(), calls = [];
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+      calls.push([options.method, url, JSON.parse(options.body || 'null')]);
+      await first.promise;
+      if (failure === 'lost response') throw new TypeError('Connection lost');
+      if (failure === 'conflict') return { ok: false, status: 409, json: async () => ({ error: 'Ticket changed' }) };
+      const ack = { ...a.tickets[0], description: 'first' };
+      if (failure === 'wrong source') Object.assign(ack, { source: 'other', edit_revision: 'other:next' });
+      return { ok: true, status: 200, json: async () => ack };
+    });
+    a.editForm.body = 'first';
+    const saving = a.saveEdit();
+    await until(() => calls.length === 1);
+    a.editForm.body = 'latest';
+    const queued = a.saveEdit();
+    first.resolve();
+    assert.equal(await saving, false);
+    assert.equal(await queued, false);
+    assert.equal((await a.dispatchLifecycle('a', 'retry')).outcome, 'save-failed');
+    assert.deepEqual(calls, [['PUT', '/api/tickets/a/edit', { expected_edit_revision: 'ticket:initial', description: 'first' }]]);
+    assert.equal(a._editorSaves.a.ack.description, 'old');
+    assert.equal(a._editorSaves.a.draft.description, 'latest');
+    assert.equal(a.editForm.body, 'latest');
+  });
+}
 
 test('epic execution drains the actual brief debounce and retains failed drafts', async () => {
   for (const ok of [true, false]) {
     const a = app(); const calls = [];
     a.tickets[0] = { ...a.tickets[0], kind: 'epic', epic_execution: 'agent' };
-    a.selectedEpic = a._epicDetail = { ...a.tickets[0], description: 'old' };
+    a.selectedEpic = a._epicDetail = { ...a.tickets[0], description: 'old', edit_revision: 'brief:initial' };
     a.editForm = { body: 'new brief' }; a._editorGeneration = 1;
     a._loadEditorDraft(a.selectedEpic, { description: 'old' });
     a._epicBriefDebounce = setTimeout(() => assert.fail('debounce was not drained'), 1000);
     const oldFetch = globalThis.fetch;
     globalThis.fetch = async (url, options) => {
-      calls.push([url, options.method]);
-      return { ok, json: async () => ok ? { ...a.tickets[0], description: 'new brief', status: options.method === 'POST' ? 'todo' : 'paused' } : { error: 'save denied' } };
+      calls.push([url, options.method, options.body ? JSON.parse(options.body) : null]);
+      return { ok, status: ok ? 200 : 409, json: async () => ok ? { ...a.tickets[0], description: 'new brief', edit_revision: 'brief:saved', status: options.method === 'POST' ? 'todo' : 'paused' } : { error: 'save denied' } };
     };
     try {
       const result = await a.dispatchLifecycle('a', 'retry');
       assert.equal(result.outcome, ok ? 'success' : 'save-failed');
       assert.equal(a._epicBriefDebounce, null);
-      assert.deepEqual(calls.map(c => c[1]), ok ? ['PUT', 'POST'] : ['PUT']);
+      assert.deepEqual(calls, [
+        ['/api/tickets/a/edit', 'PUT', { expected_edit_revision: 'brief:initial', description: 'new brief' }],
+        ...(ok ? [['/api/tickets/a/retry', 'POST', null]] : []),
+      ]);
       assert.equal(a.editForm.body, 'new brief');
     } finally { clearTimeout(a._epicBriefDebounce); globalThis.fetch = oldFetch; }
   }
@@ -461,7 +501,7 @@ for (const boundary of ['initially read-only', 'permission revoked', 'detail per
   test(`epic brief retains forbidden drafts without trapping navigation: ${boundary}`, async t => {
     const a = app();
     a.tickets[0] = { ...a.tickets[0], kind: 'epic', epic_execution: 'agent', can_edit: boundary !== 'initially read-only' };
-    a.selectedEpic = a._epicDetail = { ...a.tickets[0], description: 'old' };
+    a.selectedEpic = a._epicDetail = { ...a.tickets[0], description: 'old', edit_revision: 'brief:initial' };
     a.editForm = { body: 'old' }; a._editorGeneration = 1;
     a._loadEditorDraft(a.selectedEpic, { description: 'old' });
     a._blockAnchor = () => null; a._anchorEditor = () => {}; a.$nextTick = fn => fn();
@@ -490,7 +530,7 @@ for (const boundary of ['initially read-only', 'permission revoked', 'detail per
     assert.equal(a.selectedEpic, null);
     assert.equal(a._editorSaves.a.draft.description, 'retained brief');
     assert.equal(writes, 0);
-    a._loadEditorDraft({ id: 'a' }, { description: 'old' });
+    a._loadEditorDraft({ id: 'a', edit_revision: 'brief:initial' }, { description: 'old' });
     assert.equal(a._editorSaves.a.draft.description, 'retained brief');
     a._destroyEditorRetirements();
   });
@@ -499,13 +539,13 @@ for (const boundary of ['initially read-only', 'permission revoked', 'detail per
 test('epic permission loss during a brief write retains later typing without another PUT', async t => {
   const a = app(), ack = deferred(), calls = [];
   a.tickets[0] = { ...a.tickets[0], kind: 'epic', epic_execution: 'agent', can_edit: true };
-  a.selectedEpic = a._epicDetail = { ...a.tickets[0], description: 'old' };
+  a.selectedEpic = a._epicDetail = { ...a.tickets[0], description: 'old', edit_revision: 'brief:initial' };
   a.editForm = { body: 'submitted' }; a._editorGeneration = 1;
   a._loadEditorDraft(a.selectedEpic, { description: 'old' });
   t.mock.method(globalThis, 'fetch', async (_url, options) => {
     calls.push(options?.method || 'GET');
     if (options) await ack.promise;
-    return { ok: true, json: async () => ({ ...a.tickets[0], description: 'submitted' }) };
+    return { ok: true, json: async () => ({ ...a.tickets[0], description: 'submitted', edit_revision: 'brief:submitted' }) };
   });
   const save = a.epicFlushBrief();
   await until(() => calls.length === 1);

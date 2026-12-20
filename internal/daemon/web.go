@@ -179,10 +179,8 @@ func (d *Daemon) getTicket(id string, mode ticketReadMode) (web.TicketInfo, erro
 		info = d.buildTicketDetailLocked(cfg, ts)
 	}
 	info.ReviewRevision = revision
-	if f := ts.ticket.FollowUp; f != nil {
-		source := d.tickets[f.Ticket]
-		info.FollowUpLinkMissing = source != nil && (!slices.Contains(ts.ticket.Links, f.Ticket) || !slices.Contains(source.ticket.Links, id))
-	}
+	info.EditRevision = t.EditRevision()
+	d.setFollowUpLinkLocked(&info, t)
 	snapshot := runPreviewSnapshot(ts.ticket)
 	path := ts.filePath
 	d.mu.Unlock()
@@ -192,6 +190,13 @@ func (d *Daemon) getTicket(id string, mode ticketReadMode) (web.TicketInfo, erro
 	}
 	info.BotActions = d.botTicketActions(id)
 	return info, nil
+}
+
+func (d *Daemon) setFollowUpLinkLocked(info *web.TicketInfo, t *ticket.Ticket) {
+	if f := t.FollowUp; f != nil {
+		source := d.tickets[f.Ticket]
+		info.FollowUpLinkMissing = source != nil && (!slices.Contains(t.Links, f.Ticket) || !slices.Contains(source.ticket.Links, t.ID))
+	}
 }
 
 func (d *Daemon) buildTicketDetailLocked(cfg *config.Config, ts *ticketState) web.TicketInfo {
@@ -1871,53 +1876,84 @@ func (d *Daemon) UpdateTicketContext(ctx context.Context, id string, req web.Upd
 }
 
 func (d *Daemon) updateTicket(ctx context.Context, id string, req web.UpdateTicketRequest) error {
-	_, err := d.updateTicketWithinMutation(ctx, id, req, "")
+	_, err := d.updateTicketWithinMutation(ctx, id, req, updateGuard{})
 	return err
+}
+
+type updateGuard struct {
+	bodyHash     string
+	editRevision string
+}
+
+func checkEditRevision(t *ticket.Ticket, expected string) error {
+	if expected != "" && expected != t.EditRevision() {
+		return fmt.Errorf("%w: ticket changed; reload before editing", web.ErrInvalidState)
+	}
+	return nil
+}
+
+func (d *Daemon) EditTicket(ctx context.Context, id string, edit web.EditTicketRequest) (web.TicketInfo, error) {
+	req, err := edit.Update()
+	if err != nil {
+		return web.TicketInfo{}, fmt.Errorf("%w: %v", web.ErrInvalidConfig, err)
+	}
+	return d.updateTicketWithinMutation(ctx, id, req, updateGuard{editRevision: edit.ExpectedEditRevision})
 }
 
 func (d *Daemon) ReplaceTicketBody(ctx context.Context, id string, req web.TicketBodyReplacementRequest) (web.TicketBodyReplacement, error) {
 	if err := req.Validate(); err != nil {
 		return web.TicketBodyReplacement{}, fmt.Errorf("%w: %v", web.ErrInvalidConfig, err)
 	}
-	hash, err := d.updateTicketWithinMutation(ctx, id, web.UpdateTicketRequest{Body: req.Body}, req.ExpectedBodyHash)
+	info, err := d.updateTicketWithinMutation(ctx, id, web.UpdateTicketRequest{Body: req.Body}, updateGuard{bodyHash: req.ExpectedBodyHash})
 	if err != nil {
 		return web.TicketBodyReplacement{}, err
 	}
-	return web.TicketBodyReplacement{ID: id, BodyHash: hash}, nil
+	return web.TicketBodyReplacement{ID: id, BodyHash: info.BodyHash}, nil
 }
 
-func (d *Daemon) updateTicketWithinMutation(ctx context.Context, id string, req web.UpdateTicketRequest, expectedBodyHash string) (string, error) {
+func checkEditableTicket(cfg *config.Config, t *ticket.Ticket, req web.UpdateTicketRequest) error {
+	if !t.IsPassiveEpic() && (t.IsRunning() || !cfg.StatusAllowsEdit(string(t.Status))) {
+		return fmt.Errorf("%w: cannot edit ticket %s in status %s", web.ErrInvalidState, t.ID, t.Status)
+	}
+	if req.Pipeline != nil || req.Path != nil || req.Agent != nil || req.Branch != nil || req.BaseBranch != nil || req.Inputs != nil {
+		return refuseActionRun(t, "change the workflow, checkout or inputs of")
+	}
+	return nil
+}
+
+func (d *Daemon) updateTicketWithinMutation(ctx context.Context, id string, req web.UpdateTicketRequest, guard updateGuard) (web.TicketInfo, error) {
 	if err := req.ValidateDescription(); err != nil {
-		return "", err
+		return web.TicketInfo{}, err
 	}
 	release, admissionErr := d.ordinaryMutationPreflight(ctx, id)
 	if admissionErr != nil {
-		return "", admissionErr
+		return web.TicketInfo{}, admissionErr
 	}
 	defer release()
 	cfg := d.config()
-	prepared, inputUpdate, err := d.prepareTicketUpdate(ctx, cfg, id, req)
+	prepared, inputUpdate, err := d.prepareTicketUpdate(ctx, cfg, id, req, guard.editRevision)
 	if err != nil {
-		return "", err
+		return web.TicketInfo{}, err
 	}
-	var savedBodyHash string
+	var info web.TicketInfo
+	var preview *ticket.Ticket
+	var path string
 	err = d.withTicketMutationContext(ctx, func(repo app.MutationRepository) error {
 		st, err := repo.Get(id)
 		if err != nil {
 			return err
 		}
 		t := st.Ticket
-		if expectedBodyHash != "" && ticket.BodyHash(t.Body) != expectedBodyHash {
+		if guard.bodyHash != "" && ticket.BodyHash(t.Body) != guard.bodyHash {
 			return ticket.ErrBodyChanged
 		}
-		liveCfg := d.config() // Reload publishes under the same d.mu held by this mutation.
-		if !t.IsPassiveEpic() && (t.IsRunning() || !liveCfg.StatusAllowsEdit(string(t.Status))) {
-			return fmt.Errorf("%w: cannot edit ticket %s in status %s", web.ErrInvalidState, id, t.Status)
+		if err := checkEditRevision(t, guard.editRevision); err != nil {
+			return err
 		}
-		if req.Pipeline != nil || req.Path != nil || req.Agent != nil || req.Branch != nil || req.BaseBranch != nil || req.Inputs != nil {
-			if err := refuseActionRun(t, "change the workflow, checkout or inputs of"); err != nil {
-				return err
-			}
+		st.GuardFile = guard.editRevision != ""
+		liveCfg := d.config() // Reload publishes under the same d.mu held by this mutation.
+		if err := checkEditableTicket(liveCfg, t, req); err != nil {
+			return err
 		}
 		if (inputUpdate != nil || req.Pipeline != nil) && liveCfg != cfg {
 			return fmt.Errorf("%w: configuration changed during ticket edit; retry", web.ErrInvalidState)
@@ -1941,19 +1977,33 @@ func (d *Daemon) updateTicketWithinMutation(ctx context.Context, id string, req 
 		if err := repo.Save(st); err != nil {
 			return err
 		}
-		if expectedBodyHash != "" {
-			savedBodyHash = ticket.BodyHash(t.Body)
+		if guard.bodyHash != "" {
+			info.BodyHash = ticket.BodyHash(t.Body)
+		}
+		if guard.editRevision != "" {
+			saved := d.tickets[id]
+			info = d.buildTicketDetailLocked(liveCfg, saved)
+			info.EditRevision = saved.ticket.EditRevision()
+			info.ReviewRevision = d.reviewRevisionLocked(expandTilde(liveCfg.TicketsDir), saved.ticket)
+			d.setFollowUpLinkLocked(&info, saved.ticket)
+			preview, path, cfg = runPreviewSnapshot(saved.ticket), saved.filePath, liveCfg
 		}
 		return nil
 	})
 	if err != nil {
-		return "", mapAppError(err)
+		return web.TicketInfo{}, mapAppError(err)
 	}
 	d.broadcastTicketUpdateLocking(id)
-	return savedBodyHash, nil
+	if preview != nil {
+		info.RunPreview = d.buildRunPreview(cfg, preview, path)
+	}
+	if guard.editRevision != "" {
+		info.BotActions = d.botTicketActions(id)
+	}
+	return info, nil
 }
 
-func (d *Daemon) prepareTicketUpdate(ctx context.Context, cfg *config.Config, id string, req web.UpdateTicketRequest) (*app.PreparedExecutionSettings, *preparedInputUpdate, error) {
+func (d *Daemon) prepareTicketUpdate(ctx context.Context, cfg *config.Config, id string, req web.UpdateTicketRequest, expectedEditRevision string) (*app.PreparedExecutionSettings, *preparedInputUpdate, error) {
 	if req.Path == nil && req.Branch == nil && req.Inputs == nil && req.Pipeline == nil {
 		return nil, nil, nil
 	}
@@ -1977,6 +2027,9 @@ func (d *Daemon) prepareTicketUpdate(ctx context.Context, cfg *config.Config, id
 	before := st.Ticket
 	if err := ticket.RejectImportedOwnership(before); err != nil {
 		return nil, nil, mapAppError(err)
+	}
+	if err := checkEditRevision(before, expectedEditRevision); err != nil {
+		return nil, nil, err
 	}
 	// Check the board before remote input lookups or reads of related tickets.
 	if needsInputUpdate(cfg, before, req) || before.IsAgentEpic() || before.Parent != "" {

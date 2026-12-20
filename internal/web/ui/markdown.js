@@ -20,7 +20,7 @@ function* proseBatches(md) {
   let size = 0;
   for (let i = 0; i < tokens.length; i++) {
     size += tokens[i].raw.length;
-    if (i + 1 < tokens.length && size < (start ? 10000 : 2000)) continue;
+    if (i + 1 < tokens.length && size < 1000) continue;
     const html = DOMPurify.sanitize(marked.parser(tokens.slice(start, i + 1)));
     yield { html, last: i + 1 === tokens.length };
     start = i + 1;
@@ -43,6 +43,7 @@ var ENTITY_EXT = 'go|ts|tsx|js|jsx|mjs|cjs|json|md|ya?ml|toml|lock|css|html?|lis
 // pass authored prose gets. A match is checked against known tickets, never
 // trusted from its shape alone.
 var TICKET_ID_RE = '\\b[a-z]{2,8}-[a-z0-9]{4}\\b';
+var HAS_TICKET_ID = new RegExp(TICKET_ID_RE);
 
 // NodeFilter constants, spelled out rather than read off the global.
 var SHOW_TEXT = 4;
@@ -242,16 +243,31 @@ export function kontoraMarkdown() {
       const src = this._proseFingerprint(md, false, ticket, el);
       el._proseSrc = src;
       const batches = proseBatches(md);
+      const clock = globalThis.performance || Date;
       let complete = '';
+      let budget = ENTITY_MAX;
       const append = () => {
         el._proseFrame = null;
         if (!el.isConnected || this._appDestroyed || el._proseSrc !== src) return;
         try {
-          const { value } = batches.next();
-          if (value) {
-            el.insertAdjacentHTML('beforeend', value.html);
-            complete += value.html;
-            if (!value.last) {
+          // Lexing takes most of the first frame. Limit later frames by both
+          // elapsed time and batch count, since layout runs after this callback.
+          const count = complete ? 4 : 1;
+          const deadline = clock.now() + 4;
+          for (let i = 0; i < count; i++) {
+            const { value } = batches.next();
+            if (!value) break;
+            const { html, last } = value;
+            if (budget && HAS_TICKET_ID.test(html)) {
+              const fragment = document.createRange().createContextualFragment(html);
+              budget = this._markEntities(fragment, this._ticketRe(), ticket, budget);
+              el.appendChild(fragment);
+            } else {
+              el.insertAdjacentHTML('beforeend', html);
+            }
+            complete += html;
+            if (last) break;
+            if (i + 1 === count || clock.now() >= deadline) {
               el._proseFrame = requestAnimationFrame(append);
               return;
             }
@@ -259,8 +275,8 @@ export function kontoraMarkdown() {
           cacheMarkdown(md, complete);
         } catch {
           el.innerHTML = this.renderMarkdown(md);
+          this._markTicketIds(el, ticket);
         }
-        this._markTicketIds(el, ticket);
       };
       append();
     },
@@ -300,7 +316,7 @@ export function kontoraMarkdown() {
 
     // Chip the entities in already-sanitised prose. One combined alternation,
     // so two patterns cannot claim overlapping text, and one pass.
-    _markEntities(root, re, subject = this.selectedTicket || this.selectedEpic) {
+    _markEntities(root, re, subject = this.selectedTicket || this.selectedEpic, budget = ENTITY_MAX) {
       re = re || this._entityRe(subject);
       var walker = document.createTreeWalker(root, SHOW_TEXT, {
         acceptNode: function (node) {
@@ -314,8 +330,8 @@ export function kontoraMarkdown() {
       // wrap replaces the node it is standing on.
       var targets = [];
       for (var n = walker.nextNode(); n; n = walker.nextNode()) targets.push(n);
-      var budget = ENTITY_MAX;
       for (var i = 0; i < targets.length && budget > 0; i++) budget = this._wrapEntities(targets[i], re, budget, subject);
+      return budget;
     },
 
     // The ticket-id half of _entityRe on its own, for authored prose. Kept

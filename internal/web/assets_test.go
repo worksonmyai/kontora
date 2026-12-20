@@ -134,8 +134,10 @@ func TestServer_UISourceMapIsLinked(t *testing.T) {
 	resp := rawGet(t, srv, "/"+uiSourceMapAsset, nil)
 	require.Equal(t, http.StatusOK, resp.status)
 	sources := checkUISourceMap(t, resp.body, "tickets.js")
-	assert.False(t, slices.ContainsFunc(sources, func(s string) bool { return strings.HasSuffix(s, settingsEntry) }),
-		"the Settings codec must not be in the startup bundle")
+	for _, entry := range []string{settingsEntry, statsEntry} {
+		assert.False(t, slices.ContainsFunc(sources, func(s string) bool { return strings.HasSuffix(s, entry) }),
+			"%s must not be in the startup bundle", entry)
+	}
 }
 
 func checkUISourceMap(t *testing.T, body []byte, name string) []string {
@@ -215,8 +217,12 @@ func TestServer_StartupScreens(t *testing.T) {
 			assert.Equal(t, "/bundle/"+view+"-"+strings.Trim(ContentETag(module.body, ""), `"`)[:16]+".js", match[1])
 			code, markup, ok := bytes.Cut(module.body, []byte("export default "))
 			require.True(t, ok)
-			if view == "settings" {
-				assert.True(t, bytes.Contains(code, []byte("createSettingsCodec")))
+			if view == "settings" || view == "stats" {
+				entry, factory := settingsEntry, "createSettingsCodec"
+				if view == "stats" {
+					entry, factory = statsEntry, "createStatsCharts"
+				}
+				assert.True(t, bytes.Contains(code, []byte(factory)))
 				assert.False(t, bytes.Contains(code, []byte("import(")))
 				var link []byte
 				markup, link, ok = bytes.Cut(markup, []byte("\n//# sourceMappingURL="))
@@ -226,8 +232,8 @@ func TestServer_StartupScreens(t *testing.T) {
 				require.Equal(t, http.StatusOK, resp.status)
 				assert.Equal(t, cacheImmutable, resp.get("Cache-Control"))
 				assert.Equal(t, "application/json", resp.get("Content-Type"))
-				assert.Equal(t, "settings-"+strings.Trim(ContentETag(resp.body, ""), `"`)[:16]+".js.map", mapName)
-				checkUISourceMap(t, resp.body, settingsEntry)
+				assert.Equal(t, view+"-"+strings.Trim(ContentETag(resp.body, ""), `"`)[:16]+".js.map", mapName)
+				checkUISourceMap(t, resp.body, entry)
 			} else {
 				assert.Empty(t, code)
 			}

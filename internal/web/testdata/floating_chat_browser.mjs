@@ -288,6 +288,64 @@ export function registerFloatingChatTests(test, withPage) {
     }, { preserveChatStorage: true });
   });
 
+  test('Floating chat launcher drag persists, keeps small movements as clicks, and shares its corner with the window', async t => {
+    await withPage(t, 1280, 'dark', async page => {
+      const offsets = locator => locator.evaluate(el => {
+        const box = el.getBoundingClientRect();
+        return { right: innerWidth - box.right, bottom: innerHeight - box.bottom };
+      });
+      const stored = () => page.evaluate(() => localStorage.getItem('kontora-chat-position'));
+      const frames = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const drag = async (x, y, dx, dy, steps = 4) => {
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(x + dx, y + dy, { steps });
+        await page.mouse.up();
+        await frames();
+      };
+      const dragLauncher = async (dx, dy, steps) => {
+        const box = await launcher(page).boundingBox();
+        await drag(box.x + box.width / 2, box.y + box.height / 2, dx, dy, steps);
+      };
+      await expect(launcher(page)).toHaveCSS('cursor', 'grab');
+      assert.deepEqual(await launcher(page).boundingBox(), { x: 1208, y: 828, width: 52, height: 52 });
+
+      await dragLauncher(2, 0, 1);
+      await expect(pane(page)).toBeVisible();
+      assert.equal(await stored(), null, 'A small movement is a click and saves nothing');
+      await collapse(page).click();
+
+      await dragLauncher(-110, -70);
+      await expect(pane(page)).toBeHidden();
+      assert.deepEqual(await offsets(launcher(page)), { right: 130, bottom: 90 });
+      assert.deepEqual(JSON.parse(await stored()), { right: 130, bottom: 90 });
+      await page.reload();
+      await ready(page);
+      await expect.poll(() => offsets(launcher(page))).toEqual({ right: 130, bottom: 90 });
+
+      await launcher(page).click();
+      await expect(pane(page)).toBeVisible();
+      await expect.poll(() => offsets(pane(page))).toEqual({ right: 130, bottom: 90 });
+      const header = await pane(page).locator('header').boundingBox();
+      await drag(header.x + 24, header.y + header.height / 2, -170, -30);
+      await expect.poll(() => offsets(pane(page))).toEqual({ right: 300, bottom: 120 });
+      await collapse(page).click();
+      await expect.poll(() => offsets(launcher(page))).toEqual({ right: 300, bottom: 120 });
+
+      const high = JSON.stringify({ right: 130, bottom: 600 });
+      await page.evaluate(high => localStorage.setItem('kontora-chat-position', high), high);
+      await page.reload();
+      await ready(page);
+      await expect.poll(() => offsets(launcher(page))).toEqual({ right: 130, bottom: 600 });
+      await launcher(page).press('Enter');
+      await expect(pane(page)).toBeVisible();
+      await expect.poll(() => offsets(pane(page))).toEqual({ right: 130, bottom: 252 });
+      await collapse(page).click();
+      await expect.poll(() => offsets(launcher(page))).toEqual({ right: 130, bottom: 600 });
+      assert.equal(await stored(), high, 'The window limit does not rewrite a higher button position');
+    }, { preserveChatStorage: true });
+  });
+
   test('Floating chat unread total appears on phone navigation without a desktop launcher', async t => {
     await withPage(t, 390, 'dark', async page => {
       await expect(launcher(page)).toBeHidden();

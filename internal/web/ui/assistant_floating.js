@@ -26,8 +26,21 @@ function clampedPosition({ right, bottom }, width, height) {
   };
 }
 
+// The 52px launcher keeps an 8px margin. minBottom keeps it above terminal
+// status rows, but never pushes it off the top of the viewport.
+function clampedLauncherPosition({ right, bottom }, width, height, minBottom = 0) {
+  return {
+    right: Math.max(8, Math.min(right, width - 60)),
+    bottom: Math.max(8, Math.min(Math.max(bottom, minBottom), height - 60)),
+  };
+}
+
+// A launcher press that moves less than this still opens the chat.
+const LAUNCHER_DRAG_THRESHOLD = 4;
+
 export function kontoraAssistantFloating() {
   let drag = null;
+  let launcherDragged = false;
   return {
     assistantActiveBot: stored(BOT_KEY) || '',
     _assistantPosition: storedPosition(),
@@ -54,31 +67,66 @@ export function kontoraAssistantFloating() {
       return { right: right + 'px', bottom: bottom + 'px' };
     },
 
+    _assistantLauncherMinBottom() {
+      const clearance = this.terminalStatusClearance || 0;
+      return !this.isMobile && clearance > 0 && this.terminalOpen && this.terminalWanted?.() ? clearance + 8 : 0;
+    },
+
+    _assistantLauncherClamp(pos) {
+      const { width, height } = this._assistantViewport;
+      return clampedLauncherPosition(pos, width, height, this._assistantLauncherMinBottom());
+    },
+
+    assistantLauncherStyle() {
+      const { right, bottom } = this._assistantLauncherClamp(this._assistantDraggedPosition || this._assistantPosition);
+      return { right: right + 'px', bottom: bottom + 'px' };
+    },
+
+    // Keyboard activation has detail 0 and always opens the chat.
+    assistantLauncherClick(event) {
+      const dragged = launcherDragged;
+      launcherDragged = false;
+      if (dragged && event?.detail !== 0) return;
+      this.toggleAssistant();
+    },
+
     assistantFloatingResize() {
       this._assistantViewport = { width: globalThis.innerWidth, height: globalThis.innerHeight };
     },
 
-    assistantFloatingPosition(event) {
-      if (drag || event.button !== 0 || !event.isPrimary || event.target.closest('button, a')) return;
-      const pos = this.assistantFloatingStyle();
+    // surface is 'window' for the chat header or 'launcher' for the collapsed button.
+    assistantFloatingPosition(event, surface = 'window') {
+      const launcher = surface === 'launcher';
+      // A captured drag may end without a click, which would leave the flag set.
+      if (launcher) launcherDragged = false;
+      if (drag || event.button !== 0 || !event.isPrimary || (!launcher && event.target.closest('button, a'))) return;
+      const pos = launcher ? this.assistantLauncherStyle() : this.assistantFloatingStyle();
       event.currentTarget.setPointerCapture(event.pointerId);
-      drag = { id: event.pointerId, x: event.clientX, y: event.clientY, right: parseFloat(pos.right), bottom: parseFloat(pos.bottom) };
+      drag = { id: event.pointerId, surface, x: event.clientX, y: event.clientY, right: parseFloat(pos.right), bottom: parseFloat(pos.bottom) };
     },
 
     assistantFloatingMove(event) {
       if (drag?.id !== event.pointerId) return;
-      if (!this._assistantDraggedPosition && event.clientX === drag.x && event.clientY === drag.y) return;
-      const { width, height } = this._assistantViewport;
-      this._assistantDraggedPosition = clampedPosition({
-        right: drag.right + drag.x - event.clientX,
-        bottom: drag.bottom + drag.y - event.clientY,
-      }, width, height);
+      const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+      if (!this._assistantDraggedPosition) {
+        const threshold = drag.surface === 'launcher' ? LAUNCHER_DRAG_THRESHOLD : 0;
+        if ((!dx && !dy) || Math.hypot(dx, dy) < threshold) return;
+      }
+      const next = { right: drag.right - dx, bottom: drag.bottom - dy };
+      if (drag.surface === 'launcher') {
+        this._assistantDraggedPosition = this._assistantLauncherClamp(next);
+      } else {
+        const { width, height } = this._assistantViewport;
+        this._assistantDraggedPosition = clampedPosition(next, width, height);
+      }
     },
 
     assistantFloatingEnd(event) {
       if (!drag || (event && drag.id !== event.pointerId)) return;
+      const surface = drag.surface;
       drag = null;
       if (event?.type === 'pointerup' && this._assistantDraggedPosition) {
+        if (surface === 'launcher') launcherDragged = true;
         this._assistantPosition = this._assistantDraggedPosition;
         if (!this.uiBB) save(POSITION_KEY, JSON.stringify(this._assistantPosition));
       }

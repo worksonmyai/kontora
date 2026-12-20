@@ -253,6 +253,12 @@ full check. The full repeat run hit the 25-minute limit. The three approved
 scenes passed ten comparisons each in the pinned renderer in 2 minutes
 48 seconds.
 
+On December 20, 2026, Alexander Akhmetov approved six desktop updates for the
+[board card states in #238](https://github.com/worksonmyai/kontora/pull/238):
+
+- `board-desktop-dark`, `board-bb-desktop-dark`, and `board-bb-desktop-light`
+- `archive-confirm-short-desktop-light`, `chat-bot-desktop-dark`, and `chat-launcher-unread-desktop-dark`
+
 ## Read failures
 
 - Screenshot mismatches save actual, expected, and diff PNGs in `test-results/visual/`.

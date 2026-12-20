@@ -1,4 +1,5 @@
 import { boardLastActivity } from './board_filter_time.js';
+import { bindNavigationIntent } from './navigation_intent.js';
 import { safeTicketPRURL, storedTicketPR } from './ticket_inputs.js';
 
 // How long the first key of a two-key shortcut stays armed.
@@ -293,6 +294,7 @@ export function kontoraBoard() {
       var selected = this.sameTicket(this.selectedTicket || this.selectedEpic, ticket);
       var canControl = this.ticketCanControl(ticket);
       var running = this.executionActive(ticket);
+      var terminalIntent = running && this.hasLiveTerminal(ticket) ? ' data-warm="terminal"' : '';
       var waitingLive = this.needsLiveInput(ticket);
       var remoteOwner = this.remoteRunOwner(ticket);
       var secondary = this.isSecondary(ticket);
@@ -379,7 +381,7 @@ export function kontoraBoard() {
           : 'No question text captured.';
         ask = '<div class="card-ask"><div class="card-ask-head">' + ASK_SVG
           + '<span class="card-ask-label">Needs input</span>' + clock
-          + '<button type="button" class="card-ask-reply" aria-label="' + esc('Reply to ' + ticket.id) + '">Reply' + REPLY_SVG + '</button>'
+          + '<button type="button"' + terminalIntent + ' class="card-ask-reply" aria-label="' + esc('Reply to ' + ticket.id) + '">Reply' + REPLY_SVG + '</button>'
           + '</div>'
           + (question
             ? '<p class="card-ask-q" data-tip="' + esc(this.waitingLabel(ticket)) + '">' + esc(question) + '</p>'
@@ -481,7 +483,7 @@ export function kontoraBoard() {
       }
 
       return '<div class="' + cls.join(' ') + '"'
-        + ' data-ticket-id="' + esc(this.ticketKey(ticket)) + '"'
+        + ' data-ticket-id="' + esc(this.ticketKey(ticket)) + '"' + terminalIntent
         + (epic ? ' data-epic="' + esc(epic.id) + '"' : '')
         + (remoteOwner ? ' data-remote' : '')
         + (secondary ? ' data-source-drops="' + esc(sourceDrops.join(' ')) + '"' : '')
@@ -542,7 +544,7 @@ export function kontoraBoard() {
               ...(col.key === 'done' ? [ticket.merge_state, ticket.merge_target, ticket.merge_via_epic, ticket.branch, ticket.base_branch] : []),
               reviewAt, reviewAt && this._cardReviewTimeKind(ticket),
               (ticket.stages || []).join('>'), JSON.stringify(ticket.graph_execution || null), !!ticket.graph_definition,
-              progress?.index, progress?.total, progress?.segments.join(','),
+              ticket.graph_definition && this.hasLiveTerminal(ticket), progress?.index, progress?.total, progress?.segments.join(','),
               this._cardRelationSummary(ticket), prSig, this.pluginCardMarkup?.(ticket),
               ticket.kind, ticket.epic_execution, epicSig,
               this.showPipelineBadges ? 1 : 0, this.showAgentMeta ? 1 : 0].join('\u0001');
@@ -1038,15 +1040,19 @@ export function kontoraBoard() {
         }
         self._handleKeySequence(e);
       };
+      const intent = bindNavigationIntent(this);
       const visibility = () => {
-        if (document.hidden) self._assistantLeaveReadView?.();
-        else self.assistantChatUpdated?.();
+        if (document.hidden) {
+          intent.cancel();
+          self._assistantLeaveReadView?.();
+        } else self.assistantChatUpdated?.();
       };
       window.addEventListener('keydown', chord, true);
       document.addEventListener('visibilitychange', visibility);
       document.addEventListener('click', click);
       document.addEventListener('keydown', keydown);
       removeGlobalEvents = () => {
+        intent.dispose();
         window.removeEventListener?.('keydown', chord, true);
         document.removeEventListener?.('visibilitychange', visibility);
         document.removeEventListener?.('click', click);

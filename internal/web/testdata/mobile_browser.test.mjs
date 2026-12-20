@@ -13551,6 +13551,25 @@ test('direct Overview retries a failed document read after switching to phone', 
   }, { hash: '#/t/kon-done' });
 });
 
+test('hover warms only static screen and terminal assets before navigation', async t => {
+  await withPage(t, 1280, 'dark', async (page, fixture) => {
+    const stats = page.locator('nav button[data-warm="stats"]:visible');
+    const template = page.locator('template[data-screen="stats"]');
+    await expect(template).toHaveAttribute('data-module', /stats-.*\.js/);
+    await stats.hover();
+    await expect(template).not.toHaveAttribute('data-module', /.+/);
+    await page.locator('[data-ticket-id="kon-live"] .card-title').hover();
+    await page.waitForFunction(() => !!window.termState.Terminal);
+    assert.equal(fixture.requests.includes('GET /api/stats'), false);
+    assert.equal(fixture.detailReads.length, 0);
+    assert.equal(fixture.sockets.length, 0);
+    assert.equal(fixture.stylesheetRequests.length, 1);
+    await stats.click();
+    await expect(page.locator('#stats-view')).toBeVisible();
+    await expect.poll(() => fixture.requests.filter(r => r === 'GET /api/stats').length).toBe(1);
+  }, { sidebar: true });
+});
+
 test('a live card preloads terminal assets before hydration without opening a socket', async t => {
   await withPage(t, 1280, 'dark', async (page, fixture) => {
     const held = fixture.holdDetail('primary', 'kon-live');

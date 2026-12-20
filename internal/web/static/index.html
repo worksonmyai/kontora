@@ -2734,7 +2734,7 @@
           <span>Board</span>
           <span x-show="uiBB" class="ml-auto font-mono num text-[10px] text-tx-log" x-text="filteredTicketCount()"></span>
         </button>
-        <button type="button" @click="currentView === 'automations' ? automationsBack(true, true) : gotoView('automations')"
+        <button type="button" data-warm="automations" @click="currentView === 'automations' ? automationsBack(true, true) : gotoView('automations')"
                 class="automations-nav flex items-center gap-2.5 h-[30px] px-2.5 rounded-[6px] text-[13px] transition-colors"
                 :aria-current="currentView === 'automations' ? 'page' : null"
                 :class="currentView === 'automations' ? 'bg-surface-850 text-tx-hi' : 'text-tx-3 hover:bg-surface-900 hover:text-tx-2'">
@@ -2742,7 +2742,7 @@
           <span>Automations</span>
           <span x-show="automations.length" class="ml-auto flex items-center gap-1.5"><span x-show="automationsRunningCount() > 0" class="w-[5px] h-[5px] rounded-full bg-st-progress pulse-dot"></span><span class="font-mono num text-[10px] text-tx-log" x-text="automations.length"></span></span>
         </button>
-        <button type="button" @click="botsOpen()"
+        <button type="button" data-warm="bots" @click="botsOpen()"
                 class="flex items-center gap-2.5 h-[30px] px-2.5 rounded-[6px] text-[13px] transition-colors"
                 :aria-current="currentView === 'bots' ? 'page' : null"
                 :aria-description="botsOpenQuestions() ? botsCount(botsOpenQuestions(), 'open question') : null"
@@ -2751,7 +2751,7 @@
           <span>Bots</span>
           <span x-show="botsOpenQuestions()" aria-hidden="true" class="bot-nav-count inline-flex items-center gap-1"><span class="bot-dot"></span><span x-text="botsOpenQuestions()"></span></span>
         </button>
-        <button type="button" @click="gotoView('stats')"
+        <button type="button" data-warm="stats" @click="gotoView('stats')"
                 class="flex items-center gap-2.5 h-[30px] px-2.5 rounded-[6px] text-[13px] transition-colors"
                 :aria-current="currentView === 'stats' ? 'page' : null"
                 :class="currentView === 'stats' ? 'bg-surface-850 text-tx-hi' : 'text-tx-3 hover:bg-surface-900 hover:text-tx-2'">
@@ -2766,7 +2766,7 @@
           <span>Archive</span>
           <span class="ml-auto font-mono num text-[10px] text-tx-log" x-show="archiveView().total" x-text="archiveView().total"></span>
         </button>
-        <button type="button" @click="gotoView('settings')"
+        <button type="button" data-warm="settings" @click="gotoView('settings')"
                 class="flex items-center gap-2.5 h-[30px] px-2.5 rounded-[6px] text-[13px] transition-colors"
                 :aria-current="currentView === 'settings' ? 'page' : null"
                 :class="currentView === 'settings' ? 'bg-surface-850 text-tx-hi' : 'text-tx-3 hover:bg-surface-900 hover:text-tx-2'">
@@ -4044,7 +4044,7 @@
             <button type="button" x-show="epicIsAgent(selectedEpic)" @click="epicSwitchTab('supervisor')" :aria-pressed="epicTab === 'supervisor'">
               Supervisor <span x-show="selectedEpic?.supervisor?.waiting === 'reply'" class="text-warn">needs reply</span>
             </button>
-            <button type="button" x-show="epicIsAgent(selectedEpic)" @click="epicSwitchTab('session')" :aria-pressed="epicTab === 'session'">Session</button>
+            <button type="button" x-show="epicIsAgent(selectedEpic)" :data-warm="hasLiveTerminal(selectedEpic) ? 'terminal' : null" @click="epicSwitchTab('session')" :aria-pressed="epicTab === 'session'">Session</button>
             <button type="button" x-show="epicIsAgent(selectedEpic)" @click="epicSwitchTab('activity')" :aria-pressed="epicTab === 'activity'">Activity</button>
             <button type="button" @click="epicSwitchTab('children')" :aria-pressed="epicTab === 'children'">
               Sub-tickets <span x-text="epicRollup(selectedEpic?.id).total"></span>
@@ -4667,7 +4667,7 @@
               <ul class="mobile-management-group" x-show="automationsRows().length">
                 <template x-for="row in automationsRows()" :key="row.id">
                   <li class="mobile-management-row">
-                    <button type="button" class="mobile-management-open" :aria-label="'Open ' + row.name" :data-automation-open="row.id"
+                    <button type="button" class="mobile-management-open" :aria-label="'Open ' + row.name" :data-automation-open="row.id" :data-warm="row.running ? 'terminal' : null"
                             :aria-description="[automationsProject(row), automationsMobileSchedule(row), row.running && 'Running', automationsMobileLast(row), row.enabled ? automationsMobileNext(row.next) : 'Paused'].filter(Boolean).join(' · ')"
                             @click="automationsMobileOpenRow(row, $event)"
                             @pointerdown="automationsMobileRowGesture($event, row)" @pointermove="automationsMobileRowGesture($event, row)"
@@ -4728,7 +4728,7 @@
                     <tr role="row" @click="automationsSelect(row)" class="h-[36px] border-b border-surface-700/30 cursor-pointer hover:bg-surface-900">
                       <td role="cell" class="pl-4"><button type="button" role="switch" :aria-checked="row.enabled" :aria-label="(row.on?.length ? 'Automatic runs for ' : 'Schedule for ') + row.name" @click.stop="automationsToggle(row)" :disabled="automationsPending || !!automationsToggling[row.id] || !automationsAvailable" class="automations-switch relative block w-7 h-4 rounded-full"><span class="automations-switch-track" aria-hidden="true"><span class="automations-switch-thumb"></span></span></button></td>
                       <td role="cell" class="font-mono text-[11.5px] text-tx-3 truncate pr-2" x-text="row.id"></td>
-                      <td role="cell" class="pr-3"><button type="button" :data-automation-open="row.id" @click.stop="automationsSelect(row, true, $event.currentTarget)" class="flex items-center gap-1.5 w-full min-w-0 text-left text-[12.5px]" :class="row.enabled ? 'text-tx' : 'text-tx-3'"><span x-show="row.running" class="w-1.5 h-1.5 shrink-0 rounded-full bg-st-progress pulse-dot"></span><span x-show="automationsProject(row)" class="title-tag shrink-0" :data-pipe-color="automationsProjectColor(row)" x-text="'[' + automationsProject(row) + ']'"></span><span class="truncate" x-text="row.name"></span></button></td>
+                      <td role="cell" class="pr-3"><button type="button" :data-automation-open="row.id" :data-warm="row.running ? 'terminal' : null" @click.stop="automationsSelect(row, true, $event.currentTarget)" class="flex items-center gap-1.5 w-full min-w-0 text-left text-[12.5px]" :class="row.enabled ? 'text-tx' : 'text-tx-3'"><span x-show="row.running" class="w-1.5 h-1.5 shrink-0 rounded-full bg-st-progress pulse-dot"></span><span x-show="automationsProject(row)" class="title-tag shrink-0" :data-pipe-color="automationsProjectColor(row)" x-text="'[' + automationsProject(row) + ']'"></span><span class="truncate" x-text="row.name"></span></button></td>
                       <td role="cell" class="pr-3 font-mono"><span class="automations-cell-label">Schedule</span><div class="flex items-baseline gap-2 overflow-hidden"><span class="text-[11.5px] text-tx-2 truncate" x-text="automationsTimingLabel(row)"></span><span class="text-[10.5px] text-tx-faint truncate" x-text="row.schedule"></span></div></td>
                       <td role="cell" class="font-mono text-[11px] text-tx-3 truncate pr-2" x-text="row.agent || 'default'"></td>
                       <td role="cell" class="font-mono text-[11px]"><span class="automations-cell-label" x-text="row.running ? 'Current run' : 'Last run'"></span><span :class="automationsOutcomeClass(row.running ? row.current_run : row.last_run)" x-text="automationsOutcome(row.running ? row.current_run : row.last_run)"></span> <span class="text-tx-4" x-text="row.running ? automationsWall(row.current_run) : row.last_run ? '#' + row.last_run.n + ' · ' + automationsRelative(automationsRunTimestamp(row.last_run, true)) : ''"></span></td>
@@ -8082,7 +8082,7 @@
       <ul class="mobile-ios-inset mobile-more-links">
         <template x-for="item in mobileMoreLinks()" :key="item.key">
           <li>
-            <button type="button" class="mobile-ios-list-link" :aria-label="item.count ? item.label + ', ' + item.count : item.label" :aria-description="item.badge ? botsCount(item.badge, 'open question') : null" @click="mobileNavigate(item.key)">
+            <button type="button" class="mobile-ios-list-link" :data-warm="item.key" :aria-label="item.count ? item.label + ', ' + item.count : item.label" :aria-description="item.badge ? botsCount(item.badge, 'open question') : null" @click="mobileNavigate(item.key)">
               <span class="mobile-ios-tile-icon" :data-more-icon="item.key" aria-hidden="true" x-html="mobileListIcon(item.icon)"></span>
               <span x-text="item.label"></span><span class="mobile-ios-count" :class="item.badge && 'text-warn'" x-text="item.badge || item.count || ''"></span><span aria-hidden="true">›</span>
             </button>
@@ -8244,6 +8244,7 @@
                   @pointercancel="mobileClearGesture()" @click.capture="mobileSuppressRowClick($event, ticket)">
                 <div class="mobile-ios-row-line">
                   <button type="button" @click="mobileSelecting ? mobileToggleSelected(ticket) : openMobileTicket(ticket)" :data-mobile-ticket-key="ticketKey(ticket)" class="mobile-card mobile-ios-row-open"
+                          :data-warm="!mobileSelecting && hasLiveTerminal(ticket) ? 'terminal' : null"
                           :data-remote="remoteRunOwner(ticket) ? '' : null"
                           :aria-pressed="mobileSelecting ? mobileIsSelected(ticket) : null" :disabled="mobileSelecting && !mobileSelectionAllowed(ticket)"
                           :aria-description="mobileSelecting && mobileSelectionReason(ticket) || null"
@@ -8289,7 +8290,7 @@
                     <button type="button" class="mobile-ios-row-action" @click="lifecycleRefreshTicket(ticket)" :disabled="lifecycleBusy(ticket)"><span class="mobile-ios-pill">Refresh ticket</span></button>
                   </template>
                   <template x-if="!mobileSelecting && needsLiveInput(ticket)">
-                    <button type="button" class="mobile-ios-row-action" @click="mobileReply(ticket)"><span class="mobile-ios-pill">Reply</span></button>
+                    <button type="button" class="mobile-ios-row-action" :data-warm="hasLiveTerminal(ticket) ? 'terminal' : null" @click="mobileReply(ticket)"><span class="mobile-ios-pill">Reply</span></button>
                   </template>
                   <template x-if="!mobileSelecting && lifecycleCanQueueSaved(ticket)">
                     <button type="button" class="mobile-ios-row-action" aria-haspopup="dialog" :aria-label="'Run ' + (parseTitleTag(ticket).rest || ticket.id)" :aria-description="ticketRunInputBlock(ticket) || null"
@@ -8392,7 +8393,7 @@
         <p x-show="ticketDetailRefreshError" x-text="ticketDetailRefreshError" role="alert" class="shrink-0 px-4 py-2 text-sm text-warn"></p>
         <nav class="mobile-detail-tabs epic-mobile-tabs" aria-label="Epic tabs">
           <button type="button" x-show="epicIsAgent(selectedEpic)" @click="epicSwitchTab('supervisor')" :aria-pressed="epicTab === 'supervisor'" class="mobile-tab">Supervisor</button>
-          <button type="button" x-show="epicIsAgent(selectedEpic)" @click="epicSwitchTab('session')" :aria-pressed="epicTab === 'session'" class="mobile-tab">Terminal</button>
+          <button type="button" x-show="epicIsAgent(selectedEpic)" :data-warm="hasLiveTerminal(selectedEpic) ? 'terminal' : null" @click="epicSwitchTab('session')" :aria-pressed="epicTab === 'session'" class="mobile-tab">Terminal</button>
           <button type="button" x-show="epicIsAgent(selectedEpic)" @click="epicSwitchTab('activity')" :aria-pressed="epicTab === 'activity'" class="mobile-tab">Activity</button>
           <button type="button" @click="epicSwitchTab('children')" :aria-pressed="epicTab === 'children'" class="mobile-tab">
             Sub-tickets <span class="mobile-tab-count" x-text="epicRollup(selectedEpic?.id).total"></span>
@@ -9193,7 +9194,7 @@
           </template>
         </span><span>Assistant</span>
       </button>
-      <button type="button" @click="mobileNavigate('automations')" :aria-current="currentView === 'automations' ? 'page' : null">
+      <button type="button" data-warm="automations" @click="mobileNavigate('automations')" :aria-current="currentView === 'automations' ? 'page' : null">
         <span class="mobile-nav-icon" aria-hidden="true" x-html="mobileListIcon('automations')"></span><span>Automations</span>
       </button>
       <button type="button" @click="mobileNavigate('more')" :aria-current="['more', 'settings', 'stats', 'archive', 'bots', 'plugin'].includes(currentView) ? 'page' : null" :aria-description="botsOpenQuestions() ? botsCount(botsOpenQuestions(), 'open bot question') : null">
@@ -9265,7 +9266,7 @@
           <template x-if="sheet.type === 'navigation'">
             <nav class="mobile-navigation" aria-label="Main navigation">
               <template x-for="view in [{ key: 'today', label: 'Today' }, { key: 'board', label: 'Board' }, { key: 'new', label: 'New ticket' }, { key: 'automations', label: 'Automations' }, { key: 'stats', label: 'Stats' }, { key: 'archive', label: 'Archive' }, { key: 'settings', label: 'Settings' }]" :key="view.key">
-                <button type="button" @click="mobileNavigate(view.key)"
+                <button type="button" :data-warm="view.key" @click="mobileNavigate(view.key)"
                         :aria-current="currentView === view.key ? 'page' : null">
                   <span x-text="view.label"></span><span class="mobile-navigation-count" x-text="mobileNavigationCount(view.key)"></span>
                 </button>
@@ -9416,7 +9417,7 @@
                   <nav class="mobile-ticket-menu-nav" aria-label="Navigation">
                     <button type="button" @click="closeSheet(); mobileOpenAssistant(selectedTicket)" class="mobile-action-row">Assistant</button>
                     <template x-for="view in [{ key: 'board', label: 'Board' }, { key: 'new', label: 'New ticket' }, { key: 'automations', label: 'Automations' }, { key: 'stats', label: 'Stats' }, { key: 'archive', label: 'Archive' }, { key: 'settings', label: 'Settings' }, { key: 'more', label: 'More' }]" :key="view.key">
-                      <button type="button" @click="mobileNavigate(view.key)" class="mobile-action-row"><span x-text="view.label"></span><span class="mobile-navigation-count" aria-hidden="true" x-text="mobileNavigationCount(view.key)"></span></button>
+                      <button type="button" :data-warm="view.key" @click="mobileNavigate(view.key)" class="mobile-action-row"><span x-text="view.label"></span><span class="mobile-navigation-count" aria-hidden="true" x-text="mobileNavigationCount(view.key)"></span></button>
                     </template>
                   </nav>
                 </template>

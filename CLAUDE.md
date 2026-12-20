@@ -11,8 +11,8 @@ When investigating issues, do NOT fabricate answers. If search results or tool o
 ## Build & Test
 
 ```bash
-make build          # Build binary to ./kontora
-make install        # go install ./cmd/kontora
+make build          # Prebuild web assets and build ./kontora
+make install        # Prebuild web assets and install the binary
 make test           # Run Go tests with the daemon package split across four processes
 make test-race      # Run the same suite with the race detector
 make test-scripts   # Run shell script tests

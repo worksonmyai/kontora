@@ -1,8 +1,12 @@
 version: 2
+before:
+  hooks:
+    - make prebuild-assets
 builds:
   - id: kontora
     main: ./cmd/kontora
     binary: kontora
+    tags: [prebuilt_web]
     env:
       - CGO_ENABLED=0
     goos: ["linux", "darwin"]

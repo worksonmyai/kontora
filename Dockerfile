@@ -13,7 +13,8 @@ RUN go mod download
 COPY . .
 
 # Build with optimized flags
-RUN go build \
+RUN go run -mod=vendor ./cmd/internal/webassets && go build \
+    -tags=prebuilt_web \
     -trimpath \
     -ldflags "-s -w -X main.version=${VERSION}" \
     -o kontora ./cmd/kontora

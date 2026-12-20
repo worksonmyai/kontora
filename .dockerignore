@@ -2,3 +2,4 @@
 dist
 kontora
 *.tar.gz
+internal/web/assets.bin*

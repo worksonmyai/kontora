@@ -39,14 +39,24 @@ func (a *staticAsset) prepareBrotli(w *brotli.Writer) {
 	if a.gzipBody == nil {
 		return
 	}
+	if br, err := compressBrotli(w, a.body, len(a.gzipBody())); err == nil && br != nil {
+		a.br.Store(br)
+	}
+}
+
+func compressBrotli(w *brotli.Writer, body []byte, gzipSize int) (*brotliAsset, error) {
 	var buf bytes.Buffer
 	w.Reset(&buf)
-	_, err := w.Write(a.body)
-	if err != nil || w.Close() != nil || buf.Len() >= len(a.gzipBody()) {
-		return
+	if _, err := w.Write(body); err != nil {
+		return nil, err
 	}
-	body := buf.Bytes()
-	a.br.Store(&brotliAsset{body: body, etag: ContentETag(body, "-br")})
+	if err := w.Close(); err != nil {
+		return nil, err
+	}
+	if buf.Len() >= gzipSize {
+		return nil, nil
+	}
+	return &brotliAsset{body: buf.Bytes(), etag: ContentETag(buf.Bytes(), "-br")}, nil
 }
 
 // An unlisted identity encoding is a fallback unless the client refuses it

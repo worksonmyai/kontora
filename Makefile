@@ -1,9 +1,14 @@
-.PHONY: all build test test-race test-pi-sdk test-scripts test-browser test-browser-install lint fmt install clean assets css model-prices
+.PHONY: all build test test-race test-pi-sdk test-scripts test-browser test-browser-install lint fmt install clean prebuild-assets assets css model-prices
 
 all: build
 
-build:
-	go build $(if $(VERSION),-ldflags '-X main.version=$(VERSION)') -o kontora ./cmd/kontora
+build: prebuild-assets
+	go build -tags=prebuilt_web $(if $(VERSION),-ldflags '-X main.version=$(VERSION)') -o kontora ./cmd/kontora
+
+# Regenerate even after a checkout removes an input. Run the generator on
+# the host when GOOS or GOARCH selects another target for the binary.
+prebuild-assets:
+	GOOS=$$(go env GOHOSTOS) GOARCH=$$(go env GOHOSTARCH) go run -mod=vendor ./cmd/internal/webassets
 
 # Re-download all vendored web assets and rebuild app.css. Run after bumping a
 # version in hack/vendor-assets.sh. Not a build dependency: the outputs are
@@ -65,9 +70,9 @@ lint:
 fmt:
 	golangci-lint fmt
 
-install:
-	go install ./cmd/kontora
+install: prebuild-assets
+	go install -tags=prebuilt_web ./cmd/kontora
 
 clean:
-	rm -f kontora
+	rm -f kontora internal/web/assets.bin
 	go clean ./...

@@ -52,8 +52,7 @@ const (
 	documentTheme = `data-theme-preference="system"`
 )
 
-// Production requests can serve the original bytes or gzip immediately.
-// A single background worker adds Brotli without delaying the first request.
+// Plain Go builds add Brotli in the background. Make builds include it in the binary.
 type staticAsset struct {
 	contentType  string
 	cacheControl string
@@ -66,9 +65,7 @@ type staticAsset struct {
 	// gzipETag is empty when the asset goes out as-is: already-compressed
 	// bytes, or a file gzip does not shrink. gzipBody is then nil too.
 	gzipETag string
-	// gzipBody yields the compressed copy. Table assets hand back bytes
-	// compressed at startup; the dev bundle defers the work, so a 304 or an
-	// identity request does not pay for it.
+	// Dev assets defer compression so a 304 or an identity request does not pay for it.
 	gzipBody func() []byte
 	br       atomic.Pointer[brotliAsset]
 
@@ -76,17 +73,15 @@ type staticAsset struct {
 	themeVariants map[string]*staticAsset
 }
 
-// loadAssets builds the table on first use. The daemon calls it at startup, so
-// no request pays for it; keeping it out of package init matters because the
-// CLI commands link this package too and would otherwise gzip the whole UI and
-// compile the bundle on every invocation.
-var loadAssets = sync.OnceValues(func() (map[string]*staticAsset, error) {
-	assets, err := buildAssets()
-	if err == nil && devWebDir() == "" {
-		go prepareBrotli(assets)
+// CLI commands link this package too. Only the server needs the asset table.
+func loadAssets() (map[string]*staticAsset, error) {
+	if devWebDir() != "" {
+		return developmentAssets()
 	}
-	return assets, err
-})
+	return productionAssets()
+}
+
+var developmentAssets = sync.OnceValues(buildAssets)
 
 func buildAssets() (map[string]*staticAsset, error) {
 	assets := make(map[string]*staticAsset)
@@ -112,11 +107,9 @@ func buildAssets() (map[string]*staticAsset, error) {
 		return nil, err
 	}
 
-	// app.js is not a file on disk: it is the UI modules compiled to one
-	// script. Compiling it here is what makes a binary whose embedded JS does
-	// not build fail at startup instead of at the first request. serveAsset
-	// resolves the asset itself, so under KONTORA_WEB_DIR the table entry is
-	// left out rather than freezing one reading of a working copy.
+	// Compile app.js before serving any requests so a broken bundle fails
+	// the Make build or daemon startup. Under KONTORA_WEB_DIR, serveAsset
+	// compiles the working copy on each request.
 	if devWebDir() == "" {
 		ui, err := embeddedUIAssets()
 		if err != nil {
@@ -214,9 +207,8 @@ func (a *staticAsset) versionedURL(name string) string {
 	return "/" + name + "?v=" + a.version
 }
 
-// embeddedUIAssets is the compiled-in bundle and its sourcemap, packed for
-// serving once. Only DevTools asks for the map, so it is compressed on its
-// first request rather than at startup.
+// Only DevTools requests the sourcemap. Plain Go builds defer gzip until
+// the first request to keep that work out of daemon startup.
 var embeddedUIAssets = sync.OnceValues(func() (map[string]*staticAsset, error) {
 	bundle, err := embeddedUIBundle()
 	if err != nil {
@@ -230,17 +222,7 @@ var embeddedUIAssets = sync.OnceValues(func() (map[string]*staticAsset, error) {
 	}, nil
 })
 
-// uiAsset is the /app.js or /app.js.map response: the working copy compiled
-// fresh when KONTORA_WEB_DIR is set, and the bundle packed at startup
-// otherwise.
-func uiAsset(name string) (*staticAsset, error) {
-	if devWebDir() == "" {
-		ui, err := embeddedUIAssets()
-		if err != nil {
-			return nil, err
-		}
-		return ui[name], nil
-	}
+func devUIAsset(name string) (*staticAsset, error) {
 	bundle, err := uiBundle()
 	if err != nil {
 		return nil, err
@@ -270,7 +252,7 @@ func devAsset(name string) *staticAsset {
 func newAsset(name string, body []byte) *staticAsset {
 	a := baseAsset(name, body)
 	if gz := gzipAsset(name, body); gz != nil {
-		a.gzipETag = ContentETag(body, "-gz")
+		a.gzipETag = ContentETag(gz, "-gz")
 		a.gzipBody = func() []byte { return gz }
 	}
 	return a
@@ -351,11 +333,14 @@ func gzipAsset(name string, body []byte) []byte {
 	return gz
 }
 
-// gzipBytes compresses body. Neither a bytes.Buffer nor a valid level fails, so
-// there is no error to return.
 func gzipBytes(body []byte) []byte {
+	return gzipBytesAtLevel(body, 6)
+}
+
+// Neither a bytes.Buffer nor a valid level fails, so there is no error to return.
+func gzipBytesAtLevel(body []byte, level int) []byte {
 	var buf bytes.Buffer
-	zw, _ := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+	zw, _ := gzip.NewWriterLevel(&buf, level)
 	_, _ = zw.Write(body)
 	_ = zw.Close()
 	return buf.Bytes()
@@ -380,19 +365,20 @@ func (s *Server) serveAsset(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) serveNamedAsset(w http.ResponseWriter, r *http.Request, name string, frameOrigin bbFrameOrigin) {
 	a := s.assets[name]
+	devMode := devWebDir() != ""
 	switch {
-	case name == uiBundleAsset || name == uiSourceMapAsset:
+	case devMode && (name == uiBundleAsset || name == uiSourceMapAsset):
 		// Under KONTORA_WEB_DIR this compiles the working copy, which is what
 		// makes a browser reload pick up an edit. A build that fails must not
 		// fall back to the last good bundle; the message goes to the log
 		// rather than the body, because this response needs no auth.
 		var err error
-		if a, err = uiAsset(name); err != nil {
+		if a, err = devUIAsset(name); err != nil {
 			s.log.Error("building the web UI", "err", err)
 			http.Error(w, "the web UI failed to build; see the daemon log", http.StatusInternalServerError)
 			return
 		}
-	case a != nil && devWebDir() != "":
+	case devMode && a != nil:
 		if dev := devAsset(name); dev != nil {
 			a = dev
 		}

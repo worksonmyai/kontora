@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import { kontoraDetail } from '../ui/detail.js';
 import { kontoraSettings } from '../ui/settings.js';
 import { createSettingsCodec } from '../ui/settings_codec.js';
+import { createStatsCharts } from '../ui/stats_charts.js';
 import { kontoraAutomations } from '../ui/automations.js';
 import { kontoraTickets } from '../ui/tickets.js';
 import { kontoraSources } from '../ui/sources.js';
@@ -996,9 +997,11 @@ function screenNavigation(view) {
   const screen = deferred(), parser = deferred(), imports = [], requests = [], intervals = new Set();
   const path = `/bundle/${view}-0123456789abcdef.js`;
   const template = { dataset: { module: path } };
-  const module = { default: '<section></section>', ...(view === 'settings' ? { createSettingsCodec } : {}) };
+  const module = { default: '<section></section>' };
+  if (view === 'settings') module.createSettingsCodec = createSettingsCodec;
+  if (view === 'stats') module.createStatsCharts = createStatsCharts;
   const ctx = vm.createContext({
-    KONTORA_LAZY_SETTINGS: true, AbortController, console, URL, clockHM: () => '12:00',
+    KONTORA_LAZY_SCREENS: true, AbortController, console, URL, clockHM: () => '12:00',
     document: { querySelector: selector => selector === `template[data-screen="${view}"]` ? template : null },
     window: { addEventListener() {}, removeEventListener() {}, confirm: () => false },
     loadModule(url) {
@@ -1150,6 +1153,17 @@ test('a refused move starts no private read and keeps the original guard destina
   h.mount();
   assert.equal(await route, false);
   assert.equal(h.requests.length, 0);
+});
+
+test('Stats retries an incomplete screen module without reading private data', async () => {
+  const h = screenNavigation('stats');
+  const preload = h.preload();
+  h.screen.resolve({ default: '<section></section>' });
+  await assert.rejects(preload, /Missing Stats charts/);
+  await h.preload();
+  assert.deepEqual(h.imports, [h.path, h.path + '?v=1']);
+  assert.equal(h.requests.length, 0);
+  assert.equal(h.state.statsCards().length, 6);
 });
 
 test('Stats reads the selected filters before the template, but polls only after activation', async () => {

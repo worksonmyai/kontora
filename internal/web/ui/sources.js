@@ -649,7 +649,7 @@ export function kontoraSources() {
         if (!this.ticketCanClaim(current)) return false;
         if (selected && this.editing && state) {
           if (!this._sameEditorDraft(this._ordinaryEditorDraft(), state.ack)) return false;
-          if (this.descriptionText(current) !== state.ack.description) {
+          if (this.descriptionText(current) !== state.ack.description || current.revision !== state.sourceRevision) {
             this.error = 'The source description changed. Reopen the ticket before moving it here.';
             return false;
           }

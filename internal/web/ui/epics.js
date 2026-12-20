@@ -719,14 +719,14 @@ export function kontoraEpics() {
               () => mine() && !superseded());
             if (!mine()) return;
             if (superseded()) continue;
-            if (full.id !== id) throw new Error('Invalid epic detail');
+            if (this.ticketKey(full) !== id) throw new Error('Invalid epic detail');
             if (this._isPreMoveSnapshot(full)) return;
             var previous = this.selectedEpic;
-            var keepDraft = this._epicDetail?.id === id && (this.epicEditingBrief || this._epicBriefSave ||
-              this._epicBriefLead + this.editForm.body !== this._editorSaves[id]?.ack.description);
+            const opening = this._epicDetail?.id !== id;
             this._epicDetail = full;
             this.selectedEpic = full;
-            if (!keepDraft) this._epicLoadBrief(full);
+            if (opening) this._epicLoadBrief(full);
+            else this.reconcileCleanEditor(full);
             if (!this.epicBriefWritable(full)) this._epicRetainBrief();
             var index = this.tickets.findIndex(t => t.id === id);
             if (index >= 0) {
@@ -1106,10 +1106,8 @@ export function kontoraEpics() {
     // held aside and put back on save, so a round-trip through the editor does
     // not move the first line.
     _epicLoadBrief(ticket) {
-      var state = this._loadEditorDraft(ticket, { description: this.descriptionText(ticket) });
-      var text = state.draft.description;
-      this._epicBriefLead = text.startsWith('\n') ? '\n' : '';
-      this.editForm.body = text.slice(this._epicBriefLead.length);
+      var state = this._loadEditorDraft(ticket, this._editorSnapshot(ticket));
+      this._showEditorDraft(state.draft);
     },
 
     // A click on a rendered section opens the editor with that section left
@@ -1144,7 +1142,8 @@ export function kontoraEpics() {
     epicDebounceBrief() {
       this.epicBriefSaved = false;
       if (this._epicBriefDebounce) clearTimeout(this._epicBriefDebounce);
-      this._epicBriefDebounce = setTimeout(() => this.epicSaveBrief(), 800);
+      if (this.editorComposing) return;
+      this._epicBriefDebounce = setTimeout(() => this.epicFlushBrief(), 800);
     },
 
     epicFlushBrief() {
@@ -1156,13 +1155,15 @@ export function kontoraEpics() {
     },
 
     epicSaveBrief() {
-      if (this._epicBriefSave) return this._epicBriefSave;
       if (!this.selectedEpic || this._epicDetail?.id !== this.selectedEpic.id) return true;
       var id = this.selectedEpic.id;
       var generation = this._editorGeneration;
       var state = this._editorSaves[id];
       if (!state) return true;
-      if (!state.failed && this._epicBriefLead + this.editForm.body === state.ack.description) return true;
+      state.draft.description = this._epicBriefLead + this.editForm.body;
+      if (this._epicBriefSave) return this._epicBriefSave;
+      if (state.blockReason || this.editorComposing) return false;
+      if (!state.failed && this._sameEditorDraft(state.draft, state.ack)) return true;
       if (!this.epicBriefWritable()) {
         this._epicRetainBrief();
         this.error = 'The unsaved epic brief is retained. Editing is no longer permitted.';
@@ -1173,10 +1174,11 @@ export function kontoraEpics() {
       // A second PUT must not overtake the first or let navigation drop a newer draft.
       this._epicBriefSave = (async () => {
         while (this.selectedEpic?.id === id) {
-          var body = this._epicBriefLead + this.editForm.body;
-          if (!state.failed && body === state.ack.description) return true;
+          state.draft.description = this._epicBriefLead + this.editForm.body;
+          if (this.editorComposing) return false;
+          if (!state.failed && this._sameEditorDraft(state.draft, state.ack)) return true;
           if (!this.epicBriefWritable()) { this._epicRetainBrief(); return false; }
-          if (!await this._queueEditorSave(id, { description: body }, generation)) return false;
+          if (!await this._queueEditorSave(id, state.draft, generation)) return false;
         }
         return true;
       })().finally(() => {

@@ -123,43 +123,63 @@ test('scoped columns use local-day metadata and page both implicit and explicit 
 });
 
 function columnList(t) {
-  const frames = new Map();
-  let sequence = 0;
-  const request = globalThis.requestAnimationFrame, cancel = globalThis.cancelAnimationFrame;
-  globalThis.requestAnimationFrame = callback => { frames.set(++sequence, callback); return sequence; };
-  globalThis.cancelAnimationFrame = id => frames.delete(id);
+  const observers = new Map();
+  const original = globalThis.IntersectionObserver;
+  globalThis.IntersectionObserver = class {
+    constructor(callback, options) {
+      assert.equal(options.root, root);
+      assert.match(options.rootMargin, /^[1-9]\d*px/);
+      this.callback = callback;
+    }
+    observe(target) { observers.set(target, this.callback); }
+    disconnect() {
+      for (const [target, callback] of observers) if (callback === this.callback) observers.delete(target);
+    }
+  };
   t.after(() => {
-    if (request) globalThis.requestAnimationFrame = request; else delete globalThis.requestAnimationFrame;
-    if (cancel) globalThis.cancelAnimationFrame = cancel; else delete globalThis.cancelAnimationFrame;
+    if (original) globalThis.IntersectionObserver = original; else delete globalThis.IntersectionObserver;
   });
+  const sections = [0, 1].map(() => {
+    const rows = Array.from({ length: 100 }, (_, index) => ({ index }));
+    return { querySelectorAll: () => rows };
+  });
+  const root = { querySelectorAll: () => sections };
   const tickets = Array.from({ length: 100 }, (_, i) => row(`draft-${i}`));
   const page = { tickets, continue: 'next' };
   const app = state({ mobileColumnKey: 'open', mobileLayout: 'phone',
     scopedBoard: { groups: [{ key: 'today', count: 103 }, { key: 'week', count: 1 }] },
     _scopedBoardPages: { [pageKey('open', 'today')]: page },
     _lifecycleCanQueueSaved: () => true,
+    $refs: { mobileCardList: root }, $nextTick: callback => callback(),
   });
   const list = Object.assign(Object.create(app), app.mobileGroupList());
-  const advance = () => {
-    assert.equal(frames.size, 1);
-    const [id, callback] = frames.entries().next().value;
-    frames.delete(id);
-    callback();
+  const advance = (isIntersecting = true) => {
+    assert.equal(observers.size, 1);
+    const [target, callback] = observers.entries().next().value;
+    assert.equal(target.index, list.renderedGroups[0].rows.length - 1);
+    callback([{ target, isIntersecting }]);
   };
   list.syncMobileGroups();
-  return { app, page, list, frames, advance };
+  return { app, page, list, observers, advance };
 }
 
 test('phone columns mount in batches without limiting selection, continuations or refreshed rows', t => {
-  const { app, page, list, frames, advance } = columnList(t);
+  const { app, page, list, observers, advance } = columnList(t);
   const first = list.renderedGroups[0];
   assert.ok(first.rows.length > 0 && first.rows.length < page.tickets.length);
   assert.equal(first.pending, true);
+  advance(false);
   list.syncMobileGroups();
-  assert.equal(list.renderedGroups[0], first, 'a refresh does not mount another batch in the same frame');
+  assert.equal(list.renderedGroups[0], first, 'a refresh does not mount rows outside the viewport');
   app.mobileStartSelection();
   assert.equal(app.mobileEligibleSelection().length, 100);
-  for (let i = 0; i < 10 && frames.size; i++) advance();
+  advance();
+  const second = list.renderedGroups[0];
+  assert.equal(second.rows.length, first.rows.length * 2);
+  assert.equal(second.rows[0], first.rows[0]);
+  advance(false);
+  assert.equal(list.renderedGroups[0], second, 'scrolling back keeps rows mounted');
+  for (let i = 0; i < 10 && observers.size; i++) advance();
   const groups = list.renderedGroups;
   assert.equal(groups[0].pending, false);
   assert.equal(groups[0].rows, page.tickets);
@@ -175,53 +195,111 @@ test('phone columns mount in batches without limiting selection, continuations o
   assert.equal(list.renderedGroups[0].rows[95].can_control, false);
   assert.equal(list.renderedGroups[0].rows[94], groups[0].rows[94]);
   assert.equal(list.renderedGroups[1], groups[1]);
-  assert.equal(frames.size, 0);
+  assert.equal(observers.size, 0);
+});
+
+test('a live update refreshes mounted rows and the next batch without expanding a different group', t => {
+  const { app, page, list, observers } = columnList(t);
+  const first = list.renderedGroups[0];
+  const week = list.renderedGroups[1];
+  app._scopedBoardPages[pageKey('open', 'week')] = { tickets: page.tickets.map(ticket => row('old-' + ticket.id)) };
+  app.mobileSetColumnGroup(week, { expanded: true });
+  page.tickets = page.tickets.map((ticket, i) => i === 3 || i === 25 ? { ...ticket, can_control: false } : ticket);
+  list.syncMobileGroups();
+  assert.equal(list.renderedGroups[0].rows[3].can_control, false);
+  assert.equal(list.renderedGroups[0].rows[4], first.rows[4]);
+  assert.equal(list.renderedGroups[0].rows.length, first.rows.length);
+  const other = list.renderedGroups[1];
+  assert.equal(observers.size, 2);
+  const [target, notify] = observers.entries().next().value;
+  notify([{ target, isIntersecting: true }]);
+  assert.equal(list.renderedGroups[0].rows[25].can_control, false);
+  assert.equal(list.renderedGroups[1], other);
+});
+
+test('screen reader continuation reveals loaded rows and focuses the first enabled ticket', t => {
+  const { list, page, observers } = columnList(t);
+  const group = list.renderedGroups[0];
+  const [target, notify] = observers.entries().next().value;
+  target.parentElement = { querySelector: () => button };
+  let focused;
+  const controls = page.tickets.map((ticket, i) => ({
+    isConnected: true, closest: () => null, matches: () => i === group.rows.length,
+    getClientRects: () => [{}], focus: () => { focused = ticket.id; },
+  }));
+  const button = { closest: () => ({ isConnected: true, querySelectorAll: () => controls }) };
+  const original = globalThis.getComputedStyle;
+  globalThis.getComputedStyle = () => ({ visibility: 'visible' });
+  t.after(() => {
+    if (original) globalThis.getComputedStyle = original; else delete globalThis.getComputedStyle;
+  });
+  notify([{ target, isIntersecting: true }]);
+  assert.equal(list.renderedGroups[0], group, 'scrolling to the focused button keeps it in place');
+  list.revealMobileGroup(group, { currentTarget: button });
+  assert.equal(focused, page.tickets[group.rows.length + 1].id);
+  assert.equal(list.renderedGroups[0].rows, page.tickets);
+  assert.equal(list.renderedGroups[0].hasMore, true);
+  assert.equal(observers.size, 0);
 });
 
 test('switching to Home cancels a column batch without truncating filtered results', t => {
-  const { app, page, list, frames } = columnList(t);
+  const { app, page, list, observers } = columnList(t);
   app.mobileColumnKey = '';
   app.mobileStatusFilter = 'open';
   app.scopedBoard = { total: page.tickets.length };
   app._scopedBoardPages = { [pageKey(':results')]: page };
   list.syncMobileGroups();
-  assert.equal(frames.size, 0);
+  assert.equal(observers.size, 0);
   assert.equal(list.renderedGroups[0].key, 'open');
   assert.deepEqual(list.renderedGroups[0].rows, page.tickets);
 });
 
 test('phone columns stop mounting behind detail and restore deep rows before focus moves', t => {
-  const { app, page, list, frames, advance } = columnList(t);
+  const { app, page, list, observers, advance } = columnList(t);
   advance();
+  const [target, stale] = observers.entries().next().value;
   const before = list.renderedGroups;
   app.selectedTicket = page.tickets[1];
   list.syncMobileGroups();
-  assert.equal(frames.size, 0);
+  assert.equal(observers.size, 0);
+  stale([{ target, isIntersecting: true }]);
   assert.equal(list.renderedGroups, before);
   app.selectedTicket = null;
   let restore;
   app.$nextTick = callback => { restore = callback; };
+  app.mobileRestoreList({ anchor: 'draft-0', opener: 'draft-1', filter: app.mobileListSignature() });
+  list.syncMobileGroups();
+  assert.equal(list.renderedGroups[0].rows.length, 40, 'Back keeps the mounted window');
   app.mobileRestoreList({ anchor: 'draft-90', opener: 'draft-95', filter: app.mobileListSignature() });
   list.syncMobileGroups();
   assert.equal(list.renderedGroups[0].rows[95].id, 'draft-95');
-  assert.equal(frames.size, 0);
+  assert.equal(observers.size, 0);
+  delete app.$refs.mobileCardList;
   restore();
   assert.equal(app.restoreMobileList(), false);
 });
 
-test('Tab finishes a partial column and folding or leaving cancels the queued batch', t => {
-  const { app, list, frames } = columnList(t);
+test('phone columns expose every loaded row without IntersectionObserver', t => {
+  const { list, page, observers } = columnList(t);
+  delete globalThis.IntersectionObserver;
+  list.syncMobileGroups();
+  assert.equal(list.renderedGroups[0].rows, page.tickets);
+  assert.equal(observers.size, 0);
+});
+
+test('Tab finishes a partial column and folding or leaving stops observation', t => {
+  const { app, list, observers } = columnList(t);
   list.finishMobileGroups();
-  assert.equal(frames.size, 0);
+  assert.equal(observers.size, 0);
   assert.equal(list.renderedGroups[0].rows.length, 100);
   for (const expanded of [false, true, false, true]) {
     app.mobileSetColumnGroup(list.renderedGroups[0], { expanded });
     list.syncMobileGroups();
-    assert.equal(frames.size, expanded ? 1 : 0);
+    assert.equal(observers.size, expanded ? 1 : 0);
     if (!expanded) assert.deepEqual(list.renderedGroups[0].rows, []);
   }
   list.destroy();
-  assert.equal(frames.size, 0);
+  assert.equal(observers.size, 0);
 });
 
 test('bulk review materializes eligible pages lazily and keeps the reviewed identities after refresh', async () => {

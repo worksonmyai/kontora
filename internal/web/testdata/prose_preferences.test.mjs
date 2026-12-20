@@ -142,10 +142,50 @@ function prose(t) {
     paletteStatusLabel: status => status,
     async openTicketRef(ref) { this.opened = ref; },
   });
-  return { state, doc, counts };
+  return { state, doc, counts, replaceGlobal };
 }
 const chips = el => el.childNodes.filter(n => n.nodeType === 1);
 const ticketText = 'Waiting on kon-1234.';
+
+test('phone prose yields after a slow batch and shares the ticket chip limit across frames', t => {
+  const { state, doc, replaceGlobal } = prose(t);
+  const body = ('kon-1234 '.repeat(3) + 'follow-up '.repeat(100) + '\n').repeat(38);
+  Object.assign(state, { currentView: 'board', detailTab: 'ticket', mobileDescriptionFocused: () => false,
+    mobileCanEditDescription: () => false, hasSavedDescriptionScroll: () => false });
+  state.selectedTicket.body = body;
+  const frames = [];
+  let now = 0, cost = 8;
+  replaceGlobal('performance', { now: () => now });
+  replaceGlobal('requestAnimationFrame', fn => frames.push(fn));
+  marked.lexer = text => text.match(/.+\n/g).map(raw => ({ raw }));
+  marked.parser = tokens => tokens.map(token => token.raw).join('');
+  DOMPurify.sanitize = text => { now += cost; return text; };
+  const el = doc.createElement('div');
+  el.isConnected = true;
+  el.hasChildNodes = () => !!el.childNodes.length;
+  el.insertAdjacentHTML = (_, html) => el.appendChild(doc.createTextNode(html));
+  doc.createRange = () => ({ createContextualFragment(html) {
+    const fragment = doc.createElement('div');
+    fragment.innerHTML = html;
+    return fragment;
+  } });
+  const walk = t.mock.method(doc, 'createTreeWalker');
+  state.setMobileDescription(el);
+  const first = el.textContent.length;
+  assert.ok(first > 0 && first < 2000);
+  assert.equal(chips(el.childNodes[0]).length, 3);
+  frames.shift()();
+  assert.equal(el.textContent.length, 2 * first);
+  cost = 0;
+  frames.shift()();
+  assert.ok(el.textContent.length > 3 * first);
+  while (frames.length) frames.shift()();
+  assert.equal(el.textContent, body);
+  assert.equal(el.childNodes.flatMap(node => node.childNodes ? chips(node) : []).length, 40);
+  assert.ok(walk.mock.calls.every(call => call.arguments[0] !== el));
+  assert.equal(state.renderMarkdown(body), body);
+});
+
 for (const method of ['setProse', 'setNoteText', 'setSummaryProse']) for (const [name, mutate, check] of [
   ['same-size board replacement', s => { s.tickets = [{ id: 'kon-9999', title: 'Other', status: 'open' }]; }, el => assert.equal(chips(el).length, 0)],
   ['title', s => { s.tickets[0].title = '[api] New title'; }, el => assert.equal(chips(el)[0].attrs['data-tip-e'], 'New title')],

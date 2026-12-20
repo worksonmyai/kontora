@@ -161,6 +161,9 @@ export function kontoraTickets() {
   let primaryAgain = false;
   let detailFlight = null;
   let detailRefreshSeq = 0;
+  let documentDirty = null;
+  let reviewDirtyID = null;
+  let resumeFlight = null;
   let sourceHealthSeq = 0;
   let dependencyDirtyKey = null;
   let refreshFlight = null;
@@ -200,6 +203,8 @@ export function kontoraTickets() {
     ticketsLastLoaded: null,
     ticketsLoadError: null,
     ticketDetailRefreshError: null,
+    _checkingDetailKey: null,
+    _ticketOffline: false,
     ticketColumnConfigFailed: false,
     _runOwnerIdentityStale: false,
     workflowSelectedNode: Object.create(null),
@@ -284,22 +289,67 @@ export function kontoraTickets() {
       for (const controller of reads) controller.abort(new Error('Sign-in required'));
     },
 
+    get _mobileFreshness() {
+      if (this.currentView !== 'board' || this.loading || this.needsAuth || this._appDestroyed) return '';
+      const selected = this.selectedTicket || this.selectedEpic;
+      const checking = this.ticketsRefreshing || (selected && this._checkingDetailKey === this.ticketKey(selected)) ||
+        (this.reviewQueueOpen && this.reviewQueuePhase === 'loading-ticket');
+      if (this._ticketOffline || !this.daemonConnected) return 'disconnected';
+      if (checking) return 'checking';
+      if (this.reviewQueueOpen) return this.reviewQueuePhase === 'refresh' && !this.reviewQueueTicket ? 'failed' : '';
+      return (selected ? this.ticketDetailRefreshError : this.ticketsLoadError) ? 'failed' : '';
+    },
+
+    get mobileFreshnessMessage() {
+      switch (this._mobileFreshness) {
+      case 'checking': return 'Checking for updates…';
+      case 'disconnected': return 'Disconnected. Tickets may be out of date.';
+      case 'failed': return 'Refresh failed. Tickets may be out of date.';
+      default: return '';
+      }
+    },
+
+    get mobileFreshnessRetry() {
+      return !this.ticketsRefreshing && ['failed', 'disconnected'].includes(this._mobileFreshness);
+    },
+
+    retryMobileFreshness() {
+      if (!this.mobileFreshnessRetry) return;
+      return this.refreshTickets({ retrySources: true });
+    },
+
     setupTicketRefresh() {
       let hiddenAt = document.hidden ? Date.now() : null;
       let refreshOnReturn = false;
+      this._ticketOffline = globalThis.navigator?.onLine === false;
+      const offline = () => {
+        this._ticketOffline = true;
+        resumeFlight = null;
+      };
       const resume = () => {
         if (pageHidden || openWaitTimer !== null) return;
         if (document.hidden) refreshOnReturn = true;
         else {
           refreshOnReturn = false;
+          if (resumeFlight && refreshFlight === resumeFlight) return;
           this.now = Date.now();
-          void this.refreshTickets({ afterEvent: true });
+          if (detailFlight) ++this._selectedTicketUpdateSeq;
+          resumeFlight = this.refreshTickets({ afterEvent: true });
         }
       };
+      const online = () => {
+        this._ticketOffline = false;
+        resume();
+      };
       const visibility = () => {
-        if (document.hidden) hiddenAt = Date.now();
-        else {
-          if (refreshOnReturn || (hiddenAt !== null && Date.now() - hiddenAt >= FOREGROUND_GAP_MS)) resume();
+        if (document.hidden) {
+          hiddenAt = Date.now();
+          resumeFlight = null;
+        } else {
+          const dirty = documentDirty && documentDirty.detail === this._ticketDetailSeq &&
+            documentDirty.key === this.ticketKey(this.selectedTicket || this.selectedEpic);
+          if (refreshOnReturn || (hiddenAt !== null &&
+              (dirty || this.recheckOnShortReturn() || Date.now() - hiddenAt >= FOREGROUND_GAP_MS))) resume();
           else if (this.boardScoped) this.now = Date.now();
           hiddenAt = null;
         }
@@ -323,11 +373,12 @@ export function kontoraTickets() {
         refreshOnReturn = false;
         this.connectSSE({ restored: true });
       };
-      refreshListeners = { resume, visibility, hide, show };
+      refreshListeners = { online, offline, visibility, hide, show };
       document.addEventListener?.('visibilitychange', visibility);
       window.addEventListener('pagehide', hide);
       window.addEventListener('pageshow', show);
-      window.addEventListener('online', resume);
+      window.addEventListener('online', online);
+      window.addEventListener('offline', offline);
     },
 
     destroyTicketRefresh() {
@@ -341,11 +392,12 @@ export function kontoraTickets() {
       this._releaseInitialSnapshot();
       for (const controller of reads) controller.abort(new Error('App closed'));
       if (!refreshListeners) return;
-      const { resume, visibility, hide, show } = refreshListeners;
+      const { online, offline, visibility, hide, show } = refreshListeners;
       document.removeEventListener?.('visibilitychange', visibility);
       window.removeEventListener('pagehide', hide);
       window.removeEventListener('pageshow', show);
-      window.removeEventListener('online', resume);
+      window.removeEventListener('online', online);
+      window.removeEventListener('offline', offline);
       refreshListeners = null;
     },
 
@@ -913,6 +965,10 @@ export function kontoraTickets() {
             await Promise.all([...plannotatorStarts].filter(([, start]) => !start.confirmed)
               .map(([id, start]) => this._reconcilePlannotatorStart(id, start)));
           }
+          if (this.reviewQueueOpen) {
+            reviewDirtyID = null;
+            await this.reviewQueueRecheck();
+          }
           const detail = await this.reloadTicketDetail();
           outcome = {
             primary: { ok: !this.ticketsLoadError, error: this.ticketsLoadError },
@@ -924,6 +980,7 @@ export function kontoraTickets() {
         return outcome;
       })().finally(() => {
         refreshFlight = null;
+        resumeFlight = null;
         this.ticketsRefreshing = false;
         if (!this.boardScoped && this.secondaryArchivedCount(this.sourceFilter) && !this.isCollapsed('archived')) this.scheduleBoardFlush();
       });
@@ -953,14 +1010,30 @@ export function kontoraTickets() {
             this.sameTicket(ticket, this.selectedTicket || this.selectedEpic)) this.ticketDetailRefreshError = message;
         return { ok: false, error };
       };
-      if (!this.sourceAvailable(ticket)) return failed('The ticket folder is unavailable. Return to Tickets and tap Refresh.');
+      this._checkingDetailKey = this.ticketKey(ticket);
+      documentDirty = null;
       try {
+        const unavailable = 'The ticket folder is unavailable. Return to Tickets and tap Refresh.';
+        if (!this.sourceAvailable(ticket)) return failed(unavailable);
         if (this.selectedEpic) await this.epicFetchDetail(ticket.id, { refreshing: true });
         else await this.refreshSelectedTicket({ fresh });
+        if (!this.sourceAvailable(ticket)) return failed(unavailable);
         return { ok: true };
       } catch (e) {
         return failed('Could not refresh this ticket.', e.message);
+      } finally {
+        if (seq === detailRefreshSeq) this._checkingDetailKey = null;
       }
+    },
+
+    adoptTicketDetail(full) {
+      const selected = this.selectedTicket;
+      if (!this.sameTicket(selected, full)) return false;
+      // A background read can update the editor, but it cannot approve a new version for Claim.
+      if (this.isSecondary(selected) && !this.detailLoading) full = { ...full, revision: selected.revision };
+      if ((this.editing || this._editorSaves[this.ticketKey(full)]) && !this.reconcileCleanEditor(full)) return false;
+      this.selectedTicket = full;
+      return true;
     },
 
     refreshSelectedTicket({ fresh = false } = {}) {
@@ -977,22 +1050,24 @@ export function kontoraTickets() {
         if (this._editorSaves[key]?.pending) await this._waitEditorSaves(key);
         if (this._noteHasTail?.(key)) await this._noteWaitForTail(key);
         while (mine()) {
+          // A queued board refresh includes its own exact read after it checks the source.
+          if (!fresh && refreshAgain) return;
           const update = this._selectedTicketUpdateSeq;
           const ackVersion = this._editorAckVersion(key);
           const superseded = () => update !== this._selectedTicketUpdateSeq || ackVersion !== this._editorAckVersion(key);
           let full;
           try {
             full = await this.readTicketJSON(this.ticketURL(selected), signal, 'Failed to refresh ticket details',
-              () => mine() && !superseded());
+              () => mine() && !superseded(), { cache: 'no-store' });
           } catch (e) {
-            if (this.boardScoped && e.status === 404 && mine() && !superseded() && this._claimKey !== key) {
+            if (!mine()) return;
+            if (superseded()) continue;
+            if (this.boardScoped && e.status === 404 && this._claimKey !== key) {
               this.closeDetail();
               this.error = 'Historical ticket ' + selected.id + ' is missing. It may have been deleted.';
               return;
             }
             if (!(this.isSecondary(selected) && e.status === 404)) throw e;
-            if (!mine()) return;
-            if (superseded()) continue;
             if (this.secondaryArchivedOmitted(selected.source) && this.secondarySlot(selected) < 0 && this._claimKey !== key) {
               this.closeDetail();
               return;
@@ -1001,15 +1076,14 @@ export function kontoraTickets() {
           }
           if (!mine()) return;
           if (superseded()) continue;
-          if (!this.sameTicket(full, selected)) throw new Error('Invalid ticket detail');
+          if (full?.id !== selected.id || !this.sameTicket(full, selected)) throw new Error('Invalid ticket detail');
           if (this._isPreMoveSnapshot(full)) return;
-          var previous = this.selectedTicket;
+          if (selected.edit_revision && (!full.status || (this.editorCanEdit(full) && !this._validEditorTicket(key, full)))) {
+            throw new Error('Incomplete ticket detail');
+          }
           this.applyTicketUpdate(full, { openTerminal: false });
           if (!this.sameTicket(this.selectedTicket, selected)) return;
-          if (!this.editing) {
-            this.selectedTicket = this.isSecondary(previous) && !this.detailLoading ? { ...full, revision: previous.revision } : full;
-          }
-          if (this.editing) this.selectedTicket.bot_actions = full.bot_actions;
+          if (!this.adoptTicketDetail(full)) this.selectedTicket.bot_actions = full.bot_actions;
           if (this.ticketDocumentError && this.ticketDescriptionLoaded()) this.ticketDocumentError = null;
           this.supersedeTicketHydration();
           this.scheduleBoardFlush();
@@ -1213,13 +1287,13 @@ export function kontoraTickets() {
     // Board entries omit detail-only data: keeping the body and notes would
     // pin the full text in memory, and Run reviews saved settings from detail.
     boardEntry(ticket) {
-      var { body, notes, description, description_tail, document_deferred, note_count, run_preview, bot_actions, _outputsPending, ...rest } = ticket;
+      var { body, notes, description, description_tail, edit_revision, document_deferred, note_count, run_preview, bot_actions, _outputsPending, ...rest } = ticket;
       return rest;
     },
 
     _mergeDetailProjection(previous, update) {
       var merged = { ...update };
-      ['body', 'description', 'description_tail'].forEach(key => {
+      ['body', 'description', 'description_tail', 'edit_revision'].forEach(key => {
         if (key in previous) merged[key] = previous[key];
       });
       if (previous.document_deferred && !this.ticketDescriptionLoaded(update)) {
@@ -1302,7 +1376,6 @@ export function kontoraTickets() {
             this.editingBody = false;
           }
           if (this.editing) {
-            this.reconcileTicketInputEditor?.(ticket, outputOptions?.inputSave);
             Object.assign(this.selectedTicket, this.liveWaitFields(ticket), this.changesRefs(ticket));
             this.selectedTicket.pipeline = ticket.pipeline;
             this.selectedTicket.template = ticket.template;
@@ -1386,10 +1459,17 @@ export function kontoraTickets() {
       this._markTicketRelationsDirty(ticket);
       this.applyTicketUpdate(ticket, outputOptions);
       this.scheduleBoardFlush({ patched: !outputOptions?.optimisticMove });
-      // Initial hydration already repeats a read overtaken by an event.
-      if (outputOptions?.fromEvent && ticket._outputsPending && this.sameTicket(this.selectedTicket, ticket) &&
-          !this.detailLoading && !this.archiveDetailLoading) {
+      // Initial hydration and active detail reads already retry when an event overtakes them.
+      if (!outputOptions?.fromEvent || this.detailLoading || this.archiveDetailLoading) return;
+      const visible = this.selectedTicket || this.selectedEpic;
+      if (!this.sameTicket(visible, ticket)) return;
+      if (ticket._outputsPending) {
         void this.reloadTicketDetail({ includeArchive: true });
+      } else if (!refreshFlight && this.currentView === 'board' && this.ticketDescriptionLoaded(visible) && !this.ticketDescriptionLoaded(ticket)) {
+        const key = this.ticketKey(visible);
+        const reading = this.selectedEpic ? this._checkingDetailKey === key :
+          detailFlight?.detail === this._ticketDetailSeq && this.sameTicket(detailFlight?.selected, visible);
+        if (!reading) documentDirty = { key, detail: this._ticketDetailSeq };
       }
     },
 
@@ -1431,10 +1511,19 @@ export function kontoraTickets() {
       this._chainDirtyKey = null;
       dependencyDirtyKey = null;
       if (refreshChain) this.fetchChain(selected.id);
-      if (refreshDependencies) void this.reloadTicketDetail();
+      const refreshDocument = documentDirty && !refreshFlight && !globalThis.document?.hidden && this.currentView === 'board' &&
+        documentDirty.key === this.ticketKey(selected || this.selectedEpic) && documentDirty.detail === this._ticketDetailSeq;
+      if (refreshDependencies || refreshDocument) void this.reloadTicketDetail();
+      if (reviewDirtyID && !refreshFlight && !globalThis.document?.hidden) {
+        if (this.reviewQueueTicket?.id === reviewDirtyID) void this.reviewQueueRecheck();
+        reviewDirtyID = null;
+      }
     },
 
     _markTicketRelationsDirty(ticket) {
+      if (!refreshFlight && this.reviewQueuePhase === 'ready' && this.sameTicket(this.reviewQueueTicket, ticket)) {
+        reviewDirtyID = ticket.id;
+      }
       const selected = this.selectedTicket;
       if (!selected || this.isSecondary(selected)) return;
       const key = this.ticketKey(selected);
@@ -1518,6 +1607,7 @@ export function kontoraTickets() {
       on(after ? 'caught_up' : 'open', () => {
         clearOpenWait();
         this.daemonConnected = true;
+        this._ticketOffline = false;
         if (this.currentView === 'archive') {
           this.archiveLoad();
           if (this.archiveDetailOpen()) {
@@ -1542,7 +1632,7 @@ export function kontoraTickets() {
           this.now = Date.now();
           if (this.boardScoped) this.ticketLookupRefresh?.();
           else this.scheduleBoardFlush();
-          void this.resyncTickets();
+          resumeFlight = this.resyncTickets();
           if (!this.loading) void this.whatsNewLoad?.();
           this._settingsRefreshForm();
         }

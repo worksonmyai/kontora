@@ -5,7 +5,6 @@ import { ticketInputBranchMarkup, ticketInputPRMarkup } from './detail_markup/in
 const editableStatuses = ['open', 'todo', 'paused', 'human_review'];
 const lookupFailures = new Set(['invalid', 'unconfigured', 'merged', 'closed', 'fork', 'notfound', 'auth', 'network', 'changed', 'unverifiable']);
 const branchFailures = new Set(['invalid', 'unsafe', 'missing', 'behind', 'diverged', 'occupied', 'unconfigured', 'network', 'changed']);
-const prRefs = ['path', 'branch', 'base_branch'];
 const checkoutTypes = new Set(['github_pr', 'git_branch']);
 const scalarTypes = new Set(['text', 'textarea', 'choice', 'boolean', 'url', 'ticket']);
 const branchKeys = ['project', 'branch', 'source', 'sha', 'origin_sha', 'base', 'base_sha'];
@@ -401,6 +400,7 @@ export function kontoraTicketInputs() {
           throw new Error('The workflow or its inputs changed. Cancel and open the form again.');
         }
         let update = this._selectedTicketUpdateSeq;
+        let ack = this._editorAckVersion(key);
         const res = await fetch(this.ticketURL(key, '', 'PUT'), {
           method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
         });
@@ -412,13 +412,15 @@ export function kontoraTicketInputs() {
         }
         if (!this.sameTicket(data, ticket)) throw new Error('The save returned a different ticket. Refresh before trying again.');
         let full = data;
-        // A live update can arrive while the save response is in transit.
-        while (mine() && update !== this._selectedTicketUpdateSeq) {
+        // A ticket event or an editor save can overtake the input response.
+        while (mine() && (update !== this._selectedTicketUpdateSeq || ack !== this._editorAckVersion(key))) {
           update = this._selectedTicketUpdateSeq;
+          ack = this._editorAckVersion(key);
           full = await this.ticketRead(signal => this.readExactTicket(key, signal, 'Could not refresh the saved inputs.'));
         }
         if (!mine()) return;
-        this.queueTicketUpdate(full, { openTerminal: false, inputSave: true });
+        this.queueTicketUpdate(full, { openTerminal: false });
+        this.adoptTicketDetail(full);
         const trigger = editTrigger;
         this.resetTicketInputDraft();
         if (trigger) this.$nextTick(() => this.restoreUiFocus(trigger));
@@ -446,29 +448,6 @@ export function kontoraTicketInputs() {
       if (!row || (url && url !== inputs[row.id].url)) return false;
       applyPRResult(row.field, data, row.field.pr);
       return true;
-    },
-
-    // Input saves do not go through the description editor. Adopt their saved
-    // fields without discarding text the user has not saved yet.
-    reconcileTicketInputEditor(ticket, inputSave) {
-      const state = this._editorSaves[this.ticketKey(ticket)];
-      if (!state || state.pending || !this.editing) return;
-      const keys = storedTicketPR(ticket) || storedTicketBranch(ticket) ? ['pipeline', ...prRefs] : ['pipeline'];
-      for (const key of keys) {
-        if (!Object.hasOwn(state.ack, key) || state.draft[key] !== state.ack[key] || this.editForm[key] !== state.ack[key]) continue;
-        state.ack[key] = state.draft[key] = state.target[key] = this.editForm[key] = ticket[key] || '';
-      }
-      if (inputSave && this.ticketDescriptionLoaded(ticket) && this._ordinaryEditorDraft().description === state.ack.description &&
-          state.draft.description === state.ack.description) {
-        const description = this.descriptionText(ticket);
-        this._bodyLead = description.startsWith('\n') ? '\n' : '';
-        this.editForm.body = description.slice(this._bodyLead.length);
-        state.ack.description = state.draft.description = state.target.description = description;
-        this.selectedTicket.title = ticket.title;
-        this.selectedTicket.description = description;
-        this.selectedTicket.description_tail = this.descriptionTail(ticket);
-        this.selectedTicket.body = ticket.body;
-      }
     },
   };
 }

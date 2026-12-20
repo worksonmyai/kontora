@@ -133,6 +133,12 @@ type secondarySnapshot struct {
 // digest and parse come from the earlier read of the same bytes. A nil cache
 // reads everything.
 func observeSecondary(dir string, read func(string) ([]byte, os.FileInfo, error), cache secondaryFileCache) (*secondarySnapshot, error) {
+	return secondarySnapshotFor(dir, read, cache, nil)
+}
+
+// The editor already holds the board lock. Include the proposed ticket in
+// the snapshot so the response cannot pick up a later edit.
+func secondarySnapshotFor(dir string, read func(string) ([]byte, os.FileInfo, error), cache secondaryFileCache, proposal *app.StoredTicket) (*secondarySnapshot, error) {
 	identity, err := os.Stat(dir)
 	if err != nil {
 		return nil, err
@@ -145,7 +151,7 @@ func observeSecondary(dir string, read func(string) ([]byte, os.FileInfo, error)
 		children: make(map[string][]string), related: make(map[string][]string),
 		files: make(secondaryFileCache, len(cache)),
 	}
-	err = ticket.WithBoardMutation(dir, func() error {
+	scan := func() error {
 		readStart := time.Now()
 		entries, err := os.ReadDir(dir)
 		if err != nil {
@@ -163,9 +169,25 @@ func observeSecondary(dir string, read func(string) ([]byte, os.FileInfo, error)
 				continue
 			}
 			path := filepath.Join(dir, entry.Name())
-			t, digest, modTime, ok := snapshot.document(path, entry.Name(), read, cache, readStart)
-			if !ok {
-				continue
+			var t *ticket.Ticket
+			var digest string
+			var modTime time.Time
+			if proposal != nil && path == proposal.FilePath {
+				out, err := proposal.Ticket.Marshal()
+				if err != nil {
+					return err
+				}
+				t, err = ticket.ParseBytes(out)
+				if err != nil {
+					return err
+				}
+				digest = sha256Hex(out)
+			} else {
+				var ok bool
+				t, digest, modTime, ok = snapshot.document(path, entry.Name(), read, cache, readStart)
+				if !ok {
+					continue
+				}
 			}
 			if t.HasOwnershipMetadata() && snapshot.admissionErr == nil {
 				snapshot.admissionErr = fmt.Errorf("%w: %s", ticket.ErrManaged, t.ID)
@@ -215,7 +237,12 @@ func observeSecondary(dir string, read func(string) ([]byte, os.FileInfo, error)
 			return fmt.Errorf("source directory changed while reading %s", dir)
 		}
 		return nil
-	})
+	}
+	if proposal == nil {
+		err = ticket.WithBoardMutation(dir, scan)
+	} else {
+		err = scan()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -514,7 +541,7 @@ func (d *Daemon) observeAndPublishSecondary(id, dir string) (map[string]web.Tick
 			continue
 		}
 		// Compare the full projection, including bodies, before trimming SSE.
-		info.Body, info.Description, info.DescriptionTail = "", nil, nil
+		info.Body, info.Description, info.DescriptionTail, info.EditRevision = "", nil, nil, ""
 		d.broker.Broadcast(web.TicketEvent{Type: "secondary_ticket_updated", Ticket: info})
 	}
 	for ticketID := range old {
@@ -593,7 +620,7 @@ func (d *Daemon) GetSecondaryTicket(source, id string) (web.TicketInfo, error) {
 		return web.TicketInfo{}, web.ErrTicketNotFound
 	}
 	info, err := d.secondaryMutationResult(source, id)
-	if err != nil || !info.CanClaim || !info.Kontora || info.Kind == string(ticket.KindEpic) {
+	if err != nil {
 		return info, err
 	}
 
@@ -601,21 +628,26 @@ func (d *Daemon) GetSecondaryTicket(source, id string) (web.TicketInfo, error) {
 	// Use its parsed ticket only if it represents the same reviewed revision.
 	d.secondaryMu.Lock()
 	var snapshot *ticket.Ticket
-	if catalog := d.secondary[source]; catalog != nil && catalog.revisions[id] == info.Revision {
+	if catalog := d.secondary[source]; catalog != nil && catalog.tickets[id] != nil && catalog.revisions[id] == info.Revision {
 		snapshot = catalog.tickets[id].ticket
 	}
 	d.secondaryMu.Unlock()
-	if snapshot != nil {
-		local := *snapshot
-		// Transfer clears the execution cursor and opens a new local draft.
-		local.Status, local.Stage, local.GraphState = ticket.StatusOpen, "", nil
-		cfg := d.config()
-		info.RunPreview = d.buildRunPreview(cfg, &local, filepath.Join(expandTilde(cfg.TicketsDir), id+".md"))
-		d.mu.Lock()
-		info.Blockers = d.blockersLocked(&local)
-		d.mu.Unlock()
-	}
+	d.addSecondaryRunPreview(&info, snapshot)
 	return info, nil
+}
+
+func (d *Daemon) addSecondaryRunPreview(info *web.TicketInfo, snapshot *ticket.Ticket) {
+	if snapshot == nil || !info.CanClaim || !info.Kontora || info.Kind == string(ticket.KindEpic) {
+		return
+	}
+	local := *snapshot
+	// Transfer clears the execution cursor and opens a new local draft.
+	local.Status, local.Stage, local.GraphState = ticket.StatusOpen, "", nil
+	cfg := d.config()
+	info.RunPreview = d.buildRunPreview(cfg, &local, filepath.Join(expandTilde(cfg.TicketsDir), info.ID+".md"))
+	d.mu.Lock()
+	info.Blockers = d.blockersLocked(&local)
+	d.mu.Unlock()
 }
 
 func (d *Daemon) secondaryMutationResult(source, id string) (web.TicketInfo, error) {
@@ -661,6 +693,7 @@ func (d *Daemon) secondaryTicketInfo(cfg *config.Config, source string, observed
 	t := observed.stored.Ticket
 	info := web.TicketInfoFromView(app.BuildView(cfg, t, true))
 	info.Source = source
+	info.EditRevision = t.EditRevision()
 	info.Project, _, _ = cfg.ProjectFor(t.Path)
 	info.UpdatedAt = &observed.modTime
 	info.Revision = observed.revision
@@ -829,6 +862,18 @@ func (d *Daemon) claimRelationshipWarnings(t *ticket.Ticket, incoming []string) 
 }
 
 func (d *Daemon) UpdateSecondaryTicket(source, id string, req web.UpdateTicketRequest) (web.TicketInfo, error) {
+	return d.updateSecondaryTicket(source, id, req, "")
+}
+
+func (d *Daemon) EditSecondaryTicket(source, id string, edit web.EditTicketRequest) (web.TicketInfo, error) {
+	req, err := edit.Update()
+	if err != nil {
+		return web.TicketInfo{}, fmt.Errorf("%w: %v", web.ErrInvalidConfig, err)
+	}
+	return d.updateSecondaryTicket(source, id, req, edit.ExpectedEditRevision)
+}
+
+func (d *Daemon) updateSecondaryTicket(source, id string, req web.UpdateTicketRequest, expected string) (web.TicketInfo, error) {
 	if err := req.ValidateDescription(); err != nil {
 		return web.TicketInfo{}, err
 	}
@@ -844,7 +889,13 @@ func (d *Daemon) UpdateSecondaryTicket(source, id string, req web.UpdateTicketRe
 		if err != nil {
 			return web.TicketInfo{}, err
 		}
+		if err := checkEditRevision(proposal.Ticket, expected); err != nil {
+			return web.TicketInfo{}, err
+		}
 		if err := applyTicketUpdate(cfg, proposal.Ticket, req); err != nil {
+			if expected != "" {
+				err = mapAppError(err)
+			}
 			return web.TicketInfo{}, err
 		}
 		prepared, err = svc.PrepareExecutionSettings(proposal.Ticket)
@@ -852,9 +903,16 @@ func (d *Daemon) UpdateSecondaryTicket(source, id string, req web.UpdateTicketRe
 			return web.TicketInfo{}, mapAppError(err)
 		}
 	}
+	var snapshot *secondarySnapshot
 	err = repo.WithMutation(func(scoped app.MutationRepository) error {
 		st, err := scoped.Get(id)
+		if expected != "" && errors.Is(err, os.ErrNotExist) {
+			return web.ErrTicketNotFound
+		}
 		if err != nil {
+			return err
+		}
+		if err := checkEditRevision(st.Ticket, expected); err != nil {
 			return err
 		}
 		if err := applyTicketUpdate(cfg, st.Ticket, req); err != nil {
@@ -865,10 +923,41 @@ func (d *Daemon) UpdateSecondaryTicket(source, id string, req web.UpdateTicketRe
 				return err
 			}
 		}
-		return scoped.Save(st)
+		if expected == "" {
+			return scoped.Save(st)
+		}
+		st.GuardFile = true
+		var cache secondaryFileCache
+		d.secondaryMu.Lock()
+		if catalog := d.secondary[source]; catalog != nil {
+			cache = catalog.files
+		}
+		d.secondaryMu.Unlock()
+		snapshot, err = secondarySnapshotFor(cfg.TicketsDir, readSecondaryFile, cache, st)
+		if err != nil {
+			return err
+		}
+		observed := snapshot.tickets[id]
+		if observed == nil || observed.revisionErr != nil || snapshot.admissionErr != nil {
+			return fmt.Errorf("%w: secondary ticket is not editable", web.ErrInvalidState)
+		}
+		if err := scoped.Save(st); err != nil {
+			return err
+		}
+		if stat, err := os.Lstat(st.FilePath); err == nil {
+			observed.modTime = stat.ModTime()
+		}
+		return nil
 	})
 	if err != nil {
 		return web.TicketInfo{}, mapAppError(err)
+	}
+	if snapshot != nil {
+		d.requestSecondaryObservation(source)
+		observed := snapshot.tickets[id]
+		info := d.secondaryTicketInfo(cfg, source, observed, snapshot)
+		d.addSecondaryRunPreview(&info, observed.stored.Ticket)
+		return info, nil
 	}
 	return d.secondaryMutationResult(source, id)
 }

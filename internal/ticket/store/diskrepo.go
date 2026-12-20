@@ -202,9 +202,9 @@ func readRegularTicket(path, id string, snapshot bool) (*app.StoredTicket, error
 		return nil, fmt.Errorf("ticket file %s has id %q, want %q", path, t.ID, id)
 	}
 	t.FilePath = path
-	st := &app.StoredTicket{Ticket: t, FilePath: path}
+	st := &app.StoredTicket{Ticket: t, FilePath: path, FileDigest: sha256.Sum256(raw)}
 	if snapshot {
-		st.ArchiveFingerprint = &app.ArchiveFingerprint{Digest: sha256.Sum256(raw), ModifiedAt: after.ModTime(), Mode: after.Mode()}
+		st.ArchiveFingerprint = &app.ArchiveFingerprint{Digest: st.FileDigest, ModifiedAt: after.ModTime(), Mode: after.Mode()}
 	}
 	return st, nil
 }
@@ -247,6 +247,9 @@ func (r diskMutationRepository) Save(st *app.StoredTicket) error {
 	}
 	current, err := r.Get(st.Ticket.ID)
 	if err != nil {
+		return err
+	}
+	if err := st.CheckFilePrecondition(current); err != nil {
 		return err
 	}
 	if err := st.CheckReviewPrecondition(current.Ticket); err != nil {

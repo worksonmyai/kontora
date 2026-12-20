@@ -240,6 +240,11 @@ export function boardActivityFixture(records, config = {}) {
   return { status_counts, agent_running, global_needs_input, running_agents: status_counts.in_progress };
 }
 
+export function editRevision(record) {
+  const fields = ['source', 'id', 'description', 'pipeline', 'path', 'agent', 'branch', 'base_branch'];
+  return createHash('sha256').update(JSON.stringify(fields.map(field => record[field] ?? ''))).digest('hex');
+}
+
 function listProjection(record) {
   const result = structuredClone(record);
   for (const field of ['body', 'description', 'description_tail', 'history', 'notes', 'last_error', 'last_log', 'summary', 'final_summary', 'review_revision', 'run_preview']) delete result[field];
@@ -1321,7 +1326,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
     }
     const exactPrimary = method === 'GET' && path.match(/^\/api\/ticket\/([^/]+)$/);
     const match = exactPrimary ? [path, undefined, exactPrimary[1]] :
-      path.match(/^\/api(?:\/sources\/([^/]+))?\/tickets\/([^/]+)(?:\/(cost|chain|changes|logs|activity|claim|move|pause|retry|init|run|schedule|set-stage|review-outcome|review-complete))?$/);
+      path.match(/^\/api(?:\/sources\/([^/]+))?\/tickets\/([^/]+)(?:\/(cost|chain|changes|logs|activity|claim|move|pause|retry|init|run|schedule|set-stage|review-outcome|review-complete|edit))?$/);
     if (match) {
       const folder = match[1] ? decodeURIComponent(match[1]) : 'primary';
       const id = decodeURIComponent(match[2]), action = match[3];
@@ -1354,10 +1359,12 @@ export function fixtures({ base, assets, engine }, options = {}) {
         if (record.kontora && (moving || (folder === 'primary' && record.status === 'open' && !record.scheduled_at))) {
           detail.run_preview ??= runPreview(record, moving);
         }
+        if (!detail.document_deferred) detail.edit_revision = editRevision(record);
         return readResponse(route, path, detail);
       }
-      if (method === 'PUT' && !action) {
+      if (method === 'PUT' && (!action || action === 'edit')) {
         const body = request.postDataJSON();
+        if ('description' in body && record.can_edit !== false) assert.equal(action, 'edit');
         assert.ok(!('body' in body), 'Description edits must not replace the protected tail');
         if (behavior.editWait) await behavior.editWait;
         if (record.can_edit === false) {
@@ -1373,10 +1380,15 @@ export function fixtures({ base, assets, engine }, options = {}) {
             return json(route, { error: failure }, 503);
           }
         }
-        Object.assign(record, body);
+        const { expected_edit_revision, ...patch } = body;
+        if (action === 'edit' && expected_edit_revision !== editRevision(record)) {
+          expectedHTTPFailures.push(base + path);
+          return json(route, { error: 'Ticket changed' }, 409);
+        }
+        Object.assign(record, patch);
         record.body = record.description + record.description_tail;
         mutations.push({ method, path, body, ticket: structuredClone(record) });
-        return json(route, record);
+        return json(route, { ...record, edit_revision: editRevision(record) });
       }
       if (method === 'POST' && action === 'claim') {
         assert.notEqual(folder, 'primary');

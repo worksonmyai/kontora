@@ -44,7 +44,7 @@ func (d *Daemon) primaryBoardInfo(cfg *config.Config, ts *ticketState) web.Ticke
 }
 
 func secondaryBoardCard(info web.TicketInfo) web.TicketInfo {
-	info.Body, info.Description, info.DescriptionTail = "", nil, nil
+	info.Body, info.Description, info.DescriptionTail, info.EditRevision = "", nil, nil, ""
 	info.History, info.Notes, info.Blocks, info.Children = nil, nil, nil, nil
 	info.LastError, info.LastLog, info.Summary, info.FinalSummary = "", "", "", ""
 	return info

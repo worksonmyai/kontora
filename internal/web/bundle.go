@@ -17,6 +17,7 @@ import (
 const (
 	uiEntry       = "index.js"
 	settingsEntry = "settings_codec.js"
+	statsEntry    = "stats_charts.js"
 )
 
 // uiNamespace keeps the UI sources out of esbuild's own file namespace: the
@@ -72,12 +73,12 @@ func buildUIBundle(sources fs.FS, production bool) (uiBuild, error) {
 	return compileUI(sources, uiEntry, uiBundleAsset, production)
 }
 
-func buildSettingsCodec() (uiBuild, error) {
+func buildScreenBundle(view, entry string) (uiBuild, error) {
 	sources, err := fs.Sub(uiFS, "ui")
 	if err != nil {
 		return uiBuild{}, err
 	}
-	return compileUI(sources, settingsEntry, "settings.js", true)
+	return compileUI(sources, entry, view+".js", true)
 }
 
 // Errors carry esbuild's own messages, which name the file and line.
@@ -104,12 +105,12 @@ func compileUI(sources fs.FS, entry, outfile string, production bool) (uiBuild, 
 		Write:     false,
 		LogLevel:  api.LogLevelSilent,
 	}
-	if entry == settingsEntry {
+	if entry != uiEntry {
 		options.Format = api.FormatESModule
 		// Link the hashed map after appending the template to the module.
 		options.Sourcemap = api.SourceMapExternal
 	} else if production {
-		options.Define = map[string]string{"KONTORA_LAZY_SETTINGS": "true"}
+		options.Define = map[string]string{"KONTORA_LAZY_SCREENS": "true"}
 	}
 	result := api.Build(options)
 	if msgs := buildMessages(result); msgs != "" {

@@ -853,6 +853,7 @@ type TicketInfo struct {
 	OutputsRevision string               `json:"outputs_revision,omitempty"`
 	Body            string               `json:"body,omitempty"`
 	BodyHash        string               `json:"body_hash,omitempty"`
+	EditRevision    string               `json:"edit_revision,omitempty"`
 	ReviewRevision  string               `json:"review_revision,omitempty"`
 	Description     *string              `json:"description,omitempty"`
 	DescriptionTail *string              `json:"description_tail,omitempty"`

@@ -178,7 +178,7 @@ export function kontoraReviewQueue() {
         // Phone group order can put a different ticket first. Never save the server's outcome for a later Skip.
         const useFirst = first && !data.paged && first === data.review_ids[0] && watch.fresh(first) &&
           validOutcome(this, data.first_outcome, first);
-        return this._reviewQueueInspect(owner, useFirst ? data.first_outcome : null);
+        return this._reviewQueueInspect(owner, { first: useFirst ? data.first_outcome : null });
       } catch (error) {
         if (active()) {
           this.reviewQueuePhase = 'list-error';
@@ -219,7 +219,7 @@ export function kontoraReviewQueue() {
         ? 'A request for this ticket is still unconfirmed. Refresh outcome before trying again.' : '');
     },
 
-    async _reviewQueueInspect(owner, first = null) {
+    async _reviewQueueInspect(owner, { first = null, retryStale = false } = {}) {
       const id = owner.ids[this.reviewQueueIndex];
       this.reviewQueueTicket = first;
       this.reviewQueueError = '';
@@ -240,7 +240,10 @@ export function kontoraReviewQueue() {
         const ticket = await this.ticketRead(signal => this.readTicketJSON(url, signal, loadError, active,
           { cache: 'no-store' }), controller);
         if (!active()) return;
-        if (!watch.fresh(id)) throw new Error(changedError);
+        if (!watch.fresh(id)) {
+          if (retryStale) return this._reviewQueueInspect(owner);
+          throw new Error(changedError);
+        }
         if (!validOutcome(this, ticket, id)) throw new Error(loadError);
         this.reviewQueueTicket = ticket;
         this.reviewQueuePhase = 'ready';
@@ -272,6 +275,17 @@ export function kontoraReviewQueue() {
       const ticket = this.reviewQueueTicket;
       this.closeReviewQueue();
       return this.navigateDestination({ view: ticket.status === 'archived' ? 'archive' : 'board', ticketId: ticket.id });
+    },
+
+    reviewQueueRecheck() {
+      const owner = session;
+      if (!owner || !current(this, owner)) return;
+      const id = owner.ids[this.reviewQueueIndex];
+      // A refused or unconfirmed completion requires an explicit Refresh outcome.
+      const failedRead = this.reviewQueuePhase === 'refresh' && !this.reviewQueueTicket;
+      if (!id || (this.reviewQueuePhase !== 'ready' && !failedRead) ||
+          this.lifecycleBusy(id) || this.lifecycleNeedsReconciliation(id)) return;
+      return this._reviewQueueInspect(owner, { retryStale: true });
     },
 
     async reviewQueueRefresh() {

@@ -3,6 +3,7 @@ import { highlightMarkdown } from './markdown.js';
 import { termState } from './terminal.js';
 import { parseBotsRoute } from './bots.js';
 import { ownCardMenuPlacement } from './board.js';
+import { editorRecovery } from './editor_recovery.js';
 
 const SETTINGS_ROUTE_KEYS = ['general', 'environment', 'agents', 'stages', 'pipelines', 'templates', 'projects',
   'web', 'assistant', 'plannotator', 'notifications', 'statuses', 'display'];
@@ -66,6 +67,7 @@ export function kontoraDetail() {
     rawLogPopup = null;
   };
   return {
+    ...editorRecovery(),
     mobileColumnKey: '',
     mobileColumnRouteError: '',
     _chainActionSubject: null,
@@ -206,7 +208,9 @@ export function kontoraDetail() {
           if (full.can_edit === false) selected.can_edit = false;
           if (full.can_control === false) selected.can_control = false;
           this._noteReconcileTicket?.(full);
-          this.selectedTicket = { ...selected, body, body_hash, description, description_tail, notes };
+          const { edit_revision, path, agent, agent_override, pipeline, branch, base_branch } = full;
+          this.selectedTicket = { ...selected, body, body_hash, description, description_tail, notes,
+            edit_revision, path, agent, agent_override, pipeline, branch, base_branch };
           ++this._selectedTicketUpdateSeq;
         }
         return mine() && this.ticketDocumentReady();
@@ -1756,10 +1760,8 @@ export function kontoraDetail() {
       // The schedule route answers with the detail projection, body included,
       // so the open ticket can be replaced whole.
       if (this.sameTicket(this.selectedTicket, updated)) {
-        var state = this._editorSaves[this.ticketKey(updated)];
-        if (this.editing && state) state.draft = this._ordinaryEditorDraft();
+        if (this.editing && this.editorCanEdit(updated)) this.reconcileCleanEditor(updated);
         this.selectedTicket = updated;
-        if (this.editing && this.editorCanEdit(updated)) this.startEditing();
       }
       this.recomputeBoard();
     },
@@ -1892,36 +1894,16 @@ export function kontoraDetail() {
             this.editing || !this.ticketDocumentReady()) return;
       }
       if (!this.editorCanEdit()) return;
-      this.editingBody = false;
-      var pipeline = this.selectedTicket.pipeline || '';
-      this._editAgentFollowsProject = !this.selectedTicket.agent_override;
-      var agent = this.selectedTicket.agent_override ? (this.selectedTicket.agent || '') : '';
-      var generation = ++this._editorGeneration;
-      var id = this.ticketKey(this.selectedTicket);
-      this._editorTicketKey = id;
-      var state = this._loadEditorDraft(this.selectedTicket, {
-        description: this.descriptionText(this.selectedTicket),
-        pipeline: pipeline,
-        path: this.selectedTicket.path || '',
-        agent: agent,
-        branch: this.selectedTicket.branch || '',
-        base_branch: this.selectedTicket.base_branch || '',
-      });
-      if (this.selectedTicket.kind === 'epic') {
-        delete state.ack.pipeline;
-        delete state.draft.pipeline;
-        delete state.target.pipeline;
+      const id = this.ticketKey(this.selectedTicket);
+      if (this.editing && this._editorTicketKey === id) {
+        this.reconcileCleanEditor(this.selectedTicket);
+        return;
       }
-      var draft = state.draft;
-      this._bodyLead = draft.description.startsWith('\n') ? '\n' : '';
-      this.editForm = {
-        body: draft.description.slice(this._bodyLead.length),
-        pipeline: draft.pipeline,
-        path: draft.path,
-        agent: draft.agent,
-        branch: draft.branch,
-        base_branch: draft.base_branch,
-      };
+      this.editingBody = false;
+      const generation = ++this._editorGeneration;
+      this._editorTicketKey = id;
+      const state = this._loadEditorDraft(this.selectedTicket, this._editorSnapshot(this.selectedTicket));
+      this._showEditorDraft(state.draft);
       this.editing = true;
       this.editSubmitting = false;
       this.editSaved = false;
@@ -1937,13 +1919,60 @@ export function kontoraDetail() {
           this.error = 'Failed to load configuration: ' + (e.message || e);
         }
       }
-      this._editInherited = this.projectDefaultsFor(this.editForm.path);
-      // The native fallback still needs its x-for options before Alpine applies
-      // the value, or an older browser would lose the current selection.
-      await this.$nextTick();
       if (generation !== this._editorGeneration || this.ticketKey(this.selectedTicket) !== id) return;
-      this.editForm.pipeline = draft.pipeline;
-      this.editForm.agent = draft.agent;
+      this._editInherited = this.projectDefaultsFor(this.editForm.path);
+    },
+
+    _editorSnapshot(ticket) {
+      const snapshot = { description: this.descriptionText(ticket) };
+      for (const key of ['path', 'branch', 'base_branch']) snapshot[key] = ticket[key] || '';
+      snapshot.agent = ticket.agent_override ? ticket.agent || '' : '';
+      if (ticket.kind !== 'epic' && !this.sameTicket(this.selectedEpic, ticket)) snapshot.pipeline = ticket.pipeline || '';
+      return snapshot;
+    },
+
+    _showEditorDraft({ description, ...fields }) {
+      const lead = description.startsWith('\n') ? '\n' : '';
+      if (this.selectedEpic) {
+        this._epicBriefLead = lead;
+        this.editForm.body = description.slice(lead.length);
+        this.epicBriefSaved = false;
+        return;
+      }
+      this._bodyLead = lead;
+      this.editForm = { ...fields, body: description.slice(lead.length) };
+      this._editAgentFollowsProject = !fields.agent;
+      this._editInherited = this.projectDefaultsFor(fields.path);
+      this.editSaved = false;
+    },
+
+    _liveEditorDraft(key) {
+      if (this.selectedEpic?.id === key && this._epicDetail?.id === key) {
+        return { ...this._editorSaves[key]?.draft, description: this._epicBriefLead + this.editForm.body };
+      }
+      if (this.editing && this._editorTicketKey === key && this.ticketKey(this.selectedTicket) === key) {
+        return this._ordinaryEditorDraft();
+      }
+      return this._editorSaves[key]?.draft;
+    },
+
+    reconcileCleanEditor(full) {
+      const key = this.ticketKey(full);
+      if (!this.sameTicket(this.selectedTicket || this.selectedEpic, full) || !this._validEditorTicket(key, full) ||
+          this.editorComposing || this._epicBriefSave) return false;
+      const state = this._editorSaves[key];
+      if (state && (state.pending || state.failed || !this._sameEditorDraft(state.draft, state.ack) ||
+          !this._sameEditorDraft(this._liveEditorDraft(key), state.ack))) return false;
+      if (this.editing && (!state || this._editorTicketKey !== key)) return false;
+      if (this.editing || this.selectedEpic || state) {
+        const next = this._loadEditorDraft(full, this._editorSnapshot(full));
+        if (this.editing || this.selectedEpic) this._showEditorDraft(next.draft);
+      }
+      const selected = this.selectedTicket || this.selectedEpic;
+      if (selected === full) return true;
+      for (const field of ['edit_revision', 'description', 'description_tail', 'body', 'body_hash', 'path', 'agent',
+        'agent_override', 'pipeline', 'branch', 'base_branch', 'document_deferred']) selected[field] = full[field];
+      return true;
     },
 
     // Membership is a preview snapshot. The backend resolves defaults again on submit.
@@ -1979,7 +2008,7 @@ export function kontoraDetail() {
       var id = this.ticketKey(this.selectedTicket);
       if (id !== this._editorTicketKey) return false;
       var submitted = this._ordinaryEditorDraft();
-      if (!this.ticketCanEdit(this.selectedTicket)) {
+      if (this.editorComposing || !this.ticketCanEdit(this.selectedTicket)) {
         if (this._editorSaves[id]) this._editorSaves[id].draft = { ...submitted };
         return false;
       }
@@ -1988,9 +2017,17 @@ export function kontoraDetail() {
       this.editSaved = false;
       var pending = this._queueEditorSave(id, submitted, generation);
       var ok = await pending;
-      if (this.ticketKey(this.selectedTicket) === id && generation === this._editorGeneration && this._editorSaves[id]?.tail === pending) {
-        this.editSubmitting = false;
-        this.editSaved = ok && this._sameEditorDraft(this._ordinaryEditorDraft(), submitted);
+      if (this.ticketKey(this.selectedTicket) === id && generation === this._editorGeneration) {
+        const state = this._editorSaves[id];
+        this.editSubmitting = !!state?.pending;
+        this.editSaved = ok && state?.tail === pending && this._sameEditorDraft(this._ordinaryEditorDraft(), submitted);
+        // The server adds a newline before Notes. Claim compares the stored
+        // description with the locked form, including that separator.
+        const ticket = this.selectedTicket;
+        if (this.editSaved && this._claimKey === id && ticket.revision === state.sourceRevision &&
+            ticket.edit_revision === state.revision && this.descriptionText(ticket) === submitted.description + '\n') {
+          this.reconcileCleanEditor(ticket);
+        }
       }
       return ok;
     },
@@ -2048,19 +2085,10 @@ export function kontoraDetail() {
       var state = this._editorSaves[key];
       if (!state || (!state.pending && !state.failed && this._sameEditorDraft(state.draft, state.ack))) {
         state = this._editorSaves[key] = {
+          revision: ticket.edit_revision, sourceRevision: ticket.revision,
           ack: { ...snapshot }, draft: { ...snapshot }, target: { ...snapshot }, sequence: 0,
           pending: 0, failed: false, ackSequence: this._editorAckVersion(key), tail: Promise.resolve(true),
         };
-      } else {
-        var ack = state.pending ? { ...state.ack } : {};
-        var draft = state.pending ? { ...state.draft } : {};
-        Object.keys(snapshot).forEach(key => {
-          ack[key] = key in state.ack ? state.ack[key] : snapshot[key];
-          draft[key] = key in state.draft ? state.draft[key] : snapshot[key];
-        });
-        state.ack = ack;
-        state.draft = draft;
-        if (!state.pending) state.target = { ...ack };
       }
       return state;
     },
@@ -2070,6 +2098,8 @@ export function kontoraDetail() {
     },
 
     _releaseEditorBody() {
+      this.editorComposing = false;
+      this.editorReview = null;
       this.editForm = { body: '', pipeline: '', path: '', agent: '' };
       this._bodyLead = '';
       this._blockOffsetsSrc = null;
@@ -2111,35 +2141,75 @@ export function kontoraDetail() {
       } while (tail !== this._editorSaves[id]?.tail);
     },
 
+    _validEditorTicket(id, full) {
+      return !!full && typeof full.id === 'string' && this.ticketKey(full) === id && this.ticketDescriptionLoaded(full) &&
+        typeof full.edit_revision === 'string' && !!full.edit_revision.trim();
+    },
+
+    _applyEditorTicket(id, full, update = this._selectedTicketUpdateSeq, epicUpdate = this._epicUpdateSeq) {
+      if (this.ticketKey(this.selectedTicket) === id && update === this._selectedTicketUpdateSeq) {
+        this._noteReconcileTicket?.(full);
+        const previousOwner = this.changesOwner(this.selectedTicket);
+        this.selectedTicket = full;
+        this.reconcileChanges(previousOwner);
+      }
+      if (this.selectedEpic?.id === id && epicUpdate === this._epicUpdateSeq) {
+        this.selectedEpic = this._epicDetail = full;
+      }
+      const entries = this.isSecondary(full) ? this.secondaryTickets : this.tickets;
+      const idx = entries.findIndex(t => this.ticketKey(t) === id);
+      if (idx >= 0 && update === this._selectedTicketUpdateSeq && epicUpdate === this._epicUpdateSeq) {
+        entries[idx] = this.boardEntry(full);
+        this.recomputeBoard();
+      }
+    },
+
     _queueEditorSave(id, draft, generation) {
       var state = this._editorSaves[id];
       if (!state) return Promise.resolve(false);
       state.draft = { ...draft };
-      if (!state.failed && this._sameEditorDraft(draft, state.target)) return state.tail;
-      var submitted = { ...draft };
+      if (state.blockReason) return Promise.resolve(false);
+      if (!state.failed && this._sameEditorDraft(state.draft, state.target)) return state.tail;
+      var submitted = { ...state.draft };
       var sequence = ++state.sequence;
       state.pending++;
       state.target = submitted;
       var save = async () => {
         var body = {};
         Object.keys(submitted).forEach(key => {
-          if (state.failed || submitted[key] !== state.ack[key]) body[key] = submitted[key];
+          if (submitted[key] !== state.ack[key]) body[key] = submitted[key];
         });
+        let failure = 'Could not confirm the save. Check the current version before saving again.';
+        let invalid = false;
         try {
+          if (state.blockReason) return false;
           if (Object.keys(body).length) {
+            if (typeof state.revision !== 'string' || !state.revision.trim()) {
+              failure = 'The editor has no version to check. Review the current version before saving.';
+              throw new Error(failure);
+            }
             var update = this._selectedTicketUpdateSeq;
             var epicUpdate = this._epicUpdateSeq;
-            var res = await fetch(this.ticketURL(id, '', 'PUT'), {
-              method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+            var res = await fetch(this.ticketURL(id, '/edit', 'PUT'), {
+              method: 'PUT', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ ...body, expected_edit_revision: state.revision }),
             });
             this.checkTicketWriteAuth?.(res);
             if (!res.ok) {
-              var failure = await res.json().catch(() => ({}));
-              throw new Error(failure.error || 'Failed to save');
+              if (res.status === 409) failure = 'The ticket changed elsewhere. Your draft was not saved.';
+              else {
+                invalid = res.status === 400;
+                const problem = await res.json().catch(() => null);
+                if (res.status >= 400 && res.status < 500) failure = problem?.error || 'The server refused the edit.';
+                else if (problem?.error) failure += ' ' + problem.error;
+              }
+              throw new Error(failure);
             }
             var full = await res.json();
-            full = { ...full, source: this.ticketIdentity(id).source || full.source };
-            if (this.ticketKey(full) !== id) throw new Error('Invalid ticket response');
+            if (!this._validEditorTicket(id, full)) throw new Error(failure);
+            // A later GET can include another writer's changes. Only the PUT
+            // tells the next queued edit which version this draft produced.
+            const saved = full;
             while (generation === this._editorGeneration &&
                 ((this.ticketKey(this.selectedTicket) === id && update !== this._selectedTicketUpdateSeq) ||
                  (this.selectedEpic?.id === id && epicUpdate !== this._epicUpdateSeq))) {
@@ -2148,31 +2218,23 @@ export function kontoraDetail() {
               full = await this.ticketRead(signal => this.readExactTicket(id, signal, 'Failed to refresh saved ticket'));
             }
             if (generation === this._editorGeneration) {
-              if (this.ticketKey(this.selectedTicket) === id && update === this._selectedTicketUpdateSeq) {
-                this._noteReconcileTicket?.(full);
-                const previousOwner = this.changesOwner(this.selectedTicket);
-                this.selectedTicket = full;
-                this.reconcileChanges(previousOwner);
-              }
-              if (this.selectedEpic?.id === id && epicUpdate === this._epicUpdateSeq) {
-                this.selectedEpic = full;
-                this._epicDetail = full;
-              }
-              var entries = this.isSecondary(full) ? this.secondaryTickets : this.tickets;
-              var idx = entries.findIndex(t => this.ticketKey(t) === id);
-              if (idx >= 0 && update === this._selectedTicketUpdateSeq && epicUpdate === this._epicUpdateSeq) {
-                entries[idx] = this.boardEntry(full);
-                this.recomputeBoard();
-              }
+              this._applyEditorTicket(id, full, update, epicUpdate);
             }
+            state.revision = saved.edit_revision;
+            state.sourceRevision = saved.revision;
           }
           state.ack = submitted;
           state.failed = false;
           state.ackSequence = this._editorAckVersions[id] = this._editorAckVersion(id) + 1;
           return true;
-        } catch (e) {
+        } catch {
           state.failed = true;
-          this.error = e.message;
+          // A validation error allows a correction against the same version.
+          // All other failures require a new read and explicit review.
+          if (!invalid) state.blockReason = failure;
+          state.attempted = Object.keys(body);
+          state.draft = { ...state.draft, ...this._liveEditorDraft(id) };
+          this.error = failure;
           return false;
         } finally {
           state.pending--;
@@ -2187,7 +2249,8 @@ export function kontoraDetail() {
     debounceSaveEdit() {
       this.editSaved = false;
       if (this._editDebounce) clearTimeout(this._editDebounce);
-      this._editDebounce = setTimeout(() => this.saveEdit(), 800);
+      if (this.editorComposing) return;
+      this._editDebounce = setTimeout(() => this.flushEditSave(), 800);
     },
 
     // Cancel the pending debounce and save now. saveEdit reads selectedTicket

@@ -15,7 +15,7 @@ function setup(fields = {}, { nodes = [], tickets = [], secondary = [] } = {}) {
   const app = globalThis.kontora();
   const ticket = { id: 'subject', status: 'open', kontora: true, title: 'Main ticket', run_preview: savedPreview, ...fields };
   Object.assign(app, {
-    selectedTicket: { ...ticket }, tickets: [ticket, ...tickets], secondaryTickets: secondary,
+    selectedTicket: { description: '', edit_revision: 'subject:original', ...ticket }, tickets: [ticket, ...tickets], secondaryTickets: secondary,
     chain: { id: ticket.id, nodes },
     configCache: { default_agent: 'daemon-agent', projects: [{ name: 'Repo', path: '/repo', agent: 'project-agent' }] },
     $refs: {}, $nextTick: async () => {},
@@ -138,6 +138,7 @@ test('managed Open uses the popover, restores focus, and posts bodyless /run fro
       const focus = [];
       app.$refs = { runConfirmTrigger: { focus: () => focus.push('trigger') }, runConfirmPrimary: { focus: () => focus.push('primary') } };
       await app.startEditing();
+      assert.equal(app.editing, true);
       await app.openRunConfirm(app.selectedTicket);
       assert.equal(app.runConfirmOpen, true);
       assert.deepEqual(focus, ['primary']);

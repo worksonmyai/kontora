@@ -429,7 +429,7 @@ for (const mobile of [true, false]) {
 
 const overview = { id: 'archived', title: 'Review', status: 'human_review', summary: 'Ready to review',
   history: [{ stage: 'code' }], document_deferred: true, note_count: 1 };
-const compact = { id: overview.id, description: '\n# Description\r\n', description_tail: '## Notes\r\n\r\nText\r\n',
+const compact = { id: overview.id, edit_revision: 'compact:v1', description: '\n# Description\r\n', description_tail: '## Notes\r\n\r\nText\r\n',
   notes: [{ id: 'a', text: 'Text' }, { id: 'b', parent_id: 'a', text: 'Reply' }] };
 const turn = () => new Promise(resolve => setImmediate(resolve));
 
@@ -448,13 +448,13 @@ function documentApp({ evidence = false, cost = false } = {}) {
   if (!cost) state.fetchTicketCost = () => {};
   if (!evidence) state.fetchChain = state.fetchChanges = () => {};
   const reads = [];
-  globalThis.fetch = (url, { signal, priority } = {}) => new Promise((resolve, reject) => {
-    reads.push({ url, signal, priority, reject, reply: (data, status = 200) => resolve({ ok: status === 200, status, json: async () => structuredClone(data) }) });
+  globalThis.fetch = (url, { signal, priority, method, body } = {}) => new Promise((resolve, reject) => {
+    reads.push({ url, signal, priority, method, body, reject, reply: (data, status = 200) => resolve({ ok: status === 200, status, json: async () => structuredClone(data) }) });
   });
   return { state, reads };
 }
 
-const review = { id: 'kon-review', status: 'human_review', summary: 'Ready', history: [{ stage: 'code' }],
+const review = { id: 'kon-review', edit_revision: 'review:v1', status: 'human_review', summary: 'Ready', history: [{ stage: 'code' }],
   path: '/repo', branch: 'feature', base_branch: 'main', body: 'Review' };
 const reviewURL = '/api/tickets/' + review.id;
 
@@ -552,6 +552,11 @@ for (const write of ['edit', 'note']) test(`off-page reads wait for a pending ${
   const opening = open();
   await turn();
   assert.equal(reads.length, 1);
+  if (write === 'edit') {
+    assert.equal(reads[0].method, 'PUT');
+    assert.equal(reads[0].url, reviewURL + '/edit');
+    assert.deepEqual(JSON.parse(reads[0].body), { expected_edit_revision: review.edit_revision, branch: 'updated' });
+  }
   reads[0].reply({ error: 'Write failed' }, 503);
   await saving;
   await turn();
@@ -954,15 +959,34 @@ test('a full refresh supersedes a pending document without discarding a new draf
   state.switchTab('ticket');
   const refresh = state.reloadTicketDetail({ fresh: true });
   assert.equal(reads[1].url, '/api/ticket/archived');
-  reads[1].reply({ id: overview.id, status: 'open', body: 'Fresh' });
+  reads[1].reply({ id: overview.id, status: 'open', body: 'Fresh', edit_revision: 'fresh:v2' });
   await refresh;
   await state.startEditing();
   state.editForm.body = 'New typing';
   reads[0].reply(compact);
   await turn();
   assert.equal(state.selectedTicket.body, 'Fresh');
+  assert.equal(state.selectedTicket.edit_revision, 'fresh:v2');
   assert.equal(state.editForm.body, 'New typing');
   assert.equal(reads.length, 2);
+});
+
+test('a scoped edit sends only the changed field and accepts the exact source acknowledgement', async () => {
+  const { state, reads } = documentApp();
+  const ticket = { ...compact, source: 'team', can_edit: true, status: 'open', branch: 'original' };
+  state.selectedTicket = { ...ticket };
+  await state.startEditing();
+  state.editForm.body = 'Scoped change';
+  const saving = state.saveEdit();
+  await turn();
+  assert.equal(reads.length, 1);
+  assert.equal(reads[0].method, 'PUT');
+  assert.equal(reads[0].url, '/api/sources/team/tickets/archived/edit');
+  assert.deepEqual(JSON.parse(reads[0].body), { expected_edit_revision: ticket.edit_revision, description: '\nScoped change' });
+  reads[0].reply({ ...ticket, description: '\nScoped change', edit_revision: 'team:next' });
+  assert.equal(await saving, true);
+  assert.equal(state.selectedTicket.edit_revision, 'team:next');
+  assert.equal(state.selectedTicket.source, 'team');
 });
 
 for (const tab of ['notes', 'ticket']) test(`reopening ${tab} waits for a pending write and preserves the draft on failure`, async () => {
@@ -1006,11 +1030,166 @@ test('SSE overtaking a document read retries without reverting metadata or start
   reads[1].reply(compact);
   await turn();
   assert.equal(state.selectedTicket.title, 'Changed');
+  assert.equal(state.selectedTicket.edit_revision, compact.edit_revision);
   assert.equal(state.editing, true);
   assert.equal(state.editForm.body, '# Description\r\n');
   state.editForm.body = 'Keep typing';
   state.switchTab('ticket');
   assert.equal(state.editForm.body, 'Keep typing');
+});
+
+test('Claim accepts the separator added before Notes without resending the description', async () => {
+  const { state, reads } = documentApp();
+  const ticket = { ...compact, source: 'team', revision: 'source:old', can_edit: true, can_claim: true, status: 'open' };
+  state.selectedTicket = ticket;
+  await state.startEditing();
+  state.editForm.body = 'Changed';
+  const saving = state.saveEdit();
+  await turn();
+  reads[0].reply({ ...ticket, description: '\nChanged\n', revision: 'source:new', edit_revision: 'edit:new' });
+  assert.equal(await saving, true);
+  const claim = state.claimTicket();
+  await turn();
+  assert.equal(reads[1].url, '/api/sources/team/tickets/archived/claim');
+  assert.deepEqual(JSON.parse(reads[1].body), { revision: 'source:new' });
+  reads[1].reply({ error: 'Changed since review' }, 409);
+  assert.equal(await claim, false);
+  assert.equal(reads.length, 2);
+});
+
+test('clean reconciliation updates the entire form but leaves live input and a pending save alone', async () => {
+  const { state, reads } = documentApp();
+  state.selectedTicket = { ...compact, status: 'open' };
+  await state.startEditing();
+  const fresh = { ...state.selectedTicket, description: 'No lead', edit_revision: 'fresh', agent_override: true,
+    agent: 'a', branch: 'topic', path: '/fresh', pipeline: 'p', base_branch: 'main' };
+  const event = { target: { getAttribute: () => 'editForm.body' } };
+  state.editorComposition(event, true);
+  assert.equal(state.reconcileCleanEditor(fresh), false);
+  state.editorComposition(event, false);
+  state.editForm.body = 'Typing';
+  assert.equal(state.reconcileCleanEditor(fresh), false);
+  state.editForm.body = state.descriptionText(compact).slice(1);
+  assert.equal(state.reconcileCleanEditor(fresh), true);
+  assert.deepEqual(state.editForm, { body: 'No lead', path: '/fresh', agent: 'a', pipeline: 'p', branch: 'topic', base_branch: 'main' });
+  state.editForm.body = 'Submitted';
+  state.editForm.branch = 'work';
+  const saving = state.flushEditSave();
+  await turn();
+  assert.equal(reads[0].url, '/api/tickets/archived/edit');
+  assert.deepEqual(JSON.parse(reads[0].body), { expected_edit_revision: 'fresh', description: 'Submitted', branch: 'work' });
+  state.editForm.body = 'Still typing';
+  assert.equal(state.reconcileCleanEditor(fresh), false);
+  reads[0].reply({ ...fresh, description: 'Submitted', branch: 'work', edit_revision: 'mine' });
+  assert.equal(await saving, true);
+  assert.equal(state.reconcileCleanEditor(fresh), false);
+  assert.equal(state.editForm.body, 'Still typing');
+});
+
+for (const discard of [false, true]) test(`draft recovery requires confirmation and only writes reviewed fields: discard=${discard}`, async () => {
+  const { state, reads } = documentApp();
+  const initial = { ...compact, status: 'open' };
+  state.selectedTicket = initial;
+  await state.startEditing();
+  state.editForm.body = 'First';
+  const saving = state.saveEdit();
+  await turn();
+  ++state._selectedTicketUpdateSeq;
+  state.editForm.body = 'Second';
+  const queued = state.saveEdit();
+  reads[0].reply({ ...initial, description: '\nFirst', edit_revision: 'mine' });
+  await turn();
+  const current = { ...initial, path: '/other', description: 'Theirs', edit_revision: 'theirs' };
+  reads[1].reply(current);
+  assert.equal(await saving, true);
+  await turn();
+  assert.deepEqual(JSON.parse(reads[2].body), { expected_edit_revision: 'mine', description: '\nSecond' });
+  state.editForm.body = 'Latest';
+  reads[2].reply({ error: 'Conflict' }, 409);
+  assert.equal(await queued, false);
+  assert.equal(await state.flushEditSave(), false);
+  assert.equal(state.reconcileCleanEditor(current), false);
+  assert.equal(reads.length, 3);
+  assert.ok(state.editorFailure());
+  const reviewing = state.reviewEditorDraft(discard);
+  reads[3].reply(current);
+  await reviewing;
+  assert.equal(reads.length, 4);
+  assert.equal(state.editorReview.rows[0].draft, '\nLatest');
+  assert.equal(state.editorReview.rows[0].current, 'Theirs');
+  state.editForm.body = 'Changed during review';
+  assert.equal(state.confirmEditorReview(), false);
+  const again = state.reviewEditorDraft(discard);
+  reads[4].reply(current);
+  await again;
+  const confirmed = state.confirmEditorReview();
+  await turn();
+  assert.equal(state.editForm.path, '/other');
+  if (discard) {
+    assert.equal(reads.length, 5);
+    assert.equal(state.editForm.body, 'Theirs');
+  } else {
+    assert.deepEqual(JSON.parse(reads[5].body), { expected_edit_revision: 'theirs', description: '\nChanged during review' });
+    reads[5].reply({ ...current, description: '\nChanged during review', edit_revision: 'confirmed' });
+  }
+  assert.equal(await confirmed, true);
+  assert.ok(!state.editorFailure());
+});
+
+test('Copy draft reads live text, and a late review cannot replace another ticket', async t => {
+  const { state, reads } = documentApp();
+  let copied;
+  t.mock.getter(globalThis, 'navigator', () => ({ clipboard: { writeText: text => { copied = text; } } }));
+  state.showToast = () => {};
+  state.selectedTicket = { ...compact, status: 'open' };
+  await state.startEditing();
+  state.editForm.body = 'First';
+  const saving = state.saveEdit();
+  await turn();
+  reads[0].reject(new Error('offline'));
+  assert.equal(await saving, false);
+  state.editForm.branch = 'work';
+  state.editForm.body = 'Latest';
+  await state.copyEditorDraft();
+  assert.equal(copied, 'Branch: work\n\n\nLatest');
+  const review = state.reviewEditorDraft(true);
+  state.closeDetail(false);
+  state.selectedTicket = { ...compact, id: 'other', status: 'open', description: 'Other' };
+  await state.startEditing();
+  reads[1].reply(compact);
+  await review;
+  assert.equal(state.confirmEditorReview(), false);
+  assert.equal(state.editForm.body, 'Other');
+  assert.equal(reads.length, 2);
+});
+
+test('a ticket draft reviewed from the epic brief keeps its mixed edits and the current path', async () => {
+  const { state, reads } = documentApp();
+  const initial = { ...compact, status: 'open', kind: 'epic', path: '/old' };
+  state.selectedTicket = initial;
+  await state.startEditing();
+  state.editForm.body = 'New brief';
+  state.editForm.branch = 'work';
+  const saving = state.saveEdit();
+  await turn();
+  reads[0].reply({ error: 'Conflict' }, 409);
+  assert.equal(await saving, false);
+  state.closeDetail(false);
+  const current = { ...initial, path: '/new', branch: 'theirs', edit_revision: 'current' };
+  state.selectedEpic = state._epicDetail = current;
+  state._epicLoadBrief(current);
+  assert.equal(state.editForm.body, 'New brief');
+  assert.equal(await state.epicFlushBrief(), false);
+  const reviewing = state.reviewEditorDraft();
+  reads[1].reply(current);
+  await reviewing;
+  assert.deepEqual(state.editorReview.rows.map(row => row.field), ['description', 'branch']);
+  const confirmed = state.confirmEditorReview();
+  await turn();
+  assert.deepEqual(JSON.parse(reads[2].body), { expected_edit_revision: 'current', description: '\nNew brief', branch: 'work' });
+  reads[2].reply({ ...current, description: '\nNew brief', branch: 'work', edit_revision: 'saved' });
+  assert.equal(await confirmed, true);
+  assert.equal(state.selectedEpic.path, '/new');
 });
 
 test('phone Stage logs restore the inspected stage rather than the current stage', async () => {

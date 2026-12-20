@@ -220,6 +220,7 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	mux.HandleFunc("POST /api/tickets/{id}/unparent-if", s.handleClearParentIf)
 	mux.HandleFunc("PUT /api/tickets/{id}/children", s.handleSetChildOrder)
 	mux.HandleFunc("PUT /api/tickets/{id}", s.handleUpdateTicket)
+	mux.HandleFunc("PUT /api/tickets/{id}/edit", s.handleEditTicket)
 	mux.HandleFunc("PUT /api/tickets/{id}/body", s.handleReplaceTicketBody)
 	mux.HandleFunc("POST /api/tickets/upload", s.handleUploadTickets)
 	mux.HandleFunc("GET /api/tickets/{id}/logs", s.handleGetLogs)

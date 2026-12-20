@@ -287,6 +287,9 @@ func (r *daemonMutationRepository) Save(st *app.StoredTicket) error {
 	if err != nil {
 		return err
 	}
+	if err := st.CheckFilePrecondition(current); err != nil {
+		return err
+	}
 	if err := st.CheckReviewPrecondition(current.Ticket); err != nil {
 		return err
 	}

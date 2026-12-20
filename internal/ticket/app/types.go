@@ -1,6 +1,9 @@
 package app
 
 import (
+	"crypto/sha256"
+	"fmt"
+
 	"github.com/worksonmyai/kontora/internal/ticket"
 )
 
@@ -30,6 +33,17 @@ type StoredTicket struct {
 	ArchiveFingerprint *ArchiveFingerprint
 	// ExpectedReviewRevision, if set, must match the save-time reread.
 	ExpectedReviewRevision string
+	FileDigest             [sha256.Size]byte
+	GuardFile              bool
+}
+
+// The editor accepts new notes before the mutation starts. Once it copies the
+// tail, any change to the file would make the replacement unsafe.
+func (st *StoredTicket) CheckFilePrecondition(current *StoredTicket) error {
+	if st.GuardFile && (st.FileDigest == [sha256.Size]byte{} || st.FileDigest != current.FileDigest) {
+		return fmt.Errorf("%w: ticket changed during save; reload before retrying", ErrInvalidState)
+	}
+	return nil
 }
 
 // RuntimeHooks lets the service trigger daemon-specific side effects

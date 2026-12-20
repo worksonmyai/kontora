@@ -242,6 +242,27 @@ test('a rejected revision requires an explicit refresh and a new Mark done', asy
   assert.equal(app.reviewQueuePhase, 'finished');
 });
 
+test('a foreground recheck cannot replay or clear an unconfirmed completion', async () => {
+  const pending = Promise.withResolvers();
+  let writes = 0;
+  const app = connected(['one'], {
+    dispatchLifecycle() { writes++; return pending.promise; },
+    lifecycleReconcile() { assert.fail('Only explicit Refresh outcome can reconcile the request'); },
+    readTicketJSON() { assert.fail('The unconfirmed outcome must stay visible'); },
+  });
+  await app.openReviewQueue();
+  const writing = app.reviewQueueComplete();
+  await app.reviewQueueRecheck();
+  assert.equal(app.reviewQueuePhase, 'writing');
+  pending.resolve({ outcome: 'uncertain' });
+  await writing;
+  await app.reviewQueueRecheck();
+  assert.equal(app.reviewQueueCanComplete(), false);
+  assert.equal(app.reviewQueueCanRefresh(), true);
+  assert.equal(app.reviewQueueOutcome(), 'Outcome one');
+  assert.equal(writes, 1);
+});
+
 test('a primary update during Skip prevents display and completion until the outcome is refreshed', async () => {
   const app = connected(['one', 'two'], {
     async readTicketJSON(url) {

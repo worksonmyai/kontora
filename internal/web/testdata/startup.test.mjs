@@ -511,6 +511,202 @@ test('a reconnect under a detail keeps the same board query dirty until the list
   assert.equal(h.state.tickets.find(t => t.id === ticket.id)?.title, ticket.title);
 });
 
+async function editablePhone(read) {
+  const h = harness({ hash: '#/t/kon-detail', width: 390, read });
+  Object.assign(h.detail, { title: 'Before', status: 'open', description: '# Before', description_tail: '',
+    body: '# Before', pipeline: 'plan', edit_revision: 'v1' });
+  await openStartup(h);
+  await h.flushWork();
+  assert.equal(h.state.editing, true);
+  return h;
+}
+
+for (const gap of [250, 16000]) test(`phone refreshes a clean editor after ${gap} ms away`, async () => {
+  const h = await editablePhone();
+  h.setVisibility(true);
+  Object.assign(h.detail, { title: 'After', body: '\n# After', description: '\n# After', pipeline: 'verify', edit_revision: 'v2' });
+  h.setVisibility(false, gap);
+  h.dispatch('online');
+  assert.match(h.state.mobileFreshnessMessage, /Checking/);
+  assert.equal(h.state.mobileFreshnessRetry, false);
+  await h.flushWork();
+  assert.equal(h.count(DETAIL), 1);
+  assert.equal(h.count(BOARD), 0);
+  assert.equal(h.state.mobileFreshnessMessage, '');
+  assert.equal(h.state.selectedTicket.title, 'After');
+  assert.equal(h.state.selectedTicket.edit_revision, 'v2');
+  assert.equal(h.state.editForm.body, '# After');
+  assert.equal(h.state.editForm.pipeline, 'verify');
+  assert.equal(await h.state.saveEdit(), true);
+  assert.equal(h.count(`${DETAIL}/edit`), 0, 'adopting a clean document must not enqueue a write');
+});
+
+for (const action of ['note', 'inputs']) for (const dirty of [false, true]) {
+  test(`${action} response updates the editor only if still clean: dirty=${dirty}`, async () => {
+    const h = await editablePhone((url, options) => {
+      if (url !== (action === 'note' ? `${DETAIL}/note` : DETAIL)) return;
+      assert.equal(options.method, action === 'note' ? 'POST' : 'PUT');
+      if (dirty) h.state.editForm.body = 'New typing';
+      return json({ ...h.detail, title: 'After', description: '# After', body: '# After', pipeline: 'verify',
+        edit_revision: 'v2', notes: [{ id: 'n1', text: 'Hello' }], inputs: { subject: 'test' } });
+    });
+    if (action === 'note') {
+      h.state.noteDraft = 'Hello';
+      await h.state.submitNote();
+      assert.equal(h.state.selectedTicket.notes[0].text, 'Hello');
+    } else {
+      h.state._ticketMakeInputDraft([{ type: 'text', id: 'subject' }], 'verify');
+      h.state.ticketInputDraft.rows[0].value = 'test';
+      assert.equal(await h.state.submitTicketInputDraft(), true);
+      assert.equal(h.state.selectedTicket.inputs.subject, 'test');
+    }
+    assert.equal(h.state.editForm.body, dirty ? 'New typing' : '# After');
+    assert.equal(h.state.editForm.pipeline, dirty ? 'plan' : 'verify');
+    assert.equal(h.state.selectedTicket.edit_revision, dirty ? 'v1' : 'v2');
+    assert.equal(h.state._editorSaves[h.detail.id].revision, dirty ? 'v1' : 'v2');
+    assert.equal(h.count(`${DETAIL}/edit`), 0);
+  });
+}
+
+test('phone keeps a failed draft and its edit revision through an online refresh', async () => {
+  const h = await editablePhone((url, options) => {
+    if (url === `${DETAIL}/edit`) {
+      assert.equal(options.method, 'PUT');
+      assert.equal(JSON.parse(options.body).expected_edit_revision, 'v1');
+      throw new Error('Lost acknowledgement');
+    }
+  });
+  h.state.editForm.body = 'Keep me';
+  assert.equal(await h.state.saveEdit(), false);
+  h.dispatch('offline');
+  assert.match(h.state.mobileFreshnessMessage, /Disconnected/);
+  Object.assign(h.detail, { body: '# Remote', description: '# Remote', edit_revision: 'v2' });
+  h.dispatch('online');
+  await h.flushWork();
+  assert.equal(h.state.mobileFreshnessMessage, '');
+  assert.equal(h.state.editForm.body, 'Keep me');
+  assert.equal(h.state.selectedTicket.edit_revision, 'v1');
+  assert.equal(h.state._editorSaves[h.detail.id].revision, 'v1');
+  assert.equal(h.state._editorSaves[h.detail.id].failed, true);
+  assert.equal(h.count(`${DETAIL}/edit`), 1);
+});
+
+test('reconnect and online share the visible read and keep Retry until the document is verified', async () => {
+  let release;
+  const h = await editablePhone((url, options) => {
+    if (url !== DETAIL) return;
+    assert.equal(options.cache, 'no-store');
+    if (h.count(DETAIL) === 1) return new Promise(resolve => { release = resolve; });
+  });
+  h.streams[0].fail();
+  assert.match(h.state.mobileFreshnessMessage, /Disconnected/);
+  h.fireTimer(3000);
+  h.streams[1].emit('open');
+  await settle();
+  h.dispatch('online');
+  assert.match(h.state.mobileFreshnessMessage, /Checking/);
+  release(json({ ...h.detail, source: 'other' }));
+  await h.flushWork();
+  assert.equal(h.count(DETAIL), 1);
+  assert.match(h.state.mobileFreshnessMessage, /failed/);
+  assert.equal(h.state.mobileFreshnessRetry, true);
+  await h.state.retryMobileFreshness();
+  assert.equal(h.count(DETAIL), 2);
+  assert.equal(h.state.mobileFreshnessMessage, '');
+  assert.equal(h.state.mobileFreshnessRetry, false);
+});
+
+test('a burst of thin events shares one exact read and one retry when the first response is overtaken', async () => {
+  let release;
+  const h = await editablePhone(url => {
+    if (url === DETAIL && h.count(DETAIL) === 1) return new Promise(resolve => { release = resolve; });
+  });
+  const burst = () => {
+    for (let i = 0; i < 10; i++) h.streams[0].emit('ticket_updated', {
+      id: h.detail.id, title: 'Event ' + i, status: 'open', pipeline: 'other',
+    });
+  };
+  burst();
+  assert.equal(h.state.editForm.pipeline, 'plan', 'a projection cannot change the editor baseline');
+  await h.flushWork();
+  assert.equal(h.count(DETAIL), 1);
+  burst();
+  await h.flushWork();
+  assert.equal(h.count(DETAIL), 1);
+  Object.assign(h.detail, { title: 'Current', description: '# Current', body: '# Current', edit_revision: 'v3' });
+  release(json({ ...h.detail, title: 'Stale', edit_revision: 'v2' }));
+  await h.flushWork();
+  assert.equal(h.count(DETAIL), 2);
+  assert.equal(h.state.selectedTicket.title, 'Current');
+  assert.equal(h.state.editForm.body, '# Current');
+  assert.equal(h.state._editorSaves[h.detail.id].revision, 'v3');
+});
+
+test('a secondary detail reload keeps the reviewed Claim revision and ignores primary namesakes', async () => {
+  const exact = '/api/sources/team/tickets/kon-detail';
+  const source = { id: 'kon-detail', source: 'team', title: 'Source', can_edit: true, can_claim: true,
+    status: 'open', body: 'Reviewed', revision: 'reviewed', edit_revision: 'e1' };
+  const h = await editablePhone(url => {
+    if (url === exact) return json(source);
+    if (url === '/api/ticket-sources') return json(h.sources);
+  });
+  await h.state.selectTicket({ ...source });
+  await h.flushWork();
+  assert.equal(h.count(exact), 1);
+  h.streams[0].emit('ticket_updated', { id: source.id, status: 'open' });
+  await h.flushWork();
+  assert.equal(h.count(exact), 1);
+  Object.assign(source, { body: 'Remote', revision: 'unseen', edit_revision: 'e2' });
+  const event = { id: source.id, source: 'team', can_edit: true, status: 'open', revision: 'unseen' };
+  h.streams[0].emit('secondary_ticket_updated', event);
+  await h.flushWork();
+  assert.equal(h.count(exact), 2);
+  assert.equal(h.state.editForm.body, 'Remote');
+  assert.equal(h.state.selectedTicket.revision, 'reviewed');
+  assert.equal(h.state.selectedTicket.edit_revision, 'e2');
+  h.state.editForm.body = 'Local draft';
+  Object.assign(source, { body: 'Newer', edit_revision: 'e3' });
+  h.streams[0].emit('secondary_ticket_updated', event);
+  await h.flushWork();
+  assert.equal(h.count(exact), 3);
+  assert.equal(h.state.editForm.body, 'Local draft');
+  assert.equal(h.state.selectedTicket.edit_revision, 'e2');
+  assert.equal(h.state.selectedTicket.revision, 'reviewed');
+  assert.equal(h.count(DETAIL), 0);
+});
+
+test('a short phone resume rechecks only the current review outcome without rebuilding the queue', async () => {
+  const path = `${DETAIL}/review-outcome`;
+  const ticket = { id: 'kon-detail', status: 'human_review', final_summary: 'First', review_revision: 'reviewed', can_control: true };
+  const h = harness({ hash: '#/column/human_review', width: 390, read(url, _options, query) {
+    if (query?.projection === 'review_ids') return json({ review_ids: [ticket.id], first_outcome: ticket,
+      groups: [{ key: 'today', order: 0, count: 1 }] });
+    if (url === path) return json(ticket);
+  } });
+  h.config.web_views = [{ plugin: 'reviews', id: 'queue', kind: 'human_review_queue' }];
+  await openStartup(h);
+  await h.state.openReviewQueue();
+  assert.equal(h.state.reviewQueueOutcome(), 'First');
+  h.setVisibility(true);
+  Object.assign(ticket, { final_summary: 'Updated', review_revision: 'new' });
+  h.setVisibility(false, 500);
+  h.dispatch('online');
+  await h.flushWork();
+  assert.equal(h.state.reviewQueueOutcome(), 'Updated');
+  assert.equal(h.state.reviewQueueTicket.review_revision, 'new');
+  assert.equal(h.count(path), 1);
+  h.streams[0].emit('secondary_ticket_updated', { ...ticket, source: 'team' });
+  await h.flushWork();
+  assert.equal(h.count(path), 1, 'a secondary namesake cannot invalidate the primary review');
+  Object.assign(ticket, { final_summary: 'After events', review_revision: 'newer' });
+  for (let i = 0; i < 10; i++) h.streams[0].emit('ticket_updated', { id: ticket.id, status: ticket.status });
+  await h.flushWork();
+  assert.equal(h.count(path), 2);
+  assert.equal(h.state.reviewQueueOutcome(), 'After events');
+  assert.equal(h.boardRequests.filter(q => q.projection === 'review_ids').length, 1);
+  assert.equal(h.count(`${DETAIL}/review-complete`), 0);
+});
+
 test('a foreground resume during a detail read queues another exact read, not a board query', async () => {
   let release;
   const h = harness({ hash: '#/t/kon-detail', read(url) {
@@ -1346,7 +1542,7 @@ test('root startup owns settings history and unload listeners and root destructi
   assert.ok(h.state._settingsRefreshSeq > readSeq);
   assert.ok(h.state._settingsRevealSeq > revealSeq);
   assert.equal(h.state._settingsHistory, null);
-  for (const type of ['beforeunload', 'popstate', 'hashchange', 'online', 'pagehide', 'pageshow', 'visibilitychange']) {
+  for (const type of ['beforeunload', 'popstate', 'hashchange', 'online', 'offline', 'pagehide', 'pageshow', 'visibilitychange']) {
     assert.equal(h.listeners.get(type)?.size, 0, `${type} leaked after destroy`);
   }
   assert.equal(h.streams[0].closed, true);

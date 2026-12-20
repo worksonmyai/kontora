@@ -635,12 +635,12 @@ export function kontoraNotes() {
       if (stale || this.ticketKey(this.selectedTicket) !== id || this.ticketKey(full) !== id) return false;
       this._noteReconcileTicket(full);
       if (this.ticketKey(this.selectedTicket) === id) {
-        if (this.editing) {
-          var description = this.descriptionText(this.selectedTicket);
+        const description = this.descriptionText(this.selectedTicket);
+        const unseen = this.isSecondary(full) && description !== this.descriptionText(full);
+        if (this.editing && (unseen || !this.reconcileCleanEditor(full))) {
           var tail = this.descriptionTail(full);
           // Claim must use the revision of the description the user reviewed.
-          var revision = this.isSecondary(this.selectedTicket) && description !== this.descriptionText(full)
-            ? this.selectedTicket.revision : full.revision;
+          var revision = this.isSecondary(full) ? this.selectedTicket.revision : full.revision;
           this.selectedTicket = { ...this.selectedTicket, notes: full.notes,
             description: description, description_tail: tail, body: description + tail, revision: revision,
             can_edit: full.can_edit, can_claim: full.can_claim, refusal_reason: full.refusal_reason, claim_warnings: full.claim_warnings };

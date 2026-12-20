@@ -1,6 +1,8 @@
 package ticket
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strings"
 )
@@ -17,6 +19,18 @@ func SplitDescription(body string) (description, tail string) {
 		offset += len(line) + 1
 	}
 	return body[:offset], body[offset:]
+}
+
+// EditRevision excludes Notes. Lengths keep the fields distinct even when a
+// description contains the same separators as the frontmatter.
+func (t *Ticket) EditRevision() string {
+	description, _ := SplitDescription(t.Body)
+	h := sha256.New()
+	for _, value := range []string{description, t.Pipeline, t.Path, t.Agent, t.Branch, t.BaseBranch} {
+		fmt.Fprintf(h, "%d:", len(value))
+		h.Write([]byte(value))
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func ValidateDescription(description string) error {

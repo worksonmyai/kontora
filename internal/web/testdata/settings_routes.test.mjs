@@ -13,6 +13,8 @@ import { kontoraBoardFilters } from '../ui/board_filters.js';
 import { kontoraBoardQuery } from '../ui/board_query.js';
 import { kontoraMobile } from '../ui/mobile.js';
 import { scopedQueries } from './browser_queries.mjs';
+import { deferred } from './settings_fixtures.mjs';
+import * as yaml from '../static/vendor/yaml@2.9.1/yaml.mjs';
 
 // Use the shipped Alpine proxies: a guard target read back from component
 // state is not the plain destination object passed into gotoView.
@@ -986,6 +988,214 @@ test('Retry cannot restore the failed column after a newer navigation', async t 
   assert.equal(h.state.mobileColumnRouteError, '');
   assert.equal(h.location.hash, '#/column/done');
   assert.equal(h.entries.length, 2);
+});
+
+// Hold the template, YAML module and HTTP responses independently. No wall clock timing.
+function screenNavigation(view) {
+  const screen = deferred(), parser = deferred(), imports = [], requests = [], intervals = new Set();
+  const path = `/bundle/${view}-0123456789abcdef.js`;
+  const template = { dataset: { module: path } };
+  const ctx = vm.createContext({
+    AbortController, console, URL, clockHM: () => '12:00',
+    document: { querySelector: selector => selector === `template[data-screen="${view}"]` ? template : null },
+    window: { addEventListener() {}, removeEventListener() {}, confirm: () => false },
+    loadModule(url) {
+      imports.push(url);
+      return url === path ? screen.promise : parser.promise;
+    },
+    fetch(url, options) {
+      const gate = deferred();
+      requests.push({ ...gate, url, method: options?.method || 'GET', signal: options?.signal });
+      return gate.promise;
+    },
+    setInterval(fn) { intervals.add(fn); return fn; }, clearInterval(fn) { intervals.delete(fn); },
+  });
+  for (const name of ['screens', 'settings', 'stats', 'automations']) {
+    const source = readFileSync(new URL(`../ui/${name}.js`, import.meta.url), 'utf8')
+      .replace(/^import .*;\n/gm, '').replace(/^export /gm, '').replaceAll('import(', 'loadModule(');
+    vm.runInContext(source, ctx);
+  }
+  const state = Object.assign(ctx.kontoraSettings(), ctx.kontoraStats(), ctx.kontoraAutomations(), {
+    currentView: 'board', _navigationSeq: 0, configCache: {},
+    mobileBeforeNavigate() {}, flushEditSave() {}, _invalidateStageLogs() {}, _stopActivityPoll() {}, closeTerminal() {},
+    writeHash() { this.written = this.currentView; },
+  });
+  return { state, imports, requests, intervals, parser, screen, path, preload: () => ctx.loadScreen(view),
+    mount: () => screen.resolve({ default: '<section></section>' }),
+    answer: (data, i = 0) => requests[i].resolve({ ok: true, status: 200, json: async () => data }) };
+}
+
+test('Settings overlaps one raw read with the template and YAML, then builds one clean form', async () => {
+  const h = screenNavigation('settings');
+  const preload = h.preload();
+  assert.deepEqual(h.imports.sort(), [h.path, '/vendor/yaml@2.9.1/yaml.mjs']);
+  assert.equal(h.requests.length, 0, 'loading static assets does not authorize a raw read');
+  const first = h.state.gotoView('settings');
+  const latest = h.state.gotoView('settings');
+  assert.deepEqual(h.requests.map(r => [r.method, r.url]), [['GET', '/api/config/raw']]);
+  const content = '# keep me\ninstance_name: first\n';
+  h.answer({ content });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.state.currentView, 'board');
+  assert.equal(h.state.settingsConfig, null);
+  h.mount();
+  await preload;
+  assert.equal(await first, false);
+  assert.equal(h.state.settingsLoading, true);
+  h.parser.resolve(yaml);
+  await latest;
+  assert.equal(h.state.settingsConfig.general.instance_name, 'first');
+  assert.equal(h.state.settingsDirty(), false);
+  assert.equal(await h.state._settingsWrite(), content);
+  await h.state.gotoView('board');
+  await h.state.gotoView('settings');
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.imports.length, 2);
+});
+
+test('Settings never starts a raw read while startup checks access or after sign-in becomes necessary', async () => {
+  for (const startup of [{ configCache: null, boardScoped: true, loading: true }, { loading: true }, { needsAuth: true }]) {
+    const h = screenNavigation('settings');
+    Object.assign(h.state, startup);
+    const route = h.state.gotoView('settings');
+    assert.equal(h.requests.length, 0);
+    if (!startup.boardScoped) h.state.needsAuth = true;
+    h.mount();
+    assert.equal(await route, false);
+    assert.equal(h.requests.length, 0);
+  }
+});
+
+test('Settings reports a raw response error without waiting for YAML or repeating the request', async () => {
+  for (const [status, expected] of [[401, 'auth'], [501, 'unavailable'], [503, 'parse-error']]) {
+    const h = screenNavigation('settings');
+    const route = h.state.gotoView('settings');
+    h.requests[0].resolve({ status, ok: false });
+    h.mount();
+    await route;
+    assert.equal(h.state.settingsState, expected);
+    assert.equal(Boolean(h.state.needsAuth), status === 401);
+    assert.equal(h.state.settingsLoading, false);
+    assert.equal(h.requests.length, 1);
+  }
+});
+
+test('a reload before the Settings template arrives invalidates the first raw read', async () => {
+  const h = screenNavigation('settings');
+  const route = h.state.gotoView('settings');
+  h.answer({ content: 'instance_name: old\n' });
+  await h.state._settingsRefreshForm();
+  assert.equal(h.requests[0].signal.aborted, true);
+  h.parser.resolve(yaml);
+  h.mount();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.requests.length, 2);
+  h.answer({ content: 'instance_name: current\n' }, 1);
+  await route;
+  assert.equal(h.state.settingsBaseline.general.instance_name, 'current');
+});
+
+for (const view of ['settings', 'stats', 'automations']) {
+  test(`${view} discards a late unauthorized response after navigation cancels the template`, async () => {
+    const h = screenNavigation(view);
+    const route = h.state.gotoView(view);
+    assert.equal(h.requests.length, 1);
+    await h.state.gotoView('board');
+    assert.equal(h.requests[0].signal.aborted, true);
+    h.requests[0].resolve({ status: 401 });
+    h.mount();
+    assert.equal(await route, false);
+    assert.ok(!h.state.needsAuth);
+    assert.equal(h.state.currentView, 'board');
+    assert.equal(h.state.settingsConfig, null);
+    assert.equal(h.intervals.size, 0);
+  });
+}
+
+test('a refused move starts no private read and keeps the original guard destination', async () => {
+  for (const view of ['stats', 'automations']) {
+    const h = screenNavigation(view);
+    Object.assign(h.state, { currentView: 'settings', settingsNewStage: 'draft' });
+    const route = h.state.gotoView(view);
+    h.mount();
+    assert.equal(await route, false);
+    assert.equal(h.state.settingsGuardTarget, view);
+    assert.equal(h.requests.length, 0);
+  }
+  const h = screenNavigation('settings');
+  Object.assign(h.state, { currentView: 'automations', automationsEditing: true });
+  const route = h.state.gotoView('settings');
+  h.mount();
+  assert.equal(await route, false);
+  assert.equal(h.requests.length, 0);
+});
+
+test('Stats reads the selected filters before the template, but polls only after activation', async () => {
+  const h = screenNavigation('stats');
+  Object.assign(h.state, { statsProject: 'a/b', statsPipeline: 'ci', statsRange: '30d' });
+  const route = h.state.gotoView('stats');
+  assert.deepEqual(h.requests.map(r => [r.method, r.url]), [['GET', '/api/stats?range=30d&project=a%2Fb&pipeline=ci']]);
+  h.answer({ live: { queued: 7 } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.state.stats, null);
+  assert.equal(h.intervals.size, 0);
+  h.mount();
+  await route;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.state.statsDerived.live.queued, 7);
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.intervals.size, 1);
+  await h.state.gotoView('board');
+  assert.equal(h.intervals.size, 0);
+  assert.equal(h.state.statsDerived.live.queued, 7);
+});
+
+test('Stats discards a read for filters that changed while the template loaded', async () => {
+  const h = screenNavigation('stats');
+  const route = h.state.gotoView('stats');
+  h.state.setStatsRange('1w');
+  h.mount();
+  await route;
+  assert.deepEqual(h.requests.map(r => r.url), ['/api/stats?range=90d', '/api/stats?range=1w']);
+  assert.equal(h.requests[0].signal.aborted, true);
+  h.answer({ live: { queued: 4 } }, 1);
+  h.requests[0].resolve({ status: 401 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.state.statsDerived.live.queued, 4);
+  assert.ok(!h.state.needsAuth);
+});
+
+test('an Automations visit after startup reads only the list while the template loads', async () => {
+  const h = screenNavigation('automations');
+  const route = h.state.gotoView('automations');
+  assert.deepEqual(h.requests.map(r => [r.method, r.url]), [['GET', '/api/automations']]);
+  h.answer({ available: true, definitions: [{ id: 'report', revision: 1 }] });
+  h.mount();
+  await route;
+  assert.equal(h.state.automations[0].id, 'report');
+  assert.equal(h.state.automationsEditing, false);
+  assert.equal(h.requests.length, 1);
+});
+
+test('Automations joins the startup list read before the template and waits to open the view', async () => {
+  const h = screenNavigation('automations');
+  const list = deferred();
+  let joins = 0;
+  h.state._backgroundRead = (name, { join }) => {
+    assert.equal(name, 'automations');
+    assert.equal(join, true);
+    joins++;
+    return list.promise;
+  };
+  const route = h.state.gotoView('automations');
+  assert.equal(joins, 1);
+  assert.equal(h.state.automationsBeforeUnload, null);
+  list.resolve(true);
+  h.mount();
+  await route;
+  assert.equal(h.state.written, 'automations');
+  assert.equal(joins, 1);
+  assert.equal(h.requests.length, 0);
 });
 
 test('existing route identities remain compatible', () => {

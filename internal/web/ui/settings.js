@@ -1,5 +1,5 @@
 import { clockHM } from './format.js';
-import { loadScreen } from './screens.js';
+import { loadScreen, loadSettingsYAML } from './screens.js';
 import { NOTIFY_MODES, notifyModeFor } from './notify.js';
 
 // Settings view. Merged into the kontora() component by index.js, so `this` here
@@ -274,6 +274,35 @@ const SETTINGS_STATUS_RE = /^[a-z][a-z0-9_]*$/;
 const SETTINGS_DURATION_RE = /^[-+]?(?:0|(?:(?:\d+(?:\.\d*)?|\.\d+)(?:ns|us|µs|μs|ms|s|m|h))+)$/;
 
 export function kontoraSettings() {
+  let screenRead;
+  function discardScreenRead(view) {
+    if (!screenRead || (view && screenRead.view !== view)) return;
+    screenRead.controller.abort();
+    screenRead = null;
+  }
+
+  // Only the router can start a private read. Startup can load the static
+  // templates before sign-in. A view with a leave guard can still refuse the move.
+  function prepareScreenRead(app, view) {
+    if (!app.configCache || app.loading || app.selectedEpic || ['automations', 'settings'].includes(app.currentView)) return;
+    let url;
+    if (view === 'settings') {
+      if (app.settingsConfig || app.settingsLoading || app.themeSaving || app.settingsNeedsProtection()) return;
+      url = '/api/config/raw';
+    } else if (view === 'stats') {
+      url = '/api/stats?' + app.statsQuery();
+    } else if (view === 'automations') {
+      if (app.automationsLoading || app.automationsDetail || app.automationsEditing) return;
+    } else return;
+    const controller = new AbortController();
+    // The board also shows the running count. Join startup's list read without opening an editor.
+    const response = view === 'automations' ? app.automationsRefresh({ join: true, signal: controller.signal })
+      : fetch(url, { signal: controller.signal });
+    // The template may fail or the user may leave before the view awaits the response.
+    void response.catch(() => {});
+    screenRead = { view, url, controller, response, config: app.configCache };
+  }
+
   return {
     // What the assistant is told about the Settings view. The section is what
     // "this" means in a question asked from here.
@@ -387,6 +416,7 @@ export function kontoraSettings() {
       if (this._settingsBeforeUnload) window.removeEventListener('beforeunload', this._settingsBeforeUnload);
       this._settingsBeforeUnload = null;
       this.pluginFormsDestroy?.();
+      discardScreenRead();
       this._settingsCancelRead();
       ++this._settingsRevealSeq;
     },
@@ -413,13 +443,14 @@ export function kontoraSettings() {
     // ---- loading -----------------------------------------------------------
 
     _settingsCancelRead() {
+      discardScreenRead('settings');
       ++this._settingsRefreshSeq;
       this._settingsReadController?.abort();
       this._settingsReadController = null;
       this.settingsLoading = false;
     },
 
-    async openSettings() {
+    async openSettings(read) {
       this.currentView = 'settings';
       void this.settingsRefreshTicketCounts();
       if (this.settingsLoading) return;
@@ -427,18 +458,20 @@ export function kontoraSettings() {
         if (!this.settingsDirty()) void this.pluginFormsLoad?.();
         return;
       }
-      await this._settingsRefreshForm(true);
+      await this._settingsRefreshForm(true, read);
     },
 
     _settingsRefreshAfterThemeWrite() {
+      discardScreenRead('settings');
       if (!this.settingsConfig && !this.settingsLoading) return;
       this.settingsThemeBaselinePending = true;
       void this._settingsRefreshForm(true);
     },
 
-    async _settingsRefreshForm(initial = false) {
+    async _settingsRefreshForm(initial = false, read) {
+      discardScreenRead('settings');
       const seq = ++this._settingsRefreshSeq;
-      if ((!initial && !this.settingsConfig && !this.settingsLoading) ||
+      if (this._appDestroyed || this.needsAuth || (!initial && !this.settingsConfig && !this.settingsLoading) ||
           this.settingsDirty() || this._settingsHasDrafts() || this.settingsSaving) {
         this.settingsLoading = false;
         return;
@@ -446,15 +479,15 @@ export function kontoraSettings() {
       const config = this.settingsConfig;
       // A newer read, a save, or a discard makes this response stale. Edits can
       // also start while fetch, json, or the YAML module is still loading.
-      const canApply = () => seq === this._settingsRefreshSeq &&
+      const canApply = () => seq === this._settingsRefreshSeq && !this._appDestroyed && !this.needsAuth &&
         this.settingsConfig === config && !this.settingsDirty() && !this._settingsHasDrafts() && !this.settingsSaving;
       this._settingsReadController?.abort();
-      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      const controller = read?.controller || (typeof AbortController === 'function' ? new AbortController() : null);
       this._settingsReadController = controller;
       this.settingsLoading = true;
       this.settingsLoadError = '';
       try {
-        const res = await fetch('/api/config/raw', controller ? { signal: controller.signal } : undefined);
+        const res = await (read?.response || fetch('/api/config/raw', controller ? { signal: controller.signal } : undefined));
         if (!canApply()) return;
         if (res.status === 401) { this.needsAuth = true; this.settingsState = 'auth'; return; }
         if (res.status === 501) { this.settingsState = 'unavailable'; return; }
@@ -499,7 +532,7 @@ export function kontoraSettings() {
     },
 
     async _settingsLoadYAML() {
-      if (!this._settingsYAML) this._settingsYAML = await import('/vendor/yaml@2.9.1/yaml.mjs');
+      if (!this._settingsYAML) this._settingsYAML = await loadSettingsYAML();
       return this._settingsYAML;
     },
 
@@ -2463,20 +2496,31 @@ export function kontoraSettings() {
     // The one place currentView changes. Opening Settings loads it; leaving a
     // dirty Settings opens the guard instead of navigating.
     async gotoView(view, navigation = ++this._navigationSeq, destination = view) {
+      if (navigation !== this._navigationSeq || this._appDestroyed || this.needsAuth) return false;
+      if (screenRead && screenRead.view !== view) discardScreenRead();
       if (view === 'bots' && typeof destination === 'string') return this.botsOpen();
       const screen = loadScreen(view);
+      let read;
       if (screen) {
         this.screenLoading = navigation;
         try {
+          if (!screenRead) prepareScreenRead(this, view);
           await screen;
+          if (navigation !== this._navigationSeq || this._appDestroyed || this.needsAuth) return false;
+          read = screenRead;
+          screenRead = null;
         } catch {
-          if (navigation === this._navigationSeq && !this._appDestroyed) this.error = 'Could not load this view. Reload the page and try again.';
+          if (navigation === this._navigationSeq && !this._appDestroyed && !this.needsAuth) this.error = 'Could not load this view. Reload the page and try again.';
           return false;
         } finally {
-          if (this.screenLoading === navigation) this.screenLoading = null;
+          if (this.screenLoading === navigation) {
+            this.screenLoading = null;
+            discardScreenRead();
+          }
         }
-        if (navigation !== this._navigationSeq || this._appDestroyed || this.needsAuth) return false;
       }
+      // A hash change can reach the router before startup has checked access.
+      if (view === 'settings' && this.boardScoped && this.loading && !this.configCache) return false;
       if (view !== 'settings' && !this.settingsConfirmLeave(destination)) return false;
       if (this.currentView === 'settings' && view !== 'settings') {
         ++this._settingsRevealSeq;
@@ -2491,7 +2535,7 @@ export function kontoraSettings() {
       // hash through here, so this one call covers every path out of Stats.
       if (view !== 'board' && this.selectedEpic) {
         if (await this.closeEpic(false) === false) return false;
-        if (navigation !== this._navigationSeq) return false;
+        if (navigation !== this._navigationSeq || this._appDestroyed || this.needsAuth) return false;
       }
       this.mobileBeforeNavigate(view);
       if (this.currentView === 'board' && view !== 'board') {
@@ -2512,8 +2556,8 @@ export function kontoraSettings() {
           if (await this.automationsBack(false, true) === false || navigation !== this._navigationSeq) return false;
         }
         this.currentView = 'automations';
-        await this.automationsOpen();
-        if (navigation !== this._navigationSeq) return false;
+        await this.automationsOpen(read?.response);
+        if (navigation !== this._navigationSeq || this._appDestroyed || this.needsAuth) return false;
         this.writeHash();
         return true;
       }
@@ -2523,11 +2567,16 @@ export function kontoraSettings() {
         this.currentView = 'assistant';
         return true;
       }
-      if (view === 'stats') { this.currentView = 'stats'; this.openStats(); this.writeHash(); return; }
+      if (view === 'stats') { this.currentView = 'stats'; this.openStats(read); this.writeHash(); return; }
       if (view === 'today') { this.currentView = 'today'; this.openToday(); this.writeHash(); return true; }
       if (view === 'more') { this.currentView = 'more'; void this.mobileLoadMorePage(); this.writeHash(); return; }
       if (view === 'archive') { this.currentView = 'archive'; this.openArchive(); this.writeHash(); return; }
-      if (view === 'settings') { await this.openSettings(); this.writeHash(); return; }
+      if (view === 'settings') {
+        await this.openSettings(read);
+        if (navigation !== this._navigationSeq || this._appDestroyed || this.needsAuth) return false;
+        this.writeHash();
+        return;
+      }
       if (view === 'new') return this.openCreateModal(navigation, destination);
       this.currentView = 'board';
       if (typeof destination === 'string') this.writeHash();

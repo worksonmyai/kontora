@@ -1,10 +1,20 @@
 const screens = new Map();
 const retries = new Map();
+let yaml;
+
+export function loadSettingsYAML() {
+  if (!yaml) {
+    yaml = import('/vendor/yaml@2.9.1/yaml.mjs');
+    void yaml.catch(() => { yaml = null; });
+  }
+  return yaml;
+}
 
 // Keep the template itself in the page so Alpine owns its lifetime and refs.
 // A development page already contains all four screens.
 export function loadScreen(view) {
   if (!['settings', 'stats', 'automations', 'bots'].includes(view)) return;
+  if (view === 'settings') void loadSettingsYAML();
   const template = globalThis.document?.querySelector?.(`template[data-screen="${view}"]`);
   if (!template?.dataset?.module) return;
   const path = template.dataset.module;

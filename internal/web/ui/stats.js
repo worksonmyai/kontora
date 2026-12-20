@@ -471,9 +471,9 @@ export function kontoraStats() {
     },
 
     // openStats is called by gotoView, the one place currentView changes.
-    openStats() {
+    openStats(read) {
       this.closeStats();
-      this.fetchStats();
+      this.fetchStats(read);
       this._statsTimer = setInterval(() => {
         // gotoView clears the timer on the way out. This is the backstop for
         // a timer that somehow outlives the view.
@@ -495,20 +495,26 @@ export function kontoraStats() {
       return q;
     },
 
-    async fetchStats() {
-      if (this.currentView !== 'stats') return;
+    async fetchStats(read) {
+      if (this.currentView !== 'stats' || this._appDestroyed || this.needsAuth) return;
       if (!this.stats) this.statsLoading = true;
       // Two filter changes in a row leave two requests in flight, and the
       // first can answer last. Only the newest one is allowed to land.
       const seq = ++this._statsSeq;
+      const current = () => seq === this._statsSeq && !this._appDestroyed && !this.needsAuth;
       const project = this.statsProject;
       try {
-        const res = await fetch('/api/stats?' + this.statsQuery());
+        const url = '/api/stats?' + this.statsQuery();
+        if (read && (read.url !== url || read.config !== this.configCache)) {
+          read.controller.abort();
+          read = null;
+        }
+        const res = await (read?.response || fetch(url));
+        if (!current()) return;
         // A session that expires while Stats is open shows the login prompt,
         // the way every other fetch in the app treats a 401. Polling a dead
         // session behind a red error string would never recover.
         if (res.status === 401) {
-          if (seq !== this._statsSeq) return;
           this.closeStats();
           this.needsAuth = true;
           this.statsError = null;
@@ -516,7 +522,7 @@ export function kontoraStats() {
         }
         if (!res.ok) throw new Error('stats request failed (' + res.status + ')');
         const payload = await res.json();
-        if (seq !== this._statsSeq) return;
+        if (!current()) return;
         // Stats can match tickets hidden from both Board and Archive. An empty
         // result for the current window or pipeline does not prove a project is gone.
         if (this.currentView === 'stats' && project && payload.project_matched === false && this.configCache &&
@@ -529,7 +535,7 @@ export function kontoraStats() {
         this.statsUpdated = clockHM(new Date());
         this.statsError = null;
       } catch (e) {
-        if (seq !== this._statsSeq) return;
+        if (!current()) return;
         this.statsError = String((e && e.message) || e);
       } finally {
         if (seq === this._statsSeq) this.statsLoading = false;

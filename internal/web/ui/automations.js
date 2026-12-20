@@ -87,6 +87,7 @@ export function kontoraAutomations() {
 
     async automationsRequest(path = '', options = {}) {
       const res = await fetch('/api/automations' + path, options);
+      options.signal?.throwIfAborted();
       if (res.status === 401) this.needsAuth = true;
       const data = res.status === 204 ? null : await res.json().catch(error => {
         if (res.ok) throw error;
@@ -104,7 +105,7 @@ export function kontoraAutomations() {
       return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
     },
 
-    async automationsOpen() {
+    async automationsOpen(list) {
       this.automationsInitialized = true;
       if (!this.automationsBeforeUnload) {
         this.automationsBeforeUnload = event => {
@@ -120,10 +121,10 @@ export function kontoraAutomations() {
           if (res.ok) this.configCache = await res.json();
         } catch { /* The editor can still accept an explicit agent and path. */ }
       }
-      await this.automationsRefresh({ join: true });
+      await (list || this.automationsRefresh({ join: true }));
     },
 
-    async automationsRefresh({ join = false } = {}) {
+    async automationsRefresh({ join = false, signal } = {}) {
       if (this._appDestroyed) return;
       this.automationsInitialized = true;
       const shared = this._backgroundRead?.('automations', { join });
@@ -132,8 +133,8 @@ export function kontoraAutomations() {
       const knownIDs = new Set(this.automations.map(row => row.id));
       this.automationsLoading = true;
       try {
-        const data = await this.automationsRequest();
-        if (seq !== this.automationsLoadSeq) return;
+        const data = await this.automationsRequest(undefined, signal ? { signal } : undefined);
+        if (seq !== this.automationsLoadSeq || signal?.aborted) return;
         const previous = this.automationsRow();
         this.automationsAvailable = data.available === true;
         this.automationsError = data.error || (data.available ? '' : 'Automations are unavailable.');
@@ -165,7 +166,7 @@ export function kontoraAutomations() {
           await this.automationsLoadHistory(false);
         }
       } catch (error) {
-        if (seq === this.automationsLoadSeq) {
+        if (seq === this.automationsLoadSeq && !signal?.aborted) {
           this.automationsError = error.message;
           if (error.status === 503) this.automationsAvailable = false;
         }

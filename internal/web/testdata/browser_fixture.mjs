@@ -1327,7 +1327,8 @@ export function fixtures({ base, assets, engine }, options = {}) {
       if (folder === 'primary' && method === 'GET' && action === 'review-outcome' && record) {
         return readResponse(route, path, reviewOutcome(record));
       }
-      if (folder === 'primary' && !record && method === 'GET' && (action === 'review-outcome' || (!action && (exactPrimary || id === 'kon-deleted')))) {
+      const missingRoute = id === 'kon-deleted' && (!action || action === 'cost' || action === 'chain');
+      if (folder === 'primary' && !record && method === 'GET' && (action === 'review-outcome' || exactPrimary || missingRoute)) {
         expectedHTTPFailures.push(url.href);
         return json(route, { error: 'Ticket not found' }, 404);
       }

@@ -34,6 +34,19 @@ function historyPosition() {
   return Number.isSafeInteger(index) && index >= 0 ? index : null;
 }
 
+// Cost and Chain need only the ID. Changes must wait for the repository and
+// refs. Let selectTicket handle the responses, including any 401, after the
+// exact read confirms the ticket belongs on the board.
+function startRelatedReads(id) {
+  const controller = new AbortController();
+  const url = '/api/tickets/' + encodeURIComponent(id);
+  const read = async suffix => {
+    try { return await fetch(url + suffix, { signal: controller.signal }); }
+    catch { return null; }
+  };
+  return { controller, cost: read('/cost'), chain: read('/chain') };
+}
+
 // The ticket detail panel: summary, stage rail, inline editing, stage logs
 // and the actions the panel offers.
 export function kontoraDetail() {
@@ -230,10 +243,11 @@ export function kontoraDetail() {
 
     cancelTicketRouteLookup() {
       routeLookup?.controller.abort();
+      routeLookup?.related?.controller.abort();
       routeLookup = null;
     },
 
-    async selectTicket(ticket, navigation = ++this._navigationSeq, lookupCurrent) {
+    async selectTicket(ticket, navigation = ++this._navigationSeq, acceptLookup) {
       if (navigation !== this._navigationSeq || this._appDestroyed || this.needsAuth) return;
       this.cancelTicketRouteLookup();
       if (this.currentView !== 'board') {
@@ -307,11 +321,13 @@ export function kontoraDetail() {
       this.syncDetailCoverage();
       this._retireEditorState(releasedEditor);
       this._pushRecentTicket(key);
-      this.fetchTicketCost(ticket.id);
-      this.detailLoading = true;
-      const opening = { controller: new AbortController(), detailSeq, replaced: false, update: this._selectedTicketUpdateSeq };
       const waitForEditor = this._editorSaves[key]?.pending;
       const pendingWrite = waitForEditor || this._noteHasTail?.(key);
+      const lookup = !pendingWrite && acceptLookup?.();
+      const opening = { controller: lookup?.controller ?? new AbortController(), detailSeq,
+        replaced: false, update: this._selectedTicketUpdateSeq };
+      this.fetchTicketCost(ticket.id, lookup?.controller?.signal, lookup?.cost);
+      this.detailLoading = true;
       hydration = opening;
       try {
         const loading = this.ticketRead(async signal => {
@@ -324,7 +340,7 @@ export function kontoraDetail() {
             const updateSeq = this._selectedTicketUpdateSeq;
             let full;
             try {
-              full = !waitForEditor && !waitForNotes && lookupCurrent?.() ? ticket :
+              full = lookup ? ticket :
                 await this.readExactTicket(ticket, signal, 'Failed to load ticket details',
                   () => mine() && updateSeq === this._selectedTicketUpdateSeq, { view: this.ticketOpeningView?.(ticket) });
             } catch (e) {
@@ -337,7 +353,7 @@ export function kontoraDetail() {
                 }
               }
               throw e;
-            } finally { lookupCurrent = null; }
+            }
             if (!mine()) return;
             // Ticket SSE omits the body. Repeat a read that an SSE update
             // overtook instead of replacing newer ticket fields with the old response.
@@ -370,7 +386,7 @@ export function kontoraDetail() {
         void this.preloadTerminal?.(ticket);
         // A pending save can change the branch or dependencies before the detail read starts.
         if (ticket.id && !this.isSecondary(ticket) && !pendingWrite) {
-          this.fetchChain(ticket.id, opening.controller.signal);
+          this.fetchChain(ticket.id, opening.controller.signal, lookup?.chain);
           opening.chainSeq = this._chainSeq;
           if (this.canCompareChanges()) {
             this.fetchChanges(ticket.id, opening.controller.signal);
@@ -709,14 +725,17 @@ export function kontoraDetail() {
       this.ticketCost = null;
     },
 
-    async fetchTicketCost(id) {
+    async fetchTicketCost(id, signal, response) {
       if (this.isSecondary(this.selectedTicket)) return;
       var seq = ++this._ticketCostSeq;
-      var mine = () => !this.isSecondary(this.selectedTicket) && this.selectedTicket?.id === id && seq === this._ticketCostSeq;
+      var mine = () => !this._appDestroyed && !this.needsAuth && !signal?.aborted &&
+        !this.isSecondary(this.selectedTicket) && this.selectedTicket?.id === id && seq === this._ticketCostSeq;
       if (mine()) this.ticketCost = null;
       try {
-        var res = await fetch('/api/tickets/' + encodeURIComponent(id) + '/cost');
-        if (!mine() || !res.ok) return;
+        var res = await (response ?? fetch('/api/tickets/' + encodeURIComponent(id) + '/cost', { signal }));
+        if (!mine() || !res) return;
+        if (res.status === 401) return this.requireBoardSignIn(res);
+        if (!res.ok) return;
         var cost = await res.json();
         if (mine() && cost.id === id) this.ticketCost = cost;
       } catch (e) { /* an unavailable estimate stays absent */ }
@@ -780,7 +799,7 @@ export function kontoraDetail() {
     },
 
     // An event can start another chain read for the same ticket before the first one finishes.
-    async fetchChain(id, signal) {
+    async fetchChain(id, signal, response) {
       if (!id || this.selectedTicket?.id !== id || this.isSecondary(this.selectedTicket) || this.needsAuth || this._appDestroyed) return;
       var seq = ++this._chainSeq;
       var detail = this._ticketDetailSeq;
@@ -789,10 +808,10 @@ export function kontoraDetail() {
       this.chainError = null;
       this._chainActionSubject = null;
       try {
-        var res = await fetch('/api/tickets/' + encodeURIComponent(id) + '/chain', { signal });
+        var res = await (response ?? fetch('/api/tickets/' + encodeURIComponent(id) + '/chain', { signal }));
         if (!mine()) return;
-        if (res.status === 401) return this.requireBoardSignIn(res);
-        if (!res.ok) {
+        if (res?.status === 401) return this.requireBoardSignIn(res);
+        if (!res?.ok) {
           this.chainError = 'Failed to load the chain';
           return;
         }
@@ -1401,7 +1420,7 @@ export function kontoraDetail() {
       // A ticket link can resolve to Archive without showing the board list.
       if (r.view === 'board' && r.ticketId && this.currentView !== 'board') this._boardTicketNavigation = navigation;
       this._applyingRoute = navigation;
-      let lookupTouched;
+      let lookup;
       try {
         if (this.currentView !== r.view) {
           if (await this.gotoView(r.view, navigation, r) === false || !mine()) return false;
@@ -1458,24 +1477,36 @@ export function kontoraDetail() {
           const key = this.ticketKey(identity);
           let t = alreadySelected ? this.selectedTicket : this.sourceTicketById(identity.id, identity);
           if (!t) {
-            const lookup = { controller: new AbortController(), navigation };
+            lookup = { controller: new AbortController(), navigation, touched: this._beginSnapshot() };
             routeLookup = lookup;
-            lookupTouched = this._beginSnapshot();
             const current = () => mine() && routeLookup === lookup;
+            const pendingWrite = () => this._editorSaves[key]?.pending || this._noteHasTail?.(key);
             try {
               t = await this.ticketRead(async signal => {
                 const view = this.ticketOpeningView?.(identity);
-                if (this._editorSaves[key]?.pending) await this._waitEditorSaves(key);
-                if (this._noteHasTail?.(key)) await this._noteWaitForTail(key);
-                while (current() && !signal.aborted) {
-                  lookupTouched.delete(key);
-                  try {
-                    const full = await this.readExactTicket(identity, signal, 'Failed to look up ticket',
-                      () => current() && !lookupTouched.has(key), { view });
-                    if (!lookupTouched.has(key)) return { ...full, source: identity.source };
-                  } catch (e) {
-                    if (signal.aborted || !lookupTouched.has(key)) throw e;
+                while (current() && !signal.aborted && !this.needsAuth) {
+                  if (pendingWrite()) {
+                    if (this._editorSaves[key]?.pending) await this._waitEditorSaves(key);
+                    if (this._noteHasTail?.(key)) await this._noteWaitForTail(key);
+                    continue;
                   }
+                  lookup.touched.delete(key);
+                  const ack = this._editorAckVersion(key);
+                  lookup.current = () => mine() && !signal.aborted && !this.needsAuth && !lookup.touched.has(key) &&
+                    ack === this._editorAckVersion(key) && !pendingWrite();
+                  try {
+                    const exact = this.readExactTicket(identity, signal, 'Failed to look up ticket', lookup.current, { view });
+                    // A hash change can precede the startup access check.
+                    if (this.boardScoped && !this.loading && !this.isSecondary(identity)) {
+                      lookup.related = startRelatedReads(identity.id);
+                    }
+                    const full = await exact;
+                    if (lookup.current()) return { ...full, source: identity.source };
+                  } catch (e) {
+                    if (signal.aborted || lookup.current()) throw e;
+                  }
+                  lookup.related?.controller.abort();
+                  lookup.related = null;
                 }
               }, lookup.controller);
               if (!current()) return false;
@@ -1493,14 +1524,20 @@ export function kontoraDetail() {
               if (routeLookup === lookup) routeLookup = null;
             }
           }
-          const lookupCurrent = lookupTouched && (() => !lookupTouched.has(key));
           if (t?.status === 'archived' && !this.isSecondary(t)) {
+            lookup?.related?.controller.abort();
             if (await this.gotoView('archive', navigation, { view: 'archive', ticketId: t.id }) === false || !mine()) return false;
-            await this.archiveOpenRow(t, navigation, lookupCurrent);
+            await this.archiveOpenRow(t, navigation, lookup?.current);
             if (!mine()) return false;
           } else if (t && !alreadySelected) {
-            if (this.isMobile) await this.openMobileTicket(t, navigation, lookupCurrent);
-            else await this.selectTicket(t, navigation, lookupCurrent);
+            const acceptLookup = lookup?.related ? () => {
+              if (!lookup.current()) return false;
+              const reads = lookup.related;
+              lookup.related = null;
+              return reads;
+            } : lookup?.current;
+            if (this.isMobile) await this.openMobileTicket(t, navigation, acceptLookup);
+            else await this.selectTicket(t, navigation, acceptLookup);
             if (!mine()) return false;
           } else if (alreadySelected && t.document_deferred && !this.detailLoading) {
             this._activateTicketPane(this.detailMode());
@@ -1538,7 +1575,8 @@ export function kontoraDetail() {
         }
         return true;
       } finally {
-        if (lookupTouched) this._endSnapshot(lookupTouched);
+        lookup?.related?.controller.abort();
+        if (lookup) this._endSnapshot(lookup.touched);
         if (this._boardTicketNavigation === navigation) this._boardTicketNavigation = null;
         if (this._applyingRoute === navigation) this._applyingRoute = null;
         if (mine()) this.writeHash({ replace: !!r.replace });

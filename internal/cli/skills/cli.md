@@ -508,7 +508,7 @@ query tokens do not authenticate requests there. `GET /health` is public.
 | `GET /api/tickets/archived` | Archived ticket summaries. |
 | `GET /api/config` | Pipelines, agents, projects, and daemon identity fields when available. |
 | `GET /api/stats` | Ticket and run statistics. |
-| `GET /api/events` | Streams changes without an initial snapshot or replay. Fetch a snapshot after connecting or reconnecting. |
+| `GET /api/events` | By default, streams changes without an initial snapshot or replay. Fetch a snapshot after connecting or reconnecting. For optional cursor replay, see the API reference. |
 
 Ticket list, detail and `ticket_updated` event payloads report live questions
 with `waiting_for_input`, `waiting_since`, `waiting_tool` and `waiting_question`.

@@ -77,6 +77,11 @@ function copyWithSelection(text) {
 export function kontoraTickets() {
   // Resolves the first load's wait for the event stream; null once released.
   let initialSnapshot = null;
+  let startupDetail;
+  function discardStartupDetail() {
+    startupDetail?.controller.abort();
+    startupDetail = null;
+  }
   let primaryFlight = null;
   let primaryAgain = false;
   let detailFlight = null;
@@ -147,7 +152,12 @@ export function kontoraTickets() {
 
     async readTicketJSON(url, signal, message, current = () => !this._appDestroyed, options = {}) {
       signal.throwIfAborted();
-      const response = await fetch(url, { ...options, signal });
+      const early = startupDetail?.url === url && !options.method && !options.cache ? startupDetail : null;
+      if (early) {
+        startupDetail = null;
+        signal.addEventListener('abort', () => early.controller.abort(), { once: true });
+      }
+      const response = (early && await early.response) || await fetch(url, { ...options, signal });
       signal.throwIfAborted();
       if (current()) {
         this.rememberBoardAuthMode(response);
@@ -211,6 +221,7 @@ export function kontoraTickets() {
       // A page in the back/forward cache can keep an HTTP connection open until eviction.
       const hide = () => {
         pageHidden = true;
+        discardStartupDetail();
         this._disconnectSSE();
       };
       const show = event => {
@@ -229,6 +240,7 @@ export function kontoraTickets() {
     },
 
     destroyTicketRefresh() {
+      discardStartupDetail();
       this._disconnectSSE();
       clearTimeout(activityTimer);
       activityTimer = null;
@@ -262,7 +274,7 @@ export function kontoraTickets() {
 
     // Startup, dialogs and reloads share one request order. A dialog guard alone
     // cannot stop its older response from replacing a newer reload in that dialog.
-    async loadConfigCache({ current = () => true, required = true, signal } = {}) {
+    async loadConfigCache({ current = () => true, required = true, signal, onSnapshot } = {}) {
       const generation = ++configGeneration;
       const previous = this.configCache;
       const fresh = () => !this._appDestroyed && current() && generation === configGeneration && this.configCache === previous;
@@ -284,6 +296,7 @@ export function kontoraTickets() {
             config.branch_prefix !== previous.branch_prefix ||
             JSON.stringify(config.projects) !== JSON.stringify(previous.projects));
           this.configCache = config;
+          onSnapshot?.(res.headers?.get?.('X-Kontora-Event-Cursor'));
           this._runOwnerIdentityStale = false;
           this.ticketColumnConfigFailed = false;
           if (this.activeTab === 'workflow' && !this.showWorkflowGraph(this.selectedTicket)) this.switchTab('ticket');
@@ -297,8 +310,8 @@ export function kontoraTickets() {
       }
     },
 
-    async readTicketColumnConfig({ reportError = false } = {}) {
-      const read = this.ticketRead(signal => this.loadConfigCache({ required: false, signal, current: () => !signal.aborted }));
+    async readTicketColumnConfig({ reportError = false, onSnapshot } = {}) {
+      const read = this.ticketRead(signal => this.loadConfigCache({ required: false, signal, onSnapshot, current: () => !signal.aborted }));
       const generation = configGeneration;
       const current = () => !this._appDestroyed && generation === configGeneration;
       try {
@@ -492,8 +505,26 @@ export function kontoraTickets() {
       this._holdBackgroundReads();
       const subscribed = new Promise(resolve => { initialSnapshot = resolve; });
       this.setupTicketRefresh();
-      this.connectSSE();
-      const config = this.readTicketColumnConfig({ reportError: true });
+      const entry = this.parseHash(location.hash);
+      const direct = entry.view === 'board' && entry.ticketId && !entry.source && document.getElementById?.('startup-config');
+      if (!direct) this.connectSSE();
+      let after;
+      const config = this.readTicketColumnConfig({ reportError: true, onSnapshot: cursor => { after = cursor; } });
+      if (direct) {
+        await config;
+        if (this._appDestroyed) return;
+        if (initialSnapshot && !pageHidden && !this._eventSource && !this.needsAuth) {
+          if (after && this.parseHash(location.hash).ticketId === entry.ticketId) {
+            // Replay invalidates this speculative read before the router can adopt it.
+            const ticket = { id: entry.ticketId };
+            const url = this.ticketURL(ticket) + '?view=' + this.ticketOpeningView(ticket);
+            const controller = new AbortController();
+            const response = fetch(url, { signal: controller.signal, priority: 'high' }).catch(() => null);
+            startupDetail = { url, controller, response };
+          }
+          this.connectSSE({ after });
+        }
+      }
       await subscribed;
       if (this._appDestroyed) return;
       const activity = this.refreshBoardActivity();
@@ -547,7 +578,7 @@ export function kontoraTickets() {
         });
       } else this._startBackgroundReads();
       void Promise.allSettled([route, backgroundReads.get('assistant').promise]).then(() => { backgroundShared = false; });
-      const routed = await route;
+      const routed = await Promise.resolve(route).finally(discardStartupDetail);
       if (this._appDestroyed || this.needsAuth) return;
       if (createLink && routed !== false) this.applyCreateLink(createLink);
       this._boardScopeStarting = false;
@@ -1348,24 +1379,37 @@ export function kontoraTickets() {
       plannotatorStarts.clear();
     },
 
-    connectSSE({ restored = false } = {}) {
+    connectSSE({ restored = false, after } = {}) {
       if (pageHidden || this._appDestroyed || this.needsAuth) return;
       this._disconnectSSE();
       const generation = streamGeneration;
       const current = () => generation === streamGeneration && !this.needsAuth && !this._appDestroyed;
-      const es = new EventSource('/api/events');
+      const es = new EventSource(after ? '/api/events?startup=1&after=' + encodeURIComponent(after) : '/api/events');
       this._eventSource = es;
       const fallback = () => {
         if (!current() || openWaitTimer === null) return;
+        discardStartupDetail();
         clearOpenWait();
         if (initialSnapshot) this._releaseInitialSnapshot();
         else void this.resyncTickets();
       };
-      if (initialSnapshot || restored) openWaitTimer = setTimeout(fallback, SSE_OPEN_WAIT_MS);
+      if (initialSnapshot || restored) openWaitTimer = setTimeout(() => {
+        fallback();
+        // Never apply delayed replay frames over a newer fallback snapshot.
+        if (after && current()) this.connectSSE();
+      }, SSE_OPEN_WAIT_MS);
       const on = (type, fn) => es.addEventListener(type, event => {
-        if (current()) fn(event);
+        if (!current()) return;
+        if (type !== 'caught_up' && type !== 'open') discardStartupDetail();
+        fn(event);
       });
-      on('open', () => {
+      if (after) on('reset', () => {
+        this.invalidateConfigReads();
+        this._runOwnerIdentityStale = true;
+        if (initialSnapshot) void this.readTicketColumnConfig();
+        this.connectSSE();
+      });
+      on(after ? 'caught_up' : 'open', () => {
         clearOpenWait();
         this.daemonConnected = true;
         if (this.currentView === 'archive') {

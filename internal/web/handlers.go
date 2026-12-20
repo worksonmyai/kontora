@@ -982,6 +982,11 @@ func (s *Server) handleGetChain(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleConfig(w http.ResponseWriter, _ *http.Request) {
+	// Capture the position before the read so a concurrent reload is replayed.
+	if s.broker != nil {
+		w.Header().Set("X-Kontora-Event-Cursor", s.broker.cursor())
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
 	writeJSON(w, http.StatusOK, s.svc.GetConfig())
 }
 
@@ -1053,18 +1058,35 @@ func writeConfigMutationResult(w http.ResponseWriter, err error) {
 }
 
 func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if query.Get("cursor") == "1" {
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, map[string]string{"cursor": s.broker.cursor()})
+		return
+	}
+
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming not supported", http.StatusInternalServerError)
 		return
 	}
 
-	ch, unsub := s.broker.Subscribe()
-	defer unsub()
-
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
+
+	// EventSource reconnects to the original URL with a newer Last-Event-ID.
+	after := r.Header.Get("Last-Event-ID")
+	if after != "" || query.Has("after") || err != nil {
+		if after == "" && err == nil && len(query["after"]) == 1 {
+			after = query.Get("after")
+		}
+		s.broker.streamAfter(r.Context(), w, flusher, after, query.Get("startup") == "1")
+		return
+	}
+
+	ch, unsub := s.broker.Subscribe()
+	defer unsub()
 	flusher.Flush()
 
 	for {
@@ -1073,25 +1095,7 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
-			var data []byte
-			switch ev.Type {
-			case "config_reloaded", "companion_updated", "automations_updated", "plugins_updated", "assistant_chat_updated":
-				// Carries no ticket. Without this the zero TicketInfo would go
-				// out and read as an event about a ticket with an empty id.
-				data = []byte("{}")
-			case "ticket_bot_actions_updated":
-				data, _ = json.Marshal(map[string]string{"id": ev.Ticket.ID})
-			default:
-				if strings.HasPrefix(ev.Type, "plannotator_") {
-					data, _ = json.Marshal(map[string]string{
-						"ticket_id": ev.Ticket.ID,
-						"outcome":   ev.Outcome,
-						"message":   ev.Message,
-					})
-				} else {
-					data, _ = json.Marshal(ev.Ticket)
-				}
-			}
+			data, _ := json.Marshal(ssePayload(&ev))
 			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, data)
 			flusher.Flush()
 		case <-r.Context().Done():

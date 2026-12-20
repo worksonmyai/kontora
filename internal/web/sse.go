@@ -8,6 +8,7 @@ import "sync"
 type SSEBroker struct {
 	mu      sync.Mutex
 	clients map[chan TicketEvent]struct{}
+	replay  *sseReplay
 }
 
 func NewSSEBroker() *SSEBroker {
@@ -41,6 +42,9 @@ func (b *SSEBroker) Broadcast(event TicketEvent) {
 	event.Ticket.trimEventOutputs()
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.replay != nil {
+		b.enqueueReplayLocked(&event)
+	}
 	for ch := range b.clients {
 		select {
 		case ch <- event:

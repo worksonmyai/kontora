@@ -874,6 +874,34 @@ test('config refresh updates the idle tab, and theme changes recolor the favicon
   assert.match(decodeURIComponent(h.favicon.href), /<rect .*fill='hsl\(202 80% 35%\)'/);
 });
 
+for (const replay of ['clean', 'event', 'reset', 'timeout']) {
+  test(`preloaded config starts a direct ticket alongside replay: ${replay}`, async () => {
+    const h = harness({ hash: '#/t/kon-detail', readConfig: config => ({
+      ...json(config), headers: new Headers({ 'X-Kontora-Event-Cursor': 'fixture.42' }),
+    }) });
+    const get = h.document.getElementById;
+    h.document.getElementById = id => id === 'startup-config' ? {} : get(id);
+    const init = h.state.init();
+    await settle();
+    assert.equal(h.streams[0].url, '/api/events?startup=1&after=fixture.42');
+    assert.equal(h.count(OVERVIEW), 1);
+    h.streams[0].emit('open');
+    await settle();
+    assert.equal(h.state.selectedTicket, null);
+    if (replay !== 'clean') h.detail.title = 'Newer title';
+    if (replay === 'event') h.streams[0].emit('ticket_updated', { ...h.detail });
+    if (replay === 'reset') {
+      h.streams[0].emit('reset');
+      assert.equal(h.streams[1].url, '/api/events');
+      h.streams[1].emit('open');
+    } else if (replay === 'timeout') h.fireTimer(1500);
+    else h.streams[0].emit('caught_up');
+    await init;
+    assert.equal(h.count(OVERVIEW), replay === 'clean' ? 1 : 2);
+    assert.equal(h.state.selectedTicket.title, h.detail.title);
+  });
+}
+
 test('a direct ticket waits for subscription and config, then renders while activity is pending', async () => {
   const gate = gates('/api/config', ACTIVITY);
   const h = harness({ hash: '#/t/kon-detail', background: true, wait: gate.wait });

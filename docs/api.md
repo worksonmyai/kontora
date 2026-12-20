@@ -1727,13 +1727,22 @@ Fetch `GET /api/tickets/{id}` for primary detail or
 replacing a loaded document with an event. An omitted body field does not
 mean the description was cleared.
 
-There are no replay IDs or `Last-Event-ID` recovery guarantees. Each subscriber
-has a 64-event queue; overflow disconnects that slow subscriber rather than
-silently continuing with a gap. Other subscribers are unaffected. After an SSE
-connection opens or reconnects, clients must refetch their authoritative lists
-(including the archive when open) and any open detail. Events received during
-that refresh must not be overwritten by an older snapshot. A reconnect cannot
-recover intermediate transitions, and this stream is not an audit trail.
+By default each subscriber has a 64-event queue. Overflow disconnects that
+subscriber. After connecting or reconnecting, refetch the open lists and detail.
+Do not overwrite newer events with an older snapshot.
+
+To overlap a read with subscription, get a cursor first. `GET /api/events?cursor=1`
+returns `{"cursor":"..."}`. `GET /api/config` also returns a cursor in the
+`X-Kontora-Event-Cursor` header, captured before reading the configuration.
+Connect to `GET /api/events?after=<cursor>` to replay intervening events and
+then receive live events. The `Last-Event-ID` header takes precedence over
+`after`. Treat both IDs as opaque. With `startup=1`, a `caught_up` event marks
+the end of the initial replay. Repeat any read that overlapped a relevant event.
+
+The daemon keeps at most 64 encoded events and 1 MiB of replay data in memory.
+If the cursor expires, the daemon restarts or the reader falls behind, the
+stream sends `reset` and closes. Discard speculative results and start over
+with a fresh snapshot. Replay cannot replace an audit log.
 
 Relations ride both ticket payloads as arrays of `{id, title, status}`. `GET /api/tickets` carries the id alone; `GET /api/tickets/{id}` and the SSE ticket updates also carry the title and status of every ticket the daemon still has on disk, and add the two derived reverse edges: `blocks`, the tickets whose `deps` name this one, and `children`, the tickets whose `parent` names it. `blocks` is sorted by id. Epic children follow the stored display order, then creation order. Both are absent from the list payload. Dependency refs may include `source` when they resolve in a configured secondary folder. Other relations remain folder-local. A ref with no title and no status has no resolved match. See [Relations](tickets.md#relations).
 

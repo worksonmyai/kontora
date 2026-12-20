@@ -722,7 +722,7 @@ for (const [view, width, windows] of [
     h.streams[0].emit('open');
     await init;
     await h.flushWork();
-    assert.deepEqual(h.requests.filter(url => url !== LOOKUP), ['/api/config', ACTIVITY, BOARD, '/api/bots', '/api/assistant/threads', '/api/whats-new?since=', CATALOG]);
+    assert.deepEqual(h.requests.filter(url => url !== LOOKUP), ['/api/config', ACTIVITY, BOARD, '/api/bots', '/api/assistant/threads', CATALOG, '/api/whats-new?since=']);
     assert.equal(h.boardRequests[0].view, view);
     assert.deepEqual(h.boardRequests[0].windows, windows);
     assert.equal(h.state.loading, false);
@@ -736,7 +736,7 @@ test('a phone column deep link starts with a grouped query instead of Home', asy
   const h = harness({ hash: '#/column/open', width: 390 });
   await openStartup(h);
   await h.flushWork();
-  assert.deepEqual(h.requests.filter(url => url !== LOOKUP), ['/api/config', ACTIVITY, BOARD, '/api/bots', '/api/assistant/threads', '/api/whats-new?since=', CATALOG]);
+  assert.deepEqual(h.requests.filter(url => url !== LOOKUP), ['/api/config', ACTIVITY, BOARD, '/api/bots', '/api/assistant/threads', CATALOG]);
   const [{ view, column, group_by, day, time_zone, windows }] = h.boardRequests;
   assert.deepEqual([view, column, group_by], ['phone-column', 'open', 'day']);
   assert.match(day, /^\d{4}-\d{2}-\d{2}$/);
@@ -754,7 +754,7 @@ for (const [name, hash, endpoints, verify] of [
     const h = harness({ hash });
     await openStartup(h);
     await h.flushWork();
-    assert.deepEqual(h.requests, ['/api/config', ACTIVITY, ...endpoints, '/api/bots', '/api/assistant/threads', '/api/whats-new?since=', CATALOG]);
+    assert.deepEqual(h.requests, ['/api/config', ACTIVITY, ...endpoints, '/api/bots', '/api/assistant/threads', CATALOG]);
     assert.equal(h.state.scopedBoard, null);
     verify(h);
   });

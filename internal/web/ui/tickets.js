@@ -336,6 +336,7 @@ export function kontoraTickets() {
       clearTimeout(activityTimer);
       activityTimer = null;
       this.destroyScopedBoard?.();
+      this.whatsNewDispose?.();
       this.ticketLookupDispose?.();
       this._releaseInitialSnapshot();
       for (const controller of reads) controller.abort(new Error('App closed'));
@@ -678,7 +679,7 @@ export function kontoraTickets() {
       this._boardScopeStarting = false;
       this.scopedBoardQueryChanged();
       if (opensBoard) this.epicRefreshLookup?.();
-      void this.whatsNewLoad?.();
+      this.whatsNewInit?.();
       this.pluginInit?.();
       this.pluginFormsInit?.();
       // The board DOM (column containers) is created by Alpine once loading

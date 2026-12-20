@@ -78,27 +78,51 @@ function copyWithSelection(text) {
 export function kontoraTickets() {
   // Resolves the first load's wait for the event stream; null once released.
   let initialSnapshot = null;
+  let startupConfig;
+  let needFreshConfig = false;
+  function readStartupConfig(app, onSnapshot) {
+    startupConfig?.controller.abort();
+    const controller = new AbortController();
+    const promise = app.readTicketColumnConfig({ reportError: true, controller, onSnapshot });
+    startupConfig = { promise, controller };
+    return promise;
+  }
+  async function latestConfig() {
+    let read;
+    do {
+      read = startupConfig;
+      await read.promise;
+    } while (read !== startupConfig);
+  }
   const startupReads = new Map();
-  function startRead(url, options = {}) {
+  let startupEpoch = 0;
+  function startRead(url, current, options = {}) {
     const controller = new AbortController();
     const response = fetch(url, { ...options, signal: controller.signal, priority: 'high' }).catch(() => null);
-    startupReads.set(url, { controller, response, body: options.body, method: options.method });
+    startupReads.set(url, { controller, response, current, body: options.body, method: options.method });
   }
   function preloadRoute(app) {
     const route = app.parseHash(location.hash);
+    const href = location.href, epoch = startupEpoch, generation = configGeneration, stream = streamGeneration;
+    const current = () => epoch === startupEpoch && generation === configGeneration && stream === streamGeneration &&
+      !pageHidden && !app.needsAuth && !app._appDestroyed && href === location.href;
     if (route.view === 'board' && route.ticketId && !route.source) {
       const ticket = { id: route.ticketId };
-      startRead(app.ticketURL(ticket) + '?view=' + app.ticketOpeningView(ticket));
+      startRead(app.ticketURL(ticket) + '?view=' + app.ticketOpeningView(ticket), current);
       return;
     }
-    startRead('/api/board/activity');
+    startRead('/api/board/activity', current);
     if (route.view !== 'board' || route.ticketId || route.epicId || app.createLink?.()) return;
     app.mobileColumnKey = route.columnKey || '';
     app._deriveColumns();
     const plan = app.scopedBoardPlan({ startup: true });
-    if (plan) startRead('/api/board/query', app.boardRequestOptions(app.boardSnapshotQuery(plan)));
+    if (plan) startRead('/api/board/query', current, app.boardRequestOptions(app.boardSnapshotQuery(plan)));
   }
   function discardStartupReads() {
+    startupEpoch++;
+    cancelUnusedReads();
+  }
+  function cancelUnusedReads() {
     for (const read of startupReads.values()) read.controller.abort();
     startupReads.clear();
   }
@@ -175,13 +199,18 @@ export function kontoraTickets() {
       // A filter or column can change during replay. Only reuse the exact
       // request the current route would send.
       const candidate = !initialSnapshot && !options.cache && startupReads.get(url);
-      const early = candidate && candidate.body === options.body && candidate.method === options.method ? candidate : null;
+      const early = candidate && candidate.current() && candidate.body === options.body && candidate.method === options.method ? candidate : null;
       if (early) {
         startupReads.delete(url);
         signal.addEventListener('abort', () => early.controller.abort(), { once: true });
       }
       const response = (early && await early.response) || await fetch(url, { ...options, signal });
       signal.throwIfAborted();
+      const retry = () => {
+        if (!current() || pageHidden || this.needsAuth || this._appDestroyed) throw new Error('Superseded startup read');
+        return this.readTicketJSON(url, signal, message, current, options);
+      };
+      if (early && !early.current()) return retry();
       if (current()) {
         this.rememberBoardAuthMode(response);
         if (response.status === 401) this.requireBoardSignIn(response);
@@ -189,6 +218,7 @@ export function kontoraTickets() {
       if (!response.ok) throw Object.assign(new Error(message), { status: response.status });
       const data = await response.json();
       signal.throwIfAborted();
+      if (early && !early.current()) return retry();
       return stampPluginRelease(data);
     },
 
@@ -245,6 +275,11 @@ export function kontoraTickets() {
       // A page in the back/forward cache can keep an HTTP connection open until eviction.
       const hide = () => {
         pageHidden = true;
+        this.invalidateConfigReads();
+        if (initialSnapshot) {
+          startupConfig?.controller.abort();
+          needFreshConfig = true;
+        }
         discardStartupReads();
         this._disconnectSSE();
       };
@@ -334,8 +369,8 @@ export function kontoraTickets() {
       }
     },
 
-    async readTicketColumnConfig({ reportError = false, onSnapshot } = {}) {
-      const read = this.ticketRead(signal => this.loadConfigCache({ required: false, signal, onSnapshot, current: () => !signal.aborted }));
+    async readTicketColumnConfig({ reportError = false, onSnapshot, controller } = {}) {
+      const read = this.ticketRead(signal => this.loadConfigCache({ required: false, signal, onSnapshot, current: () => !signal.aborted }), controller);
       const generation = configGeneration;
       const current = () => !this._appDestroyed && generation === configGeneration;
       try {
@@ -529,28 +564,29 @@ export function kontoraTickets() {
       const preloaded = document.getElementById?.('startup-config');
       if (!preloaded) this.connectSSE();
       let after;
-      const config = this.readTicketColumnConfig({ reportError: true, onSnapshot: cursor => { after = cursor; } });
+      const config = readStartupConfig(this, cursor => { after = cursor; });
       if (preloaded) {
         await config;
         if (this._appDestroyed) return;
         if (initialSnapshot && !pageHidden && !this._eventSource && !this.needsAuth) {
           // The cursor precedes these reads. An intervening event or a replay
           // gap discards them before the route can see their contents.
-          if (after) preloadRoute(this);
           this.connectSSE({ after });
+          if (after) preloadRoute(this);
         }
       }
       await subscribed;
+      if (startupConfig.promise !== config) await latestConfig();
       if (this._appDestroyed) return;
       const activity = this.refreshBoardActivity();
       const initialRoute = this.parseHash(location.hash);
       const boardRoute = !this.createLink?.() && initialRoute.view === 'board';
       const opensBoard = boardRoute && !initialRoute.ticketId && !initialRoute.epicId;
       this.mobileColumnKey = opensBoard ? initialRoute.columnKey || '' : '';
-      if (initialRoute.columnKey) await config;
+      if (initialRoute.columnKey) await latestConfig();
       this._deriveColumns();
       if (opensBoard) this._boardScopeStarting = false;
-      await Promise.all([opensBoard ? this.refreshTickets() : null, config]);
+      await Promise.all([opensBoard ? this.refreshTickets() : null, latestConfig()]);
       // These views don't use board counters or join the shared startup reads.
       // If config failed, the counters still have to confirm access first.
       let target = this.parseHash(location.hash);
@@ -596,7 +632,7 @@ export function kontoraTickets() {
         });
       } else this._startBackgroundReads();
       void Promise.allSettled([route, backgroundReads.get('assistant').promise]).then(() => { backgroundShared = false; });
-      const routed = await Promise.resolve(route).finally(discardStartupReads);
+      const routed = await Promise.resolve(route).finally(cancelUnusedReads);
       if (this._appDestroyed || this.needsAuth) return;
       if (createLink && routed !== false) this.applyCreateLink(createLink);
       this._boardScopeStarting = false;
@@ -743,6 +779,11 @@ export function kontoraTickets() {
     _releaseInitialSnapshot() {
       var release = initialSnapshot;
       initialSnapshot = null;
+      if (release && needFreshConfig && !this._appDestroyed && !this.needsAuth) {
+        // Subscribe first so another reload cannot fall between recovery and open.
+        needFreshConfig = false;
+        readStartupConfig(this);
+      }
       if (release) release();
     },
 
@@ -1424,7 +1465,7 @@ export function kontoraTickets() {
       if (after) on('reset', () => {
         this.invalidateConfigReads();
         this._runOwnerIdentityStale = true;
-        if (initialSnapshot) void this.readTicketColumnConfig();
+        if (initialSnapshot) needFreshConfig = true;
         this.connectSSE();
       });
       on(after ? 'caught_up' : 'open', () => {
@@ -1545,7 +1586,8 @@ export function kontoraTickets() {
           this.invalidateBoardQuery();
           this.ticketLookupRefresh?.();
         }
-        if (isPluginWaitKind(this.selectedTicket?.graph_execution?.wait?.kind)) void this.resyncTickets();
+        if (initialSnapshot) readStartupConfig(this);
+        else if (isPluginWaitKind(this.selectedTicket?.graph_execution?.wait?.kind)) void this.resyncTickets();
         else this.refreshConfigCache();
         this._settingsRefreshForm();
       });

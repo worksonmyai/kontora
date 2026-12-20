@@ -937,6 +937,63 @@ for (const change of ['event', 'filter', 'pagehide', '401']) {
   });
 }
 
+for (const replacement of ['pagehide', 'reset', 'config_reloaded']) {
+  test(`startup waits for the replacement config after ${replacement}`, async () => {
+    let release, stale;
+    const h = harness({ readConfig(config) {
+      if (h.count('/api/config') === 1) {
+        if (replacement === 'pagehide') return new Promise(resolve => { stale = resolve; });
+        return { ...json(config), headers: new Headers({ 'X-Kontora-Event-Cursor': 'fixture.42' }) };
+      }
+      return new Promise(resolve => { release = () => resolve(json({ ...config, revision: 2, custom_statuses: ['qa'] })); });
+    } });
+    const get = h.document.getElementById;
+    h.document.getElementById = id => id === 'startup-config' ? {} : get(id);
+    const init = h.state.init();
+    await settle();
+    if (replacement === 'pagehide') {
+      h.dispatch('pagehide', { persisted: true });
+      h.dispatch('pageshow', { persisted: true });
+    } else h.streams[0].emit(replacement);
+    h.streams.at(-1).emit(replacement === 'config_reloaded' ? 'caught_up' : 'open');
+    await settle();
+    assert.equal(h.state.loading, true);
+    assert.equal(h.state.scopedBoard, null);
+    assert.equal(h.count('/api/config'), 2);
+    stale?.({ ok: false, status: 401 });
+    release();
+    await init;
+    await h.flushWork();
+    assert.equal(h.state.needsAuth, false);
+    assert.equal(h.state.configCache.revision, 2);
+    assert.ok(h.boardRequests.at(-1).windows.some(w => w.column === 'qa'));
+  });
+}
+
+for (const phase of ['headers', 'decode']) {
+  test(`direct ticket rejects an obsolete ${phase} after replay`, async () => {
+    let release;
+    const h = preloaded({ hash: '#/t/kon-detail', read(url) {
+      if (url !== OVERVIEW || h.count(url) !== 1) return;
+      if (phase === 'headers') return new Promise(resolve => { release = () => resolve({ status: 401 }); });
+      const old = { ...h.detail };
+      return { ok: true, json: () => new Promise(resolve => { release = () => resolve(old); }) };
+    } });
+    const init = h.state.init();
+    await settle();
+    h.streams[0].emit('caught_up');
+    await settle();
+    h.detail.title = 'New details';
+    h.streams[0].emit('ticket_updated', h.detail);
+    release();
+    await init;
+    await h.flushWork();
+    assert.equal(h.state.needsAuth, false);
+    assert.equal(h.state.selectedTicket.title, 'New details');
+    assert.equal(h.count(OVERVIEW), 2);
+  });
+}
+
 for (const replay of ['clean', 'event', 'reset', 'timeout']) {
   test(`preloaded config starts a direct ticket alongside replay: ${replay}`, async () => {
     const h = preloaded({ hash: '#/t/kon-detail' });

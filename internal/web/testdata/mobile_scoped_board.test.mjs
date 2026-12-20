@@ -379,6 +379,88 @@ test('board search drops a late response and lets an explicit retry replace a qu
   assert.equal(reads.length, 2);
 });
 
+for (const longGap of [false, true]) {
+  test(`hidden board defers a queued timer and resumes once after a ${longGap ? 'long' : 'short'} gap`, async t => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+    globalThis.document = { hidden: false };
+    const reads = [];
+    const app = coordinator((body, controller) => new Promise(resolve => reads.push({ body, controller, resolve })));
+    t.after(() => { delete globalThis.document; app.destroyScopedBoard(); });
+    const initial = app.refreshScopedBoard();
+    reads[0].resolve({ total: 1, windows: [page('today', [row('old')], 'next')] });
+    await initial;
+    app.invalidateBoardQuery();
+    document.hidden = true;
+    t.mock.timers.tick(100);
+    assert.equal(app.boardAwaitingRefresh, true);
+    assert.equal(app.boardHasMore('open', 'today'), false);
+    app.invalidateBoardQuery();
+    await app.refreshScopedBoard();
+    t.mock.timers.tick(200);
+    assert.equal(reads.length, 1);
+    document.hidden = false;
+    if (longGap) void app.refreshScopedBoard();
+    app.resumeHiddenBoard();
+    assert.equal(reads.length, 2);
+    assert.equal(app.boardAwaitingRefresh, true);
+    reads[1].resolve({ total: 2, windows: [] });
+    await setImmediate();
+    t.mock.timers.tick(200);
+    assert.equal(reads.length, 2);
+    assert.equal(app.scopedBoard.total, 2);
+    assert.equal(app.boardAwaitingRefresh, false);
+    assert.equal(app.boardQueryDirty, false);
+  });
+}
+
+test('hidden invalidation rejects a late board even after return and keeps failed results hidden until retry', async t => {
+  globalThis.document = { hidden: false };
+  const reads = [];
+  const app = coordinator((body, controller) => new Promise((resolve, reject) => reads.push({ body, controller, resolve, reject })));
+  t.after(() => { delete globalThis.document; app.destroyScopedBoard(); });
+  const old = app.refreshScopedBoard();
+  document.hidden = true;
+  app.invalidateBoardQuery();
+  assert.ok(reads[0].controller.signal.aborted);
+  document.hidden = false;
+  app.resumeHiddenBoard();
+  reads[0].resolve({ total: 99, windows: [] });
+  await old;
+  assert.equal(app.scopedBoard, null);
+  reads[1].reject(new Error('Offline'));
+  await setImmediate();
+  assert.equal(app.ticketsLoadError, 'Offline');
+  assert.equal(app.boardAwaitingRefresh, true);
+  document.hidden = true;
+  const retry = app.refreshScopedBoard({ retry: true });
+  assert.equal(reads[2].body.retry, true);
+  reads[2].resolve({ total: 1, windows: [] });
+  await retry;
+  assert.equal(app.ticketsLoadError, null);
+  assert.equal(app.boardAwaitingRefresh, false);
+});
+
+test('only regular board reads can reuse a ticket event snapshot', async t => {
+  const reads = [];
+  const app = coordinator(async body => { reads.push(body.retry ? 'retry' : 'query'); return { windows: [] }; });
+  t.after(() => app.destroyScopedBoard());
+  app._eventBoardRead = (plan, controller, current) => {
+    assert.equal(plan.query.view, 'phone-column');
+    assert.equal(controller.signal.aborted, false);
+    assert.equal(current(), true);
+    reads.push('event');
+    return reads.length === 1 ? Promise.resolve({ total: 2, windows: [] }) : null;
+  };
+  await app.refreshScopedBoard();
+  assert.equal(app.scopedBoard.total, 2);
+  await app.refreshScopedBoard();
+  await app.refreshScopedBoard({ retry: true });
+  await app.refreshScopedBoard({ bootstrap: { current: () => false } });
+  await app.refreshScopedBoard({ bootstrap: { current: () => true, board: { total: 3, windows: [] } } });
+  assert.equal(app.scopedBoard.total, 3);
+  assert.deepEqual(reads, ['event', 'event', 'query', 'retry', 'query']);
+});
+
 test('bulk review restarts after a board event or a stale server continuation', async t => {
   for (const reason of ['event', 'conflict']) await t.test(reason, async () => {
     const cursors = [];
@@ -488,6 +570,31 @@ function projectingCoordinator(readBoardQuery) {
 
 const twoPages = (first, second) => ({ groups: [{ key: 'today', order: now, count: first.length + second.length }],
   sources: [{ id: 'remote', available: true }], first, second });
+
+test('a hidden phone defers automatic continuations but keeps explicit pagination', async t => {
+  globalThis.document = { hidden: false };
+  const reads = [];
+  const { groups } = twoPages([row('first')], [row('second')]);
+  const app = coordinator(async ({ windows: [window] }) => {
+    reads.push(window.continue);
+    return { groups, windows: [window.continue ? page(':first', [row('second')]) : page(':first', [row('first')], 'next')] };
+  });
+  t.after(() => { delete globalThis.document; app.destroyScopedBoard(); });
+  await app.refreshScopedBoard();
+  document.hidden = true;
+  await app.showMoreBoardWindow('open', 'today');
+  document.hidden = false;
+  const refresh = app.refreshScopedBoard();
+  document.hidden = true;
+  await refresh;
+  assert.deepEqual(reads, [undefined, 'next', undefined]);
+  assert.equal(app.boardAwaitingRefresh, true);
+  document.hidden = false;
+  app.resumeHiddenBoard();
+  await setImmediate();
+  assert.deepEqual(reads, [undefined, 'next', undefined, undefined, 'next']);
+  assert.equal(app.boardAwaitingRefresh, false);
+});
 
 test('a phone refresh keeps equal rows and arrays and replaces only rows whose data changed', async t => {
   const stamp = '2026-07-10T09:00:00Z';

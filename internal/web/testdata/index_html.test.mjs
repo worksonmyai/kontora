@@ -18178,6 +18178,51 @@ test("the Stats poll runs only while Stats is the current view", async () => {
   assert.equal(fetched.length, 1);
 });
 
+for (const view of ["stats", "today"]) {
+  test(`${view} skips hidden polls but still reads after explicit changes`, async () => {
+    const calls = [];
+    let poll;
+    const payload = view === "stats" ? statsPayload() : { start: "2026-11-03T00:00:00Z", briefing_enabled: true };
+    const { ctx, state } = loadKontoraContext({
+      setInterval(fn) { poll = fn; return 1; },
+      fetch: async (url, init) => {
+        calls.push([init?.method || "GET", url]);
+        return { ok: true, json: async () => payload };
+      },
+    });
+    state.currentView = view;
+    const resume = () => state[view + "Resume"]();
+    ctx.document.hidden = true;
+    if (view === "stats") state.openStats(); else state.openToday();
+    await flushMicrotasks();
+    poll();
+    resume();
+    assert.equal(calls.length, 1);
+    if (view === "stats") {
+      state.setStatsRange("7d");
+      assert.deepEqual(calls[1], ["GET", "/api/stats?range=7d"]);
+    } else {
+      await state.rewriteToday();
+      assert.deepEqual(calls.slice(1), [["POST", "/api/today/briefing"], ["GET", "/api/today"]]);
+    }
+    await flushMicrotasks();
+    const before = calls.length;
+    ctx.document.hidden = false;
+    resume();
+    resume();
+    await flushMicrotasks();
+    assert.equal(calls.length, before + 1);
+    resume();
+    assert.equal(calls.length, before + 1, 'a brief tab switch before the next tick needs no request');
+    poll();
+    await flushMicrotasks();
+    assert.equal(calls.length, before + 2);
+    if (view === "stats") state.closeStats(); else state.closeToday();
+    resume();
+    assert.equal(calls.length, before + 2);
+  });
+}
+
 test("a dirty Settings form blocks the Stats sidebar item", async () => {
   const { state, fetched } = statsState();
   state.currentView = "settings";
@@ -24253,6 +24298,40 @@ test("focus and the 30 second fallback revalidate settled evidence without atten
   assert.equal(handlers.size, 0);
   await state.companionRefresh();
   assert.equal(calls.length, count);
+});
+
+test("companion joins focus and visibility reads but refreshes after an intervening update", async () => {
+  const calls = [];
+  let focus, poll;
+  const { ctx, state } = loadKontoraContext({
+    window: { addEventListener(name, fn) { if (name === "focus") focus = fn; }, removeEventListener() {} },
+    setInterval(fn) { poll = fn; return 1; },
+    fetch: async (url, init) => {
+      calls.push(init?.method || "GET");
+      return { ok: true, json: async () => COMPANION_SNAPSHOT };
+    },
+  });
+  ctx.document.hidden = true;
+  state.companionResume();
+  await state.companionInit();
+  poll();
+  focus();
+  await state.companionRead(COMPANION_SNAPSHOT.items[0], true);
+  await flushMicrotasks();
+  assert.deepEqual(calls, ["GET", "PATCH", "GET"]);
+  ctx.document.hidden = false;
+  focus();
+  state.companionResume();
+  await flushMicrotasks();
+  assert.equal(calls.length, 4);
+  state.companionResume();
+  state.companionRefresh();
+  focus();
+  await flushMicrotasks();
+  assert.equal(calls.length, 6);
+  state.companionDestroy();
+  state.companionResume();
+  assert.equal(calls.length, 6);
 });
 
 test("an old disabled inbox response cannot overwrite a newer snapshot or selection", async () => {

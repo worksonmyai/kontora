@@ -2093,7 +2093,7 @@ If the checked commit and base share history and no check finds a match, the sta
 
 ## Board startup
 
-After `GET /api/config`, send its `revision` and the visible [board query](#board-query) to `POST /api/bootstrap`:
+The browser uses `POST /api/bootstrap` at startup and when a ticket event requires both visible board rows and global counters. After `GET /api/config`, send its `revision` and the visible [board query](#board-query):
 
 ```json
 {"config_revision":123,"board":{"view":"desktop","windows":[{"column":"open","limit":50}]}}

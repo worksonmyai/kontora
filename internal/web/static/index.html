@@ -2664,17 +2664,19 @@
     <button type="button" class="min-h-11 text-accent" @click="pluginLoadCatalog()">Reload plugins</button>
   </div>
   <div x-show="isMobile && !loading && currentView === 'board' && mobileBoardListVisible()" x-cloak class="mobile-board-safe-top" aria-hidden="true"></div>
-  <div x-show="!loading && currentView === 'board' && !selectedTicket && !selectedEpic && (ticketsRefreshing || ticketsLoadError || ticketSourcesFailed())" x-cloak
+  <div x-show="!loading && currentView === 'board' && !selectedTicket && !selectedEpic && (ticketsRefreshing || boardAwaitingRefresh || ticketsLoadError || ticketSourcesFailed() || epicRailError)" x-cloak
        class="ticket-refresh-banner shrink-0 px-4 py-2 font-mono text-[12px] text-warn border-b border-surface-700" data-mobile-sheet-background>
-    <div role="status" aria-label="Ticket refresh status" :tabindex="isMobile && (ticketsLoadError || ticketSourcesFailed()) ? 0 : null">
-      <p x-show="ticketsRefreshing">Refreshing tickets…</p>
+    <div role="status" aria-label="Ticket refresh status" :tabindex="isMobile && (ticketsLoadError || ticketSourcesFailed() || epicRailError) ? 0 : null">
+      <p x-show="ticketsRefreshing || (boardAwaitingRefresh && !ticketsLoadError)">Refreshing tickets…</p>
+      <p x-show="epicRailError">Could not refresh epics.</p>
       <p x-show="ticketsLoadError">Could not refresh the board.</p>
-      <p x-show="ticketsLoadError && ticketsLastLoaded !== null" x-text="'Showing results from ' + new Date(ticketsLastLoaded).toLocaleString()"></p>
+      <p x-show="ticketsLoadError && ticketsLastLoaded !== null && !boardAwaitingRefresh" x-text="'Showing results from ' + new Date(ticketsLastLoaded).toLocaleString()"></p>
       <p x-show="sourcesError" x-text="sourcesError"></p>
       <template x-for="source in ticketSources.filter(s => s.available === false)" :key="source.id">
         <p x-text="(source.path || source.id) + ': ' + (source.error || 'Folder unavailable')"></p>
       </template>
     </div>
+    <button type="button" x-show="epicRailError" @click="_epicRefreshRail()" class="px-2 py-2 text-accent underline">Retry epics</button>
     <button type="button" x-show="ticketsLoadError || ticketSourcesFailed()" @click="refreshTickets({ retrySources: true })" :disabled="ticketsRefreshing" class="px-2 py-2 text-accent underline">Retry</button>
   </div>
   <p x-show="!isMobile && currentView === 'board' && (selectedTicket || selectedEpic) && ticketDetailRefreshError" x-cloak
@@ -3067,7 +3069,7 @@
 
     <!-- Kanban board -->
     <div x-data="boardOverflowOwner('x')"
-         class="board-scroll flex-1 overflow-x-auto overflow-y-hidden"
+         class="board-scroll flex-1 overflow-x-auto overflow-y-hidden" :style="{ visibility: boardAwaitingRefresh ? 'hidden' : '' }"
          :class="hasOverflowRight ? 'has-overflow-right' : ''">
       <div id="board-cols" class="flex gap-[14px] p-4 h-full min-w-0">
         <template x-for="col in expandedColumns()" :key="col.key">
@@ -8127,7 +8129,7 @@
     <!-- Keep the column mounted behind ticket detail so Back can restore the exact row and scroll offset. -->
     <template x-if="currentView === 'board' && (mobileBoardListVisible() || (mobileColumnKey && selectedTicket && !selectedEpic))">
     <div data-mobile-board-background x-ref="mobileCardList" class="mobile-ticket-list mobile-ios-list" tabindex="-1" data-compact-scroll
-         :hidden="!mobileBoardListVisible()">
+         :hidden="!mobileBoardListVisible() || boardAwaitingRefresh">
       <template x-if="!mobileColumnKey">
         <header class="mobile-ios-home-header">
           <div class="mobile-ios-top">

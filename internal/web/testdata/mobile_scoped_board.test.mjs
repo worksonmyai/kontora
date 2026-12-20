@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { boardDateInput } from '../ui/board_filter_time.js';
 import { kontoraBoardQuery } from '../ui/board_query.js';
 import { kontoraFilter } from '../ui/filter.js';
@@ -283,6 +284,75 @@ function coordinator(readBoardQuery) {
 }
 
 const page = (group, tickets, cursor) => ({ column: 'open', group, tickets, total: tickets.length, continue: cursor });
+
+for (const view of ['desktop', 'phone-home', 'phone-column']) {
+  test(`${view} starts a pasted search immediately and coalesces edits without delaying board events`, async t => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+    const reads = [];
+    const app = coordinator(async body => { reads.push(body); return { windows: [] }; });
+    t.after(() => app.destroyScopedBoard());
+    app.isMobile = view !== 'desktop';
+    app.mobileColumnKey = view === 'phone-column' ? 'open' : '';
+    app.boardQuery = () => app.parseFilterQuery(app.searchQuery);
+    app.expandedColumns = () => columns;
+    const edit = text => {
+      if (app.mobileColumnKey) app.mobileColumnQuery(text);
+      else app.searchQuery = text;
+      app.scopedBoardQueryChanged();
+    };
+    await app.refreshScopedBoard();
+    edit('Fix project:api');
+    assert.equal(reads[1].view, view);
+    assert.equal(reads[1].text, 'fix');
+    await setImmediate();
+    t.mock.timers.tick(50);
+    edit('Fix project:apid');
+    t.mock.timers.tick(50);
+    edit('Fix project:apidoc');
+    t.mock.timers.tick(50);
+    assert.equal(reads.length, 2);
+    assert.equal(app.boardQueryDirty, true);
+    app.invalidateBoardQuery();
+    t.mock.timers.tick(20);
+    assert.deepEqual(reads[2].project, [{ value: 'apidoc', exact: false }]);
+    await setImmediate();
+    edit('');
+    assert.equal(reads[3].text, '');
+    await setImmediate();
+    app.invalidateBoardQuery();
+    t.mock.timers.tick(35);
+    app.invalidateBoardQuery();
+    assert.equal(reads.length, 4);
+    t.mock.timers.tick(5);
+    assert.equal(reads.length, 5);
+    await setImmediate();
+    assert.equal(app.boardQueryDirty, false);
+  });
+}
+
+test('board search drops a late response and lets an explicit retry replace a queued search', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const reads = [];
+  const app = coordinator((body, controller) => new Promise(resolve => reads.push({ body, controller, resolve })));
+  t.after(() => app.destroyScopedBoard());
+  const first = app.refreshScopedBoard();
+  app.mobileColumnQuery('latest');
+  app.scopedBoardQueryChanged();
+  assert.equal(reads[0].controller.signal.aborted, true);
+  reads[0].resolve({ windows: [], total: 99 });
+  await first;
+  assert.equal(app.scopedBoard, null);
+  t.mock.timers.tick(80);
+  assert.equal(reads.length, 1);
+  const retry = app.refreshScopedBoard({ retry: true });
+  assert.equal(reads[1].body.retry, true);
+  assert.equal(reads[1].body.text, 'latest');
+  reads[1].resolve({ windows: [], total: 1 });
+  await retry;
+  assert.equal(app.scopedBoard.total, 1);
+  t.mock.timers.tick(200);
+  assert.equal(reads.length, 2);
+});
 
 test('bulk review restarts after a board event or a stale server continuation', async t => {
   for (const reason of ['event', 'conflict']) await t.test(reason, async () => {

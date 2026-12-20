@@ -24,19 +24,9 @@ const query = request => JSON.parse(request.options.body);
 
 function harness({ reactive = false, events = false } = {}) {
   const requests = [];
-  const searchTimers = new Map();
   const listeners = new Map();
   const ctx = {
-    console, structuredClone, TextEncoder, AbortController,
-    setTimeout(fn, delay) {
-      if (delay !== 150) return setTimeout(fn, delay);
-      const timer = {};
-      searchTimers.set(timer, fn);
-      return timer;
-    },
-    clearTimeout(timer) {
-      if (!searchTimers.delete(timer)) clearTimeout(timer);
-    },
+    console, structuredClone, TextEncoder, AbortController, Date, setTimeout, clearTimeout,
     setInterval() {}, clearInterval() {},
     requestAnimationFrame() { return 1; }, cancelAnimationFrame() {},
     EventSource: class { addEventListener(type, receive) { listeners.set(type, receive); } },
@@ -94,8 +84,6 @@ function harness({ reactive = false, events = false } = {}) {
   return { state, requests, applied, emit(type, payload) {
     assert.ok(listeners.has(type), `listens for ${type}`);
     listeners.get(type)({ data: JSON.stringify(payload) });
-  }, typeSearch() {
-    for (const [timer, run] of searchTimers) { searchTimers.delete(timer); run(); }
   } };
 }
 
@@ -107,8 +95,9 @@ function reopen(state) {
 }
 
 for (const reactive of [false, true]) {
-  test(`archive parses search, sends pills and date cutoff, and resets stale pages (reactive=${reactive})`, async () => {
-    const { state, requests, typeSearch } = harness({ reactive });
+  test(`archive parses search, sends pills and date cutoff, and resets stale pages (reactive=${reactive})`, async t => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+    const { state, requests } = harness({ reactive });
     state.now = Date.UTC(2026, 6, 1, 12);
     state.archiveStatus = 'done';
     state.archiveRange = '7d';
@@ -119,7 +108,7 @@ for (const reactive of [false, true]) {
     state.archiveLoad(); // Neither may a background refresh.
     assert.equal(requests.length, 1);
     assert.equal(requests[0].options.signal.aborted, true);
-    typeSearch();
+    t.mock.timers.tick(150);
     const latest = requests[1];
     assert.equal(latest.url, '/api/archive/query');
     assert.equal(latest.options.method, 'POST');
@@ -142,12 +131,64 @@ for (const reactive of [false, true]) {
     assert.equal(state.archiveLoading, false);
     assert.deepEqual(ids(state), ['current']);
     state.archiveQuery = ''; // Desktop Escape only assigns the model.
-    typeSearch();
     assert.equal(query(requests[2]).text, '');
     requests[2].resolve(response([]));
     await tick();
   });
 }
+
+test('Archive sends an isolated paste immediately and backs off after a slow reply', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const { state, requests } = harness({ reactive: true });
+  const opening = state.openArchive();
+  requests[0].resolve(response([row('original')]));
+  await opening;
+  state.archiveQuery = 'kon-123';
+  state.archiveResetWindow();
+  assert.equal(query(requests[1]).text, 'kon-123');
+  assert.equal(query(requests[1]).revisions, undefined);
+  t.mock.timers.tick(250);
+  requests[1].resolve(response([]));
+  await tick();
+  state.archiveQuery = 'kon-1234';
+  t.mock.timers.tick(120);
+  assert.equal(requests.length, 2);
+  state.archiveQuery = 'kon-12345';
+  t.mock.timers.tick(149);
+  assert.equal(requests.length, 2);
+  t.mock.timers.tick(1);
+  assert.equal(query(requests[2]).text, 'kon-12345');
+  requests[2].resolve(response([]));
+  await tick();
+  t.mock.timers.tick(250);
+  state.archiveQuery = 'new paste';
+  assert.equal(query(requests[3]).text, 'new paste');
+  requests[3].resolve(response([]));
+  await tick();
+});
+
+test('Archive coalesces fast edits and cancels the timer on clear or navigation', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const { state, requests } = harness();
+  for (const text of ['f', 'fi', 'fix', 'fixe', 'fixed']) {
+    state.archiveQuery = text;
+    t.mock.timers.tick(15);
+  }
+  assert.equal(requests.length, 0);
+  t.mock.timers.tick(65);
+  assert.equal(query(requests[0]).text, 'fixed');
+  requests[0].resolve(response([]));
+  await tick();
+  state.archiveQuery = 'fix';
+  state.archiveQuery = '';
+  assert.equal(query(requests[1]).text, '');
+  requests[1].resolve(response([]));
+  await tick();
+  state.archiveQuery = 'x';
+  state.closeArchive();
+  t.mock.timers.tick(500);
+  assert.equal(requests.length, 2);
+});
 
 test('Show more fetches the next slice; counts and facets describe the whole query', async () => {
   const { state, requests } = harness();

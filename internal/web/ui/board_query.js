@@ -1,5 +1,9 @@
+import { searchTiming } from './search_timing.js';
+
 const BOARD_PAGE_SIZE = 50;
 const BOARD_REFRESH_DELAY = 40;
+const BOARD_SEARCH_MAX_DELAY = 100;
+const searchText = app => app.isMobile && app.mobileColumnKey ? app.mobileColumnPreference()?.query || '' : app.searchQuery || '';
 const windowKey = (column, group = '') => JSON.stringify([column, group]);
 
 export function sameBoardData(a, b) {
@@ -21,6 +25,9 @@ export function kontoraBoardQuery() {
   let pageRead;
   let pending = false;
   let retryPending = false;
+  const search = searchTiming(BOARD_SEARCH_MAX_DELAY, BOARD_REFRESH_DELAY);
+  let lastSearch = '';
+  let refreshDelay = BOARD_REFRESH_DELAY;
   let refreshTimer;
   let accepted;
   let revision = 0;
@@ -80,6 +87,7 @@ export function kontoraBoardQuery() {
         pending = false;
         clearTimeout(refreshTimer);
         refreshTimer = null;
+        refreshDelay = BOARD_REFRESH_DELAY;
         firstRead?.controller.abort(new Error('Board changed'));
         this._cancelBoardPage();
         return;
@@ -92,6 +100,14 @@ export function kontoraBoardQuery() {
       revision++;
       this.boardQueryDirty = true;
       const plan = this.scopedBoardPlan();
+      // Only edits restart the timer. Repeated board events must not postpone a refresh.
+      const text = plan && searchText(this);
+      if (plan && text !== lastSearch) {
+        lastSearch = text;
+        refreshDelay = search.delay(text);
+        clearTimeout(refreshTimer);
+        refreshTimer = null;
+      }
       if (plan && accepted?.scope !== plan.scope) {
         let changed = false;
         const pages = Object.fromEntries(Object.entries(this._scopedBoardPages).map(([key, page]) => {
@@ -113,17 +129,21 @@ export function kontoraBoardQuery() {
 
     _queueScopedBoardRefresh() {
       if (!pending || this._appDestroyed || this.needsAuth || firstRead || refreshTimer != null) return;
-      refreshTimer = setTimeout(() => {
+      const run = () => {
         refreshTimer = null;
-        if (pending) void this.refreshScopedBoard().catch(() => {});
-      }, BOARD_REFRESH_DELAY);
+        if (pending) void this.refreshScopedBoard()?.catch(() => {});
+      };
+      if (refreshDelay) refreshTimer = setTimeout(run, refreshDelay);
+      else run();
     },
 
     refreshScopedBoard({ retry = false } = {}) {
       clearTimeout(refreshTimer);
       refreshTimer = null;
+      refreshDelay = BOARD_REFRESH_DELAY;
       const plan = this.scopedBoardPlan();
       if (!plan || this._appDestroyed || this.needsAuth) return;
+      lastSearch = searchText(this);
       this.boardQueryDirty = true;
       this._cancelBoardPage();
       retryPending ||= retry;
@@ -138,11 +158,13 @@ export function kontoraBoardQuery() {
       const refreshSources = retryPending;
       retryPending = false;
       const current = () => firstRead === request && !controller.signal.aborted && !this._appDestroyed && !this.needsAuth && plan.key === this.scopedBoardSignature();
+      const recordTime = search.begin();
       request.promise = this.readBoardQuery(this.boardSnapshotQuery(plan, refreshSources), controller, current)
         .then(async data => {
           if (!current()) return;
           const assembled = await this._restorePhoneBoardDepth(plan, data, controller, current);
           if (!current()) return;
+          recordTime();
           const snapshot = this._applyBoardProgressEvents(assembled, request.progressEvents);
           this._acceptScopedBoard(plan, snapshot);
           if (request.revision === revision && !pending) this.boardQueryDirty = false;

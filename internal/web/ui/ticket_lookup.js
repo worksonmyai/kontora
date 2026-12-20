@@ -1,3 +1,5 @@
+import { searchTiming } from './search_timing.js';
+
 const REF_BATCH_MAX = 64;
 const REF_CACHE_MAX = 1024;
 const LOOKUP_DEBOUNCE_MS = 100;
@@ -19,6 +21,7 @@ function validRef(ref) {
 // shared between surfaces; a missing ref is cached too until invalidation.
 export function kontoraTicketLookup() {
   const requests = new Map();
+  const searches = new Map();
   const refs = new Map();
   const pending = new Map();
   let refFlush = false;
@@ -57,23 +60,35 @@ export function kontoraTicketLookup() {
 
     // Only the latest request for a surface can apply, even when fetch has
     // already returned or a test/runtime transport ignores the abort signal.
-    ticketLookupRun(channel, body, { current = () => true, apply, fail, debounce = false } = {}) {
+    ticketLookupRun(channel, body, { current = () => true, apply, fail, debounce = false, searchText } = {}) {
       this.ticketLookupCancel(channel);
+      let delay = debounce ? LOOKUP_DEBOUNCE_MS : 0;
+      let search;
+      // Keep the full delay for a bare @ so the first letter can replace the unfiltered search.
+      if (debounce && searchText) {
+        if (!searches.has(channel)) searches.set(channel, searchTiming(LOOKUP_DEBOUNCE_MS));
+        search = searches.get(channel);
+        delay = search.delay(searchText);
+      }
       const request = { controller: new AbortController(), timer: null };
       requests.set(channel, request);
       const owns = () => requests.get(channel) === request && current();
       const run = async () => {
         try {
-          if (!owns()) return;
+          if (!owns() || this.needsAuth) return;
+          const recordTime = search?.begin();
           const data = await this.ticketLookupRequest(body, { current: owns, controller: request.controller });
-          if (data && owns()) apply?.(data);
+          if (data && owns()) {
+            recordTime?.();
+            apply?.(data);
+          }
         } catch (e) {
           if (owns() && !this._appDestroyed && !request.controller.signal.aborted) fail?.(e);
         } finally {
           if (requests.get(channel) === request) requests.delete(channel);
         }
       };
-      if (debounce) request.timer = setTimeout(run, LOOKUP_DEBOUNCE_MS);
+      if (delay) request.timer = setTimeout(run, delay);
       else return run();
     },
 
@@ -91,7 +106,7 @@ export function kontoraTicketLookup() {
       }
       return this.ticketLookupRun(channel, {
         mode: 'search', scope, limit, query: parsed.text, filters, ...(epicID ? { epic_id: epicID } : {}),
-      }, callbacks);
+      }, { ...callbacks, searchText: text });
     },
 
     async ticketLookupRefs(identities, options) {
@@ -200,6 +215,7 @@ export function kontoraTicketLookup() {
       clearTimeout(refreshTimer);
       refreshTimer = null;
       for (const channel of requests.keys()) this.ticketLookupCancel(channel);
+      searches.clear();
       pending.clear();
       refs.clear();
     },

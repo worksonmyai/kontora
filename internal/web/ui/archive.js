@@ -2,6 +2,7 @@ import { ARCHIVE_ACTIONS, ARCHIVE_DETAIL } from './archive_markup.js';
 import { archiveAnchor, archiveChunk, archiveChunks, archiveWindowRead, archiveWindowRows } from './archive_pages.js';
 import { filterSplitTerms, filterUnquote } from './filter.js';
 import { managementRowClickConsumed, managementRowGesture } from './mobile-management.js';
+import { searchTiming } from './search_timing.js';
 
 // Archive view: the list of archived tickets, its filters, and the read-only
 // detail overlay one row opens. Merged into the kontora() component by
@@ -29,7 +30,7 @@ const ARCHIVE_SORT_KEYS = Object.keys(ARCHIVE_SORT_LABELS);
 const ARCHIVE_SORT_DESC_FIRST = { archived: true, wall: true };
 
 const ARCHIVE_WINDOW = 100;
-const ARCHIVE_SEARCH_DELAY = 150;
+const ARCHIVE_SEARCH_MAX_DELAY = 150;
 const ARCHIVE_MOBILE_FILTERS = { status: 'Status', project: 'Project', pipeline: 'Workflow', agent: 'Agent', range: 'Any time' };
 const archiveMonth = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' });
 const archiveDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
@@ -191,6 +192,7 @@ function archiveOrderRows(rows, state) {
 export function kontoraArchive() {
   let flight = null;
   let generation = 0;
+  const search = searchTiming(ARCHIVE_SEARCH_MAX_DELAY);
   let searchTimer;
   let watchesClock = false;
 
@@ -221,7 +223,7 @@ export function kontoraArchive() {
       this._archiveQuery = value;
       // Covers typing, the browser's search clear button, and Escape, even
       // when the template changes x-model without firing an input event.
-      this.archiveResetWindow(ARCHIVE_SEARCH_DELAY);
+      this.archiveResetWindow(search.delay(value));
     },
     archiveStatus: 'all',
     archiveProject: '',
@@ -340,11 +342,13 @@ export function kontoraArchive() {
       this.archiveError = null;
       const current = () => generation === read.generation && this.currentView === 'archive' && !this._appDestroyed;
       let reconcile = false, conflict = false;
+      const recordTime = search.begin();
       try {
         const result = await this.ticketRead(signal => archiveWindowRead(this, query, previous, canAppend,
           signal, () => current() && !read.restart), read.controller);
         if (!current() || read.restart) return;
         const { rows, hidden } = archiveWindowRows(this.archiveRows, result, read.hidden);
+        recordTime();
         if (rows) {
           const restore = canAppend ? null : archiveAnchor(this);
           this.archiveRows = rows;

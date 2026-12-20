@@ -2706,7 +2706,7 @@ func (d *Daemon) Subscribe() (<-chan web.TicketEvent, func()) {
 func (d *Daemon) broadcastTicketUpdate(id string) {
 	d.signalAutomations()
 	d.wakeCompanion()
-	d.wakeMergeStates()
+	d.wakeTicketMergeStateLocked(id)
 	d.publishTicketSnapshotLocked(id)
 }
 

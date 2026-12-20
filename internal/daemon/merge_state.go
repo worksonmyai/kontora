@@ -20,6 +20,18 @@ type mergeBranch struct {
 	name, base string
 }
 
+type mergeEpic struct {
+	path   string
+	branch mergeBranch
+}
+
+func mergeEpicFor(t *ticket.Ticket) mergeEpic {
+	if !t.IsAgentEpic() {
+		return mergeEpic{}
+	}
+	return mergeEpic{expandTilde(t.Path), mergeBranch{t.Branch, t.BaseBranch}}
+}
+
 type mergeStateInputs struct {
 	path         string
 	branch, epic mergeBranch
@@ -47,9 +59,9 @@ func (d *Daemon) mergeInputs(t *ticket.Ticket) (mergeStateInputs, bool) {
 		}
 	}
 	if parent := d.tickets[t.Parent]; parent != nil && t.Kind != ticket.KindEpic {
-		epic := parent.ticket
-		if epic.IsAgentEpic() && expandTilde(epic.Path) == inputs.path && epic.Branch != t.Branch {
-			inputs.epic = mergeBranch{epic.Branch, epic.BaseBranch}
+		epic := mergeEpicFor(parent.ticket)
+		if epic.path == inputs.path && epic.branch.name != t.Branch {
+			inputs.epic = epic.branch
 		}
 	}
 	return inputs, true
@@ -84,6 +96,9 @@ type mergeStateResult struct {
 }
 
 type mergeStateEntry struct {
+	// An agent epic can change its children's merge inputs before it reaches Done.
+	asEpic       mergeEpic
+	dirty        bool
 	inputs       mergeStateInputs
 	refs, epic   mergeStateRefs
 	shallow      string
@@ -103,7 +118,53 @@ func (d *Daemon) ticketMergeState(t *ticket.Ticket) mergeStateResult {
 	return entry.value
 }
 
-func (d *Daemon) wakeMergeStates() {
+func (d *Daemon) trackMergeInputsLocked(id string) (mergeStateInputs, bool) {
+	ts := d.tickets[id]
+	if ts == nil {
+		delete(d.mergeStates, id)
+		return mergeStateInputs{}, false
+	}
+	inputs, ok := d.mergeInputs(ts.ticket)
+	epic := mergeEpicFor(ts.ticket)
+	switch {
+	case !ok && epic == (mergeEpic{}):
+		delete(d.mergeStates, id)
+	case !ok:
+		d.mergeStates[id] = mergeStateEntry{asEpic: epic}
+	case d.mergeStates[id].asEpic != epic:
+		entry := d.mergeStates[id]
+		entry.asEpic = epic
+		d.mergeStates[id] = entry
+	}
+	return inputs, ok
+}
+
+func (d *Daemon) wakeTicketMergeStateLocked(id string) {
+	if d.mergeStateWake == nil {
+		return
+	}
+	before := d.mergeStates[id].asEpic
+	d.markMergeStateLocked(id)
+	if before != d.mergeStates[id].asEpic {
+		for child, ts := range d.tickets {
+			if ts.ticket.Parent == id {
+				d.markMergeStateLocked(child)
+			}
+		}
+	}
+}
+
+func (d *Daemon) markMergeStateLocked(id string) {
+	inputs, ok := d.trackMergeInputsLocked(id)
+	if !ok {
+		return
+	}
+	entry := d.mergeStates[id]
+	if entry.dirty || entry.inputs == inputs {
+		return
+	}
+	entry.dirty = true
+	d.mergeStates[id] = entry
 	select {
 	case d.mergeStateWake <- struct{}{}:
 	default:
@@ -117,13 +178,15 @@ func (d *Daemon) startMergeStates(ctx context.Context) func() {
 		defer close(done)
 		ticker := time.NewTicker(mergeStateInterval)
 		defer ticker.Stop()
+		d.refreshMergeStates(ctx)
 		for ctx.Err() == nil {
-			d.refreshMergeStates(ctx)
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				d.refreshMergeStates(ctx)
 			case <-d.mergeStateWake:
+				d.refreshDirtyMergeStates(ctx)
 			}
 		}
 	}()
@@ -138,31 +201,64 @@ func (d *Daemon) refreshMergeStates(ctx context.Context) {
 }
 
 func (d *Daemon) refreshMergeStatesAt(ctx context.Context, now time.Time) {
-	type candidate struct {
-		id     string
-		inputs mergeStateInputs
-		prev   mergeStateEntry
-	}
-	byRepo := make(map[string][]candidate)
+	d.checkMergeStates(ctx, now, false)
+}
+
+func (d *Daemon) refreshDirtyMergeStates(ctx context.Context) {
+	d.checkMergeStates(ctx, time.Now(), true)
+}
+
+type mergeStateCandidate struct {
+	id     string
+	inputs mergeStateInputs
+	prev   mergeStateEntry
+}
+
+func (d *Daemon) mergeCandidates(dirtyOnly bool) map[string][]mergeStateCandidate {
 	d.mu.Lock()
-	for id, ts := range d.tickets {
-		if inputs, ok := d.mergeInputs(ts.ticket); ok {
-			byRepo[inputs.path] = append(byRepo[inputs.path], candidate{id, inputs, d.mergeStates[id]})
+	defer d.mu.Unlock()
+	byRepo := make(map[string][]mergeStateCandidate)
+	collect := func(id string) {
+		inputs, ok := d.trackMergeInputsLocked(id)
+		if !ok {
+			return
+		}
+		prev := d.mergeStates[id]
+		if prev.dirty {
+			// An edit during the Git checks needs a new wake, even for the same ticket.
+			prev.dirty = false
+			d.mergeStates[id] = prev
+		}
+		if !dirtyOnly || inputs != prev.inputs {
+			byRepo[inputs.path] = append(byRepo[inputs.path], mergeStateCandidate{id, inputs, prev})
 		}
 	}
-	for id := range d.mergeStates {
-		if ts := d.tickets[id]; ts != nil {
-			if _, ok := d.mergeInputs(ts.ticket); ok {
-				continue
+	if dirtyOnly {
+		for id := range d.mergeStates {
+			if d.mergeStates[id].dirty {
+				collect(id)
 			}
 		}
-		delete(d.mergeStates, id)
+	} else {
+		for id := range d.tickets {
+			collect(id)
+		}
+		for id := range d.mergeStates {
+			if d.tickets[id] == nil {
+				delete(d.mergeStates, id)
+			}
+		}
 	}
-	d.mu.Unlock()
+	return byRepo
+}
 
+func (d *Daemon) checkMergeStates(ctx context.Context, now time.Time, dirtyOnly bool) {
+	if ctx.Err() != nil {
+		return
+	}
 	var pending []mergePRCandidate
 	commonDir := mergeRepoCache(ctx)
-	for repo, tickets := range byRepo {
+	for repo, tickets := range d.mergeCandidates(dirtyOnly) {
 		if ctx.Err() != nil {
 			return
 		}
@@ -342,6 +438,7 @@ func (d *Daemon) applyMergeState(id string, entry mergeStateEntry) {
 		return
 	}
 	previous := d.mergeStates[id]
+	entry.asEpic = previous.asEpic
 	d.mergeStates[id] = entry
 	if entry.value != previous.value || (entry.value.state != "" && previous.inputs != entry.inputs) {
 		d.broadcastTicketUpdate(id)

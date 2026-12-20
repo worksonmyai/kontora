@@ -41,26 +41,44 @@ func coYield(L *LState) int {
 
 func coResume(L *LState) int {
 	th := L.CheckThread(1)
-	if msg := L.resumeError(th); msg != "" {
+	if L.G.CurrentThread == th {
+		msg := "can not resume a running thread"
 		if th.wrapped {
-			L.RaiseError("%s", msg)
+			L.RaiseError(msg)
 			return 0
 		}
 		L.Push(LFalse)
 		L.Push(LString(msg))
 		return 2
 	}
-	nargs := L.GetTop() - 1
-	if err := threadRun(th, L, nargs, func() { L.XMoveTo(th, nargs) }); err != nil {
+	if th.Dead {
+		msg := "can not resume a dead thread"
 		if th.wrapped {
-			// Rethrow the original error with its object and child traceback.
-			panic(err)
+			L.RaiseError(msg)
+			return 0
 		}
 		L.Push(LFalse)
-		L.Push(err.Object)
+		L.Push(LString(msg))
 		return 2
 	}
-	return L.GetTop() - 1
+	th.Parent = L
+	L.G.CurrentThread = th
+	if !th.isStarted() {
+		cf := th.stack.Last()
+		th.currentFrame = cf
+		th.SetTop(0)
+		nargs := L.GetTop() - 1
+		L.XMoveTo(th, nargs)
+		cf.NArgs = nargs
+		th.initCallFrame(cf)
+		th.Panic = panicWithoutTraceback
+	} else {
+		nargs := L.GetTop() - 1
+		L.XMoveTo(th, nargs)
+	}
+	top := L.GetTop()
+	threadRun(th)
+	return L.GetTop() - top
 }
 
 func coRunning(L *LState) int {

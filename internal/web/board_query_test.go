@@ -17,6 +17,36 @@ func (*boardMockService) QueryBoard(_ context.Context, q BoardQueryRequest) Boar
 	return BoardQueryResponse{Total: len(q.Activity), Windows: []BoardPage{}, Stale: len(q.Windows) > 0 && q.Windows[0].Continue != ""}
 }
 
+func (*boardMockService) QueryBoardReviewIDs(_ context.Context, q BoardQueryRequest) BoardReviewIDs {
+	if q.Source == "team" {
+		return BoardReviewIDs{IDs: []string{}}
+	}
+	if q.Text == "oversized" {
+		return BoardReviewIDs{Paged: true}
+	}
+	return BoardReviewIDs{IDs: []string{"a", "b"}, Groups: []BoardGroup{{Key: "project:" + q.ProjectPick, Count: 2}}}
+}
+
+func TestBoardQueryReviewIDsContract(t *testing.T) {
+	srv := startAuthTestServer(t, &boardMockService{}, "board-secret")
+	for _, tc := range []struct{ name, body, want string }{
+		{"phone scope", `{"view":"phone-column","column":"human_review","group_by":"project","project_pick":"api","projection":"review_ids","windows":[]}`,
+			`{"review_ids":["a","b"],"groups":[{"key":"project:api","order":0,"count":2}]}`},
+		{"secondary source", `{"view":"desktop","source":"team","projection":"review_ids"}`, `{"review_ids":[]}`},
+		{"page fallback", `{"view":"desktop","text":"oversized","projection":"review_ids"}`, `{"paged":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodPost, "http://"+srv.Addr()+"/api/board/query", strings.NewReader(tc.body))
+			r.Header.Set("Authorization", "Bearer board-secret")
+			r.Header.Set("Content-Type", "application/json")
+			srv.httpSrv.Handler.ServeHTTP(w, r)
+			assert.Equal(t, http.StatusOK, w.Code)
+			assert.JSONEq(t, tc.want, w.Body.String())
+		})
+	}
+}
+
 func TestBoardQueryContract(t *testing.T) {
 	srv := startAuthTestServer(t, &boardMockService{}, "board-secret")
 	q := BoardQueryRequest{View: "desktop"}
@@ -35,6 +65,14 @@ func TestBoardQueryContract(t *testing.T) {
 		{"Today flags", `{"view":"desktop","flags":["shipped-today","waiting","scheduled-today","failed-today","running"]}`, 200},
 		{"flag needs the exact value", `{"view":"desktop","flags":["shipped"]}`, 400},
 		{"bad view", `{"view":"unknown"}`, 400},
+		{"unknown projection", `{"view":"desktop","projection":"everything"}`, 400},
+		{"review IDs with cards", `{"view":"desktop","projection":"review_ids","windows":[{"column":"human_review","limit":1}]}`, 400},
+		{"review IDs on phone home", `{"view":"phone-home","projection":"review_ids"}`, 400},
+		{"review IDs in another column", `{"view":"phone-column","column":"done","group_by":"project","projection":"review_ids"}`, 400},
+		{"review IDs with source retry", `{"view":"desktop","projection":"review_ids","retry":true}`, 400},
+		{"review IDs with facets", `{"view":"desktop","projection":"review_ids","activity_facets":{"today":{"from_ms":0}}}`, 400},
+		{"review IDs with exclusions", `{"view":"phone-column","column":"human_review","group_by":"project","projection":"review_ids","excluded":["a"]}`, 400},
+		{"review IDs validate filters", `{"view":"desktop","projection":"review_ids","activity":[{}]}`, 400},
 		{"empty interval", `{"view":"desktop","activity":[{}]}`, 400},
 		{"reversed interval", `{"view":"desktop","activity":[{"from_ms":1,"to_ms":0}]}`, 400},
 		{"activity facets without windows", `{"view":"desktop","activity_facets":{"1h":{"from_ms":0},"today":{"from_ms":0,"to_ms":0},"now-6h..now":{"to_ms":0}},"windows":[]}`, 200},

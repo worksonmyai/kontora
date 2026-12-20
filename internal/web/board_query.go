@@ -62,6 +62,14 @@ type BoardQueryRequest struct {
 	ActivityFacets map[string]MillisRange `json:"activity_facets,omitempty"`
 }
 
+// Each phone group covers the next Count IDs. The browser sorts the groups
+// with the same locale as the board, keeping the IDs in each group in order.
+type BoardReviewIDs struct {
+	IDs    []string     `json:"review_ids,omitzero"`
+	Groups []BoardGroup `json:"groups,omitempty"`
+	Paged  bool         `json:"paged,omitempty"`
+}
+
 type BoardWindow struct {
 	Column   string `json:"column"`
 	Group    string `json:"group,omitempty"`
@@ -312,7 +320,10 @@ func (s *Server) handleBoardQuery(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotImplemented, "Board query is unavailable")
 		return
 	}
-	var req BoardQueryRequest
+	var req struct {
+		BoardQueryRequest
+		Projection string `json:"projection"`
+	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, boardRequestMax))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil || dec.Decode(new(any)) != io.EOF {
@@ -323,7 +334,23 @@ func (s *Server) handleBoardQuery(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	result := svc.QueryBoard(r.Context(), req)
+	if req.Projection != "" {
+		if req.Projection != "review_ids" || req.View == "phone-home" || req.Column != "" && req.Column != "human_review" ||
+			len(req.Windows) != 0 || req.Retry || len(req.Excluded) != 0 || req.ActivityFacets != nil {
+			writeJSONError(w, http.StatusBadRequest, "Invalid board projection or options for the Human review queue")
+			return
+		}
+		reviews, ok := svc.(interface {
+			QueryBoardReviewIDs(context.Context, BoardQueryRequest) BoardReviewIDs
+		})
+		if !ok {
+			writeJSONError(w, http.StatusNotImplemented, "Board review IDs are unavailable")
+			return
+		}
+		writeJSON(w, http.StatusOK, reviews.QueryBoardReviewIDs(r.Context(), req.BoardQueryRequest))
+		return
+	}
+	result := svc.QueryBoard(r.Context(), req.BoardQueryRequest)
 	if result.Stale {
 		writeJSONError(w, http.StatusConflict, "Board results changed; restart from the first page")
 		return

@@ -164,7 +164,7 @@ export function scopedQueries({ records, sources, config, projectName, projectFo
 
   function board(query) {
     checkFields(query, ['view', 'text', 'activity', 'activity_facets', ...facetKeys, 'flags', 'source', 'column', 'project_pick', 'agent_pick',
-      'needs_input', 'group_by', 'day', 'time_zone', 'retry', 'excluded', 'windows']);
+      'needs_input', 'group_by', 'day', 'time_zone', 'retry', 'excluded', 'windows', 'projection']);
     assert.ok(['desktop', 'phone-home', 'phone-column'].includes(query.view));
     const grouped = query.view === 'phone-column';
     if (grouped) assert.ok(query.column && ['day', 'project'].includes(query.group_by));
@@ -274,6 +274,28 @@ export function scopedQueries({ records, sources, config, projectName, projectFo
     }
     const groupLabel = key => lower(key.replace(/^project:/, '')) || 'no project';
     const sortedGroups = [...groups.values()].sort((a, b) => b.order - a.order || order(groupLabel(a.key), groupLabel(b.key)) || order(a.key, b.key));
+    if (query.projection != null) {
+      assert.equal(query.projection, 'review_ids');
+      assert.ok(query.view === 'desktop' || grouped);
+      assert.ok(!query.column || query.column === 'human_review');
+      assert.ok(!query.windows?.length && !query.retry && !query.excluded?.length && !activityFacets);
+      const ids = [], reviewGroups = [];
+      let bytes = 0;
+      for (const { key, order, rows } of grouped ? sortedGroups : [{ rows: rowsInColumn('human_review') }]) {
+        const start = ids.length;
+        for (const t of rows) {
+          if (!primary(t) || !t.id) continue;
+          ids.push(t.id);
+          bytes += Buffer.byteLength(t.id);
+        }
+        if (grouped && ids.length > start) {
+          reviewGroups.push({ key, order, count: ids.length - start });
+          bytes += Buffer.byteLength(key);
+        }
+        if (ids.length > 10_000 || bytes > (1 << 20)) return { paged: true };
+      }
+      return { review_ids: ids, ...(reviewGroups.length && { groups: reviewGroups }) };
+    }
     const special = { ':input': attention.filter(waiting), ':progress': attention.filter(t => !waiting(t)),
       ':results': columns.flatMap(col => byColumn[col]), ':eligible': eligible };
     const seen = new Set();

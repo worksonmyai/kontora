@@ -69,6 +69,15 @@ type boardCandidate struct {
 	running                          bool
 }
 
+func (c *boardCandidate) setProject() string {
+	basename := ticketQueryPathBasename(c.info.Path)
+	c.project = c.info.Project
+	if c.project == "" {
+		c.project = basename
+	}
+	return basename
+}
+
 // boardRow is a matching ticket. It keeps only what ordering, grouping,
 // continuation checks and building the returned card need.
 type boardRow struct {
@@ -383,6 +392,18 @@ func (d *Daemon) BoardActivity() web.BoardActivity {
 	return result
 }
 
+func (d *Daemon) boardMachineName() string {
+	if d.instanceName == "" {
+		return "this machine"
+	}
+	return d.instanceName
+}
+
+func (d *Daemon) fillPrimaryBoardCandidate(c *boardCandidate, cfg *config.Config, ts *ticketState, name string) {
+	_, running := d.running[ts.ticket.ID]
+	*c = boardCandidate{info: d.primaryBoardInfo(cfg, ts), source: "primary", machine: name, state: ts, running: running}
+}
+
 func (d *Daemon) QueryBoard(ctx context.Context, q web.BoardQueryRequest) web.BoardQueryResponse {
 	if q.Retry {
 		generations := make([]*secondaryGeneration, 0)
@@ -400,10 +421,7 @@ func (d *Daemon) QueryBoard(ctx context.Context, q web.BoardQueryRequest) web.Bo
 		}
 	}
 	cfg := d.config()
-	name := d.instanceName
-	if name == "" {
-		name = "this machine"
-	}
+	name := d.boardMachineName()
 	res := web.BoardQueryResponse{
 		Windows: []web.BoardPage{}, Statuses: []string{},
 		Sources: []web.TicketSourceInfo{{ID: "primary", Name: name, Path: cfg.TicketsDir, Available: true}},
@@ -465,8 +483,7 @@ func (d *Daemon) QueryBoard(ctx context.Context, q web.BoardQueryRequest) web.Bo
 			if !primaryBoardVisible(cfg, ts.ticket) {
 				continue
 			}
-			_, running := d.running[ts.ticket.ID]
-			c = boardCandidate{info: d.primaryBoardInfo(cfg, ts), source: "primary", machine: name, state: ts, running: running}
+			d.fillPrimaryBoardCandidate(&c, cfg, ts, name)
 			if !yield(&c) {
 				return
 			}
@@ -489,17 +506,13 @@ func filterBoardRows(q web.BoardQueryRequest, res *web.BoardQueryResponse, visib
 	if q.View == "desktop" {
 		res.ProjectStatus = make(map[string]web.BoardProjectStatus)
 	}
-	filter := boardRowFilter{query: &q, text: archiveLower(q.Text), agentPick: archiveLower(q.AgentPick), today: newBoardTodayFilter(q.Flags)}
+	filter := newBoardRowFilter(&q)
 	// Each row is finished before the next append, so a partition's pointer
 	// stays correct even if append moves the storage.
 	rows := make([]boardRow, 0, visible)
 	for c := range candidates {
 		c.column = boardColumn(c.info.Status)
-		basename := ticketQueryPathBasename(c.info.Path)
-		c.project = c.info.Project
-		if c.project == "" {
-			c.project = basename
-		}
+		basename := c.setProject()
 		sourceMatches := q.Source == "" || q.Source == c.source
 		countBoardInventory(res, c, statuses, sourceMatches)
 		if res.ProjectStatus != nil && c.project != "" && c.info.ExecutionActive {
@@ -514,7 +527,7 @@ func filterBoardRows(q web.BoardQueryRequest, res *web.BoardQueryResponse, visib
 		}
 	}
 	slices.Sort(res.Statuses)
-	partitions.appendGroups(res)
+	res.Groups = partitions.orderedGroups()
 	appendBoardWindows(&q, res, &partitions, custom, project)
 }
 
@@ -541,11 +554,16 @@ type boardRowFilter struct {
 	today           boardTodayFilter
 }
 
+func newBoardRowFilter(q *web.BoardQueryRequest) boardRowFilter {
+	return boardRowFilter{query: q, text: archiveLower(q.Text), agentPick: archiveLower(q.AgentPick), today: newBoardTodayFilter(q.Flags)}
+}
+
 type boardFacetMatch struct {
 	key, name string
 	pass      bool
 }
 
+// The review queue passes nil to apply the board filters without counting facets.
 func (f *boardRowFilter) matchAndCountFacets(res *web.BoardQueryResponse, row *boardCandidate, basename string, input, sourceMatches bool) bool {
 	q, t := f.query, row.info
 	epicID := ticketQueryEpicID(t)
@@ -564,7 +582,7 @@ func (f *boardRowFilter) matchAndCountFacets(res *web.BoardQueryResponse, row *b
 		if !facet.pass {
 			failed++
 		}
-		if facet.name != "" {
+		if res != nil && facet.name != "" {
 			if _, ok := res.Facets[facet.key][facet.name]; !ok {
 				res.Facets[facet.key][facet.name] = 0
 			}
@@ -575,9 +593,12 @@ func (f *boardRowFilter) matchAndCountFacets(res *web.BoardQueryResponse, row *b
 		return false
 	}
 	activityPass := q.MatchesActivity(t)
-	activityCandidate := failed == 0 && len(q.ActivityFacets) > 0
+	activityCandidate := res != nil && failed == 0 && len(q.ActivityFacets) > 0
 	if !activityPass && !activityCandidate || !ticketQueryTextMatches(t, basename, f.text) {
 		return false
+	}
+	if res == nil {
+		return failed == 0 && f.matchAndCountFlags(nil, row, false)
 	}
 	flagsPass := f.matchAndCountFlags(res.Facets["is"], row, failed == 0 && activityPass)
 	if activityCandidate && flagsPass {
@@ -737,11 +758,18 @@ func (p *boardPartitions) addPhoneProgress(res *web.BoardQueryResponse, c *board
 	res.Columns[key] = count
 }
 
-func (p *boardPartitions) addPhoneGroup(res *web.BoardQueryResponse, c *boardCandidate, row *boardRow) {
+func (p *boardPartitions) assignGroup(c *boardCandidate, row *boardRow) {
 	group := boardGroup(c, p.groupBy, p.day, p.loc)
+	if existing, ok := p.groups[group.Key]; ok {
+		group = existing
+	}
 	row.group = group.Key
-	group.Count = p.groups[group.Key].Count + 1
+	group.Count++
 	p.groups[group.Key] = group
+}
+
+func (p *boardPartitions) addPhoneGroup(res *web.BoardQueryResponse, c *boardCandidate, row *boardRow) {
+	p.assignGroup(c, row)
 	if boardEligible(&c.info) {
 		p.columns[":eligible"] = append(p.columns[":eligible"], row)
 		res.Eligible++
@@ -752,13 +780,18 @@ func (p *boardPartitions) addPhoneGroup(res *web.BoardQueryResponse, c *boardCan
 	}
 }
 
-func (p *boardPartitions) appendGroups(res *web.BoardQueryResponse) {
-	for _, group := range p.groups {
-		res.Groups = append(res.Groups, group)
+func (p *boardPartitions) orderedGroups() []web.BoardGroup {
+	if len(p.groups) == 0 {
+		return nil
 	}
-	slices.SortFunc(res.Groups, func(a, b web.BoardGroup) int {
+	groups := make([]web.BoardGroup, 0, len(p.groups))
+	for _, group := range p.groups {
+		groups = append(groups, group)
+	}
+	slices.SortFunc(groups, func(a, b web.BoardGroup) int {
 		return cmp.Or(cmp.Compare(b.Order, a.Order), strings.Compare(boardGroupLabel(a.Key), boardGroupLabel(b.Key)), strings.Compare(a.Key, b.Key))
 	})
+	return groups
 }
 
 type boardWindowOrder struct {

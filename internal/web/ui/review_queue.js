@@ -4,6 +4,64 @@ const reviewColumn = 'human_review';
 const queuePageSize = 50;
 const viewKey = view => JSON.stringify([view.plugin, view.id]);
 
+function snapshotIDs(data, grouped) {
+  const ids = data?.review_ids;
+  if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string' || !id || id.includes('/'))) {
+    throw new Error('Could not read the Human review column.');
+  }
+  if (!grouped || !ids.length) return ids;
+
+  // The board uses the browser's locale for project names. Keep the order of
+  // the rows within each group when that differs from the server's order.
+  let offset = 0;
+  const groups = [];
+  for (const { key, order, count } of data.groups || []) {
+    if (!key || !Number.isFinite(order) || !Number.isInteger(count) || count < 1 || offset + count > ids.length) {
+      throw new Error('Could not read the Human review groups.');
+    }
+    groups.push({ key, order, ids: ids.slice(offset, offset + count) });
+    offset += count;
+  }
+  if (offset !== ids.length) throw new Error('Could not read the Human review groups.');
+  return groups.sort(compareScopedBoardGroups).flatMap(group => group.ids);
+}
+
+async function pagedReviewIDs(app, query, controller, active) {
+  const grouped = query.view === 'phone-column';
+  for (let attempt = 1; ; attempt++) {
+    // Use one cursor chain for the whole column so a group change invalidates the snapshot.
+    const buckets = new Map(grouped ? [] : [['', []]]);
+    let cursor;
+    try {
+      do {
+        const data = await app.readBoardQuery({ ...query,
+          windows: [{ column: reviewColumn, limit: queuePageSize, continue: cursor }] }, controller, active);
+        if (!active()) return;
+        const page = data.windows?.[0];
+        if (page?.column !== reviewColumn || page.group || !Array.isArray(page.tickets) || (cursor && cursor === page.continue)) {
+          throw new Error('Could not read the Human review column.');
+        }
+        if (grouped && !cursor) {
+          for (const { key } of [...(data.groups || [])].sort(compareScopedBoardGroups)) buckets.set(key, []);
+        }
+        for (const [i, ticket] of page.tickets.entries()) {
+          if (!ticket.id || ticket.status !== reviewColumn || app.isSecondary(ticket)) continue;
+          const group = grouped ? page.ticket_groups?.[i] : '';
+          const bucket = buckets.get(group);
+          if (!bucket) throw new Error('Could not read the Human review groups.');
+          bucket.push(ticket.id);
+        }
+        cursor = page.continue;
+      } while (cursor);
+      return [...buckets.values()].flat();
+    } catch (error) {
+      if (error.status !== 409) throw error;
+      if (!active()) return;
+      if (attempt === 3) throw new Error('The Human review column changed while loading. Try again.');
+    }
+  }
+}
+
 export function kontoraReviewQueue() {
   let session;
   let read;
@@ -79,47 +137,15 @@ export function kontoraReviewQueue() {
       const active = () => current(this, owner) && read === controller;
       this.reviewQueuePhase = 'loading-list';
       this.reviewQueueError = '';
-      const grouped = owner.query.view === 'phone-column';
       try {
-        for (let attempt = 0; attempt < 3; attempt++) {
-          // Page the whole column with one cursor chain; grouping that stream
-          // preserves each project's row order without starting separate snapshots.
-          const buckets = new Map(grouped ? [] : [['', []]]);
-          let cursor;
-          try {
-            do {
-              const data = await this.readBoardQuery({ ...owner.query,
-                windows: [{ column: reviewColumn, limit: queuePageSize, continue: cursor }] }, controller, active);
-              if (!active()) return;
-              const page = data.windows?.[0];
-              if (page?.column !== reviewColumn || page.group || !Array.isArray(page.tickets) || (cursor && cursor === page.continue)) {
-                throw new Error('Could not read the Human review column.');
-              }
-              if (grouped && !cursor) {
-                for (const { key } of [...(data.groups || [])].sort(compareScopedBoardGroups)) buckets.set(key, []);
-              }
-              for (const [i, ticket] of page.tickets.entries()) {
-                if (!ticket.id || ticket.status !== reviewColumn || this.isSecondary(ticket)) continue;
-                const group = grouped ? page.ticket_groups?.[i] : '';
-                const bucket = buckets.get(group);
-                if (!bucket) throw new Error('Could not read the Human review groups.');
-                bucket.push(ticket.id);
-              }
-              cursor = page.continue;
-            } while (cursor);
-          } catch (error) {
-            if (error.status === 409) {
-              if (!active()) return;
-              if (attempt < 2) continue;
-              throw new Error('The Human review column changed while loading. Try again.');
-            }
-            throw error;
-          }
-          owner.ids = [...new Set([...buckets.values()].flat())];
-          this.reviewQueueCount = owner.ids.length;
-          await this._reviewQueueInspect(owner);
-          return;
-        }
+        const data = await this.readBoardQuery({ ...owner.query, projection: 'review_ids', windows: [] }, controller, active);
+        if (!active()) return;
+        const ids = data?.paged === true ? await pagedReviewIDs(this, owner.query, controller, active)
+          : snapshotIDs(data, owner.query.view === 'phone-column');
+        if (!active()) return;
+        owner.ids = [...new Set(ids)];
+        this.reviewQueueCount = owner.ids.length;
+        await this._reviewQueueInspect(owner);
       } catch (error) {
         if (active()) {
           this.reviewQueuePhase = 'list-error';

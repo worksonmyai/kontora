@@ -48,10 +48,9 @@ async function open(page) {
 
 export function registerReviewQueueTests(test, withPage) {
   for (const [platform, width] of layouts) {
-    test(`review queue keeps the filtered ${platform} scope across pages and reviews a fixed list`, async t => {
+    test(`review queue keeps the filtered ${platform} scope in one ID snapshot and reviews a fixed list`, async t => {
       const phone = platform === 'phone';
-      // More than both the queue page size and the largest board window; do not
-      // make the fixture silently return all rows on the first request.
+      // The queue must include tickets beyond the largest board window.
       const matching = Array.from({ length: 103 }, (_, i) => {
         const n = String(i).padStart(3, '0');
         return review(`kon-review-${n}`, `Queue fixture ${n}`);
@@ -101,22 +100,19 @@ export function registerReviewQueueTests(test, withPage) {
         await expect(queue.getByRole('status').filter({ hasText: 'Ticket 1 of 103' })).toBeVisible();
         await expect(queue).toBeInViewport({ ratio: 1 });
 
-        // The fixture verifies that each cursor belongs to the same scope and
-        // window. Regular board windows are multi-column or phone-grouped.
-        const queueQueries = () => fixture.boardQueries.slice(start).filter(q => q.windows.length === 1 &&
-          q.windows[0].column === column && !q.windows[0].group);
-        const pages = queueQueries();
-        assert.ok(pages.length > 1, 'The launch must read continuations, not just the visible board rows');
-        assert.ok(!pages[0].windows[0].continue && pages.slice(1).every(q => q.windows[0].continue));
-        for (const q of pages) {
-          assert.equal(q.view, phone ? 'phone-column' : 'desktop');
-          assert.equal(q.text, queryText);
-          assert.deepEqual(q.agent, [{ value: 'fixture-agent', exact: true }]);
-          if (phone) {
-            assert.equal(q.column, column);
-            assert.equal(q.group_by, 'project');
-            assert.equal(q.project_pick, project);
-          }
+        const queueQueries = () => fixture.boardQueries.slice(start).filter(q => q.projection ||
+          (q.windows.length === 1 && q.windows[0].column === column && !q.windows[0].group));
+        assert.equal(queueQueries().length, 1);
+        const [q] = queueQueries();
+        assert.equal(q.projection, 'review_ids');
+        assert.deepEqual(q.windows, []);
+        assert.equal(q.view, phone ? 'phone-column' : 'desktop');
+        assert.equal(q.text, queryText);
+        assert.deepEqual(q.agent, [{ value: 'fixture-agent', exact: true }]);
+        if (phone) {
+          assert.equal(q.column, column);
+          assert.equal(q.group_by, 'project');
+          assert.equal(q.project_pick, project);
         }
 
         // This would sort ahead of the current ticket if the active queue were
@@ -145,7 +141,7 @@ export function registerReviewQueueTests(test, withPage) {
         assert.deepEqual(fixture.mutations.map(({ path, ticket }) => [path, ticket.status]), [[completionPath(second.id), 'done']]);
         assert.equal(fixture.records.get(`${source}/${first.id}`).status, column);
         assert.equal(fixture.requests.some(req => req === `GET ${detailPath(source, first.id)}`), false);
-        assert.equal(queueQueries().length, pages.length, 'Skip and completion must not rebuild the queue membership');
+        assert.equal(queueQueries().length, 1, 'Skip and completion must not rebuild the queue membership');
         await page.keyboard.press('Escape');
         await expect(queue).toBeHidden();
         await expect(launch).toBeFocused();

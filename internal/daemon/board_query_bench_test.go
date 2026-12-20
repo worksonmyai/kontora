@@ -105,6 +105,41 @@ func BenchmarkQueryArchiveBatch1900(b *testing.B) {
 	}
 }
 
+func BenchmarkBoardReviewOpen(b *testing.B) {
+	d := boardQueryFixture(1000, 4000)
+	b.Run("card-pages", func(b *testing.B) {
+		q := web.BoardQueryRequest{View: "desktop", Windows: []web.BoardWindow{{Column: "human_review", Limit: 50}}}
+		b.ReportAllocs()
+		for b.Loop() {
+			var ids []string
+			for {
+				page := d.QueryBoard(b.Context(), q).Windows[0]
+				for _, row := range page.Tickets {
+					if row.Source == "" {
+						ids = append(ids, row.ID)
+					}
+				}
+				q.Windows[0].Continue = page.Continue
+				if page.Continue == "" {
+					break
+				}
+			}
+			if len(ids) != 250 {
+				b.Fatalf("got %d reviews", len(ids))
+			}
+		}
+	})
+	b.Run("id-snapshot", func(b *testing.B) {
+		q := web.BoardQueryRequest{View: "desktop"}
+		b.ReportAllocs()
+		for b.Loop() {
+			if result := d.QueryBoardReviewIDs(b.Context(), q); len(result.IDs) != 250 {
+				b.Fatalf("got %d reviews", len(result.IDs))
+			}
+		}
+	})
+}
+
 func BenchmarkQueryBoard(b *testing.B) {
 	windows := func(limit int) []web.BoardWindow {
 		var out []web.BoardWindow

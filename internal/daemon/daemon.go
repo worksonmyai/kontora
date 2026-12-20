@@ -622,7 +622,7 @@ type Daemon struct {
 
 	transcripts     transcriptCache
 	unread          chatUnreadCache
-	lastChanges     atomic.Pointer[cachedChanges]
+	changes         changesCache
 	activityIndexes activityIndexCache
 
 	// assistant holds the dashboard assistant's in-flight turns and the tool

@@ -2430,20 +2430,6 @@ func (d *Daemon) GetChain(id string) (web.ChainInfo, error) {
 	return info, nil
 }
 
-// Keep only the last comparison. The parsed strings retain the Git output,
-// so skip the cache when the two commands return more than 1 MiB together.
-const maxCachedChangesOutput = 1 << 20
-
-type changesKey struct {
-	repoPath, baseCommit, branchCommit string
-}
-
-type cachedChanges struct {
-	key     changesKey
-	commits []web.CommitInfo
-	files   []web.FileChangeInfo
-}
-
 // GetChanges compares a ticket's branch with its base or the repository's
 // default branch. A missing branch returns no changes because the user may
 // have deleted the branch after merging it.
@@ -2479,9 +2465,10 @@ func (d *Daemon) GetChanges(id string) (web.ChangesInfo, error) {
 	info.Base = base
 	info.Remote = gitRemoteURL(repoPath)
 
-	// Use the same commits for the cache, log and diff even if a ref moves
-	// between Git commands. A tag cannot stand in for a deleted branch.
-	out, err := runGit(repoPath, "rev-parse", "--revs-only", "--end-of-options",
+	// A replacement or a shallow boundary can change the comparison without
+	// moving either branch. Ask Git about both while resolving the tips.
+	out, err := runGit(repoPath, "rev-parse", "--path-format=absolute", "--git-common-dir",
+		"--glob=refs/replace/*", "--is-shallow-repository", "--revs-only", "--end-of-options",
 		baseRef+"^{commit}", "refs/heads/"+branch+"^{commit}", "--")
 	if err != nil {
 		if !gitBranchExists(repoPath, branch) {
@@ -2489,34 +2476,27 @@ func (d *Daemon) GetChanges(id string) (web.ChangesInfo, error) {
 		}
 		return web.ChangesInfo{}, err
 	}
-	tips := strings.Fields(out)
-	if len(tips) != 2 {
-		return web.ChangesInfo{}, fmt.Errorf("git rev-parse: expected two commits, got %d", len(tips))
+	commonDir, revisions, _ := strings.Cut(out, "\n")
+	fields := strings.Fields(revisions)
+	// The shallow flag separates any replacement refs from the two tips.
+	n := len(fields)
+	if n < 3 || (fields[n-3] != "false" && fields[n-3] != "true") {
+		return web.ChangesInfo{}, errors.New("git rev-parse: expected a shallow flag and two commits")
 	}
-	key := changesKey{repoPath: repoPath, baseCommit: tips[0], branchCommit: tips[1]}
-	if c := d.lastChanges.Load(); c != nil && c.key == key {
-		info.Commits = slices.Clone(c.commits)
-		info.Files = slices.Clone(c.files)
-		return info, nil
-	}
-
-	log, err := runGit(repoPath, "log", "--no-merges", "--format=%h%x09%s", key.baseCommit+".."+key.branchCommit, "--")
-	if err != nil {
-		return web.ChangesInfo{}, err
-	}
-	numstat, err := runGit(repoPath, "diff", "--numstat", key.baseCommit+"..."+key.branchCommit, "--")
-	if err != nil {
-		return web.ChangesInfo{}, err
-	}
-	info.Commits = parseGitCommits(log)
-	info.Files = parseGitNumstat(numstat)
-	if len(log)+len(numstat) <= maxCachedChangesOutput {
-		d.lastChanges.Store(&cachedChanges{
-			key:     key,
-			commits: slices.Clone(info.Commits),
-			files:   slices.Clone(info.Files),
+	key := changesKey{repoPath: repoPath, commonDir: commonDir, baseCommit: fields[n-2], branchCommit: fields[n-1]}
+	var comparison *cachedChanges
+	if n == 3 && fields[0] == "false" && key.canShare() {
+		comparison, err = d.changes.get(key, func() (*cachedChanges, error) {
+			return key.compare(runPlainChangesGit)
 		})
+	} else {
+		comparison, err = key.compare(runGit)
 	}
+	if err != nil {
+		return web.ChangesInfo{}, err
+	}
+	info.Commits = slices.Clone(comparison.commits)
+	info.Files = slices.Clone(comparison.files)
 	return info, nil
 }
 

@@ -21633,6 +21633,35 @@ async function suspensionTerminal({ mobile = false } = {}) {
   return { ctx, state, clock, sockets };
 }
 
+for (const change of ['quick return', 'writable', 'disconnect', 'close', 'new subject', 'refresh', 'return']) {
+  test(`background browser Session: ${change}`, async () => {
+    const { ctx, state, clock, sockets } = await suspensionTerminal();
+    const { ws, term } = ctx.termState;
+    ctx.document.hidden = true;
+    state.terminalVisibilityChanged();
+    const [id] = suspendTimers(clock);
+    assert.ok(id);
+    if (change === 'writable') state.setTerminalRW(true);
+    if (change === 'disconnect') ws.onclose();
+    if (change !== 'quick return' && change !== 'disconnect') await clock.tick(id);
+    if (change === 'close') state.closeTerminal();
+    if (change === 'new subject') state.selectedTicket = { id: 'tst-002', status: 'in_progress' };
+    if (change === 'refresh') await state.openTerminal();
+    assert.equal(sockets.length, 1);
+    ctx.document.hidden = false;
+    state.terminalVisibilityChanged();
+    state.terminalVisibilityChanged();
+    await flushMicrotasks();
+    assert.deepEqual(suspendTimers(clock), []);
+    assert.equal(ctx.termState.term, term);
+    assert.equal(sockets.length, ['return', 'refresh'].includes(change) ? 2 : 1);
+    if (change === 'disconnect') assert.match(state.terminalError, /Retry/);
+    if (change === 'writable' || change === 'quick return') assert.equal(ctx.termState.ws, ws);
+    else assert.equal(ws.closed, true);
+    state.destroy();
+  });
+}
+
 test('a brief Session tab switch keeps the stream and shows output received while hidden', async () => {
   const { ctx, state, clock, sockets } = await suspensionTerminal();
   const { term, ws } = ctx.termState;

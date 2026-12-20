@@ -692,8 +692,9 @@ distance from the bottom when possible. Reconnecting or opening another subject
 starts at the latest output.
 Scrollback is not durable history and does not bound the browser's total memory.
 
-On desktop, leaving a ticket or supervisor Session tab for another detail tab keeps
-the stream open for 60 seconds. If you return within that time, the same socket and
+On desktop, switching to another detail tab or putting the browser tab in the
+background keeps a ticket or supervisor Session stream open for 60 seconds.
+If you return within that time, the same socket and
 terminal show the output that arrived while the tab was hidden. After 60 seconds,
 the browser closes a read-only stream that is connected and idle. The browser keeps
 xterm.js, and the daemon removes the tmux viewer. When you return to Session, the
@@ -702,8 +703,8 @@ position. Its size request can resize the shared pane for other viewers. The bro
 keeps the stream open for writable sessions, history review, input that is still
 being sent and live questions. It checks these conditions again when the 60 seconds
 end. A disconnect, a new stream or another subject cancels the timer. After a real
-disconnect, Retry is still necessary. Phone layouts, automation terminals and
-background browser tabs do not use this timer.
+disconnect, Retry is still necessary. Phone layouts and automation terminals do
+not use this timer.
 
 Appearance settings include a Terminal renderer choice for the browser. The
 browser stores it in `localStorage` under `kontora-terminal-renderer`. It never

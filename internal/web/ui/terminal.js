@@ -207,6 +207,7 @@ function restoreReadingPosition(term, anchor) {
 
 // The xterm session: its lifecycle, the websocket, and the terminal theme.
 export function kontoraTerminal() {
+  let backgroundSession = null;
   return {
     // xterm's stylesheet used to sit in <head>, where it blocked the first
     // paint of every board for a terminal most visits never open. It loads
@@ -280,9 +281,22 @@ export function kontoraTerminal() {
       if (this.terminalStatusClearance !== clearance) this.terminalStatusClearance = clearance;
     },
 
-    // Leaving desktop Session for another detail tab keeps the stream, so a quick
-    // return shows output received meanwhile. A read-only viewer left hidden past
-    // the grace period releases its tmux viewer but keeps xterm for the return.
+    terminalVisibilityChanged() {
+      if (this.outputTab() !== 'session') return;
+      if (document.hidden) {
+        this.scheduleTerminalSuspend();
+        return;
+      }
+      this.cancelTerminalSuspend();
+      // A real disconnect still needs Retry. Only resume a viewer we closed.
+      if (backgroundSession && backgroundSession === this.outputSubjectKey() && !this._appDestroyed && !this.needsAuth) {
+        this.openTerminal();
+      }
+      backgroundSession = null;
+    },
+
+    // A quick return keeps the stream. After the grace period a read-only
+    // viewer releases its tmux session but keeps xterm for the return.
     scheduleTerminalSuspend() {
       this.cancelTerminalSuspend();
       if (!this._terminalSuspendEligible()) return;
@@ -290,10 +304,12 @@ export function kontoraTerminal() {
       var timer = setTimeout(() => {
         if (termState.suspendTimer !== timer) return;
         termState.suspendTimer = null;
-        if (this._appDestroyed || this.outputTab() === 'session' || this.outputSubjectKey() !== owner.subject
+        const inSession = this.outputTab() === 'session';
+        if (this._appDestroyed || (inSession && !document.hidden) || this.outputSubjectKey() !== owner.subject
           || this._terminalSeq !== owner.seq || termState.streamSeq !== owner.stream || termState.ws !== owner.ws
           || !this._terminalSuspendEligible()) return;
         this.closeTerminal();
+        if (inSession) backgroundSession = owner.subject;
       }, terminalSuspendDelay);
       termState.suspendTimer = timer;
     },
@@ -646,6 +662,8 @@ export function kontoraTerminal() {
 
     async openTerminal() {
       if (!this.outputSubject() || !this.terminalWanted() || this.terminalOpen) return;
+      if (backgroundSession && document.hidden && backgroundSession === this.outputSubjectKey()) return;
+      backgroundSession = null;
       var seq = ++this._terminalSeq;
       var ticketId = this.outputSubjectKey();
       const mobile = this.isMobile;
@@ -967,6 +985,7 @@ export function kontoraTerminal() {
         if (paneStream && rw !== self.terminalRW) ws.send(JSON.stringify({ type: 'mode', rw: self.terminalRW }));
         // A socket callback cannot open the keyboard. Input starts with a later tap.
         self._setTerminalInput(self.terminalRW);
+        if (globalThis.document?.hidden) self.scheduleTerminalSuspend();
       };
       var disconnected = function() {
         if (!current()) return;
@@ -1077,6 +1096,7 @@ export function kontoraTerminal() {
     },
 
     closeTerminal() {
+      backgroundSession = null;
       this._terminalSeq++;
       this._terminalOpening = false;
       this._disconnectStream();

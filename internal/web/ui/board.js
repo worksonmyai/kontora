@@ -1042,6 +1042,7 @@ export function kontoraBoard() {
       };
       const intent = bindNavigationIntent(this);
       const visibility = () => {
+        self.terminalVisibilityChanged?.();
         if (document.hidden) {
           intent.cancel();
           self._assistantLeaveReadView?.();

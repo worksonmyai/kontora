@@ -270,44 +270,47 @@ func (c *Control) Send(line string) error {
 	return err
 }
 
-// decodeControl decodes tmux's three-octal-digit byte escapes, not Go string
-// escapes. All other bytes, including invalid UTF-8, pass through unchanged.
-func decodeControl(data []byte) ([]byte, error) {
-	out := make([]byte, 0, len(data))
-	for i := 0; i < len(data); i++ {
-		if data[i] != '\\' {
-			out = append(out, data[i])
-			continue
-		}
-		if i+3 >= len(data) || data[i+1] < '0' || data[i+1] > '3' || data[i+2] < '0' || data[i+2] > '7' || data[i+3] < '0' || data[i+3] > '7' {
-			return nil, fmt.Errorf("tmux control: invalid octal escape at byte %d", i)
-		}
-		out = append(out, (data[i+1]-'0')*64+(data[i+2]-'0')*8+data[i+3]-'0')
-		i += 3
+// decodeControlInPlace decodes tmux's three-octal-digit byte escapes.
+// All other bytes, including invalid UTF-8, pass through unchanged.
+func decodeControlInPlace(data []byte) ([]byte, error) {
+	n := bytes.IndexByte(data, '\\')
+	if n < 0 {
+		return data, nil
 	}
-	return out, nil
+	for i := n; i < len(data); i++ {
+		if data[i] != '\\' {
+			data[n] = data[i]
+		} else {
+			if i+3 >= len(data) || data[i+1]-'0' > 3 || data[i+2]-'0' > 7 || data[i+3]-'0' > 7 {
+				return nil, fmt.Errorf("tmux control: invalid octal escape at byte %d", i)
+			}
+			data[n] = (data[i+1]-'0')*64 + (data[i+2]-'0')*8 + (data[i+3] - '0')
+			i += 3
+		}
+		n++
+	}
+	return data[:n], nil
 }
 
-func blockIdentity(line, kind string) (string, bool) {
-	prefix := "%" + kind + " "
-	if !strings.HasPrefix(line, prefix) {
-		return "", false
+func beginIdentity(line []byte) ([]byte, bool) {
+	id, ok := bytes.CutPrefix(line, []byte("%begin "))
+	if !ok {
+		return nil, false
 	}
-	id := strings.TrimPrefix(line, prefix)
-	fields := strings.Split(id, " ")
+	fields := strings.SplitN(string(id), " ", 3)
 	return id, len(fields) == 3 && decimal(fields[0]) && decimal(fields[1]) && decimal(fields[2])
 }
 
-func (c *Control) readLine() (string, error) {
-	// No Scanner limit: a single output line or capture can exceed 64 KiB.
-	line, err := c.reader.ReadString('\n')
+func (c *Control) readLine() ([]byte, error) {
+	// ReadBytes gives each event its own buffer, even for lines larger than 64 KiB.
+	line, err := c.reader.ReadBytes('\n')
 	if err != nil {
 		if len(line) != 0 && errors.Is(err, io.EOF) {
 			err = io.ErrUnexpectedEOF
 		}
-		return "", err
+		return nil, err
 	}
-	return strings.TrimSuffix(line, "\n"), nil
+	return bytes.TrimSuffix(line, []byte{'\n'}), nil
 }
 
 // Reply data can start with %end, %error, %output or %exit. Only an exact
@@ -319,7 +322,20 @@ func (c *Control) ReadEvent() (ControlEvent, error) {
 		if err != nil {
 			return ControlEvent{}, err
 		}
-		if id, ok := blockIdentity(line, "begin"); ok {
+		if output, ok := bytes.CutPrefix(line, []byte("%output ")); ok {
+			pane, text, ok := bytes.Cut(output, []byte(" "))
+			if !ok || !controlNumericID(string(pane), '%') {
+				return ControlEvent{}, fmt.Errorf("tmux control: malformed output %q", line)
+			}
+			id := c.PaneID
+			if string(pane) != id {
+				id = string(pane)
+			}
+			data, err := decodeControlInPlace(text)
+			return ControlEvent{Kind: "output", PaneID: id, Data: data}, err
+		}
+		if id, ok := beginIdentity(line); ok {
+			stdin := bytes.HasSuffix(id, []byte(" 1"))
 			var data bytes.Buffer
 			for {
 				part, err := c.readLine()
@@ -329,40 +345,58 @@ func (c *Control) ReadEvent() (ControlEvent, error) {
 					}
 					return ControlEvent{}, err
 				}
-				end, ended := blockIdentity(part, "end")
-				failed, errored := blockIdentity(part, "error")
-				if ended && end == id || errored && failed == id {
-					if !strings.HasSuffix(id, " 1") {
+				end, ended := bytes.CutPrefix(part, []byte("%end "))
+				failed, errored := bytes.CutPrefix(part, []byte("%error "))
+				if ended && bytes.Equal(end, id) || errored && bytes.Equal(failed, id) {
+					if !stdin {
 						break
 					}
 					return ControlEvent{Kind: "reply", Data: bytes.TrimSuffix(data.Bytes(), []byte{'\n'}), Failed: errored}, nil
 				}
-				if strings.HasSuffix(id, " 1") {
-					data.WriteString(part)
+				if stdin {
+					data.Write(part)
 					data.WriteByte('\n')
 				}
 			}
 			continue
 		}
-		switch {
-		case strings.HasPrefix(line, "%output "):
-			pane, text, ok := strings.Cut(strings.TrimPrefix(line, "%output "), " ")
-			if !ok || !controlNumericID(pane, '%') {
-				return ControlEvent{}, fmt.Errorf("tmux control: malformed output %q", line)
-			}
-			data, err := decodeControl([]byte(text))
-			return ControlEvent{Kind: "output", PaneID: pane, Data: data}, err
-		case strings.HasPrefix(line, "%layout-change "):
-			window, layout, ok := strings.Cut(strings.TrimPrefix(line, "%layout-change "), " ")
-			if !ok || !controlNumericID(window, '@') {
+		if change, ok := bytes.CutPrefix(line, []byte("%layout-change ")); ok {
+			window, layout, ok := bytes.Cut(change, []byte(" "))
+			if !ok || !controlNumericID(string(window), '@') {
 				return ControlEvent{}, fmt.Errorf("tmux control: malformed layout %q", line)
 			}
-			return ControlEvent{Kind: "layout", WindowID: window, Data: []byte(layout)}, nil
-		case line == "%exit" || strings.HasPrefix(line, "%exit "):
-			return ControlEvent{Kind: "exit", Data: []byte(strings.TrimPrefix(strings.TrimPrefix(line, "%exit"), " "))}, nil
+			return ControlEvent{Kind: "layout", WindowID: string(window), Data: layout}, nil
+		}
+		if reason, ok := bytes.CutPrefix(line, []byte("%exit")); ok && (len(reason) == 0 || reason[0] == ' ') {
+			return ControlEvent{Kind: "exit", Data: bytes.TrimPrefix(reason, []byte(" "))}, nil
 		}
 		// Session/window notifications, notably %window-close, are not exits.
 	}
+}
+
+// ReadPaneEvent combines complete output lines already in the reader. Never
+// wait for another line or cross a reply, layout change or different pane.
+func (c *Control) ReadPaneEvent() (ControlEvent, error) {
+	e, err := c.ReadEvent()
+	if err != nil || e.Kind != "output" || c.reader.Buffered() == 0 {
+		return e, err
+	}
+	prefix := []byte("%output " + e.PaneID + " ")
+	buf, _ := c.reader.Peek(c.reader.Buffered())
+	for bytes.HasPrefix(buf, prefix) {
+		line, rest, complete := bytes.Cut(buf[len(prefix):], []byte{'\n'})
+		if !complete {
+			break
+		}
+		data, err := decodeControlInPlace(line)
+		if err != nil {
+			return ControlEvent{}, err
+		}
+		e.Data = append(e.Data, data...)
+		buf = rest
+	}
+	_, _ = c.reader.Discard(c.reader.Buffered() - len(buf))
+	return e, nil
 }
 
 // Qualify the pane with the viewer: a bare %N can resolve to the main
@@ -463,7 +497,7 @@ func BuildSnapshot(replies [][]byte) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
-	pending, err := decodeControl(replies[4])
+	pending, err := decodeControlInPlace(bytes.Clone(replies[4]))
 	if err != nil {
 		return Snapshot{}, err
 	}

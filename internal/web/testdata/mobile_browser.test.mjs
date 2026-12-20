@@ -8497,6 +8497,28 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
     };
   });
 
+  test('desktop background browser tab releases an idle viewer and resumes Session once', async t => {
+    await withPage(t, 1280, 'dark', async (page, fixture) => {
+      await openTerminalSubject(page, 'kon-live');
+      await terminalGridFits(page, fixture);
+      const opened = fixture.sockets.length;
+      await page.evaluate(() => {
+        window.__term = termState.term;
+        Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.__expireSuspend();
+      });
+      assert.equal(await page.evaluate(() => termState.ws), null);
+      await page.evaluate(() => {
+        delete document.hidden;
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await terminalGridFits(page, fixture, 1, 'Foreground Session');
+      assert.equal(fixture.sockets.length, opened + 1);
+      assert.equal(await page.evaluate(() => termState.term === window.__term), true);
+    }, { beforeNavigation: holdSuspendTimers });
+  });
+
   test('desktop hidden Session keeps a brief switch and reopens one stream after the grace period', { timeout: 60000 }, async t => {
     await withPage(t, 1280, 'dark', async (page, fixture) => {
       await openTerminalSubject(page, 'kon-live');

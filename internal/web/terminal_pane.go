@@ -54,16 +54,25 @@ func (q *paneQueue) signal() {
 	}
 }
 
-func (q *paneQueue) push(p panePacket) bool {
+// push takes ownership of data. tmux can split a redraw into thousands of
+// one-byte events. Combine only bytes still waiting for the socket writer.
+func (q *paneQueue) push(data []byte) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if len(q.packets) >= 256 || q.bytes+len(p.data) > 2*1024*1024 {
+	if q.bytes+len(data) > 2*1024*1024 {
 		q.packets = nil
 		q.bytes = 0
 		return false
 	}
-	q.packets = append(q.packets, p)
-	q.bytes += len(p.data)
+	q.bytes += len(data)
+	if n := len(q.packets); n > 0 {
+		last := &q.packets[n-1]
+		if !last.reset && len(last.data)+len(data) <= ptyReadBufSize {
+			last.data = append(last.data, data...)
+			return true
+		}
+	}
+	q.packets = append(q.packets, panePacket{data: data})
 	q.signal()
 	return true
 }
@@ -215,7 +224,7 @@ func (p *paneStream) checkSize() error {
 
 func (p *paneStream) readOutput() error {
 	for {
-		event, err := p.control.ReadEvent()
+		event, err := p.control.ReadPaneEvent()
 		if err != nil {
 			return err
 		}
@@ -224,7 +233,7 @@ func (p *paneStream) readOutput() error {
 			return nil
 		case "output":
 			if event.PaneID == p.control.PaneID && !p.capturing {
-				if !p.queue.push(panePacket{data: event.Data}) {
+				if !p.queue.push(event.Data) {
 					if err := p.snapshot(); err != nil {
 						return err
 					}

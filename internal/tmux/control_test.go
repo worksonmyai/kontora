@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -21,6 +22,34 @@ import (
 
 func protocolControl(s string) *Control {
 	return &Control{reader: bufio.NewReader(strings.NewReader(s))}
+}
+
+func BenchmarkControlReadEventOutput(b *testing.B) {
+	const agent = "I found the missing check in the configuration loader. I'll add a test for an empty path and run the package tests."
+	for _, tt := range []struct{ name, encoded string }{
+		{"Plain", agent},
+		{"Agent", agent + `\015\012`},
+		{"Redraw", strings.Repeat(`\015\033[2K\033[1;32mRunning\033[0m\033[90m (12s)\033[0m\015\012`, 32)},
+		{"Large", strings.Repeat("x", 1<<20) + `\015\012`},
+	} {
+		b.Run(tt.name, func(b *testing.B) {
+			line := "%output %123 " + tt.encoded + "\n"
+			stream := strings.Repeat(line, max(1, (64<<10)/len(line)))
+			input := strings.NewReader(stream)
+			c := &Control{PaneID: "%123", reader: bufio.NewReader(input)}
+			b.SetBytes(int64(len(line)))
+			b.ReportAllocs()
+			for b.Loop() {
+				if input.Len() == 0 && c.reader.Buffered() == 0 {
+					input.Reset(stream)
+				}
+				e, err := c.ReadEvent()
+				if err != nil || e.Kind != "output" || e.PaneID != c.PaneID {
+					b.Fatalf("unexpected event %q for %q: %v", e.Kind, e.PaneID, err)
+				}
+			}
+		})
+	}
 }
 
 func TestControlOutput(t *testing.T) {
@@ -43,7 +72,7 @@ func TestControlOutput(t *testing.T) {
 			assert.Equal(t, ControlEvent{Kind: "output", PaneID: "%123", Data: tt.want}, e)
 		})
 	}
-	for _, bad := range []string{`\`, `\03`, `\400`, `\089`, `\x1b`, `%output missing-id text`} {
+	for _, bad := range []string{`\`, `\03`, `\400`, `\089`, `\/00`, `\0/0`, `\00/`, `\x1b`, `%output missing-id text`} {
 		t.Run("invalid-"+bad, func(t *testing.T) {
 			_, err := protocolControl("%output %1 " + bad + "\n").ReadEvent()
 			if strings.HasPrefix(bad, "%output") {
@@ -51,6 +80,88 @@ func TestControlOutput(t *testing.T) {
 			}
 			require.Error(t, err)
 		})
+	}
+}
+
+func TestControlRetainedEvents(t *testing.T) {
+	const input = "%output %12 first\n%output %34 a\\000\\377\n%layout-change @56 layout\n" +
+		"%begin 1 2 1\n%output %78 literal\n%end 1 2 1\n%output %90 last\r\n%exit done\n"
+	want := []ControlEvent{
+		{Kind: "output", PaneID: "%12", Data: []byte("first")},
+		{Kind: "output", PaneID: "%34", Data: []byte("a\x00\xff")},
+		{Kind: "layout", WindowID: "@56", Data: []byte("layout")},
+		{Kind: "reply", Data: []byte("%output %78 literal")},
+		{Kind: "output", PaneID: "%90", Data: []byte("last\r")},
+		{Kind: "exit", Data: []byte("done")},
+	}
+	for _, size := range []int{16, 32} {
+		c := &Control{PaneID: "%12", reader: bufio.NewReaderSize(strings.NewReader(input), size)}
+		var got []ControlEvent
+		for range want {
+			e, err := c.ReadEvent()
+			require.NoError(t, err)
+			got = append(got, e)
+		}
+		assert.Equal(t, want, got, "buffer size %d", size)
+	}
+}
+
+func TestReadPaneEvent(t *testing.T) {
+	const first = "%output %1 a\n%output %1 \\033[\n%output %1 0m\n"
+	c := protocolControl(first + "%output %12 b\n%begin 1 2 1\n%output %1 reply\n%end 1 2 1\n" +
+		"%output %1 c\n%layout-change @1 layout\n%output %1 d\n%exit\n")
+	want := []ControlEvent{
+		{Kind: "output", PaneID: "%1", Data: []byte("a\x1b[0m")},
+		{Kind: "output", PaneID: "%12", Data: []byte("b")},
+		{Kind: "reply", Data: []byte("%output %1 reply")},
+		{Kind: "output", PaneID: "%1", Data: []byte("c")},
+		{Kind: "layout", WindowID: "@1", Data: []byte("layout")},
+		{Kind: "output", PaneID: "%1", Data: []byte("d")},
+		{Kind: "exit", Data: []byte{}},
+	}
+	var got []ControlEvent
+	for range want {
+		e, err := c.ReadPaneEvent()
+		require.NoError(t, err)
+		got = append(got, e)
+	}
+	assert.Equal(t, want, got)
+
+	c = protocolControl(first + "%output %1 unfinished")
+	e, err := c.ReadPaneEvent()
+	require.NoError(t, err)
+	assert.Equal(t, want[0], e)
+	_, err = c.ReadPaneEvent()
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	_, err = protocolControl(first + "%output %1 \\999\n").ReadPaneEvent()
+	require.ErrorContains(t, err, "invalid octal escape")
+}
+
+func TestControlFragmentedOutput(t *testing.T) {
+	const prefix = "%output %1 abcde"
+	for _, tt := range []struct{ input, want string }{
+		{prefix + `\033\134\377`, "abcde\x1b\\\xff"},
+		{`%output %1 abc\000\012`, "abc\x00\n"},
+	} {
+		c := &Control{reader: bufio.NewReaderSize(strings.NewReader(tt.input+"\n"), 16)}
+		e, err := c.ReadEvent()
+		require.NoError(t, err)
+		assert.Equal(t, tt.want, string(e.Data))
+	}
+	c := &Control{reader: bufio.NewReaderSize(strings.NewReader(prefix+`\033\078`+"\n"), 16)}
+	_, err := c.ReadEvent()
+	require.EqualError(t, err, "tmux control: invalid octal escape at byte 9")
+	for _, input := range []string{prefix, prefix + `\033`, "%begin 1 2 1\n" + prefix} {
+		for _, readErr := range []error{io.EOF, io.ErrClosedPipe} {
+			r := io.MultiReader(strings.NewReader(input), iotest.ErrReader(readErr))
+			c := &Control{reader: bufio.NewReaderSize(r, 16)}
+			_, err := c.ReadEvent()
+			if errors.Is(readErr, io.EOF) {
+				require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+			} else {
+				require.ErrorIs(t, err, readErr)
+			}
+		}
 	}
 }
 
@@ -162,8 +273,10 @@ func TestBuildSnapshot(t *testing.T) {
 		{name: "wrap pending cursor", state: "80|24|80|23|0|0|7,25|0|0|0|23|1", last: "\x1b[24;80H"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			s, err := BuildSnapshot(snapshotReplies(tt.state, "00000000000", tt.history, tt.saved, tt.visible, tt.pending))
+			replies := snapshotReplies(tt.state, "00000000000", tt.history, tt.saved, tt.visible, tt.pending)
+			s, err := BuildSnapshot(replies)
 			require.NoError(t, err)
+			assert.Equal(t, tt.pending, string(replies[4]))
 			assert.Equal(t, 80, s.Cols)
 			assert.Equal(t, 24, s.Rows)
 			for _, part := range tt.contains {
@@ -519,8 +632,8 @@ func TestControlIdentitySetup(t *testing.T) {
 				t.Cleanup(func() { assert.NoError(t, c.Close()) })
 				// The attach client starts asynchronously.
 				require.Eventually(t, read, 3*time.Second, 10*time.Millisecond)
-				// Inspect, new-session, set-option, link-window, list-windows, the batch and attach.
-				assert.Len(t, lines, 7, "%s", calls)
+				// Inspect, new-session, link and verify, mask hooks, attach.
+				assert.Len(t, lines, 5, "%s", calls)
 				assert.Equal(t, 1, attaches)
 				assert.Equal(t, id.WindowID, c.WindowID)
 				hooks := controlTmux(t, "show-hooks", "-t", "="+viewer+":")

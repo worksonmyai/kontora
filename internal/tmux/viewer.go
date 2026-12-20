@@ -138,14 +138,13 @@ func OpenViewer(ctx context.Context, id WindowIdentity, name string, cols, rows 
 		return nil, fmt.Errorf("invalid viewer window index")
 	}
 	v.index = index
-	if out, err = v.run(ctx, "", "set-option", "-t", v.session+":", "detach-on-destroy", "on"); err != nil || out != "" {
-		return nil, fmt.Errorf("cannot configure terminal viewer: %s: %v", out, err)
-	}
-	if out, err = v.run(ctx, id.WindowID, "link-window", "-k", "-s", id.WindowID, "-t", v.WindowTarget()); err != nil || out != "" {
-		return nil, fmt.Errorf("cannot link terminal window: %s: %v", out, err)
-	}
-	linked, err := v.run(ctx, v.WindowTarget(), "list-windows", "-t", v.session, "-F", "#{window_id}")
-	if err != nil || linked != id.WindowID {
+	// Keep setup on the guarded server. Verify the entire link, including
+	// the viewer's original window index, before allowing an attach.
+	linked, err := v.runGuarded(ctx, id.WindowID, v.guard(id.WindowID),
+		[]string{"set-option", "-t", v.session + ":", "detach-on-destroy", "on"},
+		[]string{"link-window", "-k", "-s", id.WindowID, "-t", v.WindowTarget()},
+		[]string{"list-windows", "-t", v.session, "-F", "#{session_id}:#{window_index} #{window_id}"})
+	if err != nil || linked != v.WindowTarget()+" "+id.WindowID {
 		return nil, fmt.Errorf("viewer must contain only the requested window: %q: %v", linked, err)
 	}
 	return v, nil

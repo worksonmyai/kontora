@@ -1,3 +1,4 @@
+import { cardStateKey, COLUMN_SECTIONS } from './card_state.js';
 import { normalizeProjectPath } from './create.js';
 import { parsePRLink } from './pr_field.js';
 import { loadScreen } from './screens.js';
@@ -1029,9 +1030,11 @@ export function kontoraTickets() {
       return ticket.finished_at || ticket.updated_at || ticket.created_at || '';
     },
 
-    // Desktop In progress and the scoped board query use the same wait order.
-    // Phone views and the palette keep their existing status order.
-    _sortColumn(list, statuses, waitingFirst = false) {
+    // Only the desktop board groups cards by state. The phone and palette sort by status.
+    _sortColumn(list, statuses, desktop = false) {
+      const sections = desktop && (statuses.includes('in_progress') ? COLUMN_SECTIONS.in_progress :
+        statuses.includes('done') ? COLUMN_SECTIONS.done : null);
+      const sectionRank = sections && new Map(sections.map(({ key }, i) => [key, i]));
       var ranked = statuses.length > 1;
       var isReview = statuses.length === 1 && statuses[0] === 'human_review';
       // Rank and timestamp per ticket rather than per comparison: a column of a
@@ -1040,12 +1043,11 @@ export function kontoraTickets() {
       var keys = new Map();
       for (var i = 0; i < list.length; i++) {
         var t = list[i];
-        var rank = 0;
-        if (ranked) {
-          rank = this._inflightRank[t.status];
-          if (rank === undefined) rank = 99;
-        }
-        const waiting = waitingFirst && this.needsLiveInput(t);
+        const state = sections ? cardStateKey(t, this) : '';
+        const waiting = state === 'waiting';
+        // Equal wait times still use the stored status as a tie-breaker.
+        let rank = ranked ? this._inflightRank[t.status] ?? 99 : 0;
+        if (state && !waiting) rank = sectionRank.get(state) ?? 99;
         const since = waiting ? Date.parse(t.waiting_since) : NaN;
         keys.set(t, {
           waiting,

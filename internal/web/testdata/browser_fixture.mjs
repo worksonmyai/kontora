@@ -618,7 +618,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
         expectedHTTPFailures.push(base + path);
         return json(route, { error: behavior.boardFailure }, 503);
       }
-      const result = scoped.board(query);
+      const result = scoped.board(query, options.boardNow);
       if (result.stale) {
         expectedHTTPFailures.push(base + path);
         return json(route, { error: 'Board results changed; restart from the first page' }, 409);

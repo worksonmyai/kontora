@@ -453,7 +453,7 @@ test('cancel source or destination reconciles surviving board DOM from canonical
         done: { empty: false, ids: ['stay'], sigs: { stay: 'sig' } },
       },
       isCollapsed: () => false, ticketKey: (t) => t.id,
-      _cardSig: () => 'sig', _cardNode: (t) => card(t.id),
+      _cardSig: () => 'sig', _cardNode: (t) => card(t.id), _sectionSplits: () => [],
     });
     const s = start(h, from, moving);
     to.appendChild(moving);

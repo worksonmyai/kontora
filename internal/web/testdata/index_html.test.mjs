@@ -81,7 +81,8 @@ function fakeBoard(colKeys) {
   }
 
   function nodesFromHTML(html) {
-    return [...html.matchAll(/data-ticket-id="([^"]+)"|class="col-divider"[^>]*>([^<]*)/g)].map(([, id, text]) => node(id, text));
+    const rows = /data-ticket-id="([^"]+)"|class="col-divider kt-section" aria-hidden="true"><span>([^<]+)<\/span><span class="kt-section-count">(\d+)<\/span>/g;
+    return [...html.matchAll(rows)].map(([, id, label, count]) => node(id, id ? '' : `${label} ${count}`));
   }
 
   function element(key) {
@@ -102,7 +103,7 @@ function fakeBoard(colKeys) {
         this.children.forEach((n) => { n.parent = el; });
       },
       insertBefore(n, ref) {
-        ops.push(`insert:${n.dataset.ticketId}`);
+        ops.push(`insert:${n.dataset.ticketId || 'divider'}`);
         detach(n);
         const at = ref ? this.children.indexOf(ref) : -1;
         this.children.splice(at < 0 ? this.children.length : at, 0, n);
@@ -143,6 +144,7 @@ function fakeBoard(colKeys) {
 
   return {
     ops,
+    get cardOps() { return ops.filter(op => !op.endsWith(':divider')); },
     els,
     node,
     nodesFromHTML,
@@ -163,9 +165,10 @@ function fakeBoard(colKeys) {
       addEventListener(type) { documentEvents.push(type); },
       documentElement: { style: {} },
     },
-    // Card ids currently in a column, in DOM order.
-    ids(key) { return els[`col-${key}`].children.map((c) => c.dataset.ticketId).filter(Boolean); },
-    uids(key) { return els[`col-${key}`].children.map((c) => c.uid); },
+    rows(key) { return els[`col-${key}`].children.map(c => c.dataset.ticketId || c.textContent); },
+    cards(key) { return els[`col-${key}`].children.filter(c => c.dataset.ticketId); },
+    ids(key) { return this.cards(key).map(c => c.dataset.ticketId); },
+    uids(key) { return this.cards(key).map(c => c.uid); },
   };
 }
 
@@ -3129,6 +3132,7 @@ test("columns and agents named after Object.prototype members stay data", () => 
   state.recomputeBoard();
 
   assert.deepEqual(board.ids("constructor"), ["kon-a"]);
+  assert.equal(state.colSummary('constructor'), null);
   assert.equal(state.agentRunningCount("constructor"), 1);
 
   // The cached render state has to be readable back, not a function.
@@ -3736,12 +3740,15 @@ test("_escapeHtml escapes the five HTML-significant characters", () => {
 
 test("_cardHTML neutralizes HTML in interpolated text (no XSS)", () => {
   const state = loadKontoraState();
+  const unsafe = '<img src=x onerror=alert(1)>';
+  state.ticketSources = [{ id: 'team', path: '/mnt/team', name: unsafe }];
   const html = state._cardHTML(
-    { id: "sta-1", title: "<img src=x onerror=alert(1)>", status: "todo", created_at: "2026-05-19T08:00:00Z", kontora: true, pipeline: "kontora" },
-    { key: "open" },
+    { id: 'sta-1', title: unsafe, status: 'paused', kontora: true, source: 'team', path: '/work/' + unsafe,
+      stage: unsafe, agent: unsafe, pipeline: unsafe, created_at: unsafe },
+    { key: 'in_progress' },
   );
 
-  assert.equal(html.includes("<img src=x"), false);
+  assert.doesNotMatch(html, /<img/);
   assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/);
 });
 
@@ -3801,7 +3808,7 @@ for (const c of CARD_PROGRESS_CASES) {
     const html = state._cardHTML(ticket, { key: "in_progress" });
     if (c.label === undefined) {
       assert.equal(progress, null);
-      assert.doesNotMatch(html, /class="card-stage-track"/);
+      assert.doesNotMatch(html, /card-stage-track/);
       assert.deepEqual(cardSegmentStates(html), []);
       return;
     }
@@ -3809,12 +3816,12 @@ for (const c of CARD_PROGRESS_CASES) {
     const total = c.total ?? ticket.stages.length;
     const segments = c.segments ?? [...Array(index).fill('done'), 'current', ...Array(total - index - 1).fill('next')];
     assert.deepEqual({ ...progress, segments: [...progress.segments] }, { index, total, segments, label: c.label });
-    const track = html.match(/<span class="card-stage-track"[^>]*>/)?.[0];
+    const track = html.match(/<div class="card-stage-track kt-track"[^>]*>/)?.[0];
     assert.ok(track);
     assert.match(track, /role="img"/);
     assert.ok(track.includes(`aria-label="${c.label}"`));
     assert.ok(track.includes(`title="${c.label}"`));
-    assert.ok(html.includes(`>${index + 1}/${total}</span>`));
+    assert.ok(html.includes(`>${ticket.stage} · ${index + 1}/${total}</span>`));
     assert.deepEqual(cardSegmentStates(html), segments);
   });
 }
@@ -3837,10 +3844,73 @@ test("_cardHTML uses the progress helper and escapes its accessible stage label"
   assert.match(shared, /aria-label="Shared progress"/);
   assert.deepEqual(cardSegmentStates(shared), ['done', 'current', 'next', 'next', 'next']);
   state.cardStageProgress = () => null;
-  assert.doesNotMatch(state._cardHTML(ticket, { key: "in_progress" }), /class="card-stage-track"/);
+  assert.doesNotMatch(state._cardHTML(ticket, { key: "in_progress" }), /card-stage-track/);
 });
 
-test("_cardHTML renders an in-progress card with selection, glyph, bars, and a live duration span", () => {
+test("_cardHTML shows one state before the title and dims only paused, merged and cancelled cards", () => {
+  const state = loadKontoraState();
+  state.now = Date.parse('2026-05-19T11:00:00Z');
+  const merge = { branch: 'work', merge_target: 'main' };
+  const scheduled = { scheduled_at: '2026-05-20T01:00:00Z' };
+  const chip = state.scheduleChip(scheduled);
+  for (const [status, patch, key, label, detail = ''] of [
+    ['open', {}, 'open', 'Open'],
+    ['open', scheduled, 'scheduled', 'Scheduled', `${chip.abs} · ${chip.rel}`],
+    ['in_progress', { waiting_for_input: true }, 'waiting', 'Needs input', 'code · 2/3'],
+    ['in_progress', {}, 'running', 'Running', 'code · 2/3'],
+    ['in_progress', { execution_active: false }, 'idle', 'Not running', 'no agent attached'],
+    ['todo', {}, 'queued', 'Queued', 'next: code'],
+    ['paused', {}, 'paused', 'Paused', 'at code'],
+    ['human_review', { finished_at: '2026-05-19T10:00:00Z' }, 'review', 'In review'],
+    ['human_review', { finished_at: '2026-05-01T10:00:00Z' }, 'stale', 'Stale review'],
+    ['done', { ...merge, merge_state: 'unmerged' }, 'unmerged', 'Unmerged', '→ main'],
+    ['done', { ...merge, merge_state: 'merged' }, 'merged', 'Merged', '→ main'],
+    ['done', { execution_active: true }, 'done', 'Done'],
+    ['cancelled', { execution_active: true }, 'cancelled', 'Cancelled'],
+    ['qa', {}, 'other', 'Quality check'],
+  ]) {
+    const ticket = { ...CARD_PROGRESS_TICKET, status, ...patch };
+    const col = status === 'qa' ? { key: status, label } : state._columnForStatus(status);
+    const card = state.cardState(ticket, col);
+    assert.deepEqual([card.key, card.label, card.detail], [key, label, detail], key);
+    const html = state._cardHTML(ticket, col);
+    const root = html.slice(0, html.indexOf('>'));
+    const tier = key === 'waiting' ? 'attention' : ['running', 'unmerged'].includes(key) ? 'active' : 'rest';
+    assert.ok(root.includes(`data-state="${key}"`), key);
+    assert.ok(root.includes(`data-tier="${tier}"`), key);
+    assert.equal(root.includes('data-dim'), ['paused', 'merged', 'cancelled'].includes(key), key);
+    assert.equal(html.match(/class="kt-state"/g)?.length, 1, key);
+    const line = elementAt(html, html.indexOf('class="kt-state-line"'));
+    assert.ok(html.indexOf(line) < html.indexOf('class="card-title'), key);
+    assert.ok(line.includes(`>${label}</span>`), key);
+    if (detail) assert.ok(line.includes(`>${detail}</span>`), key);
+    assert.equal(html.includes('pulse-dot'), key === 'running', key);
+    assert.equal(html.includes('card-stage-track'), ['running', 'waiting'].includes(key), key);
+    assert.doesNotMatch(html, /opacity-60|sched-chip|merge-chip|merged-mark/);
+  }
+});
+
+test('a local question takes precedence over a live run, and a live run over stored status', () => {
+  const state = loadKontoraState();
+  const col = { key: 'in_progress' };
+  const ticket = { ...CARD_PROGRESS_TICKET, status: 'paused', execution_active: true };
+  const question = { ...ticket, waiting_for_input: true };
+  assert.equal(state.cardState(ticket, col).key, 'running');
+  assert.equal(state.cardState(question, col).key, 'waiting');
+  assert.equal(state.cardState({ ...question, source: 'team' }, col).key, 'running');
+});
+
+test('a retry alone does not mark a paused card as failed', () => {
+  const state = loadKontoraState();
+  const ticket = { ...CARD_PROGRESS_TICKET, status: 'paused', attempt: 2 };
+  const col = { key: 'in_progress' };
+  assert.equal(state.cardState(ticket, col).key, 'paused');
+  state.ticketFailed = t => t === ticket;
+  assert.equal(state.cardState(ticket, col).key, 'failed');
+  assert.match(state._cardHTML(ticket, col), /data-state="failed"/);
+});
+
+test("_cardHTML renders a selected running card with progress and a live duration", () => {
   const state = loadKontoraState();
   state.selectedTicket = { id: "sta-2" };
   const html = state._cardHTML(
@@ -3853,10 +3923,13 @@ test("_cardHTML renders an in-progress card with selection, glyph, bars, and a l
 
   assert.match(html, /class="[^"]*\bis-selected\b/);
   assert.match(html, /class="[^"]*\bcard-state-running\b/);
-  assert.match(html, /card-glyph-running/);
+  assert.match(html, /data-state="running"/);
+  assert.match(html, /aria-label="Ticket sta-2, Running, code · 2\/2, retry 2: Run it"/);
+  assert.match(html, /class="kt-state">.*>Running<\/span>/);
+  assert.match(html, /class="card-title[^>]*>Run it<\/p>.*class="card-stage-track kt-track"/);
   assert.deepEqual(cardSegmentStates(html), ['done', 'current']);
-  assert.match(html, /data-since="2026-05-19T10:00:00Z"/);
-  assert.match(html, /retry 2/);
+  assert.match(html, /class="kt-state-time is-tinted"[^>]*data-since="2026-05-19T10:00:00Z"/);
+  assert.match(html, /class="kt-state-retry">retry 2</);
   assert.match(html, /data-ticket-id="sta-2"/);
   assert.match(html, /data-pipe-color="[a-z]+"/);
 });
@@ -3888,7 +3961,7 @@ test("_cardHTML separates machine, project, title and pipeline", () => {
     { name: 'repo fallback', title: 'Check it', project: 'repo', pipeline: 'default' },
     { name: 'pipeline labels off', title: '[api] Check it', project: 'api', hidePipeline: true },
     { name: 'supervisor label', title: 'Check it', project: 'repo', pipeline: 'supervisor', fields: { kind: 'epic', epic_execution: 'agent' } },
-    { name: 'secondary folder', title: 'Check it', project: 'repo', pipeline: 'default', fields: { source: 'team' } },
+    { name: 'secondary folder', title: 'Check it', project: 'repo', pipeline: 'push-pr', fields: { source: 'team', pipeline: 'push-pr' } },
     { name: 'secondary without other badges', title: 'Check it', hidePipeline: true, fields: { source: 'team', path: '' } },
   ];
   for (const c of cases) {
@@ -3897,22 +3970,39 @@ test("_cardHTML separates machine, project, title and pipeline", () => {
     state.ticketSources = [{ id: 'team', path: '/mnt/team', name: 'studio' }];
     const ticket = { id: 'sta-card', title: c.title, status: 'open', path: '/work/repo', pipeline: 'default', kontora: true, ...c.fields };
     const html = state._cardHTML(ticket, { key: 'open' });
-    const row = html.match(/<div class="card-row1\b[^>]*>(.*?)<\/div>/)?.[1];
+    const row = html.match(/<div class="card-footer kt-foot">(.*?)<\/div>/)?.[1];
     assert.ok(row, c.name);
     if (c.project) {
       assert.ok(row.includes(`data-pipe-color="${state.pipelineColorByName(c.project)}"`), c.name);
       assert.ok(row.includes(`>${c.project}</span>`), c.name);
     }
     assert.match(html, /<p class="card-title\b[^>]*>Check it<\/p>/, c.name);
-    if (c.pipeline) assert.ok(row.includes(`class="card-pipe" title="Workflow">${c.pipeline}</span>`), c.name);
-    else assert.doesNotMatch(row, /class="card-pipe"/, c.name);
-    const idClasses = html.match(/<span class="([^"]+)"[^>]*>sta-card<\/span>/)?.[1].split(/\s+/);
+    if (c.pipeline) {
+      assert.ok(row.includes(`aria-label="${c.pipeline} workflow"`), c.name);
+      assert.ok(row.includes(`title="${c.pipeline} workflow"`), c.name);
+    } else assert.doesNotMatch(row, /kt-foot-flow/, c.name);
+    const idClasses = row.match(/class="kt-foot-id"><span class="([^"]+)"[^>]*>sta-card<\/span>/)?.[1].split(/\s+/);
     assert.ok(idClasses?.includes('shrink-0'), c.name);
     assert.ok(!idClasses.includes('truncate'), c.name);
-    if (ticket.source) assert.match(row, /^<span[^>]*><button[^>]*class="machine-tag"[^>]*title="From \/mnt\/team\.[^"]*"[^>]*>.*>studio<\/span>/, c.name);
-    else assert.doesNotMatch(row, /class="machine-tag"/, c.name);
+    if (ticket.source) {
+      assert.match(row, /<button[^>]*class="kt-foot-machine machine-tag"[^>]*title="From \/mnt\/team\.[^"]*"[^>]*>.*>studio<\/span>/, c.name);
+      assert.match(row, /aria-label="Filter by machine studio"/, c.name);
+    } else assert.doesNotMatch(row, /machine-tag/, c.name);
     assert.doesNotMatch(html, /card-source/, c.name);
   }
+});
+
+test('the card footer shows a remote run owner instead of a filter for the source machine', () => {
+  const state = loadKontoraState();
+  state.configCache = { instance_name: 'local' };
+  state.ticketSources = [{ id: 'team', path: '/mnt/team', name: 'studio' }];
+  const ticket = { ...CARD_PROGRESS_TICKET, agent: 'worker', source: 'team', claimed_by: 'builder', _boardStale: true };
+  const html = state._cardHTML(ticket, { key: 'in_progress' });
+  const footer = elementAt(html, html.indexOf('class="card-footer kt-foot"'));
+  assert.match(footer, /class="kt-foot-agent">· worker</);
+  assert.match(footer, /class="kt-foot-machine"[^>]*title="[^"]*\/mnt\/team[^"]*"[^>]*>.*>builder<\/span>/);
+  assert.match(footer, />Stale</);
+  assert.doesNotMatch(footer, /machine-tag|>studio</);
 });
 
 test("_cardHTML shows compact review age and updates it as time passes", () => {
@@ -3934,17 +4024,58 @@ test("_cardHTML shows compact review age and updates it as time passes", () => {
   }
 });
 
-test("_cardHTML uses data-ago for non-running cards and omits is-selected when unselected", () => {
+test('the timer marks a review stale only after seven days without replacing the card', () => {
+  const board = fakeBoard(['human_review']);
+  const state = loadKontoraState({ document: board.document });
+  const ticket = { id: 'review-1', title: 'Check it', status: 'human_review', kontora: true, finished_at: '2026-05-12T09:00:00Z' };
+  state.now = Date.parse('2026-05-19T09:00:00Z');
+  state.tickets = [ticket];
+  state._boardInit = true;
+  state.recomputeBoard();
+  const [card] = board.cards('human_review');
+  const html = board.els['col-human_review'].innerHTML;
+  assert.match(html, /data-state="review"/);
+  assert.match(html, /class="kt-state-time"[^>]*data-finished=/);
+  const pill = { innerHTML: '' };
+  const timer = { classList: { toggle(name, on) { this[name] = on; } } };
+  card.dataset.state = 'review';
+  card.querySelector = selector => ({ '.kt-state': pill, '.kt-state-time': timer })[selector];
+  card.setAttribute = (name, value) => { card[name] = value; };
+  board.document.querySelectorAll = selector => selector.includes(`.kt-card[data-state="${card.dataset.state}"]`) ? [card] : [];
+  board.ops.length = 0;
+  state._updateCardTimers();
+  assert.equal(card.dataset.state, 'review');
+  state.now += 30_000;
+  state._updateCardTimers();
+  assert.equal(card.dataset.state, 'stale');
+  assert.match(pill.innerHTML, /Stale review/);
+  assert.equal(timer.classList['is-tinted'], true);
+  assert.equal(card['aria-label'], 'Ticket review-1, Stale review: Check it');
+  state.recomputeBoard();
+  assert.strictEqual(board.cards('human_review')[0], card);
+  assert.deepEqual(board.ops, []);
+});
+
+test('_cardHTML shows the stage, retry and age on an unselected queued card', () => {
   const state = loadKontoraState();
   state.selectedTicket = null;
   const html = state._cardHTML(
-    { id: "sta-3", title: "Plain", status: "todo", created_at: "2026-05-19T08:00:00Z", kontora: true, pipeline: "kontora" },
+    { id: "sta-3", title: "Plain", status: "todo", stage: "plan", attempt: 1, created_at: "2026-05-19T08:00:00Z", kontora: true, pipeline: "kontora" },
     { key: "in_progress" },
   );
 
   assert.equal(/\bis-selected\b/.test(html), false);
-  assert.match(html, /data-ago="2026-05-19T08:00:00Z"/);
-  assert.match(html, /◌<\/span><span>Queued<\/span>/);
+  const line = elementAt(html, html.indexOf('class="kt-state-line"'));
+  assert.match(line, /class="kt-state">.*>Queued<.*>next: plan<.*>retry 1<.*class="kt-state-time"[^>]*data-ago="2026-05-19T08:00:00Z"/);
+});
+
+test('closed cards hide the retry count', () => {
+  const state = loadKontoraState();
+  for (const status of ['done', 'cancelled']) {
+    const closed = { id: 'closed', status, kontora: true, attempt: 2 };
+    assert.equal(state.cardState(closed, { key: status }).retry, 0);
+    assert.doesNotMatch(state._cardHTML(closed, { key: status }), /retry 2/);
+  }
 });
 
 test("_cardHTML ships the menu button but no menu", () => {
@@ -3961,7 +4092,7 @@ test("_cardHTML ships the menu button but no menu", () => {
   assert.equal(html.includes("card-menu-item"), false);
   assert.equal(/class="card-menu /.test(html), false);
   // Text glyph instead of a three-circle SVG (4 fewer nodes per card).
-  assert.equal(html.includes("<svg"), false);
+  assert.match(html, /<button[^>]*class="card-menu-btn[^>]*>⋯<\/button>/);
 });
 
 test("_cardMenuHTML separates execution actions from status destinations", () => {
@@ -4242,7 +4373,7 @@ test("Done groups merge states without changing the phone order", () => {
     ['m1', 'merged'], ['u1', 'unmerged'], ['p1', ''], ['m2', 'merged'],
     ['u2', 'unmerged'], ['u3', 'unmerged'],
   ].map(([id, merge_state], i) => ({
-    id, title: id, status: 'done', merge_state, created_at: `2026-05-19T0${i}:00:00Z`,
+    id, title: id, status: 'done', branch: 'work/' + id, merge_target: 'main', merge_state, created_at: `2026-05-19T0${i}:00:00Z`,
   }));
   state.recomputeBoard();
   assert.deepEqual(bt(state, 'done').map(t => t.id), ['u3', 'u2', 'u1', 'p1', 'm2', 'm1']);
@@ -4255,25 +4386,113 @@ test("Done groups merge states without changing the phone order", () => {
   }
 });
 
-test("Done divider follows merge state changes without rebuilding unchanged cards", () => {
+test('In progress groups desktop cards by state and keeps the newest run first', () => {
+  const { board, state } = renderedBoard([
+    { id: 'idle', status: 'in_progress', execution_active: false },
+    { id: 'paused', status: 'paused' },
+    { id: 'older', status: 'in_progress', started_at: '2026-05-19T08:00:00Z' },
+    { id: 'queued', status: 'todo' },
+    { id: 'newer', status: 'in_progress', started_at: '2026-05-19T09:00:00Z' },
+    { id: 'draft', status: 'open' },
+    waitingTicket(),
+  ]);
+  assert.deepEqual(board.rows('open'), ['draft']);
+  assert.deepEqual(board.rows('in_progress'), [
+    'Needs input 1', 'kon-wait', 'Running 2', 'newer', 'older', 'Queued 1', 'queued',
+    'Paused 1', 'paused', 'Not running 1', 'idle',
+  ]);
+  state.tickets.at(-1).waiting_for_input = false;
+  state.recomputeBoard();
+  assert.deepEqual(board.rows('in_progress'), [
+    'Running 3', 'kon-wait', 'newer', 'older', 'Queued 1', 'queued', 'Paused 1', 'paused', 'Not running 1', 'idle',
+  ]);
+});
+
+test('column summaries count local cards and use server counts for partially loaded columns', () => {
+  const state = loadKontoraState();
+  state.tickets = ['paused', 'in_progress', 'paused', 'in_progress', 'in_progress'].map((status, i) => ({ id: `row-${i}`, status }));
+  state.tickets.push({ id: 'idle', status: 'in_progress', execution_active: false });
+  state.recomputeBoard();
+  const legend = key => Array.from(state.colSummary(key).items, i => [i.text, i.filter]);
+  assert.deepEqual(legend('in_progress'), [['3 running', 'running'], ['2 paused', null], ['1 not running', null]]);
+  assert.equal(state.colSummary('cancelled'), null);
+  state.boardScoped = true;
+  assert.equal(state.colSummary('in_progress'), null, 'a page of cards cannot supply totals');
+  state.scopedBoard = { columns: {
+    open: { states: { open: 5, scheduled: 1 } },
+    in_progress: { states: { running: 9, waiting: 1, paused: 0 } },
+    human_review: { states: { review: 4, stale: 2 } },
+    done: { states: { merged: 271, unmerged: 8 } },
+    cancelled: { states: { cancelled: 3 } },
+  } };
+  assert.deepEqual(legend('open'), [['1 scheduled', 'scheduled'], ['5 drafts', null]]);
+  assert.deepEqual(legend('in_progress'), [['1 needs input', 'needs-input'], ['9 running', 'running']]);
+  assert.deepEqual(legend('human_review'), [['2 stale', null], ['4 in review', null]]);
+  assert.deepEqual(legend('done'), [['8 unmerged', 'unmerged'], ['271 merged', null]]);
+  assert.equal(state.colSummary('cancelled'), null);
+  state.scopedBoard.columns.in_progress.states.waiting = 2;
+  assert.equal(legend('in_progress')[0][0], '2 need input');
+  assert.deepEqual(vmValue(state.colSummary('in_progress').segments), [{ key: 'waiting', grow: 2 }, { key: 'running', grow: 9 }]);
+});
+
+test('the legend button toggles its is: filter and reports whether it is pressed', () => {
+  const board = elementWithId(htmlNoComments(), 'board-cols');
+  const button = board.match(/<button[^>]*class="kt-legend"[^>]*>/)?.[0];
+  assert.ok(button);
+  const click = button.match(/@click="([^"]+)"/)[1];
+  const pressed = button.match(/:aria-pressed="([^"]+)"/)[1];
+  const state = loadKontoraState();
+  state.tickets = [waitingTicket(), { id: 'queued', status: 'todo' }];
+  state.recomputeBoard();
+  const [item] = state.colSummary('in_progress').items;
+  const bindings = { item, boardFlagOn: state.boardFlagOn.bind(state), boardFilterEdit: state.boardFilterEdit.bind(state) };
+  assert.equal(vm.runInNewContext(pressed, bindings), 'false');
+  vm.runInNewContext(click, bindings);
+  assert.equal(state.boardFilterTokens, 'is:needs-input');
+  assert.equal(vm.runInNewContext(pressed, bindings), 'true');
+  vm.runInNewContext(click, bindings);
+  assert.equal(state.boardFilterTokens, '');
+  assert.equal(vm.runInNewContext(pressed, bindings), 'false');
+});
+
+test('a scoped section count can change without rebuilding the loaded cards', () => {
+  const { board, state, answer } = scopedDesktopBoard();
+  const original = board.uids('in_progress');
+  state.scopedBoard = { columns: { in_progress: { states: {} } } };
+  for (const count of [71, 72]) {
+    state.scopedBoard.columns.in_progress.states.queued = count;
+    answer();
+    assert.equal(board.rows('in_progress')[0], `Queued ${count}`);
+    assert.deepEqual(board.uids('in_progress'), original);
+  }
+});
+
+test('section labels escape the count from the server', () => {
+  const state = loadKontoraState();
+  state.boardScoped = true;
+  state.scopedBoard = { columns: { in_progress: { states: { queued: '<img src=x>' } } } };
+  const [section] = state._sectionSplits([{ status: 'todo' }], { key: 'in_progress' });
+  assert.doesNotMatch(section.html, /<img/);
+});
+
+test("Done sections follow merge state changes without rebuilding unchanged cards", () => {
   const { board, state } = renderedBoard([
     ['u1', 'unmerged'], ['p1', ''], ['m1', 'merged'], ['m2', 'merged'],
   ].map(([id, merge_state], i) => ({
     id, title: id, status: 'done', branch: 'kontora/' + id, merge_target: 'main', merge_state,
     created_at: `2026-05-19T0${4 - i}:00:00Z`,
   })));
-  const rows = () => board.els['col-done'].children.map(n => n.dataset.ticketId || n.textContent);
-  assert.deepEqual(rows(), ['u1', 'p1', 'merged · 2', 'm1', 'm2']);
+  assert.deepEqual(board.rows('done'), ['Unmerged 1', 'u1', 'Done 1', 'p1', 'Merged 2', 'm1', 'm2']);
   assert.deepEqual(board.ids('done'), ['u1', 'p1', 'm1', 'm2']);
   const nodeBefore = board.els['col-done'].children.at(-1);
   state.tickets[0].merge_state = 'merged';
   state.recomputeBoard();
-  assert.deepEqual(rows(), ['p1', 'merged · 3', 'u1', 'm1', 'm2']);
+  assert.deepEqual(board.rows('done'), ['Done 1', 'p1', 'Merged 3', 'u1', 'm1', 'm2']);
   assert.strictEqual(board.els['col-done'].children.at(-1), nodeBefore);
-  for (const merge_state of ['merged', '']) {
+  for (const [merge_state, label] of [['merged', 'Merged 4'], ['', 'Done 4']]) {
     state.tickets = state.tickets.map(t => ({ ...t, merge_state }));
     state.recomputeBoard();
-    assert.deepEqual(rows(), ['u1', 'p1', 'm1', 'm2']);
+    assert.deepEqual(board.rows('done'), [label, 'u1', 'p1', 'm1', 'm2']);
   }
 });
 
@@ -4294,7 +4513,7 @@ test("renderColumn fills expanded columns but clears collapsed rails", () => {
   const open = state._rendered["open"];
   assert.equal(open.empty, false);
   assert.deepEqual([...open.ids], ["kon-open"]);
-  assert.deepEqual({ ...open.sigs }, { "kon-open": state._cardSig(state.tickets[0], { key: "open" }) });
+  assert.deepEqual({ ...open.sigs }, { "kon-open": state._cardSig(state.tickets[0], state._columnForStatus('open')) });
 
   // Collapsed rail: any node Sortable dropped in is removed, no cards rendered.
   state.renderColumn("cancelled");
@@ -4396,23 +4615,25 @@ test("_cardSig follows the review finish time", () => {
 test("_cardHTML shows merge state only on Done cards with branch and target", () => {
   const state = loadKontoraState();
   const base = { id: 'm', title: 'Merge state', status: 'done', kontora: true, branch: 'kontora/work', merge_target: 'main', merge_state: 'unmerged' };
-  for (const [key, patch, marker, label] of [
-    ['done', {}, /class="merge-chip" data-state="open"[^>]*>.*→ main/, ', not merged into main'],
-    ['done', { merge_state: 'merged' }, /class="merged-mark">.*merged → main/, ', merged into main'],
-    ['done', { merge_state: 'merged', merge_via_epic: true }, /class="merged-mark">.*merged via epic → main/, ', merged via epic into main'],
+  for (const [key, patch, label, detail] of [
+    ['done', {}, 'Unmerged', '→ main'],
+    ['done', { merge_state: 'merged' }, 'Merged', '→ main'],
+    ['done', { merge_state: 'merged', merge_via_epic: true }, 'Merged', 'via epic → main'],
     ['done', { branch: '' }],
     ['done', { merge_state: '' }],
     ['done', { merge_target: '' }],
-    ['done', { branch: 'a"<b>', merge_target: '<main>' }, /title="Branch a&quot;&lt;b&gt; is not in &lt;main&gt; yet"/, ', not merged into &lt;main&gt;'],
+    ['done', { branch: 'a"<b>', merge_target: '<main>' }, 'Unmerged', '→ &lt;main&gt;'],
     ...['open', 'in_progress', 'human_review', 'cancelled'].map(key => [key, {}]),
   ]) {
     const t = { ...base, status: key, ...patch };
     const html = state._cardHTML(t, { key });
-    if (marker) {
-      assert.match(html, marker);
-      assert.ok(html.includes('aria-label="Ticket m: Merge state' + label + '"'));
+    if (label) {
+      assert.ok(html.includes(`data-state="${t.merge_state}"`));
+      assert.ok(html.includes(`>${detail}</span>`));
+      assert.ok(html.includes(`aria-label="Ticket m, ${label}, ${detail}: Merge state"`));
     } else {
-      assert.doesNotMatch(html, /merge-chip|merged-mark|merged into/);
+      assert.doesNotMatch(html, /data-state="(?:unmerged|merged)"|→ main/);
+      if (key === 'done') assert.match(html, /data-state="done"/);
     }
     assert.equal(/\bis-merged\b/.test(html), key === 'done' && t.merge_state === 'merged');
   }
@@ -4530,7 +4751,7 @@ test("one changed ticket patches one card and leaves the rest of the board alone
   state.recomputeBoard();
 
   assert.deepEqual(built, ["kon-b"]);
-  assert.deepEqual(board.ops, ["replace:kon-b"]);
+  assert.deepEqual(board.cardOps, ["replace:kon-b"]);
   assert.deepEqual(board.ids("in_progress"), ["kon-c", "kon-b", "kon-a"]);
   // The two untouched cards keep their nodes; only the changed one is new.
   const after = board.uids("in_progress");
@@ -4590,7 +4811,7 @@ test("a ticket that changes column moves node-for-node and spares the others", (
   state.recomputeBoard();
 
   assert.deepEqual(built, ["kon-b"]);
-  assert.deepEqual(board.ops, ["remove:kon-b", "insert:kon-b"]);
+  assert.deepEqual(board.cardOps, ["remove:kon-b", "insert:kon-b"]);
   assert.deepEqual(board.ids("in_progress"), ["kon-a"]);
   assert.deepEqual(board.ids("human_review"), ["kon-b", "rev-old"]);
   assert.equal(board.uids("in_progress")[0], keptInProgress);
@@ -4608,7 +4829,7 @@ test("a search query removes only the cards that stopped matching", () => {
   state.recomputeBoard();
 
   assert.deepEqual(built, []);
-  assert.deepEqual(board.ops, ["innerHTML:open", "remove:kon-beta", "innerHTML:human_review", "innerHTML:done"]);
+  assert.deepEqual(board.cardOps, ["innerHTML:open", "remove:kon-beta", "innerHTML:human_review", "innerHTML:done"]);
   assert.match(board.els['col-open'].innerHTML, /nothing matches these filters/);
   assert.deepEqual(board.ids("in_progress"), ["kon-alpha"]);
   assert.equal(board.uids("in_progress")[0], kept);
@@ -4780,7 +5001,7 @@ test("a drop into a busy column rebuilds only the card that moved", async () => 
 
   // The drop Sortable has already made when onEnd runs: the card node sits in
   // the middle of the target column, above where the sort will put it.
-  const card = board.els["col-in_progress"].children[0];
+  const card = board.cards("in_progress")[0];
   board.els["col-human_review"].insertBefore(card, board.els["col-human_review"].children[1]);
   board.ops.length = 0;
   opts.onEnd({
@@ -4793,7 +5014,7 @@ test("a drop into a busy column rebuilds only the card that moved", async () => 
   // The moved card is the only one rebuilt: the cards already in the column are
   // moved into sorted order node-for-node, not re-rendered from board data.
   assert.deepEqual(built, ["kon-move"]);
-  assert.deepEqual(board.ops, ["insert:rev-2", "insert:rev-3", "replace:kon-move"]);
+  assert.deepEqual(board.cardOps, ["insert:rev-2", "insert:rev-3", "replace:kon-move"]);
   assert.deepEqual(board.ids("human_review"), ["rev-1", "rev-2", "rev-3", "kon-move"]);
   assert.deepEqual(board.ids("in_progress"), ["kon-stay"]);
   assert.deepEqual(board.uids("human_review").slice(0, 3), keptReview);
@@ -4810,7 +5031,7 @@ test("an update during a drag lands when the drag ends", async () => {
   );
   state.initSortable(board.els["col-in_progress"]);
   const dragged = { dataset: { dropStatus: "todo" }, closest: () => null };
-  opts.onStart({ from: dragged, item: board.els['col-in_progress'].children[0] });
+  opts.onStart({ from: dragged, item: board.cards('in_progress')[0] });
 
   // An SSE update mid-drag: the board data takes it, but the cards do not, or
   // the reconcile could pull the node out from under the cursor.
@@ -4824,7 +5045,7 @@ test("an update during a drag lands when the drag ends", async () => {
   await flushMicrotasks();
 
   assert.deepEqual(built, ["rev-1"]);
-  assert.deepEqual(board.ops, ["replace:rev-1"]);
+  assert.deepEqual(board.cardOps, ["replace:rev-1"]);
 });
 
 test("ticket updates during a drag update the model without touching card DOM", async () => {
@@ -4838,7 +5059,7 @@ test("ticket updates during a drag update the model without touching card DOM", 
   );
   state.initSortable(board.els["col-in_progress"]);
   const dragged = { dataset: { dropStatus: "todo" }, closest: () => null };
-  opts.onStart({ from: dragged, item: board.els['col-in_progress'].children[0] });
+  opts.onStart({ from: dragged, item: board.cards('in_progress')[0] });
   const query = board.document.querySelectorAll;
   board.document.querySelectorAll = () => { throw new Error('drag-owned card access'); };
   state._markSelectedCard();
@@ -4855,7 +5076,7 @@ test("ticket updates during a drag update the model without touching card DOM", 
 
   assert.equal(state.tickets[1].title, "R1 renamed");
   assert.deepEqual(built, ["rev-1"]);
-  assert.deepEqual(board.ops, ["replace:rev-1"]);
+  assert.deepEqual(board.cardOps, ["replace:rev-1"]);
   assert.equal(state._boardDirty, false);
 });
 
@@ -4912,7 +5133,7 @@ test("display toggles invalidate the rendered-card cache and drop card sections"
     { id: "sta-9", title: "T", status: "open", created_at: "2026-05-19T08:00:00Z", kontora: true, pipeline: "kontora" },
     { key: "open" },
   );
-  assert.doesNotMatch(noBadge, /class="card-pipe"/);
+  assert.doesNotMatch(noBadge, /kt-foot-flow/);
 
   state.toggleShowAgentMeta();
   assert.equal(state.showAgentMeta, false);
@@ -18490,14 +18711,15 @@ test("_cardHTML shows a waiting ticket's question and elapsed time with a Reply 
   const html = state._cardHTML(waitingTicket(), { key: "in_progress" });
 
   assert.match(html, /class="[^"]*\bis-waiting\b/);
-  assert.match(html, /aria-label="Ticket kon-wait: Blocked, needs input"/);
+  assert.match(html, /data-state="waiting"/);
+  assert.match(html, /aria-label="Ticket kon-wait, Needs input, implement: Blocked"/);
   assert.match(html, /class="card-ask"/);
   assert.match(html, />Needs input</);
   assert.match(html, /<button[^>]+class="card-ask-reply" aria-label="Reply to kon-wait">Reply/);
-  assert.match(html, /class="card-ask-since" data-since="2026-05-19T10:40:00Z" data-tip-t="Asked [^"]+">25m</);
+  assert.match(html, /class="kt-state-time is-tinted"[^>]*data-since="2026-05-19T10:40:00Z" data-tip-t="Asked [^"]+">25m</);
+  assert.equal(html.match(/data-since=/g)?.length, 1);
   assert.match(html, /class="card-ask-q" data-tip="ask_user_question: Which database should I use\?">Which database should I use\?</);
-  assert.match(html, /class="card-stage card-glyph-waiting"><span class="waiting-dot"/);
-  assert.doesNotMatch(html, /pulse-dot|waiting-chip/);
+  assert.doesNotMatch(html, /pulse-dot|waiting-chip|card-ask-head|card-ask-label|card-ask-since/);
 });
 
 test("_cardHTML falls back to the tool when the agent sends no question text", () => {
@@ -18513,7 +18735,7 @@ test("_cardHTML leaves a card with no pending question unbadged", () => {
     waiting_tool: undefined, waiting_question: undefined,
   }), { key: "in_progress" });
 
-  assert.doesNotMatch(html, /waiting-chip|needs input|is-waiting|card-ask/);
+  assert.doesNotMatch(html, /waiting-chip|needs input|is-waiting|card-ask/i);
 });
 
 test('only the desktop In progress sort puts the oldest wait first', () => {
@@ -18528,7 +18750,7 @@ test('only the desktop In progress sort puts the oldest wait first', () => {
   ];
   const statuses = ['in_progress', 'paused', 'todo'];
   for (const [desktop, expected] of [
-    [true, ['oldest', 'newer', 'undated', 'running', 'paused', 'queued']],
+    [true, ['oldest', 'newer', 'undated', 'running', 'queued', 'paused']],
     [false, ['running', 'newer', 'undated', 'oldest', 'paused', 'queued']],
   ]) {
     assert.deepEqual(state._sortColumn([...records], statuses, desktop).map(t => t.id), expected);
@@ -18595,7 +18817,7 @@ test('a burst of scoped changes across columns repaints only those columns befor
   }
   state.flushTicketUpdates();
   assert.deepEqual({ ...checks }, { open: 50, human_review: 50, done: 50 });
-  assert.deepEqual(board.ops.sort(), ['replace:done-7', 'replace:human_review-0', 'replace:open-1', 'replace:open-9']);
+  assert.deepEqual(board.cardOps.sort(), ['replace:done-7', 'replace:human_review-0', 'replace:open-1', 'replace:open-9']);
   reset();
   // Any other flush repaints every column.
   state.scheduleBoardFlush();
@@ -18619,7 +18841,7 @@ test('an update during a drag waits for the drop, then repaints the held columns
   assert.equal(state._boardDirty, true);
   state._dragging = false;
   state.flushTicketUpdates();
-  assert.deepEqual(board.ops, ['replace:done-2']);
+  assert.deepEqual(board.cardOps, ['replace:done-2']);
   assert.deepEqual({ ...checks }, { open: 50, in_progress: 50, human_review: 50, done: 50 }, 'the held query render covers every column');
 });
 
@@ -18630,18 +18852,18 @@ test('the epic lookup repaints cards only when a breadcrumb changes', () => {
   let epics = [{ id: 'epic-1', title: 'Epic one' }, { id: 'epic-2', title: 'Epic two' }];
   state.ticketLookupRun = (_name, _request, { apply }) => apply({ epics: epics.map(ticket => ({ ticket, counts: { ...counts }, children: [] })) });
   state.epicRefreshLookup();
-  assert.deepEqual(board.ops.sort(), ['replace:done-0', 'replace:human_review-0', 'replace:in_progress-0', 'replace:open-0'], 'the breadcrumbs appeared');
+  assert.deepEqual(board.cardOps.sort(), ['replace:done-0', 'replace:human_review-0', 'replace:in_progress-0', 'replace:open-0'], 'the breadcrumbs appeared');
   reset();
   state.epicRefreshLookup();
   assert.deepEqual({ ...checks }, {}, 'same breadcrumbs, no card pass');
   assert.equal(state.epics.length, 2, 'the rail still updates');
   counts = { done: 2, open: 1 };
   state.epicRefreshLookup();
-  assert.deepEqual(board.ops.sort(), ['replace:done-0', 'replace:human_review-0', 'replace:in_progress-0', 'replace:open-0'], 'a sibling finished');
+  assert.deepEqual(board.cardOps.sort(), ['replace:done-0', 'replace:human_review-0', 'replace:in_progress-0', 'replace:open-0'], 'a sibling finished');
   reset();
   epics = [{ id: 'epic-1', title: 'Epic renamed' }, epics[1]];
   state.epicRefreshLookup();
-  assert.equal(board.ops.length, 4, 'the title changed');
+  assert.equal(board.cardOps.length, 4, 'the title changed');
   reset();
   epics = [epics[0]];
   state.epicRefreshLookup();
@@ -23079,7 +23301,7 @@ for (const supervisorsOnly of [true, false]) {
     const col = state.columns.find(c => c.key === 'in_progress');
     const card = state._cardHTML(state.tickets[0], col);
     assert.match(card, /aria-label="Supervisor /);
-    assert.doesNotMatch(card, /class="card-pipe"/, 'the badge toggle also hides the supervisor pipeline label');
+    assert.doesNotMatch(card, /kt-foot-flow/, 'the badge toggle also hides the supervisor pipeline label');
     assert.match(card, />supervising<\/span>/);
     assert.match(state._cardMenuHTML(epic), />Epic overview<\/button>/);
     assert.match(state._cardMenuHTML(epic), />Pause supervisor<\/button>/);
@@ -23097,7 +23319,7 @@ for (const supervisorsOnly of [true, false]) {
   });
 }
 
-for (const [status, label] of [['in_progress', 'supervising'], ['todo', 'Queued'], ['paused', 'paused']]) {
+for (const [status, label] of [['in_progress', 'supervising'], ['todo', 'Queued'], ['paused', 'Paused']]) {
   test(`supervisor board uses ${label}, not a pipeline stage`, () => {
     const { state, epic } = epicSupervisorUI({ status });
     const ticket = { ...epic, stage: 'code', stages: ['plan', 'code', 'review'] };

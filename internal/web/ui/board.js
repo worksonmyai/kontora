@@ -1,19 +1,20 @@
 import { boardLastActivity } from './board_filter_time.js';
+import { CARD_STATES, COLUMN_SECTIONS, deriveCardState, isStaleReview, sectionize } from './card_state.js';
+import { COLUMN_LEGEND, columnSummary, countStates } from './column_summary.js';
+import { cardStateAttrs, footerHTML, sectionLabelHTML, stateGlyphHTML, stateLineHTML, statePillHTML, trackHTML } from './card_markup.js';
 import { safeTicketPRURL, storedTicketPR } from './ticket_inputs.js';
 
 // How long the first key of a two-key shortcut stays armed.
 const KEY_SEQ_MS = 800;
 
-// The chip's leading clock, inline because the card is built as a string. Same
-// lucide glyph the create form and the phone sheet draw at their own sizes.
-const SCHED_CLOCK_SVG = '<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>';
 const BRANCH_SVG = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>';
-const MERGE_SVG = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/></svg>';
-
-const ASK_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>';
 const REPLY_SVG = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>';
 
-function mergeRank(ticket) {
+function cardLabel(ticket, state, supervisor) {
+  return (supervisor ? 'Supervisor ' : 'Ticket ') + ticket.id + ', ' + state.spoken + ': ' + (ticket.title || '');
+}
+
+function mobileMergeRank(ticket) {
   return ticket.merge_state === 'unmerged' ? 0 : ticket.merge_state === 'merged' ? 2 : 1;
 }
 
@@ -285,15 +286,36 @@ export function kontoraBoard() {
       return ticket.finished_at ? 'Finished' : ticket.updated_at ? 'Updated' : 'Created';
     },
 
+    cardState(ticket, col) {
+      // Custom status names can match properties on Object.prototype.
+      const sectionKey = Object.hasOwn(COLUMN_SECTIONS, col.key) ? col.key : null;
+      return deriveCardState(ticket, sectionKey, this, col.label);
+    },
+
+    colSummary(key) {
+      if (!Object.hasOwn(COLUMN_LEGEND, key)) return null;
+      // A loaded page can end in the middle of a section.
+      const counts = this.boardScoped ? this.scopedBoard?.columns?.[key]?.states : countStates(this.boardTickets(key), this);
+      return columnSummary(key, counts);
+    },
+
+    boardFlagOn(flag) {
+      return this.boardQuery().is.some(({ value }) => value === flag);
+    },
+
+    legendGlyph(key) {
+      return stateGlyphHTML(CARD_STATES[key]?.icon || 'open', 11);
+    },
+
     // Build one card's HTML. Every interpolated string is escaped.
     _cardHTML(ticket, col) {
       var esc = (s) => this._escapeHtml(s);
-      var inProgressCol = col.key === 'in_progress';
+      var st = this.cardState(ticket, col);
       var supervisor = this.epicIsAgent(ticket);
       var selected = this.sameTicket(this.selectedTicket || this.selectedEpic, ticket);
       var canControl = this.ticketCanControl(ticket);
-      var running = this.executionActive(ticket);
-      var waitingLive = this.needsLiveInput(ticket);
+      var waitingLive = st.key === 'waiting';
+      var running = waitingLive || st.key === 'running';
       var remoteOwner = this.remoteRunOwner(ticket);
       var secondary = this.isSecondary(ticket);
       var moveStatuses = secondary ? this.secondaryMoveStatuses(ticket) : [];
@@ -309,136 +331,53 @@ export function kontoraBoard() {
       if (epic && epic.id === epicHoverTrigger?.dataset.epicId) cls.push('is-epic-match');
       if (selected) cls.push('is-selected');
       if (!ticket.kontora) cls.push('border-dashed');
-      if (ticket.status === 'cancelled') cls.push('opacity-60');
-      else if (col.key === 'open' && ticket.scheduled_at) cls.push('kt-card-scheduled');
+      if (st.key === 'merged') cls.push('is-merged');
       if (running) cls.push('card-state-running');
       if (waitingLive) cls.push('is-waiting');
       if (ticket.status === 'paused') cls.push('card-state-paused');
       if (hasMenu) cls.push('has-menu');
 
       var pt = this.parseTitleTag(ticket);
-      var project = pt.tag
-        ? '<span class="flex items-center gap-1.5 min-w-0 text-tx-3">'
-          + '<span class="w-1.5 h-1.5 rounded-full shrink-0" data-pipe-color="' + esc(this.pipelineColorByName(pt.tag)) + '" style="background: hsl(var(--pipe-h))" aria-hidden="true"></span>'
-          + '<span class="truncate">' + esc(pt.tag) + '</span></span>'
-        : '';
-      var pipeName = supervisor ? 'supervisor' : ticket.pipeline;
-      var pipe = this.showPipelineBadges && pipeName ? '<span class="card-pipe" title="Workflow">' + esc(pipeName) + '</span>' : '';
-      var sourceRestriction = '';
-      var sourceChip = '', ownerChip = '';
       var machine = secondary ? this.sourceName(ticket) : '';
-      if (secondary) {
-        var machineLabel = esc(machine);
-        sourceRestriction = esc('From ' + this.sourceLabel(ticket)
-          + (moveStatuses.length ? '. Set status to keep the ticket in this folder.' : '')
-          + (canHandoff ? '. Drag to In progress to review running it here.' : '')
-          + (!moveStatuses.length && !canHandoff ? '. This daemon can’t run it or change its status.' : ''));
-        sourceChip = '<button type="button" class="machine-tag' + (remoteOwner && remoteOwner === machine ? ' remote-owner-tag' : '')
-          + '" data-pipe-color="' + esc(this.machineHue(ticket)) + '"'
-          + ' data-machine="' + machineLabel + '" title="' + sourceRestriction + '" aria-label="Filter by machine ' + machineLabel + '">'
-          + this.machineIcon() + '<span class="truncate">' + machineLabel + '</span></button>'
-          + (ticket._boardStale ? '<span class="text-warn" title="Folder unavailable">Stale</span>' : '');
-      }
-      if (remoteOwner && remoteOwner !== machine) {
-        var ownerLabel = esc(remoteOwner);
-        ownerChip = '<span class="remote-owner-tag" title="' + ownerLabel + '">'
-          + this.machineIcon() + '<span class="truncate">' + ownerLabel + '</span></span>';
-      }
-      var left = sourceChip || ownerChip ? '<span class="flex items-center gap-2 min-w-0">'
-        + sourceChip + ownerChip + project + '</span>' : project || '<span></span>';
-      var row1 = secondary || remoteOwner || project || pipe || canControl ? '<div class="card-row1 flex items-center justify-between gap-2 min-w-0 font-mono text-[11px] leading-4">' + left + pipe + '</div>' : '';
-
-      var status = '';
-      if (running) {
-        var sp = this.cardStageProgress(ticket);
-        var segs = sp ? sp.segments.map(s => '<span class="card-seg" data-state="' + esc(s) + '"></span>').join('') : '';
-        var stage = supervisor ? 'supervising' : (ticket.stage || '');
-        var dot = waitingLive
-          ? '<span class="waiting-dot" aria-hidden="true"></span>'
-          : '<span class="w-[5px] h-[5px] rounded-full pulse-dot shrink-0" style="background: hsl(var(--st-progress))" aria-hidden="true"></span>';
-        status = '<span class="card-stage ' + (waitingLive ? 'card-glyph-waiting' : 'card-glyph-running') + '">'
-          + dot
-          + '<span class="truncate min-w-0" title="' + esc(stage) + '">' + esc(stage) + '</span>'
-          + (sp ? '<span class="shrink-0' + (waitingLive ? '' : ' text-tx-4') + '">' + (sp.index + 1) + '/' + sp.total + '</span>'
-                + '<span class="card-stage-track" role="img" aria-label="' + esc(sp.label) + '" title="' + esc(sp.label) + '">' + segs + '</span>' : '')
-          + '</span>';
-      } else if (inProgressCol && ticket.status === 'paused') {
-        status = '<span class="card-stage card-glyph-paused"><span aria-hidden="true">⏸</span><span>' + esc(supervisor ? 'paused' : (ticket.stage || 'paused')) + '</span></span>';
-      } else if (inProgressCol && ticket.status === 'todo') {
-        status = '<span class="card-stage text-warn"><span aria-hidden="true">◌</span><span>Queued' + (!supervisor && ticket.stage ? ' · ' + esc(ticket.stage) : '') + '</span></span>';
-      }
+      var showOwner = remoteOwner && remoteOwner !== machine;
+      var sourceRestriction = secondary ? 'From ' + this.sourceLabel(ticket)
+        + (moveStatuses.length ? '. Set status to keep the ticket in this folder.' : '')
+        + (canHandoff ? '. Drag to In progress to review running it here.' : '')
+        + (!moveStatuses.length && !canHandoff ? '. This daemon can’t run it or change its status.' : '') : '';
 
       var ask = '';
       if (waitingLive) {
         var question = (ticket.waiting_question || '').trim();
-        var since = ticket.waiting_since;
-        var clock = since ? '<span class="card-ask-since" data-since="' + esc(since) + '" data-tip-t="'
-          + esc('Asked ' + this.formatAbsDate(since)) + '">' + esc(this.waitingFor(ticket)) + '</span>' : '';
         var fallback = ticket.waiting_tool
           ? 'No question text from <span class="card-ask-tool">' + esc(ticket.waiting_tool) + '</span>.'
           : 'No question text captured.';
-        ask = '<div class="card-ask"><div class="card-ask-head">' + ASK_SVG
-          + '<span class="card-ask-label">Needs input</span>' + clock
-          + '<button type="button" class="card-ask-reply" aria-label="' + esc('Reply to ' + ticket.id) + '">Reply' + REPLY_SVG + '</button>'
-          + '</div>'
+        ask = '<div class="card-ask">'
           + (question
             ? '<p class="card-ask-q" data-tip="' + esc(this.waitingLabel(ticket)) + '">' + esc(question) + '</p>'
             : '<p class="card-ask-q is-fallback">' + fallback + ' Open the session to read it.</p>')
+          + '<button type="button" class="card-ask-reply" aria-label="' + esc('Reply to ' + ticket.id) + '">Reply' + REPLY_SVG + '</button>'
           + '</div>';
       }
-
-      // Open is the only column a schedule means anything in: the promotion is
-      // what takes the ticket out of it.
-      //
-      // No pulse and no data-since: .pulse-dot and the 30s tick are for things
-      // that are happening, and a schedule is not one. The distance is written
-      // once per card build.
-      var chip = col.key === 'open' ? this.scheduleChip(ticket) : null;
-      var scheduled = chip
-        ? '<span class="sched-chip" data-tip="' + esc('Starts ' + this.scheduleLabel(ticket)) + '">'
-          + SCHED_CLOCK_SVG + esc(chip.abs)
-          + (chip.rel ? '<span class="sched-chip-rel">' + esc('· ' + chip.rel) + '</span>' : '')
-          + '</span>'
-        : '';
 
       var notKontoraBadge = (!ticket.kontora && ticket.status !== 'open')
         ? '<span class="px-1.5 py-px rounded-full border border-warn/20 bg-warn/10 text-warn text-[10px] font-mono shrink-0">not a kontora ticket</span>'
         : '';
 
-      var chips = notKontoraBadge + scheduled;
-      var mergeLabel = '';
-      if (col.key === 'done' && ticket.branch && ticket.merge_target) {
-        if (ticket.merge_state === 'unmerged') {
-          chips += '<span class="merge-chip" data-state="open" title="' + esc('Branch ' + ticket.branch + ' is not in ' + ticket.merge_target + ' yet') + '">'
-            + BRANCH_SVG + 'unmerged<span class="base">→ ' + esc(ticket.merge_target) + '</span></span>';
-          mergeLabel = ', not merged into ' + ticket.merge_target;
-        } else if (ticket.merge_state === 'merged') {
-          cls.push('is-merged');
-          var merged = ticket.merge_via_epic ? 'merged via epic' : 'merged';
-          chips += '<span class="merged-mark">' + MERGE_SVG + merged + ' → ' + esc(ticket.merge_target) + '</span>';
-          mergeLabel = ', ' + merged + ' into ' + ticket.merge_target;
-        }
-      }
-      var statusRow = status || chips ? '<div class="flex items-center gap-2 flex-wrap min-w-0">' + status + chips + '</div>' : '';
-
-      var agent = this.showAgentMeta && ticket.agent
-        ? '<span class="text-edge-faint shrink-0" aria-hidden="true">·</span><span class="truncate min-w-0">' + esc(ticket.agent) + '</span>'
-        : '';
-      var retry = (ticket.attempt > 0 && ticket.status !== 'done' && ticket.status !== 'cancelled')
-        ? '<span class="px-1.5 py-px rounded text-[10px] bg-err/15 text-err">' + esc('retry ' + ticket.attempt) + '</span>'
-        : '';
-      // data-since / data-ago let _updateCardTimers patch the text in place on
-      // the 30s tick without rebuilding the card.
       var timeSpan = '';
+      var timeStart = '<span class="kt-state-time' + (st.timeTinted ? ' is-tinted' : '') + '"';
       var reviewAt = this.reviewFinishedAt(ticket);
-      if (running && ticket.started_at) {
-        timeSpan = '<span data-since="' + esc(ticket.started_at) + '" data-tip-t="' + esc('Started: ' + this.formatAbsDate(ticket.started_at)) + '">'
+      if (waitingLive) {
+        var since = ticket.waiting_since;
+        if (since) timeSpan = timeStart + ' data-since="' + esc(since) + '" data-tip-t="' + esc('Asked ' + this.formatAbsDate(since)) + '">'
+          + esc(this.waitingFor(ticket)) + '</span>';
+      } else if (running && ticket.started_at) {
+        timeSpan = timeStart + ' data-since="' + esc(ticket.started_at) + '" data-tip-t="' + esc('Started: ' + this.formatAbsDate(ticket.started_at)) + '">'
           + esc(this.formatDuration(ticket)) + '</span>';
       } else if (reviewAt) {
-        timeSpan = '<span data-finished="' + esc(reviewAt) + '" data-tip-t="' + esc(this._cardReviewTimeKind(ticket) + ': ' + this.formatAbsDate(reviewAt)) + '">'
+        timeSpan = timeStart + ' data-finished="' + esc(reviewAt) + '" data-tip-t="' + esc(this._cardReviewTimeKind(ticket) + ': ' + this.formatAbsDate(reviewAt)) + '">'
           + esc(this.timeAgo(reviewAt)) + '</span>';
       } else if (ticket.created_at) {
-        timeSpan = '<span data-ago="' + esc(ticket.created_at) + '" data-tip-t="' + esc(this.formatAbsDate(ticket.created_at)) + '">'
+        timeSpan = timeStart + ' data-ago="' + esc(ticket.created_at) + '" data-tip-t="' + esc(this.formatAbsDate(ticket.created_at)) + '">'
           + esc(this.timeAgo(ticket.created_at)) + '</span>';
       }
 
@@ -480,7 +419,7 @@ export function kontoraBoard() {
           + '<span class="ml-auto shrink-0 font-mono num text-[10.5px] text-tx-4">' + esc(epic.done + '/' + epic.total) + '</span></button>';
       }
 
-      return '<div class="' + cls.join(' ') + '"'
+      return '<div class="' + cls.join(' ') + '"' + cardStateAttrs(st)
         + ' data-ticket-id="' + esc(this.ticketKey(ticket)) + '"'
         + (epic ? ' data-epic="' + esc(epic.id) + '"' : '')
         + (remoteOwner ? ' data-remote' : '')
@@ -488,23 +427,26 @@ export function kontoraBoard() {
         + (canControl || sourceDrops.length ? '' : ' data-no-drag="true"')
         + ' data-pipe-color="' + esc(this.ticketPipeColor(ticket)) + '"'
         + ' role="listitem" tabindex="0"'
-        + ' aria-label="' + esc((supervisor ? 'Supervisor ' : 'Ticket ') + ticket.id + ': ' + (ticket.title || '')
-          + mergeLabel + (waitingLive ? ', needs input' : '')) + '"'
-        + (secondary ? ' aria-description="' + sourceRestriction + '"' : '') + '>'
+        + ' aria-label="' + esc(cardLabel(ticket, st, supervisor)) + '"'
+        + (secondary ? ' aria-description="' + esc(sourceRestriction) + '"' : '') + '>'
         + menu
-        + row1
+        + stateLineHTML(st, timeSpan, esc)
         + '<div class="flex flex-col gap-[3px]">'
         +   epicBreadcrumb + '<p class="' + titleCls + '">' + esc(pt.rest) + '</p>'
         + '</div>'
-        + statusRow
-        + (this.pluginCardMarkup?.(ticket) || '')
+        + trackHTML(st, st.progress, esc)
         + ask
-        + '<div class="card-footer flex items-center justify-between gap-2 font-mono text-[11px] leading-4 text-tx-log">'
-        +   '<div class="flex items-center gap-1.5 min-w-0">'
-        +     footerRef + agent
-        +   '</div>'
-        +   '<div class="flex items-center gap-2 shrink-0 num">' + retry + timeSpan + '</div>'
-        + '</div>'
+        + (notKontoraBadge ? '<div class="flex items-center gap-2 flex-wrap min-w-0">' + notKontoraBadge + '</div>' : '')
+        + (this.pluginCardMarkup?.(ticket) || '')
+        + footerHTML({
+          project: pt.tag, projectHue: pt.tag && this.pipelineColorByName(pt.tag),
+          refHTML: footerRef, agent: this.showAgentMeta && ticket.agent,
+          machine: showOwner ? remoteOwner : machine, machineIsButton: secondary && !showOwner,
+          machineTitle: showOwner ? this.mobileMachineTooltip(ticket) : sourceRestriction,
+          machineIconHTML: this.machineIcon(), machineHue: secondary && !showOwner && this.machineHue(ticket),
+          stale: secondary && ticket._boardStale,
+          workflow: this.showPipelineBadges ? (supervisor ? 'supervisor' : ticket.pipeline) : '',
+        }, esc)
         + '</div>';
     },
 
@@ -515,6 +457,8 @@ export function kontoraBoard() {
     // with _cardHTML — the "card signature covers every rendered field" test
     // guards each field.
     _cardSig(ticket, col) {
+      // The field scan does not follow cardState(ticket, col). Keep its inputs
+      // here, except for the clock. The timer patches stale reviews in place.
       // Review age uses ticket.finished_at before ticket.updated_at; track only
       // the timestamp the card shows and which field supplied it.
       // ticket.parent, ticket.deps and ticket.links reach the card through the
@@ -532,7 +476,7 @@ export function kontoraBoard() {
       var progress = this.cardStageProgress(ticket);
       var pr = storedTicketPR(ticket);
       var prSig = pr ? JSON.stringify([pr.url, pr.repo, pr.number, pr.branch, pr.base]) : '';
-      return [col.key, ticket.id, ticket.source, sourcePath, machine, source?.instance_color, this.remoteRunOwner(ticket), ticket.can_control, ticket.can_claim,
+      return [col.key, col.label, ticket.id, ticket.source, sourcePath, machine, source?.instance_color, this.remoteRunOwner(ticket), ticket.can_control, ticket.can_claim,
               secondary && this.sourceAvailable(ticket), ticket._boardStale, ticket.move_statuses?.join(','), ticket.title, ticket.status, ticket.execution_active, ticket.stage,
               ticket.pipeline, ticket.path, ticket.agent, ticket.attempt,
               ticket.kontora ? 1 : 0, ticket.started_at, ticket.created_at,
@@ -665,9 +609,11 @@ export function kontoraBoard() {
         ids.push(this.ticketKey(list[i]));
         sigs[this.ticketKey(list[i])] = this._cardSig(list[i], col);
       }
-      if (!dirty && prev && !prev.empty && this._sameCards(prev, ids, sigs)) return;
-      this._patchColumn(el, list, col, prev, sigs);
-      this._rendered[key] = { empty: false, ids: ids, sigs: sigs };
+      const splits = this._sectionSplits(list, col);
+      const labels = splits.map(s => s.html).join('');
+      if (!dirty && prev && !prev.empty && prev.labels === labels && this._sameCards(prev, ids, sigs)) return;
+      this._patchColumn(el, list, col, prev, sigs, splits);
+      this._rendered[key] = { empty: false, ids, sigs, labels };
     },
 
     // True when the column renders the same cards, in the same order, with the
@@ -681,26 +627,27 @@ export function kontoraBoard() {
       return true;
     },
 
-    _columnDividerHTML(count) {
-      return '<div class="col-divider" aria-hidden="true">merged · ' + count + '</div>';
-    },
-
-    _mergedSplit(list, col) {
-      if (col.key !== 'done') return -1;
-      var index = list.findIndex(t => t.merge_state === 'merged');
-      return index > 0 ? index : -1;
+    _sectionSplits(list, col) {
+      if (this.isMobile || !Object.hasOwn(COLUMN_SECTIONS, col.key)) return [];
+      const counts = this.boardScoped ? this.scopedBoard?.columns?.[col.key]?.states : null;
+      const splits = [];
+      let index = 0;
+      for (const section of sectionize(list, col.key, this)) {
+        const count = counts?.[section.key] ?? section.tickets.length;
+        splits.push({ index, html: sectionLabelHTML(section.label, count, x => this._escapeHtml(x)) });
+        index += section.tickets.length;
+      }
+      return splits;
     },
 
     // Keyed reconcile by ticket id: drop the cards that left, rebuild the ones
     // whose signature changed, and move the rest into the new order. A column
     // with no previous card state (first render, expand, empty state) is built
     // in one innerHTML write, which is cheaper than inserting node by node.
-    _patchColumn(el, list, col, prev, sigs) {
-      var split = this._mergedSplit(list, col);
-      var divider = split > 0 ? this._columnDividerHTML(list.length - split) : '';
+    _patchColumn(el, list, col, prev, sigs, splits) {
       if (!prev || prev.empty) {
         var cards = list.map((t) => this._cardHTML(t, col));
-        if (divider) cards.splice(split, 0, divider);
+        for (let k = splits.length - 1; k >= 0; k--) cards.splice(splits[k].index, 0, splits[k].html);
         el.innerHTML = cards.join('');
         return;
       }
@@ -712,7 +659,7 @@ export function kontoraBoard() {
       var target = Object.create(null);
       list.forEach((t) => { target[this.ticketKey(t)] = true; });
       var existing = Object.create(null);
-      // Remove the divider and any misplaced nodes before ordering the cards.
+      // Remove section labels and any misplaced nodes before ordering the cards.
       Array.from(el.children).forEach(function (n) {
         var id = n.dataset && n.dataset.ticketId;
         if (!id || !target[id] || existing[id]) { n.remove(); return; }
@@ -729,7 +676,7 @@ export function kontoraBoard() {
           el.replaceChild(fresh, node);
           node = fresh;
         }
-        const keepFocus = key === focusedKey && (col.key === 'done' || this.isGraphTicket(t) || active.matches('.card-pr-link, .card-epic, .card-ask-reply'));
+        const keepFocus = key === focusedKey;
         const at = el.children[i];
         if (at !== node) {
           if (keepFocus && node === focusedCard) {
@@ -750,7 +697,7 @@ export function kontoraBoard() {
           }
         }
       }
-      if (divider) el.insertBefore(this._nodeFromHTML(divider), el.children[split]);
+      splits.forEach(({ index, html }, k) => el.insertBefore(this._nodeFromHTML(html), el.children[index + k]));
       if (focusTarget && document.activeElement === document.body) focusTarget.focus({ preventScroll: true });
     },
 
@@ -1168,6 +1115,33 @@ export function kontoraBoard() {
       document.querySelectorAll('#board-cols [data-finished]').forEach(function (el) {
         el.textContent = self.timeAgo(el.dataset.finished);
       });
+      if (this.isMobile) return;
+      const reviews = new Map(this.boardTickets('human_review').map(t => [this.ticketKey(t), t]));
+      if (!reviews.size) return;
+      let staleDelta = 0;
+      document.querySelectorAll('#board-cols .kt-card[data-state="review"], #board-cols .kt-card[data-state="stale"]').forEach(card => {
+        const ticket = reviews.get(card.dataset.ticketId);
+        if (!ticket) return;
+        const stale = isStaleReview(ticket, this);
+        if (stale === (card.dataset.state === 'stale')) return;
+        const state = this.cardState(ticket, { key: 'human_review' });
+        card.dataset.state = state.key;
+        card.querySelector('.kt-state').innerHTML = statePillHTML(state, x => this._escapeHtml(x));
+        card.querySelector('.kt-state-time')?.classList.toggle('is-tinted', state.timeTinted);
+        card.setAttribute('aria-label', cardLabel(ticket, state, this.epicIsAgent(ticket)));
+        // A query between ticks may already include the newly stale review.
+        if (ticket._boardStale || (stale && this.ticketsLastLoaded &&
+            isStaleReview(ticket, { now: this.ticketsLastLoaded, reviewFinishedAt: this.reviewFinishedAt }))) return;
+        staleDelta += stale ? 1 : -1;
+      });
+      // Keep the server totals for unloaded pages. Only move reviews that crossed
+      // the threshold since the last tick, until the next query replaces the counts.
+      const counts = this.boardScoped && this.scopedBoard?.columns?.human_review?.states;
+      if (counts && staleDelta) {
+        const delta = Math.min(counts.review || 0, Math.max(-(counts.stale || 0), staleDelta));
+        counts.stale = (counts.stale || 0) + delta;
+        counts.review = (counts.review || 0) - delta;
+      }
     },
 
     boardSortableOwner(key) {
@@ -1427,8 +1401,8 @@ export function kontoraBoard() {
       var total = 0;
       cols.forEach(col => {
         const list = board[col.key];
-        this._sortColumn(list, col.statuses, !this.isMobile && col.key === 'in_progress');
-        if (col.key === 'done') list.sort((a, b) => mergeRank(a) - mergeRank(b));
+        this._sortColumn(list, col.statuses, !this.isMobile);
+        if (this.isMobile && col.key === 'done') list.sort((a, b) => mobileMergeRank(a) - mobileMergeRank(b));
         total += list.length;
       });
       this._board = board;
@@ -1482,10 +1456,6 @@ export function kontoraBoard() {
       if (key !== 'in_progress') return 0;
       if (this.boardScoped) return this.scopedBoard?.needs_input || 0;
       return this.boardTickets(key).filter(t => this.needsLiveInput(t)).length;
-    },
-
-    boardNeedsInputFilterOn() {
-      return this.boardQuery().is.some(({ value }) => value === 'needs-input');
     },
 
     colCount(key) {

@@ -25,7 +25,7 @@ func (d *Daemon) primaryBoardInfo(cfg *config.Config, ts *ticketState) web.Ticke
 		Path: t.Path, Agent: app.ResolveViewAgent(cfg, t), Attempt: t.Attempt,
 		ExecutionActive: t.IsRunning() && !t.IsPassiveEpic(), CanControl: !t.HasOwnershipMetadata(),
 		CreatedAt: t.Created, StartedAt: t.StartedAt, FinishedAt: app.FinishedAt(t), UpdatedAt: ticketModTime(ts),
-		ScheduledAt: t.ScheduledAt,
+		ScheduledAt: t.ScheduledAt, Branch: t.Branch,
 	}
 	if t.IsAgentEpic() && t.Pipeline == "" {
 		info.Stage = "default"
@@ -85,14 +85,14 @@ type boardRow struct {
 	state                                      *ticketState
 	board                                      map[string]web.TicketInfo
 	waitingSince, progressTime                 int64
-	statusRank, mergeRank, progressRank        int
+	columnRank, progressRank                   int
 	waiting, waitingDated                      bool
 }
 
 func newBoardRow(c *boardCandidate) boardRow {
 	t := &c.info
 	row := boardRow{id: t.ID, title: t.Title, source: c.source, column: c.column, state: c.state, board: c.board,
-		sortTime: boardSortTime(c), statusRank: boardStatusRank(t.Status), mergeRank: boardMergeRank(t.MergeState),
+		sortTime: boardSortTime(c), columnRank: boardStatusRank(t.Status),
 		waiting: boardNeedsInput(*t)}
 	if t.WaitingSince != nil {
 		row.waitingSince, row.waitingDated = t.WaitingSince.UnixMilli(), true
@@ -257,14 +257,54 @@ func boardStatusRank(status string) int {
 	}
 }
 
-func boardMergeRank(state string) int {
-	switch state {
-	case "unmerged":
-		return 0
-	case "merged":
-		return 2
+// Keep the desktop counts and section order in sync with cardStateKey in ui/card_state.js.
+func boardCardState(t *web.TicketInfo, waiting bool, now time.Time) string {
+	switch {
+	case waiting:
+		return "waiting"
+	case t.ExecutionActive && t.Status != "done" && t.Status != "cancelled":
+		return "running"
+	}
+	switch t.Status {
+	case "open":
+		if t.ScheduledAt != "" {
+			return "scheduled"
+		}
+		return "open"
+	case "todo":
+		return "queued"
+	case "paused":
+		return "paused"
+	case "in_progress":
+		return "idle"
+	case "human_review":
+		if at := boardColumnTime(t); at != nil && now.Sub(*at) > 7*24*time.Hour {
+			return "stale"
+		}
+		return "review"
+	case "done":
+		if t.Branch != "" && t.MergeTarget != "" && (t.MergeState == "unmerged" || t.MergeState == "merged") {
+			return t.MergeState
+		}
+		return "done"
+	case "cancelled":
+		return "cancelled"
 	default:
-		return 1
+		return "other"
+	}
+}
+
+func (row *boardRow) setSectionRank(state string) {
+	// Keep the status rank as the tie-breaker for equal waiting times.
+	switch state {
+	case "running", "unmerged":
+		row.columnRank = 0
+	case "queued", "done":
+		row.columnRank = 1
+	case "paused", "merged":
+		row.columnRank = 2
+	case "idle":
+		row.columnRank = 3
 	}
 }
 
@@ -296,18 +336,13 @@ func boardWaitingOrder(a, b *boardRow) int {
 }
 
 func boardColumnOrder(a, b *boardRow, desktop bool) int {
-	if a.column == "in_progress" {
-		if desktop {
-			if waiting := boardWaitingOrder(a, b); waiting != 0 {
-				return waiting
-			}
-		}
-		if rank := cmp.Compare(a.statusRank, b.statusRank); rank != 0 {
-			return rank
+	if desktop && a.column == "in_progress" {
+		if waiting := boardWaitingOrder(a, b); waiting != 0 {
+			return waiting
 		}
 	}
-	if desktop && a.column == "done" {
-		if rank := cmp.Compare(a.mergeRank, b.mergeRank); rank != 0 {
+	if a.column == "in_progress" || (desktop && a.column == "done") {
+		if rank := cmp.Compare(a.columnRank, b.columnRank); rank != 0 {
 			return rank
 		}
 	}
@@ -689,7 +724,7 @@ type boardPartitions struct {
 	columns       map[string][]*boardRow
 	groups        map[string]web.BoardGroup
 	view, groupBy string
-	day           time.Time
+	day, now      time.Time
 	loc           *time.Location
 	excluded      map[string]bool
 }
@@ -697,7 +732,7 @@ type boardPartitions struct {
 func newBoardPartitions(q *web.BoardQueryRequest) boardPartitions {
 	p := boardPartitions{
 		columns: make(map[string][]*boardRow), groups: make(map[string]web.BoardGroup),
-		view: q.View, groupBy: q.GroupBy, excluded: make(map[string]bool, len(q.Excluded)),
+		view: q.View, groupBy: q.GroupBy, now: time.Now(), excluded: make(map[string]bool, len(q.Excluded)),
 	}
 	if q.GroupBy == "day" {
 		p.day, p.loc, _ = q.LocalDay()
@@ -711,6 +746,17 @@ func newBoardPartitions(q *web.BoardQueryRequest) boardPartitions {
 func (p *boardPartitions) addMatch(res *web.BoardQueryResponse, c *boardCandidate, row *boardRow, input bool) {
 	count := res.Columns[row.column]
 	count.Total++
+	if p.view == "desktop" {
+		switch row.column {
+		case "open", "in_progress", "human_review", "done":
+			state := boardCardState(&c.info, input, p.now)
+			if count.States == nil {
+				count.States = make(map[string]int)
+			}
+			count.States[state]++
+			row.setSectionRank(state)
+		}
+	}
 	if row.column == "done" && c.info.MergeState == "unmerged" {
 		count.Unmerged++
 	}

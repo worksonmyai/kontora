@@ -245,8 +245,8 @@ export function kontoraApp() {
     plannotatorInFlight: {},
     // Board cards are rendered imperatively (not via Alpine), so the open card
     // menu and the per-column render state are plain (non-reactive) state.
-    // _rendered[colKey] = { empty, ids, sigs }: the card ids in render order and
-    // their signatures, so renderColumn can patch only the cards that changed.
+    // _rendered stores the ordered card IDs, signatures and section labels.
+    // Server counts can change a label without changing any loaded card.
     // _boardInit gates renderBoard until the column DOM exists (first paint).
     // Both maps are keyed by names that come from config (column keys) or from
     // ticket data (agent names), so they carry no prototype: a column called
@@ -283,7 +283,7 @@ export function kontoraApp() {
         emptyIcon: '<path d="m15 9-6 6"/><path d="m9 9 6 6"/><circle cx="12" cy="12" r="10"/>' },
     ],
 
-    // In-flight sort order: in_progress > paused > todo. Used inside the IN PROGRESS column.
+    // The phone, palette and ties between waiting cards use stored status.
     _inflightRank: { in_progress: 0, paused: 1, todo: 2 },
 
     // The desktop header shows one contextual action; lifecycle.js owns the commands.

@@ -292,6 +292,7 @@ func installGraphAdvance(t *ticket.Ticket, after pipeline.GraphAdvance) error {
 }
 
 func (d *Daemon) bindAgentExecution(t *ticket.Ticket, p spawnAgentParams, params *RunnerParams, epicID string) (*executionRecord, error) {
+	configureTicketInteraction(params, p, epicID)
 	rec := p.boundExecution
 	if rec == nil {
 		return d.bindExecution(t, p, params, epicID)

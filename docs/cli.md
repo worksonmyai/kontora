@@ -1334,6 +1334,27 @@ rewrites their history.
 Verify the effective Pi and Claude instructions before enabling autonomous local
 commits. Do not use rollout to restart live epics or migrate existing ticket state.
 
+### `kontora resource [--slots N] [--timeout DURATION] NAME -- COMMAND [ARG ...]`
+
+Limit concurrent use of a local resource across worktrees. For example, run
+`kontora resource --timeout 5m ios-simulator -- ./test-ui` only for the test
+command, so other tickets can still compile. Do not wrap a command that
+already takes the same lock.
+
+The default pool has one slot. Use the same `--slots` value (1 to 64) for
+all clients of a pool. Names start with an ASCII letter or digit and contain
+up to 64 ASCII letters, digits, `_` or `-`. Each slot uses an exclusive
+`flock` on `~/.kontora/resources/NAME/slot-N.lock`, numbered from zero.
+Do not remove the files while clients use the pool. The command replaces
+Kontora and inherits the lock descriptor. Use a foreground command that
+keeps inherited descriptors open. The last process to close the descriptor
+releases the slot, including any descendants that inherit it.
+
+This command always runs locally. It does not read the config or contact the
+daemon. Queueing counts against the current stage deadline. The default wait
+is 15 minutes. `--timeout 0` tries once. A queue timeout exits 75 without
+starting the command. Once started, the command determines the exit status.
+
 ### `kontora wait`
 
 Publish a terminal waiting result for a wake-enabled graph invocation:
@@ -1753,6 +1774,6 @@ Supported: `ls`, `view`, `new`, `init`, `update`, `delete`, `run`, `schedule`, `
 
 Rejected, because they act on local files: `edit`, `search`, `archive`, `estimate-compaction`, `sessions`, `doctor`, `start`, `setup`.
 
-Unaffected, because they touch neither the daemon nor a config file: `fmt`, `skills`, `completion`, `version`, `help`, `phase-complete`, invocation-bound `result` and `wait`.
+Unaffected, because they touch neither the daemon nor a config file: `resource`, `fmt`, `skills`, `completion`, `version`, `help`, `phase-complete`, invocation-bound `result` and `wait`.
 
 Paths passed to `--path` name locations on the daemon host, not on the caller's machine.

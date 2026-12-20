@@ -114,6 +114,7 @@ type Config struct {
 	Pager                        string                        `yaml:"pager"`
 	DefaultAgent                 string                        `yaml:"default_agent"`
 	DefaultPipeline              string                        `yaml:"default_pipeline"`
+	MinFreeDiskMiB               *int                          `yaml:"min_free_disk_mib"`
 	MaxConcurrentAgents          int                           `yaml:"max_concurrent_agents"`
 	MaxConcurrentEpicSupervisors int                           `yaml:"max_concurrent_epic_supervisors"`
 	AutoPickUp                   *bool                         `yaml:"auto_pick_up"`
@@ -981,6 +982,9 @@ func (c *Config) applyCoreDefaults() {
 			}
 		}
 	}
+	if c.MinFreeDiskMiB == nil {
+		c.MinFreeDiskMiB = new(2048)
+	}
 	if c.MaxConcurrentAgents == 0 {
 		c.MaxConcurrentAgents = 3
 	}
@@ -1168,6 +1172,9 @@ func (c *Config) StatusAllowsEdit(s string) bool {
 }
 
 func (c *Config) validateConcurrency() error {
+	if c.MinFreeDiskMiB != nil && *c.MinFreeDiskMiB < 0 {
+		return fmt.Errorf("min_free_disk_mib must not be negative")
+	}
 	if c.MaxConcurrentAgents < 0 {
 		return fmt.Errorf("max_concurrent_agents must not be negative")
 	}

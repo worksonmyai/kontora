@@ -48,6 +48,74 @@ func resultRecoveryPrompt(graph bool, epicID string) string {
 	return ""
 }
 
+const unattendedEnv = "KONTORA_UNATTENDED"
+
+const unattendedInstructions = `
+
+## Unattended run
+No operator is listening. Do not ask live questions, wait for replies, or poll for approval.
+Use recorded decisions and available evidence. Choose safe, reversible defaults for routine operational details.
+Stay within the assigned scope and permissions. Never assume approval, bypass safeguards, or waive required checks.
+Try permitted fixes and run all feasible checks. Record unavailable checks and their impact separately from failures.
+Finish independent work before stopping. Only request input if a missing decision, approval, access, or evidence prevents required work.
+`
+
+const unattendedBlocked = `If required work remains blocked, publish a blocked result before exiting. Do not report complete.
+In summary, state what you finished, what you tried, and why you cannot continue.
+In next_step, give the exact question or action the operator must resolve and how to resume.
+`
+
+// The merged launch environment is authoritative. Pin the default too, so a
+// tmux server's inherited environment cannot change Pi's mode behind the daemon.
+func unattendedRun(env map[string]string) bool {
+	if _, ok := env[unattendedEnv]; !ok {
+		env[unattendedEnv] = ""
+	}
+	return env[unattendedEnv] == "1"
+}
+
+// At binding time the prompt includes the resume, supervision and result
+// instructions. Only Pi's session directory follows it in the argument list.
+func configureTicketInteraction(params *RunnerParams, p spawnAgentParams, epicID string) {
+	if !unattendedRun(params.Env) {
+		return
+	}
+	end := len(params.Args)
+	if params.SessionDir != "" {
+		end -= 2
+	}
+	if end <= 0 {
+		return
+	}
+	prompt := params.Args[end-1]
+	recovery := resultRecoveryPrompt(p.boundExecution != nil, epicID)
+	if p.supervisorTurn == nil {
+		if recovery == "" && !strings.Contains(prompt, "\n## Operational Context\n") {
+			// With an empty stage prompt the last argument belongs to the command.
+			return
+		}
+		prompt = strings.TrimSuffix(prompt, recovery)
+	}
+	// Match only the daemon's own clarification text, never a section of
+	// arbitrary ticket content between two headings.
+	_, appendix, _ := strings.Cut(buildOperationalAppendix(p.ticketID, "", "", false, ""), "\n## User clarifications\n")
+	clarifications, _, _ := strings.Cut(appendix, "\nIMPORTANT:")
+	prompt = strings.ReplaceAll(prompt, "\n## User clarifications\n"+clarifications, "")
+	prompt += unattendedInstructions + "Read the current ticket and its notes before acting, including on retry. Record assumptions separately from operator answers.\n"
+	switch {
+	case p.supervisorTurn != nil:
+		prompt += "For a required operator decision, yield with a question and next_step. End the turn.\n"
+	case recovery != "":
+		prompt += "Save the required question and your recommendation in a ticket note before reporting blocked. A note alone cannot restart a run.\n" + unattendedBlocked
+		if p.boundExecution != nil {
+			prompt += "Do not use timers or probes to wait for answers. Kontora follows the blocked edge or pauses for operator retry.\n"
+		}
+	default:
+		prompt += "If required work cannot continue, record the missing input in a ticket note and follow the stage's failure instructions.\n"
+	}
+	params.Args[end-1] = prompt
+}
+
 // executionRecord survives independently of optional conversation resume records.
 type executionRecord struct {
 	Invocation           session.Invocation          `json:"invocation"`

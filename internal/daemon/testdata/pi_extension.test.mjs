@@ -140,7 +140,7 @@ function loadExtension(source, ticketID, resultEnv = {}) {
   // Use Function constructor to avoid strict-mode issues with eval.
   const factory = new Function(fullSource + "\nreturn __factory;")();
   const env = { ...resultEnv, KONTORA_TICKET_ID: ticketID };
-  const keys = [...RESULT_ENV_KEYS, "KONTORA_RESULT_AUTOMATION", "KONTORA_RESULT_RUN_NUMBER", "KONTORA_TICKET_ID",
+  const keys = [...RESULT_ENV_KEYS, "KONTORA_UNATTENDED", "KONTORA_RESULT_AUTOMATION", "KONTORA_RESULT_RUN_NUMBER", "KONTORA_TICKET_ID",
     "KONTORA_RESULT_VERDICTS", "KONTORA_RESULT_ALLOW_OUTPUTS", "KONTORA_WORKFLOW_EXECUTION_ID", "KONTORA_NODE_VISIT_ID", "KONTORA_DEFINITION_FINGERPRINT",
     "KONTORA_WAKE_MAX", "KONTORA_CHECK_TIMEOUT", "KONTORA_EXIT_CODE_COMPLETION"];
   const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
@@ -465,6 +465,54 @@ for (const verdicts of [[], ["approve", "changes"]]) {
 }
 
 }
+
+test("unattended Pi refuses live questions without ending the turn or claiming a wait", async (t) => {
+  const marker = path.join(mkdtempSync(path.join(tmpdir(), "kontora-unattended-")), "wait.json");
+  t.after(() => rmSync(path.dirname(marker), { recursive: true, force: true }));
+  const { api, ctx, submit, env } = resultFixture(t, renderLocally(0, false, marker), {
+    KONTORA_RESULT_VERSION: "2", KONTORA_RESULT_VERDICTS: "[]", KONTORA_EXIT_CODE_COMPLETION: "1", KONTORA_UNATTENDED: "1",
+  });
+  const prompt = await api.fire("before_agent_start", { systemPrompt: "Keep the scope." }, ctx);
+  assert.match(prompt.systemPrompt, /^Keep the scope\./);
+  for (const text of [prompt.systemPrompt, api.tools.kontora_result.description]) {
+    assert.match(text, /Do not ask live questions/);
+    assert.match(text, /all feasible checks/);
+    assert.match(text, /Never assume approval/);
+    assert.match(text, /ticket note/);
+    assert.match(text, /blocked.*next_step/);
+    assert.doesNotMatch(text, /ask one concrete question|Wait for the reply/);
+  }
+  for (const name of ["ask_user_question", "question"]) {
+    const event = start(name, "call", { question: "Proceed?" });
+    const result = await api.fire("tool_call", event, ctx);
+    assert.equal(result.block, true);
+    assert.ok(!result.terminate);
+    assert.match(result.reason, /Unattended run/);
+    await api.fire("tool_execution_start", event, ctx);
+    assert.equal(existsSync(marker), false);
+  }
+  for (const toolName of ["bash", "kontora_note", "kontora_result"]) {
+    assert.equal(await api.fire("tool_call", { toolName }, ctx), undefined);
+  }
+  assert.equal(api.execCalls.length, 0);
+  api.execResult.stdout = JSON.stringify({ accepted: true, invocation_id: env.KONTORA_INVOCATION_ID, outcome: "blocked" });
+  await submit({ outcome: "blocked", summary: "Local checks passed", next_step: "Approve the target account" });
+  assert.equal((await api.fire("tool_call", { toolName: "question" }, ctx)).terminate, true);
+  await api.fire("agent_settled", {}, ctx);
+  assert.equal(ctx.shutdownCalled(), 1);
+});
+
+test("question enforcement is opt-in and does not require marker or result support", async (t) => {
+  for (const mode of [undefined, "", "0", "true", "1"]) {
+    const api = loadExtension(DISABLED_SOURCE, "ticket", { KONTORA_UNATTENDED: mode });
+    const result = await api.fire("tool_call", { toolName: "ask_user_question" });
+    assert.equal(!!result?.block, mode === "1");
+  }
+  const { api } = resultFixture(t, DISABLED_SOURCE, { KONTORA_RESULT_VERSION: "4", KONTORA_UNATTENDED: "1" });
+  assert.match((await api.fire("tool_call", { toolName: "question" })).reason, /yield with a question/);
+  const automation = loadExtension(DISABLED_SOURCE, undefined, { ...automationResultEnv(t), KONTORA_UNATTENDED: "1" });
+  assert.doesNotMatch(automation.tools.kontora_result.description, /ticket note|live reply/);
+});
 
 test("an exit-code graph question can return without reporting a result", async (t) => {
   const marker = path.join(mkdtempSync(path.join(tmpdir(), "kontora-exit-question-")), "wait.json");
@@ -1697,6 +1745,28 @@ test("answering the oldest question first leaves the newest on the marker", asyn
 
     assert.equal(readMarker(marker).tool_call_id, "call-2");
     assert.equal(readMarker(marker).question, "Q2");
+  });
+});
+
+test("timing counts overlapping questions once and keeps completed waits between polls", async (t) => {
+  await withMarker(t, async (api, marker) => {
+    let now = Date.parse("2026-01-01T10:00:00Z");
+    t.mock.method(Date, "now", () => now);
+    await api.fire("tool_execution_start", start("question", "a", {}));
+    now += 100;
+    await api.fire("tool_execution_start", start("ask_user_question", "b", {}));
+    await api.fire("tool_execution_end", end("question", "a"));
+    assert.equal(readMarker(marker).waiting_since, "2026-01-01T10:00:00.000Z");
+    now += 200;
+    await api.fire("tool_execution_end", end("ask_user_question", "b"));
+    now += 500;
+    await api.fire("tool_execution_start", start("question", "c", {}));
+    assert.equal(readMarker(marker).waiting_ms, 300);
+    assert.equal(readMarker(marker).waiting_since, "2026-01-01T10:00:00.800Z");
+    now += 100;
+    await api.fire("tool_execution_end", end("question", "c"));
+    assert.equal(existsSync(marker), false);
+    assert.deepEqual(readMarker(marker + ".timing"), { waiting_ms: 400 });
   });
 });
 

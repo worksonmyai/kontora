@@ -98,7 +98,11 @@ func (d *Daemon) executeAutomation(execution *automationExecution) (stopped bool
 		return d.failAutomationRun(run, err, false)
 	}
 	brief := fmt.Sprintf("You are running automation %s, run %d. Do not assume a ticket or epic exists. Before ending, publish an explicit result with kontora result --input-file <absolute JSON file> %s. The JSON must contain outcome (complete or blocked), summary, and next_step when blocked. Follow the configured agent permissions. A successful process exit does not prove that the task is complete.", run.AutomationID, run.N, run.AutomationID)
-	message := rendered + "\n\n" + brief + resultRecoveryInstructions
+	recovery := resultRecoveryInstructions
+	if unattendedRun(launch.Env) {
+		recovery = unattendedInstructions + unattendedBlocked
+	}
+	message := rendered + "\n\n" + brief + recovery
 	var input string
 	if run.Bot != nil {
 		input, err = writeAutomationPrompt(launch.Paths.Dir, message)

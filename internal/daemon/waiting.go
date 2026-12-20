@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"time"
 )
@@ -25,14 +26,19 @@ type waitingState struct {
 	ToolCallID   string
 	Since        time.Time
 	Question     string
+	WaitingSince time.Time
+	WaitedMS     int64
+	Timing       string
 }
 
 // waitMarker is the on-disk form the pi extension writes.
 type waitMarker struct {
-	Tool       string `json:"tool"`
-	ToolCallID string `json:"tool_call_id"`
-	StartedAt  string `json:"started_at"`
-	Question   string `json:"question"`
+	Tool         string `json:"tool"`
+	ToolCallID   string `json:"tool_call_id"`
+	StartedAt    string `json:"started_at"`
+	Question     string `json:"question"`
+	WaitingSince string `json:"waiting_since"`
+	WaitedMS     int64  `json:"waiting_ms"`
 }
 
 // readWaitMarker parses the marker at path, or returns nil when it is absent or
@@ -61,7 +67,10 @@ func loadWaitMarker(path string, seen time.Time) (*waitingState, error) {
 		since = seen
 		rawStartedAt = ""
 	}
+	waitingSince, _ := time.Parse(time.RFC3339, m.WaitingSince)
 	return &waitingState{
+		WaitingSince: waitingSince.UTC(),
+		WaitedMS:     m.WaitedMS,
 		RawStartedAt: rawStartedAt,
 		Tool:         m.Tool,
 		ToolCallID:   m.ToolCallID,
@@ -79,12 +88,16 @@ func (d *Daemon) watchAgentQuestion(ticketID, path string) func() {
 		return func() {}
 	}
 	// A run killed mid-question can leave a marker for the next run to read.
-	os.Remove(path)
+	clearFiles := func() {
+		os.Remove(path)
+		os.Remove(path + ".timing")
+	}
+	clearFiles()
 	stop := d.startWaitWatcher(ticketID, path)
 	return func() {
 		stop()
 		d.clearWaiting(ticketID)
-		os.Remove(path)
+		clearFiles()
 	}
 }
 
@@ -209,15 +222,49 @@ func (d *Daemon) finalPendingQuestion(ticketID, path string) *waitingState {
 	}
 	// Pi removes the marker when the tool returns, not when the session stops.
 	// The last poll may predate either the question or its answer.
-	question, err := loadWaitMarker(path, time.Now())
-	if err == nil || errors.Is(err, os.ErrNotExist) {
-		return question
+	now := time.Now()
+	question, err := loadWaitMarker(path, now)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		if st, ok := d.pendingWait(ticketID); ok {
+			question = &st
+		}
 	}
-	st, ok := d.pendingWait(ticketID)
-	if !ok {
-		return nil
+	d.mu.Lock()
+	run := d.liveRuns[ticketID]
+	d.mu.Unlock()
+	if !run.startedAt.IsZero() && run.params.Env[unattendedEnv] != "1" {
+		waiting, active := questionDurations(path, question, run.startedAt, now)
+		d.ticketLog(ticketID).Info("Pi question timing", "stage", run.stage, "run", run.run,
+			"waiting", waiting, "active", active, "question_open", question != nil)
+		if question != nil {
+			question.Timing = fmt.Sprintf("; total waiting %s, active %s", waiting, active)
+		}
 	}
-	return &st
+	return question
+}
+
+// Pi measures completed waits even if both tool events fall between polls.
+// An open marker includes those waits and the start of the overlapping group.
+func questionDurations(path string, question *waitingState, start, end time.Time) (waiting, active time.Duration) {
+	elapsed := max(end.Sub(start), 0).Truncate(time.Millisecond)
+	var completedMS int64
+	if question != nil {
+		completedMS = question.WaitedMS
+		since := question.WaitingSince
+		if since.IsZero() || since.After(question.Since) {
+			since = question.Since
+		}
+		waiting = max(end.Sub(since), 0).Truncate(time.Millisecond)
+	} else if data, err := os.ReadFile(path + ".timing"); err == nil {
+		var timing waitMarker
+		if json.Unmarshal(data, &timing) == nil {
+			completedMS = timing.WaitedMS
+		}
+	}
+	waiting = min(waiting, elapsed)
+	completedMS = min(max(completedMS, 0), (elapsed - waiting).Milliseconds())
+	waiting += time.Duration(completedMS) * time.Millisecond
+	return waiting, elapsed - waiting
 }
 
 // clearWaiting drops a ticket's waiting state when its run ends, whatever ended
@@ -246,5 +293,5 @@ func pendingQuestionSuffix(st waitingState) string {
 	if st.Question != "" {
 		suffix += ": " + st.Question
 	}
-	return suffix + ")"
+	return suffix + st.Timing + ")"
 }

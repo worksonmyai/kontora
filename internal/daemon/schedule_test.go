@@ -706,7 +706,8 @@ func TestScheduleRecalculatesAfterChanges(t *testing.T) {
 			name: "deleting the nearest",
 			change: func(t *testing.T, h *testHarness, d *Daemon) {
 				require.NoError(t, os.Remove(h.taskPath("sch-near.md")))
-				d.handleFileRemoved(h.taskPath("sch-near.md"))
+				d.reconcileRegisteredRemovals()
+				d.recheckWatchedTickets(time.Now().Add(ticketRemovalGrace))
 			},
 			want: 45 * time.Second,
 		},

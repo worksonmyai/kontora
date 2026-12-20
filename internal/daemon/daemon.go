@@ -473,6 +473,8 @@ type Daemon struct {
 	broker                    *web.SSEBroker
 	svc                       *app.Service
 
+	watchRetries map[string]ticketWatchRetry // owned by the ticket event loop
+	disk         launchDiskGuard
 	debounce     time.Duration
 	waitPoll     time.Duration // how often a run's marker poller stats its file
 	lockPath     string
@@ -732,6 +734,8 @@ func New(cfg *config.Config, opts ...Option) *Daemon {
 		agentLookup:         defaultAgentLookup,
 		windows:             defaultWindowOps,
 		broker:              web.NewSSEBroker(),
+		watchRetries:        make(map[string]ticketWatchRetry),
+		disk:                launchDiskGuard{freeMiB: availableDiskMiB},
 		debounce:            time.Second,
 		waitPoll:            defaultWaitPollInterval,
 		lockPath:            defaultLockPath(),
@@ -1054,7 +1058,8 @@ func (d *Daemon) run(ctx context.Context, ready chan<- struct{}) error {
 			}
 			d.log.Error("watcher error", "err", err)
 
-		case <-removals.C:
+		case now := <-removals.C:
+			d.recheckWatchedTickets(now)
 			d.reconcileRegisteredRemovals()
 			d.reconcileConditionFinalizations()
 
@@ -1174,7 +1179,11 @@ func (d *Daemon) initialScan(dir string) error {
 		}
 		t, err := ticket.ParseFile(path)
 		if err != nil {
-			d.log.Warn("skipping file", "file", entry.Name(), "err", err)
+			if errors.Is(err, syscall.EDEADLK) {
+				d.retryWatchedTicket(path, err)
+			} else {
+				d.log.Warn("skipping file", "file", entry.Name(), "err", err)
+			}
 			d.mu.Lock()
 			d.reserveUnparsedExecutionLocked(path)
 			d.mu.Unlock()
@@ -1290,73 +1299,61 @@ func inactiveLegacyRunCommitted(t *ticket.Ticket) bool {
 }
 
 func (d *Daemon) handleEvent(ev watcher.Event) {
-	switch ev.Op {
-	case watcher.OpChanged:
-		if _, err := os.Stat(ev.Path); errors.Is(err, os.ErrNotExist) {
-			d.handleFileRemoved(ev.Path)
-			return
-		}
-		d.observeFileChange(ev.Path, true)
-	case watcher.OpRemoved:
-		// Atomic replacement can leave a removal event after the new file exists.
-		if _, err := os.Stat(ev.Path); err == nil {
-			d.observeFileChange(ev.Path, true)
-			return
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return
-		}
-		d.handleFileRemoved(ev.Path)
+	// Atomic replacement can report either event, in either order.
+	if ev.Op == watcher.OpChanged || ev.Op == watcher.OpRemoved {
+		d.retryWatchedTicket(ev.Path, d.observeFileChange(ev.Path, true))
 	}
 }
 
 func (d *Daemon) handleFileChanged(path string) {
-	d.observeFileChange(path, false)
+	if err := d.observeFileChange(path, false); err != nil {
+		d.log.Error("read failed", "path", path, "err", err)
+	}
 }
 
-func (d *Daemon) observeFileChange(path string, fromWatcher bool) {
+func (d *Daemon) observeFileChange(path string, fromWatcher bool) error {
 	if d.isTransferBlocked(strings.TrimSuffix(filepath.Base(path), ".md")) {
-		return
+		return nil
 	}
 	if err := ticket.CheckBoardControl(expandTilde(d.config().TicketsDir)); err != nil {
-		d.log.Error("external ticket event refused while board authority requires reconciliation", "path", path, "err", err)
-		return
+		return fmt.Errorf("external ticket event refused while board authority requires reconciliation: %w", err)
 	}
 	observed, err := os.Stat(path)
 	if err != nil {
-		return
+		return err
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		d.log.Error("read failed", "path", path, "err", err)
-		return
+		return err
 	}
-	d.adoptObservedTicket(path, observed, data, fromWatcher)
+	return d.adoptObservedTicket(path, observed, data, fromWatcher)
 }
 
-func (d *Daemon) adoptObservedTicket(path string, observed os.FileInfo, data []byte, fromWatcher bool) {
+func (d *Daemon) adoptObservedTicket(path string, observed os.FileInfo, data []byte, fromWatcher bool) error {
 	t, parseErr := ticket.ParseBytes(data)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.transferBlocked[strings.TrimSuffix(filepath.Base(path), ".md")] {
-		return
+		return nil
 	}
 	// A daemon replacement during parsing already updated the cached state.
 	current, err := os.Stat(path)
 	if !sameObservedFile(observed, current, nil, err) {
-		return
+		return err
 	}
 	// Explicit reconciliation also handles metadata-only changes.
 	if fromWatcher && d.isObservedSelfWrite(path, data) {
-		return
+		return nil
 	}
 	if parseErr != nil {
 		d.log.Error("parse failed", "path", path, "err", parseErr)
-		return
+		return nil
 	}
 	t.FilePath = path
 	if d.acceptObservedTicket(t, path) {
 		d.applyObservedTicketLocked(t, path)
 	}
+	return nil
 }
 
 func (d *Daemon) applyObservedTicketLocked(t *ticket.Ticket, path string) {
@@ -1483,38 +1480,22 @@ func (d *Daemon) cancelChangedExecutionLocked(t *ticket.Ticket) {
 	}
 }
 
-func (d *Daemon) handleFileRemoved(path string) {
-	if err := ticket.CheckBoardControl(expandTilde(d.config().TicketsDir)); err != nil {
-		d.log.Error("ticket removal requires managed reconciliation", "path", path, "err", err)
-		return
+func (d *Daemon) handleFileRemovedLocked(ts *ticketState) {
+	id := ts.ticket.ID
+	d.forgetSelfWrite(ts.filePath)
+	if cancel := d.running[id]; cancel != nil {
+		d.ticketLog(id).Info("killing agent", "reason", "confirmed ticket deletion", "path", ts.filePath)
+		cancel()
 	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-
-	d.forgetSelfWrite(path)
-	for id, ts := range d.tickets {
-		if ts.filePath == path {
-			if cancel, ok := d.running[id]; ok {
-				d.ticketLog(id).Info("killing agent", "reason", "file removed")
-				cancel()
-			}
-			d.cancelWorkflowProbeLocked(id)
-			parent := ts.ticket.Parent
-			d.removeQueuedLocked(id)
-			d.broadcastTicketDeleted(ts)
-			delete(d.tickets, id)
-			d.forgetNotifyLocked(id)
-			d.signalSchedule()
-			// Whoever depended on this ticket now names an id nothing answers,
-			// which blocks them.
-			d.reconcileDependenciesLocked(id)
-			// The epic above it has one child fewer, which can be what finishes
-			// it or what reopens it.
-			if parent != "" {
-				d.rederiveEpicLocked(parent, "", epicPluginChange{})
-			}
-			return
-		}
+	d.cancelWorkflowProbeLocked(id)
+	d.removeQueuedLocked(id)
+	d.broadcastTicketDeleted(ts)
+	delete(d.tickets, id)
+	d.forgetNotifyLocked(id)
+	d.signalSchedule()
+	d.reconcileDependenciesLocked(id)
+	if parent := ts.ticket.Parent; parent != "" {
+		d.rederiveEpicLocked(parent, "", epicPluginChange{})
 	}
 }
 
@@ -1922,7 +1903,7 @@ func (d *Daemon) requeueAfter(ctx context.Context, ticketID string, delay time.D
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if ts, ok := d.tickets[ticketID]; ok {
+	if ts, ok := d.tickets[ticketID]; ok && ts.ticket.Status == ticket.StatusTodo && ctx.Err() == nil {
 		d.enqueueLocked(ts.ticket, pickupExplicit(ctx))
 	}
 }
@@ -1949,6 +1930,10 @@ func (d *Daemon) runTicket(ctx context.Context, ticketID string) {
 	}
 
 	d.mu.Unlock()
+	if delay := d.disk.launchDelay(cfg, log); delay > 0 {
+		d.background.Go(func() { d.requeueAfter(ctx, ticketID, delay) })
+		return
+	}
 	taskCtx, taskCancel, t, filePath, branchKey, err := d.claimExecution(ctx, cfg, ticketID, log)
 	if errors.Is(err, errWorkflowControlOnly) {
 		log.Info("picked up without a runner")
@@ -2193,7 +2178,7 @@ func (d *Daemon) runSimpleTicket(ctx, taskCtx context.Context, cfg *config.Confi
 
 	guard := exitGuardParams{log: log, ticketID: ticketID, filePath: filePath,
 		execution: run.Execution, claim: executionFrom(taskCtx), snapshot: t}
-	if d.simpleInterrupted(ctx, taskCtx, guard) {
+	if d.runInterrupted(ctx, taskCtx, guard) {
 		return
 	}
 
@@ -2333,7 +2318,7 @@ func (d *Daemon) pauseChangedExecution(root, task context.Context, id, path stri
 	}
 }
 
-func (d *Daemon) simpleInterrupted(root, task context.Context, p exitGuardParams) bool {
+func (d *Daemon) runInterrupted(root, task context.Context, p exitGuardParams) bool {
 	if task.Err() == nil {
 		return false
 	}
@@ -2341,7 +2326,19 @@ func (d *Daemon) simpleInterrupted(root, task context.Context, p exitGuardParams
 		p.log.Warn("interrupted by shutdown")
 		return true
 	}
-	p.log.Info("interrupted by user")
+	d.mu.Lock()
+	ts := d.tickets[p.ticketID]
+	switch {
+	case ts == nil:
+		p.log.Info("interrupted by ticket removal")
+	case ts.ticket.Status == ticket.StatusCancelled:
+		p.log.Info("interrupted by ticket cancellation")
+	case d.claimedElsewhere(ts.ticket):
+		p.log.Info("interrupted by another instance", "claimed_by", ts.ticket.ClaimedBy)
+	default:
+		p.log.Info("ticket execution interrupted", "status", ts.ticket.Status)
+	}
+	d.mu.Unlock()
 	return true
 }
 
@@ -2438,17 +2435,11 @@ type handleExitParams struct {
 func (d *Daemon) handleAgentExit(ctx, taskCtx context.Context, p handleExitParams) {
 	defer d.recordStoppedInvocation(ctx, taskCtx, p.filePath, p.agentName, p.stageName, p.run, p.runData)
 	guard := exitGuardParams{
-		log: p.log, ticketID: p.ticketID, filePath: p.filePath,
+		log: p.log.With("stage", p.stageName), ticketID: p.ticketID, filePath: p.filePath,
 		execution: p.runData.Execution, claim: executionFrom(taskCtx),
 	}
-	// If context was cancelled, don't evaluate exit as a pipeline failure.
-	// Distinguish daemon shutdown (ctx cancelled) from user cancel (only taskCtx).
-	if taskCtx.Err() != nil {
-		if ctx.Err() != nil {
-			p.log.Warn("interrupted by shutdown", "stage", p.stageName)
-			return
-		}
-		p.log.Info("interrupted by user", "stage", p.stageName)
+	// An interrupted run is not a pipeline failure.
+	if d.runInterrupted(ctx, taskCtx, guard) {
 		return
 	}
 

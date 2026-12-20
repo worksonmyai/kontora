@@ -1684,6 +1684,7 @@ these fields while the daemon knows of a live question:
 
 | Field | Meaning |
 |-------|---------|
+| `launch_delay` | On a `todo` ticket detail, the daemon's current disk space warning, if any. This does not change the ticket's dependencies or stored error. |
 | `waiting_for_input` | `true` while the agent is waiting for an answer. |
 | `waiting_since` | RFC 3339 time the agent started waiting, or when the daemon first observed the wait if the reported time was missing or invalid. |
 | `waiting_tool` | The name of the tool that asked the question. |

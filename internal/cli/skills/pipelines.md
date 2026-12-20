@@ -279,6 +279,25 @@ interruptions, infrastructure errors, and uncertain termination never use the
 exit-code fallback. Recovery cannot infer an exit result. Kontora checks for
 provider errors after a zero exit and pauses if it finds one.
 
+For unattended runs, set `KONTORA_UNATTENDED: "1"` in `agents.<name>.environment`
+before starting the workflow. The agent setting overrides the top-level `environment`.
+Only `"1"` enables this mode. Pi blocks `ask_user_question` and `question`.
+Other agents rely on the prompt.
+
+In unattended mode, do not ask live questions or wait for replies. Read the
+current ticket and notes, including on retry. Choose reversible defaults within
+scope. Run all feasible checks and record limitations. Never assume approval
+or waive required checks. Finish work that does not depend on the missing input.
+
+If required work still needs an operator decision, save the question and your
+recommendation in a ticket note. Report `blocked` with the precise operator
+action in `next_step`, even with `completion: exit_code`. End the invocation.
+Do not use a timer or probe to poll for an answer. Without a `blocked` edge,
+the operator records the answer with `kontora note ID` and runs `kontora retry ID`.
+The note alone starts nothing. If `blocked` leads to a human wait, the operator
+uses `kontora release` instead of Retry. Neither a paused visit nor an idle
+human wait needs a worker slot.
+
 `handoff: previous` adds the result of the executable node that ran before
 this agent node to its prompt, under "Workflow predecessor evidence". For a
 check, that is the exit code, the log path and an output excerpt. For a complete
@@ -551,13 +570,17 @@ new draft. Do not edit the cursor or `graph_state` by hand. `workflow-restart`
 starts a fresh execution under the current graph name. It does not migrate names
 or undo prior effects.
 
-When a reply could unblock required work, ask one concrete question through an
-enabled live tool and wait within the stage deadline. Only live Pi questions
+With `KONTORA_UNATTENDED=1`, follow the unattended instructions in
+`kontora skills show pipelines 'Workflow graphs'`. Otherwise, if a reply could
+unblock required work, ask one concrete question through an enabled live tool
+and wait within the stage deadline. Only live Pi questions
 from enabled tools can appear on the board. Kontora does not install a question
 tool or infer a reply from the marker. It does not promise Claude or headless
 question detection. A live question occupies a worker slot and is not a durable
 workflow wait. A timeout with an observed open question pauses the visit and
-names the question or tool. Shutdown can clear the marker before Kontora reads
+names the question or tool. The daemon logs `Pi question timing` with cumulative
+`waiting` and `active` durations for each interactive Pi stage invocation.
+Overlapping questions count once. Shutdown can clear the marker before Kontora reads
 it. If there is no reply channel or the obstacle remains, report `blocked` with
 `next_step` in either completion mode.
 

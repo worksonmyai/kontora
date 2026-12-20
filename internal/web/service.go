@@ -833,6 +833,7 @@ type TicketInfo struct {
 	// will sit there until a human answers through the read-write terminal or
 	// the stage times out. Like CanAnnotate these are daemon state, not ticket
 	// fields: they exist only while the agent process does.
+	LaunchDelay     string     `json:"launch_delay,omitempty"`
 	WaitingForInput bool       `json:"waiting_for_input,omitempty"`
 	WaitingSince    *time.Time `json:"waiting_since,omitempty"`
 	WaitingTool     string     `json:"waiting_tool,omitempty"`

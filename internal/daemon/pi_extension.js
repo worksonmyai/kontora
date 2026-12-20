@@ -7,6 +7,7 @@ export default function (pi) {
   const THRESHOLD = __CHECKPOINT_THRESHOLD__;
   const ENABLED = __CHECKPOINT_ENABLED__;
   const TICKET_ID = process.env.KONTORA_TICKET_ID;
+  const UNATTENDED = process.env.KONTORA_UNATTENDED === "1";
   // Capture the daemon's invocation, never identities supplied by the model.
   const RESULT_CONTEXT = {
     KONTORA_RESULT_VERSION: process.env.KONTORA_RESULT_VERSION,
@@ -103,6 +104,8 @@ export default function (pi) {
   // flight. A null prototype so a tool call id of "constructor" cannot read a
   // function where an entry is meant.
   let openQuestions = Object.create(null);
+  let waitingSince = null;
+  let waitingMs = 0;
   let shutdownRequested = false;
   let checkpointPending = false;
   let compactionInFlight = false;
@@ -138,9 +141,33 @@ export default function (pi) {
     };
   });
 
-  pi.on("tool_call", function (_event, _ctx) {
+  let unattendedInstructions =
+    "Unattended run. Do not ask live questions or wait for replies. " +
+    "Use recorded decisions and safe, reversible defaults within scope. Never assume approval or waive required checks. " +
+    "Continue independent work and run all feasible checks. Record any limitations. ";
+  if (SUPERVISOR_RESULT) {
+    unattendedInstructions += "For a required decision, yield with a question and next_step.";
+  } else {
+    if (TICKET_ID && !RESULT_CONTEXT.KONTORA_RESULT_AUTOMATION) {
+      unattendedInstructions += "If required work cannot continue, save the exact question and recommendation in a ticket note. ";
+    }
+    unattendedInstructions += RESULT_ENABLED
+      ? "If required work remains blocked, use kontora_result with outcome blocked and the exact operator action in next_step."
+      : "If required work remains blocked, follow the stage's failure instructions.";
+  }
+
+  if (UNATTENDED && !GRAPH_RESULT) {
+    pi.on("before_agent_start", function (event) {
+      return { systemPrompt: event.systemPrompt + "\n\n" + unattendedInstructions };
+    });
+  }
+
+  pi.on("tool_call", function (event, _ctx) {
     if (terminalResultPresent()) {
       return { block: true, reason: "A terminal Kontora result was published; further tools are blocked.", terminate: true };
+    }
+    if (UNATTENDED && isQuestionTool(event.toolName)) {
+      return { block: true, reason: unattendedInstructions };
     }
   });
 
@@ -222,14 +249,14 @@ export default function (pi) {
   // The daemon polls the marker path with no coordination, so the write goes to
   // a temp file in the same directory and is renamed in: a rename is atomic
   // within one directory, a partial write is not.
-  function writeMarker(entry) {
+  function writeMarker(entry, path = WAIT_MARKER) {
     var fs = nodeModule("node:fs");
     if (!fs || !WAIT_MARKER) return;
-    var tmp = WAIT_MARKER + ".tmp." + process.pid;
+    var tmp = path + ".tmp." + process.pid;
     try {
-      fs.mkdirSync(WAIT_MARKER.replace(/[/\\][^/\\]*$/, ""), { recursive: true });
+      fs.mkdirSync(path.replace(/[/\\][^/\\]*$/, ""), { recursive: true });
       fs.writeFileSync(tmp, JSON.stringify(entry));
-      fs.renameSync(tmp, WAIT_MARKER);
+      fs.renameSync(tmp, path);
     } catch (e) {
       try {
         fs.rmSync(tmp, { force: true });
@@ -280,13 +307,18 @@ export default function (pi) {
     continuationPending = false;
   });
 
-  if (WAIT_MARKER) {
+  if (WAIT_MARKER && !UNATTENDED) {
     pi.on("tool_execution_start", function (event, _ctx) {
       if (!event || !isQuestionTool(event.toolName)) return;
+      // Count overlapping questions once, from the first open to the last close.
+      var now = Date.now();
+      if (waitingSince === null) waitingSince = now;
       var entry = {
         tool: event.toolName,
         tool_call_id: event.toolCallId,
-        started_at: new Date().toISOString(),
+        started_at: new Date(now).toISOString(),
+        waiting_since: new Date(waitingSince).toISOString(),
+        waiting_ms: waitingMs,
         question: questionText(event.args),
       };
       openQuestions[event.toolCallId] = entry;
@@ -296,13 +328,20 @@ export default function (pi) {
     });
 
     pi.on("tool_execution_end", function (event, _ctx) {
-      if (!event || !isQuestionTool(event.toolName)) return;
+      if (!event || !isQuestionTool(event.toolName) || !openQuestions[event.toolCallId]) return;
       delete openQuestions[event.toolCallId];
       // Questions can be answered out of order, so the marker falls back to the
       // one still blocking rather than keeping the answered call's text.
       var next = oldestOpenQuestion();
-      if (next) writeMarker(next);
-      else removeMarker();
+      if (next) {
+        writeMarker(next);
+      } else {
+        waitingMs += Math.max(0, Date.now() - waitingSince);
+        waitingSince = null;
+        // The last answer removes the live marker, even between daemon polls.
+        writeMarker({ waiting_ms: waitingMs }, WAIT_MARKER + ".timing");
+        removeMarker();
+      }
     });
   }
 
@@ -396,7 +435,7 @@ export default function (pi) {
   }
 
   if (RESULT_ENABLED) {
-    const blockedInstructions =
+    const blockedInstructions = UNATTENDED ? unattendedInstructions :
       "If a live reply could unblock required work, ask one concrete question before reporting blocked. " +
       "Say what decision, access, or evidence you need. " +
       "Wait for the reply in the same invocation, within the stage deadline. Continue if the reply resolves the obstacle. " +

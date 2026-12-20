@@ -179,6 +179,10 @@ var Commands = []Command{
 		{Name: "commit", Desc: "Integrated commit for a takeover", Value: "text"},
 		{Name: "note", Desc: "Takeover note", Value: "text"},
 	}},
+	{Name: "resource", Group: "Running work", Desc: "Run a local command in a named pool of slots", Args: "NAME -- COMMAND [ARG ...]", Flags: []Flag{
+		{Name: "slots", Desc: "Pool size (1 to 64, default 1)", Value: "text"},
+		{Name: "timeout", Desc: "How long to wait for a slot (default 15m; 0 tries once)", Value: "text"},
+	}},
 	{Name: "wait", Group: "Other", Desc: "Request durable suspension of the current invocation", Flags: []Flag{
 		{Name: "check", Desc: "Condition command (specify once; exclusive with --until)", Value: "text"},
 		{Name: "poll", Desc: "Positive Go polling duration (required with --check)", Value: "text"},

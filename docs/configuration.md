@@ -312,6 +312,7 @@ logs_dir: ~/.kontora/logs
 editor: nvim
 default_agent: claude-sonnet
 default_pipeline: default
+min_free_disk_mib: 2048
 max_concurrent_agents: 3
 max_concurrent_epic_supervisors: 4
 
@@ -419,6 +420,7 @@ pipelines:
 | `pager` | no | none | Pager for `kontora view`, `logs` and `activity`, split on whitespace. Used only when stdout is a terminal. `$KONTORA_PAGER`, `$TICKET_PAGER` and `$PAGER` all outrank it, and it has no effect in remote mode, which reads no config. |
 | `default_agent` | no | (inferred) | Agent used for tickets without a pipeline. Defaults to `claude` if an agent with that name exists, otherwise inferred when there is exactly one agent. Must be set explicitly when multiple agents are defined and none is named `claude`. |
 | `default_pipeline` | no | — | Pipeline a new ticket takes when neither the command line nor a matching project names one (see [projects](#projects)). Unset, such a ticket runs one agent on its description instead. Must name a configured pipeline. |
+| `min_free_disk_mib` | no | `2048` | Minimum free space in MiB on each filesystem that holds `worktrees_dir`, `logs_dir`, or `tickets_dir`. Set `0` to disable the check. Negative values are invalid. |
 | `max_concurrent_agents` | no | `3` | Maximum simultaneous worker runs. Epic supervisors use a separate pool. Zero or omission uses `3`; negative values are rejected. Reload changes the limit without stopping running agents. |
 | `max_concurrent_epic_supervisors` | no | `4` | Maximum simultaneous epic supervisors, in addition to worker capacity. Zero or omission uses `4`; negative values are rejected. Reload changes the limit without stopping running supervisors. |
 | `auto_pick_up` | no | `true` | Automatically claim eligible `todo` tickets. Set `false` to require explicit starts for new work. Explicit runs, pipeline continuations, and recovery remain possible. Reloads live; see [pickup behavior](#what-reloads-live). |
@@ -441,6 +443,10 @@ pipelines:
 | `web` | no | — | Web dashboard settings (see [web](#web)). Enabled by default. |
 
 All paths support `~` for the home directory. Tilde expansion happens at runtime, not at config load time.
+
+Before claiming a ticket, the daemon checks free disk space. If space falls below `min_free_disk_mib` or the check fails, the ticket stays in `todo`. Running agents continue. Open a queued ticket to see the last disk check that delayed launches. The daemon logs the path, the available space or error, and the retry delay. It checks again after five seconds and doubles the delay up to one minute. Ticket launches resume automatically when all three directories pass the check.
+
+A sync client can briefly remove a ticket file while replacing it. The daemon waits two seconds and checks again before it cancels the agent for a missing file. An explicit cancellation still takes effect immediately.
 
 Epic supervisors use separate capacity so a supervisor waiting for its children cannot occupy a worker's slot. With the default settings, three workers and four additional supervisor processes can run at once. Each pool keeps oldest-first order among eligible tickets. A full worker pool does not block a supervisor, and a full supervisor pool does not block a worker. Unconfirmed process termination retains the reservation in the pool that started it.
 
@@ -746,7 +752,7 @@ agents:
 |-------|----------|-------------|
 | `binary` | yes | Executable name or path. |
 | `args` | no | Arguments passed to the binary. The rendered prompt is appended as the last argument. |
-| `environment` | no | Map of environment variables to set for this agent's processes (merged with top-level `environment`). An empty value unsets a variable the top-level map set. |
+| `environment` | no | Map of environment variables to set for this agent's processes (merged with top-level `environment`). An empty value unsets a variable the top-level map set. Use `KONTORA_UNATTENDED: "1"` for [runs without live questions](tickets.md#unattended-agent-runs). |
 | `failure_patterns` | no | Regexes checked against assistant text in Claude and Pi sessions. Matches cannot span separate session records or cross a tool call. Kontora ignores tool output. For agents without sessions, Kontora checks the raw attempt output. The display-log limit does not affect either check. A match pauses the ticket even on a clean exit. Unset uses the built-in defaults below. Set an explicit list to override them, or `[]` to disable pattern matching. Structured Claude and Pi session checks remain active. |
 | `resume` | no | Set `false` to make every stage this agent runs start a new conversation, even after a daemon restart interrupted one (see [resuming after a restart](#resuming-after-a-restart)). Unset means resume is on for `claude` and `pi`; any other agent always starts fresh. |
 | `effort` | no | Reasoning effort every invocation of this agent starts from, passed as `--effort` to `claude` and `--thinking` to `pi`. It replaces the same flag in this agent's own `args`, and a stage's `effort` overrides it (see [stages](#stages)). Only those two CLIs take a flag for it: an `effort` on any other agent fails to load. The level names are passed through unchecked, so a new one works without a Kontora release, and a typo shows up as an agent that fails to start. |
@@ -3193,7 +3199,7 @@ change a prompt or an agent's arguments while agents are working.
 `agents`, `stages`, `pipelines`, `projects`, `statuses`, `environment`,
 `auto_pick_up`, `default_agent`, `default_pipeline`, `branch_prefix`, `branch_naming`,
 `resume_prompt`, `annotation_prompt`, `summary_model`, `summary_effort`, `summary_prompt`,
-`max_concurrent_agents`, `max_concurrent_epic_supervisors`, `web.theme`, and
+`min_free_disk_mib`, `max_concurrent_agents`, `max_concurrent_epic_supervisors`, `web.theme`, and
 the whole `notifications`, `plugins`, and `assistant` blocks. The `plannotator`
 block reloads live except for `plannotator.reviews_dir`.
 

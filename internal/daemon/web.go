@@ -167,6 +167,11 @@ func (d *Daemon) getTicket(id string, exactDetail bool) (web.TicketInfo, error) 
 
 func (d *Daemon) buildTicketDetailLocked(cfg *config.Config, ts *ticketState) web.TicketInfo {
 	info := d.buildTicketInfo(cfg, ts, true)
+	if ts.ticket.Status == ticket.StatusTodo {
+		if notice := d.disk.notice.Load(); notice != nil {
+			info.LaunchDelay = *notice
+		}
+	}
 	info.BodyHash = ticket.BodyHash(info.Body)
 	return info
 }

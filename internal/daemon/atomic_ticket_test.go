@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -86,6 +87,8 @@ func TestAtomicTicketWatcherEvents(t *testing.T) {
 			} else {
 				d.handleEvent(watcher.Event{Path: path, Op: tc.op})
 			}
+			require.Contains(t, d.tickets, "tst-atomic")
+			d.recheckWatchedTickets(time.Now().Add(ticketRemovalGrace))
 			d.mu.Lock()
 			_, known := d.tickets["tst-atomic"]
 			d.mu.Unlock()

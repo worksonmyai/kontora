@@ -4,6 +4,7 @@ import (
 	"container/heap"
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -243,8 +244,10 @@ func TestDependencyReconciliation(t *testing.T) {
 					"dep-b.md": h.depTaskMD("dep-b", "done", "2026-01-01T00:00:00Z"),
 				}
 			},
-			change: func(_ *testing.T, h *testHarness, d *Daemon) {
-				d.handleFileRemoved(h.taskPath("dep-b.md"))
+			change: func(t *testing.T, h *testHarness, d *Daemon) {
+				require.NoError(t, os.Remove(h.taskPath("dep-b.md")))
+				d.reconcileRegisteredRemovals()
+				d.recheckWatchedTickets(time.Now().Add(ticketRemovalGrace))
 			},
 			wantQueued: nil,
 		},

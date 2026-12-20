@@ -200,6 +200,8 @@ func TestDaemonArchiveEventsDeletionStatus(t *testing.T) {
 			if tc.observed {
 				require.NoError(t, os.Remove(path))
 				d.handleEvent(watcher.Event{Path: path, Op: watcher.OpRemoved})
+				require.Empty(t, ch)
+				d.recheckWatchedTickets(time.Now().Add(ticketRemovalGrace))
 			} else {
 				require.NoError(t, d.DeleteTicket(archiveEventID))
 			}

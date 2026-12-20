@@ -915,6 +915,46 @@ evaluations, including saved results. Keep that journal for automatic replay and
 cleanup. An eligible retry reruns the condition with the same producer evidence.
 It does not rerun the agent or check.
 
+### Unattended agent runs
+
+By default, an agent can ask a live question. The agent holds its worker slot
+while it waits, and the stage deadline still applies. To run without live
+questions, set `KONTORA_UNATTENDED` to `"1"` in the agent's `environment`:
+
+```yaml
+agents:
+  batch:
+    binary: pi
+    environment:
+      KONTORA_UNATTENDED: "1"
+```
+
+Select `batch` for the node or ticket. For an existing agent, add the variable
+to its current `environment`. The agent setting overrides the top-level
+`environment`. Use `"0"` to keep an agent interactive. Choose the setting before
+starting a graph. Changing the environment changes the workflow fingerprint.
+
+Kontora tells the agent to finish independent work, run feasible checks and
+record unavailable checks. The setting grants no approval and changes no
+acceptance requirements. Pi also refuses `ask_user_question` and `question`
+before they can wait. Other agents rely on the prompt.
+
+If a required decision is missing, the graph agent saves a ticket note and
+reports `blocked` with the exact request in `next_step`. Once the run stops,
+the operator can answer without keeping an agent running:
+
+- Without a `blocked` edge, the ticket pauses at the same visit. Record the
+  answer with `kontora note TICKET_ID` and then run `kontora retry TICKET_ID`.
+  The note alone does not restart work. Retry starts a new invocation.
+- If `blocked` leads to a [human wait](#durable-workflow-waits), record the
+  decision and use [release](cli.md#kontora-release). Retry does not release
+  the wait. Other `blocked` edges follow the configured graph.
+
+For interactive Pi stages, the daemon logs `Pi question timing` at runner exit.
+`waiting` counts time with at least one open question. `active` is the rest of
+that invocation's elapsed time, including startup and other tools. If a timeout
+leaves a question open, the pause reason includes both durations and the tool.
+
 ### Durable workflow waits
 
 [Wait-enabled graphs](configuration.md#durable-waits) can park an agent at the same

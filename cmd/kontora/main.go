@@ -129,6 +129,7 @@ var handlers = map[string]func(){
 	"phase-complete":      cmdPhaseComplete,
 	"result":              cmdResult,
 	"supervisor":          cmdSupervisor,
+	"resource":            cmdResource,
 	"wait":                cmdWait,
 	"review":              func() { cmdPlannotator("review") },
 	"annotate":            func() { cmdPlannotator("annotate") },

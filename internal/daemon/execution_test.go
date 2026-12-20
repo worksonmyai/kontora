@@ -238,7 +238,7 @@ func TestExecutionClaimWatcherSnapshot(t *testing.T) {
 				}
 				observed, data = snapshot()
 			}
-			d.adoptObservedTicket(path, observed, data, true)
+			require.NoError(t, d.adoptObservedTicket(path, observed, data, true))
 			assert.Equal(t, tc.wantCancelled, errors.Is(ctx.Err(), context.Canceled))
 			assert.Equal(t, tc.wantStatus, d.tickets[id].ticket.Status)
 			assert.Equal(t, claimed.Branch, d.tickets[id].ticket.Branch)

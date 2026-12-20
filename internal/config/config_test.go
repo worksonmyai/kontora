@@ -55,11 +55,26 @@ func TestLoadMinimalDefaults(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, "~/.kontora/worktrees", cfg.WorktreesDir)
+	assert.Equal(t, new(2048), cfg.MinFreeDiskMiB)
 	assert.Equal(t, 3, cfg.MaxConcurrentAgents)
 	assert.Equal(t, 4, cfg.MaxConcurrentEpicSupervisors)
 	assert.Equal(t, BranchNaming{Mode: BranchNamingModeSlug}, cfg.BranchNaming)
 	require.NotNil(t, cfg.AutoPickUp)
 	assert.True(t, *cfg.AutoPickUp, "auto_pick_up should default to true")
+}
+
+func TestMinFreeDiskMiB(t *testing.T) {
+	for _, value := range []int{0, 4096, -1} {
+		t.Run(fmt.Sprint(value), func(t *testing.T) {
+			cfg, err := LoadReader(strings.NewReader(fmt.Sprintf("agents:\n  claude:\n    binary: claude\nmin_free_disk_mib: %d\n", value)))
+			if value < 0 {
+				require.ErrorContains(t, err, "min_free_disk_mib must not be negative")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, &value, cfg.MinFreeDiskMiB)
+		})
+	}
 }
 
 func TestConcurrencyLimits(t *testing.T) {

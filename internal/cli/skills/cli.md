@@ -356,6 +356,23 @@ changes. `complete` requires `evidence`: `head` must match the epic branch, ever
 done child needs a commit in that head or a disposition, and `verification` is
 required. A complete result moves the epic to `human_review`.
 
+## kontora resource
+
+`kontora resource [--slots 2] [--timeout 15m] NAME -- COMMAND [ARG ...]`
+
+Run only the scarce part of a task in a local pool. The default is one slot.
+Use the same size (1 to 64) for every caller of a name. Names start with
+an ASCII letter or digit and contain up to 64 letters, digits, `_` or `-`.
+The command runs directly, without a shell. It inherits the lock descriptor.
+Use foreground commands that keep inherited descriptors open. A descendant
+that keeps the descriptor open will also keep the slot.
+
+Each user has independent pools per host under `~/.kontora/resources/`.
+This command ignores remote mode, needs no daemon and does not change tickets.
+Waiting for a slot counts against the current stage deadline. `--timeout 0`
+tries once. A queue timeout exits 75 without starting the command. Otherwise
+the command's exit status passes through.
+
 ## kontora wait
 
 ```sh
@@ -467,7 +484,7 @@ Supported: `ls`, `view`, `new`, `init`, `update`, `delete`, `run`, `schedule`,
 Rejected, because they act on local files: `edit`, `search`, `archive`,
 `estimate-compaction`, `sessions`, `doctor`, `start`, `setup`.
 
-Unaffected, because they read neither config nor daemon: `fmt`, `completion`,
+Unaffected, because they read neither config nor daemon: `resource`, `fmt`, `completion`,
 `version`, `help`, `phase-complete`, `skills`, invocation-bound `result` and `wait`.
 
 ## HTTP API

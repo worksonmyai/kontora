@@ -32,6 +32,7 @@ For setup and examples, see the [Configuration reference](https://worksonmyai.gi
 | `branch_naming` | `mode: slug` | How a ticket with an empty `branch` is named. `off` uses `<prefix>/<id>`. |
 | `default_agent` | inferred | Agent for tickets with no pipeline. Defaults to `claude` when an agent has that name, otherwise the only agent. |
 | `default_pipeline` | — | Pipeline fallback after applicable project defaults. Must name a configured pipeline. |
+| `min_free_disk_mib` | `2048` | Before claiming a ticket, check free MiB on the ticket, log and worktree volumes. Low space or a read error delays launch. Retry after 5 seconds, doubling to 1 minute. Zero disables the check. Negative values are invalid. |
 | `max_concurrent_agents` | `3` | Maximum worker runs at once, excluding epic supervisors. Zero or omission uses `3`; negative values are rejected. Reloads live without stopping running workers. |
 | `max_concurrent_epic_supervisors` | `4` | Maximum epic supervisors in a separate pool. Zero or omission uses `4`; negative values are rejected. Reloads live without stopping running supervisors. |
 | `auto_pick_up` | `true` | Automatically claim eligible `todo` tickets. Reloads live. Disabling it does not stop explicit runs, pipeline continuations, recovery, or scheduled automations. |
@@ -909,7 +910,7 @@ Notification defaults affect later ordinary creation and explicit initialization
 not saved choices or automatic lifecycle transitions.
 An invalid child-pipeline reference rejects the reload and keeps the running config.
 
-`max_concurrent_agents` and `max_concurrent_epic_supervisors` reload live.
+`min_free_disk_mib`, `max_concurrent_agents` and `max_concurrent_epic_supervisors` reload live.
 Raising a limit lets queued work start. Lowering a limit does not stop running
 agents; new work waits until usage falls below the limit.
 

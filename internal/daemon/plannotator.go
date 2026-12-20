@@ -531,7 +531,7 @@ func (d *Daemon) runReworkStage(ctx, taskCtx context.Context, cfg *config.Config
 
 	params := d.buildRunnerParams(cfg, agentCfg, stageCfg, binaryPath, args, wtPath, ticketID,
 		agentName, config.ReworkStageName, config.ReworkStageName, sessionID, channels, checkpointSetup{})
-	execution, bindErr := d.bindExecution(t, p, &params, epicID)
+	execution, bindErr := d.bindAgentExecution(t, p, &params, epicID)
 	if bindErr != nil {
 		d.pauseExecution(taskCtx, t, filePath, "persist rework invocation: "+bindErr.Error())
 		return

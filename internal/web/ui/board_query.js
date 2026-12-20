@@ -45,6 +45,7 @@ export function kontoraBoardQuery() {
     _scopedBoardGroups: null,
     boardPageLoading: false,
     boardQueryDirty: true,
+    boardAwaitingRefresh: false,
 
     scopedBoardPlan({ startup = false } = {}) {
       if (!this.boardScoped || (this._boardScopeStarting && !startup) || this.currentView !== 'board') return null;
@@ -127,9 +128,26 @@ export function kontoraBoardQuery() {
         }
       }
       this._cancelBoardPage();
-      if (firstRead && firstRead.key !== plan?.key) firstRead.controller.abort(new Error('Board changed'));
       pending = !!plan;
+      if (globalThis.document?.hidden) {
+        clearTimeout(refreshTimer);
+        refreshTimer = null;
+        this.boardAwaitingRefresh = true;
+        firstRead?.controller.abort(new Error('Board changed'));
+        firstRead = null;
+        return;
+      }
+      if (firstRead && firstRead.key !== plan?.key) firstRead.controller.abort(new Error('Board changed'));
       this._queueScopedBoardRefresh();
+    },
+
+    resumeHiddenBoard() {
+      if (globalThis.document?.hidden || this._appDestroyed || this.needsAuth || !this.boardScoped) return;
+      this._epicResumeRail?.();
+      if (pending && !firstRead) {
+        this.boardAwaitingRefresh = true;
+        void this.refreshScopedBoard()?.catch(() => {});
+      }
     },
 
     _queueScopedBoardRefresh() {
@@ -148,10 +166,12 @@ export function kontoraBoardQuery() {
       refreshDelay = BOARD_REFRESH_DELAY;
       const plan = this.scopedBoardPlan();
       if (!plan || this._appDestroyed || this.needsAuth) return;
+      retryPending ||= retry;
+      const opening = !retryPending && bootstrap?.current();
+      if (!retryPending && !opening && globalThis.document?.hidden) return this.invalidateBoardQuery();
       lastSearch = searchText(this);
       this.boardQueryDirty = true;
       this._cancelBoardPage();
-      retryPending ||= retry;
       if (firstRead) {
         pending = true;
         if (firstRead.key !== plan.key) firstRead.controller.abort(new Error('Board changed'));
@@ -162,15 +182,16 @@ export function kontoraBoardQuery() {
       const request = firstRead = { controller, key: plan.key, revision, progressEvents: new Map() };
       const refreshSources = retryPending;
       retryPending = false;
-      const current = () => firstRead === request && !controller.signal.aborted && !this._appDestroyed && !this.needsAuth && plan.key === this.scopedBoardSignature();
+      const current = () => firstRead === request && !controller.signal.aborted && !this._appDestroyed && !this.needsAuth &&
+        (!this.boardAwaitingRefresh || request.revision === revision) && plan.key === this.scopedBoardSignature();
       const recordTime = search.begin();
-      const opening = !refreshSources && bootstrap?.current();
+      const eventRead = !bootstrap && !refreshSources ? this._eventBoardRead?.(plan, controller, current) : null;
       const page = opening ? Promise.resolve(bootstrap.board)
-        : this.readBoardQuery(this.boardSnapshotQuery(plan, refreshSources), controller, current);
+        : eventRead ?? this.readBoardQuery(this.boardSnapshotQuery(plan, refreshSources), controller, current);
       request.promise = page
         .then(async data => {
           if (!current()) return;
-          const assembled = await this._restorePhoneBoardDepth(plan, data, controller, current);
+          const assembled = await this._restorePhoneBoardDepth(plan, data, controller, current, refreshSources);
           if (!current()) return;
           recordTime();
           if (opening) {
@@ -182,11 +203,14 @@ export function kontoraBoardQuery() {
           }
           const snapshot = this._applyBoardProgressEvents(assembled, request.progressEvents);
           this._acceptScopedBoard(plan, snapshot);
-          if (request.revision === revision && !pending) this.boardQueryDirty = false;
+          if (request.revision === revision && !pending) {
+            this.boardQueryDirty = false;
+            this.boardAwaitingRefresh = false;
+          }
           return snapshot;
         }).catch(error => {
           if (firstRead !== request || this._appDestroyed || this.needsAuth || plan.key !== this.scopedBoardSignature() ||
-              controller.signal.reason?.message === 'Board changed') return;
+              (this.boardAwaitingRefresh && request.revision !== revision) || controller.signal.reason?.message === 'Board changed') return;
           this.ticketsLoadError = error.message;
           throw error;
         }).finally(() => {
@@ -209,7 +233,7 @@ export function kontoraBoardQuery() {
         this.boardRequestOptions(body)), controller);
     },
 
-    async _restorePhoneBoardDepth(plan, data, controller, current) {
+    async _restorePhoneBoardDepth(plan, data, controller, current, retry) {
       if (plan.query.view !== 'phone-column' || !phoneGroupDepth.size || !data.windows?.length) return data;
       const windows = new Map(data.windows.map(page => [windowKey(page.column, page.group), page]));
       for (let depth = 1; current(); depth++) {
@@ -219,6 +243,10 @@ export function kontoraBoardQuery() {
           return key && phoneGroupDepth.get(key) > depth && page?.continue ? [{ ...w, continue: page.continue }] : [];
         });
         if (!more.length) break;
+        if (!retry && globalThis.document?.hidden) {
+          this.invalidateBoardQuery();
+          return data;
+        }
         let next;
         try {
           next = await this.readBoardQuery({ ...plan.query, windows: more }, controller, current);
@@ -394,10 +422,9 @@ export function kontoraBoardQuery() {
         }
       }
       for (const col of this.columns) {
-        // SSE can change a loaded card's wait before the next page refresh.
-        const waitingFirst = col.key === 'in_progress';
-        if (board[col.key] && (waitingFirst || affected.has(col.key))) {
-          this._sortColumn(board[col.key], col.statuses, waitingFirst);
+        // SSE can move a loaded card between sections before the next page refresh.
+        if (board[col.key] && (col.key === 'in_progress' || col.key === 'done' || affected.has(col.key))) {
+          this._sortColumn(board[col.key], col.statuses, true);
         }
       }
       this._board = board;

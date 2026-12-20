@@ -39,6 +39,53 @@ function lookupApp(t, ...mixins) {
 
 const row = (id, fields = {}) => ({ id, source: 'primary', title: id, status: 'open', ...fields });
 
+test('a hidden epic rail drops late results and retries without reloading the open epic on return', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  globalThis.document = { hidden: false };
+  t.after(() => { delete globalThis.document; });
+  const { state, requests } = lookupApp(t, kontoraBoardQuery(), kontoraEpics(), { renderBoard() {} });
+  const ticket = row('parent', { kind: 'epic', can_control: true });
+  state.epicRefreshLookup();
+  requests[0].reply({ epics: [{ ticket }] });
+  await setImmediate();
+  assert.equal(state.epics[0].id, ticket.id);
+  state.epicRefreshLookup();
+  state.ticketLookupRefresh(ticket);
+  state.selectedEpic = ticket;
+  document.hidden = true;
+  t.mock.timers.tick(100);
+  assert.equal(requests[1].signal.aborted, true);
+  assert.deepEqual(state.epics, []);
+  assert.deepEqual(requests[2].body, { mode: 'epic', epic_id: ticket.id });
+  requests[2].reply({ epic: { ticket: { ...ticket, can_control: false }, children: [] } });
+  await setImmediate();
+  assert.equal(state.selectedEpic.can_control, false);
+  document.hidden = false;
+  state.resumeHiddenBoard();
+  state.resumeHiddenBoard();
+  state.selectedEpic = null;
+  assert.equal(requests.length, 4);
+  assert.equal(requests[3].body.mode, 'epics');
+  requests[1].reply({ epics: [{ ticket }] });
+  requests[3].reply({});
+  await setImmediate();
+  assert.deepEqual(state.epics, []);
+  assert.equal(state.epicRailError, true);
+  state._epicRefreshRail();
+  requests[4].reply({ epics: [{ ticket: row('new') }] });
+  await setImmediate();
+  assert.equal(state.epicRailError, false);
+  assert.equal(state.epics[0].id, 'new');
+  document.hidden = true;
+  state.ticketLookupRefresh(ticket);
+  assert.deepEqual(state.epics, []);
+  document.hidden = false;
+  state.resumeHiddenBoard();
+  t.mock.timers.tick(100);
+  assert.equal(requests.length, 6);
+  assert.equal(requests[5].body.mode, 'epics');
+});
+
 test('a replaced search owns both the HTTP body and the applied result', async t => {
   const { state, requests } = lookupApp(t);
   const applied = [];

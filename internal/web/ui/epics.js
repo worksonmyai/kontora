@@ -55,9 +55,11 @@ var EPIC_GROUPS = [
 
 export function kontoraEpics() {
   const sortableLists = new Map();
+  let railDeferred = false;
   return {
     // The rail has its own rollups. Only the open epic loads children.
     epics: [],
+    epicRailError: false,
     _epicScope: null,
     _epicMembershipSeq: 0,
     _epicCandidateResults: null,
@@ -310,12 +312,39 @@ export function kontoraEpics() {
 
     // ---- scoped reads -----------------------------------------------------
 
-    epicRefreshLookup() {
+    epicRefreshLookup({ rail = true } = {}) {
       if (!this.boardScoped || this.currentView !== 'board') return;
+      if (rail) this._epicRefreshRail();
+      if (this.selectedEpic) void this._epicLoadScope(this.selectedEpic.id);
+      if (this.epicCandidateOpen) this.epicSearchCandidates(this.epicCandidateQuery);
+    },
+
+    _epicResumeRail() {
+      if (railDeferred) this._epicRefreshRail();
+    },
+
+    _epicRefreshRail() {
+      if (!this.boardScoped || this.currentView !== 'board' || this._appDestroyed || this.needsAuth) return;
+      this.epicRailError = false;
+      if (globalThis.document?.hidden) {
+        this.ticketLookupCancel('epic-rail');
+        if (!railDeferred) {
+          railDeferred = true;
+          this.epics = [];
+          this._epicRollup = {};
+        }
+        return;
+      }
+      if (railDeferred && !this.boardAwaitingRefresh) this.renderBoard();
+      railDeferred = false;
       void this.ticketLookupRun('epic-rail', { mode: 'epics' }, {
         current: () => this.currentView === 'board',
+        fail: () => { this.epicRailError = true; },
         apply: data => {
-          if (!Array.isArray(data.epics)) return;
+          if (!Array.isArray(data.epics)) {
+            this.epicRailError = true;
+            return;
+          }
           const before = this._epicRollup;
           this.epics = data.epics.map(row => row.ticket);
           this._epicRollup = Object.fromEntries(data.epics.map(row => [row.ticket.id, this._epicLookupRollup(row)]));
@@ -324,8 +353,6 @@ export function kontoraEpics() {
           if (!this._sameEpicBreadcrumbs(before, this._epicRollup)) this.renderBoard();
         },
       });
-      if (this.selectedEpic) void this._epicLoadScope(this.selectedEpic.id);
-      if (this.epicCandidateOpen) this.epicSearchCandidates(this.epicCandidateQuery);
     },
 
     // What a card's epic breadcrumb draws.

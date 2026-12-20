@@ -27,6 +27,7 @@ export function kontoraTicketLookup() {
   let refFlush = false;
   let proseQueued = 0;
   let refreshTimer = null;
+  let refreshRail = false;
 
   return {
     _ticketLookupRefVersion: 0,
@@ -199,13 +200,15 @@ export function kontoraTicketLookup() {
         ++this._ticketLookupRefEpoch;
         ++this._ticketLookupRefVersion;
       }
+      refreshRail = !globalThis.document?.hidden;
+      if (!refreshRail) this._epicRefreshRail?.();
       if (refreshTimer !== null) return;
       refreshTimer = setTimeout(() => {
         refreshTimer = null;
         if (this._appDestroyed || this.needsAuth) return;
         this.paletteRefreshLookup?.();
         this.assistantRefreshMentions?.();
-        this.epicRefreshLookup?.();
+        this.epicRefreshLookup?.({ rail: refreshRail });
         this.settingsRefreshTicketCounts?.();
         this.createRefreshParentLookup?.();
       }, LOOKUP_DEBOUNCE_MS);

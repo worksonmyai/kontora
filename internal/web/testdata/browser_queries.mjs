@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
+import { cardStateKey } from '../ui/card_state.js';
 
 const progressStatuses = ['in_progress', 'paused', 'todo'];
 const builtinStatuses = ['open', ...progressStatuses, 'human_review', 'done', 'cancelled'];
@@ -13,7 +14,7 @@ const compareIdentity = (a, b) => order(folderOf(a), folderOf(b)) || order(a.id,
 const passive = t => primary(t) && t.kind === 'epic' && t.epic_execution !== 'agent';
 const active = t => !passive(t) && (t.execution_active ?? t.status === 'in_progress');
 const waiting = t => primary(t) && t.kontora && t.waiting_for_input && active(t) && !passive(t);
-const mergeRank = t => t.merge_state === 'unmerged' ? 0 : t.merge_state === 'merged' ? 2 : 1;
+const sectionRank = { waiting: -1, running: 0, queued: 1, paused: 2, idle: 3, unmerged: 0, done: 1, merged: 2 };
 const millis = value => Date.parse(value) || 0;
 const order = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 const rankProgress = t => progressStatuses.includes(t.status) ? progressStatuses.indexOf(t.status) : 99;
@@ -37,10 +38,18 @@ function checkActivityRange(range) {
     (to_ms == null || Number.isInteger(to_ms)) && (from_ms ?? -Infinity) <= (to_ms ?? Infinity));
 }
 
-function listSort(rows, { review = false, merge = false, ranked = false } = {}) {
-  const time = t => millis(review ? reviewTime(t) : (active(t) && t.started_at) || t.created_at);
-  return rows.sort((a, b) => (merge ? mergeRank(a) - mergeRank(b) : 0) ||
-    (ranked ? rankProgress(a) - rankProgress(b) : 0) || time(b) - time(a) ||
+function listSort(rows, column, states) {
+  const time = t => millis(column === 'human_review' ? reviewTime(t) : (active(t) && t.started_at) || t.created_at);
+  const waitTime = t => t.waiting_since ? Date.parse(t.waiting_since) : Infinity;
+  const sectionOrder = (a, b) => {
+    if (!states || (column !== 'in_progress' && column !== 'done')) return 0;
+    const left = states.get(a), right = states.get(b);
+    if (left !== right) return sectionRank[left] - sectionRank[right];
+    if (left === 'waiting') return order(waitTime(a), waitTime(b)) || rankProgress(a) - rankProgress(b);
+    return 0;
+  };
+  return rows.sort((a, b) => sectionOrder(a, b) ||
+    (!states && column === 'in_progress' ? rankProgress(a) - rankProgress(b) : 0) || time(b) - time(a) ||
     order(a.title, b.title) || order(a.id, b.id) || order(folderOf(a), folderOf(b)));
 }
 
@@ -162,7 +171,7 @@ export function scopedQueries({ records, sources, config, projectName, projectFo
       project: projectForPath(path)?.name, parent: parent ? { id: parent.id } : undefined, execution_active: active(t) };
   };
 
-  function board(query) {
+  function board(query, now = Date.now()) {
     checkFields(query, ['view', 'text', 'activity', 'activity_facets', ...facetKeys, 'flags', 'source', 'column', 'project_pick', 'agent_pick',
       'needs_input', 'group_by', 'day', 'time_zone', 'retry', 'excluded', 'windows', 'projection']);
     assert.ok(['desktop', 'phone-home', 'phone-column'].includes(query.view));
@@ -207,13 +216,18 @@ export function scopedQueries({ records, sources, config, projectName, projectFo
     const withoutProject = inSource.filter(t => inView(t) && (!query.needs_input || waiting(t)) && matches(t, query, facetValue));
     const picked = t => !query.project_pick || projectName(t) === query.project_pick;
     const matched = withoutProject.filter(picked);
-    const byColumn = Object.fromEntries(columns.map(col => [col, listSort(matched.filter(t => columnOf(t) === col), {
-      review: col === 'human_review', merge: col === 'done' && query.view === 'desktop', ranked: col === 'in_progress',
-    })]));
+    const helpers = { executionActive: active, needsLiveInput: waiting, reviewFinishedAt: reviewTime, now };
+    const states = query.view === 'desktop' ? new Map(matched.map(t => [t, cardStateKey(t, helpers)])) : null;
+    const byColumn = Object.fromEntries(columns.map(col => [col, listSort(matched.filter(t => columnOf(t) === col), col, states)]));
     const columnCounts = Object.fromEntries(columns.map(col => {
       const rows = byColumn[col];
+      const counts = counter();
+      if (states && ['open', 'in_progress', 'human_review', 'done'].includes(col)) {
+        for (const t of rows) inc(counts, states.get(t));
+      }
       const oldest = col === 'human_review' ? Math.min(...rows.map(t => Date.parse(reviewTime(t))).filter(Number.isFinite)) : Infinity;
       return [col, { total: rows.length, unfiltered: inSource.filter(t => columnOf(t) === col).length,
+        ...(Object.keys(counts).length ? { states: counts } : {}),
         ...(col === 'done' ? { unmerged: rows.filter(t => t.merge_state === 'unmerged').length } : {}),
         ...(Number.isFinite(oldest) ? { oldest: new Date(oldest).toISOString() } : {}) }];
     }));

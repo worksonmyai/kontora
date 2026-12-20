@@ -59,6 +59,8 @@ export function statsDerive(payload) {
 }
 
 export function kontoraStats() {
+  let pending = false;
+  let missedPoll = false;
   return {
     // What the assistant is told about the Stats view. Null anywhere else, so a
     // question asked from the board is not answered about a window it cannot
@@ -115,12 +117,21 @@ export function kontoraStats() {
         // gotoView clears the timer on the way out. This is the backstop for
         // a timer that somehow outlives the view.
         if (this.currentView !== 'stats') { this.closeStats(); return; }
-        this.fetchStats();
+        missedPoll = true;
+        this.statsResume();
       }, STATS_POLL_MS);
+    },
+
+    statsResume() {
+      if (!missedPoll || document.hidden || this.needsAuth || this._appDestroyed) return;
+      missedPoll = false;
+      if (pending) return;
+      return this.fetchStats();
     },
 
     closeStats() {
       if (this._statsTimer === null) return;
+      missedPoll = false;
       clearInterval(this._statsTimer);
       this._statsTimer = null;
     },
@@ -137,6 +148,7 @@ export function kontoraStats() {
       if (!this.stats) this.statsLoading = true;
       // Two filter changes in a row leave two requests in flight, and the
       // first can answer last. Only the newest one is allowed to land.
+      pending = true;
       const seq = ++this._statsSeq;
       const current = () => seq === this._statsSeq && !this._appDestroyed && !this.needsAuth;
       const project = this.statsProject;
@@ -175,7 +187,10 @@ export function kontoraStats() {
         if (!current()) return;
         this.statsError = String((e && e.message) || e);
       } finally {
-        if (seq === this._statsSeq) this.statsLoading = false;
+        if (seq === this._statsSeq) {
+          pending = false;
+          this.statsLoading = false;
+        }
       }
     },
 

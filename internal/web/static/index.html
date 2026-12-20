@@ -227,10 +227,6 @@
     .copyable { cursor: pointer; border-bottom: 1px dashed rgba(var(--surface-600), 0.5); transition: color 0.15s, border-color 0.15s; }
     .copyable:hover { border-color: rgba(var(--accent), 0.5); }
 
-    .card-glyph-running { color: hsl(var(--st-progress)); }
-    .card-glyph-paused  { color: hsl(var(--st-paused) / 0.8); }
-    .card-glyph-todo    { color: rgba(var(--accent-dim), 0.8); }
-
     /* Horizontal-scroll affordance on the kanban board container. */
     .board-scroll { position: relative; }
     .board-scroll.has-overflow-right::after {
@@ -363,7 +359,7 @@
       line-height: 1.4;
     }
 
-    .machine-tag, .remote-owner-tag {
+    .machine-tag {
       display: inline-flex;
       flex-shrink: 0;
       align-items: center;
@@ -379,7 +375,7 @@
       border: 1px solid hsl(var(--pipe-h) / 0.28);
     }
     button.machine-tag:hover { background: hsl(var(--pipe-h) / 0.18); }
-    :is(.machine-tag, .remote-owner-tag) svg { width: 10px; height: 10px; flex-shrink: 0; stroke-width: 2.2; }
+    .machine-tag svg { width: 10px; height: 10px; flex-shrink: 0; stroke-width: 2.2; }
     .machine-identity {
       display: inline-flex;
       align-items: center;
@@ -526,23 +522,7 @@
     .kt-card.menu-open { overflow: visible; content-visibility: visible; z-index: 12; }
     .kt-card.menu-open .card-menu { display: block; }
     .kt-card:is(:hover, :focus-within, .menu-open) .card-menu-btn { opacity:1; }
-    .card-row1 { min-height:16px; }
     .card-title { margin:0; text-wrap:pretty; overflow-wrap:anywhere; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
-    .card-pipe { flex-shrink:0; max-width:60%; overflow:hidden; text-overflow:ellipsis; font-size:10px; letter-spacing:.05em; text-transform:uppercase; white-space:nowrap; color:hsl(var(--pipe-h, 240 10% 55%)); transition:opacity .15s; }
-    /* Fade the pipeline label without moving it. On coarse pointers, reserve room for both controls. */
-    .kt-card.has-menu .card-row1:not(:has(.card-pipe)) { padding-right:28px; }
-    .kt-card.has-menu:is(:hover, :focus-within, .menu-open) .card-pipe { opacity:0; }
-    @media (pointer:coarse) {
-      .kt-card.has-menu .card-menu-btn { opacity:1; }
-      .kt-card.has-menu .card-row1 { padding-right:28px; }
-      .kt-card.has-menu:is(:hover, :focus-within, .menu-open) .card-pipe { opacity:1; }
-    }
-    .card-stage { display:flex; flex:1 1 auto; align-items:center; gap:8px; min-width:0; font-family:'JetBrains Mono', monospace; font-size:10.5px; line-height:16px; }
-    .card-stage-track { flex:1; display:flex; gap:3px; min-width:40px; }
-    .card-seg { flex:1; height:3px; border-radius:9999px; background:rgba(var(--surface-700),1); }
-    .card-seg[data-state="done"] { background:hsl(var(--st-progress) / 0.45); }
-    .card-seg[data-state="current"] { background:hsl(var(--st-progress)); }
-
     /* "running" pill in the top header */
     .running-pill {
       display: inline-flex; align-items: center; gap: 7px;
@@ -647,8 +627,7 @@
       0%, 100% { box-shadow: 0 0 0 2px hsl(var(--st-review) / .08); }
       50% { box-shadow: 0 0 0 2px hsl(var(--st-review) / .3); }
     }
-    .kt-card.is-waiting .card-seg[data-state="current"] { background: hsl(var(--st-review)); }
-    .kt-card.is-waiting :is(.card-glyph-waiting, .card-footer, .card-footer span.text-tx-3, .card-epic .num, .card-menu-btn),
+    .kt-card.is-waiting :is(.card-epic .num, .card-menu-btn),
     .kt-card.is-waiting .card-pr-link:not(:hover) {
       color: var(--waiting-muted);
     }
@@ -659,20 +638,8 @@
       border-radius: 7px;
       background: hsl(var(--st-review) / .10);
     }
-    .card-ask-head {
-      display: flex; align-items: center; gap: 6px;
-      color: hsl(var(--st-review));
-      font: 600 12px/16px var(--font-body);
-    }
-    .card-ask-head svg { flex-shrink: 0; }
-    .card-ask-label { margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .card-ask-since {
-      flex: none;
-      font: 500 10.5px/16px var(--font-technical);
-      font-variant-numeric: tabular-nums;
-    }
     .card-ask-reply {
-      flex: none; margin-left: 2px;
+      flex: none; align-self: flex-end;
       display: inline-flex; align-items: center; gap: 5px;
       height: 24px; padding: 0 9px;
       border: 1px solid hsl(var(--st-review) / .5);
@@ -692,70 +659,122 @@
     }
     .card-ask-q.is-fallback { color: var(--waiting-muted); }
     .card-ask-tool { color: rgb(var(--tx-2)); font: 11px/1 var(--font-technical); }
-    .col-head-attn {
-      margin-block: -2px;
-      display: inline-flex; align-items: center; gap: 6px;
-      height: 20px; padding: 0 8px;
-      border: 1px solid hsl(var(--st-review) / .38);
-      border-radius: 9999px;
-      background: hsl(var(--st-review) / .12);
-      color: hsl(var(--st-review));
-      font: 500 10.5px/1 var(--font-technical);
-      font-variant-numeric: tabular-nums;
-      white-space: nowrap;
-      cursor: pointer;
-    }
-    .col-head-attn:hover { border-color: hsl(var(--st-review) / .6); }
-    .col-head-attn[aria-pressed="true"] { background: hsl(var(--st-review) / .22); border-color: hsl(var(--st-review) / .7); }
-    :is(.card-ask-reply, .col-head-attn):focus-visible { outline: 2px solid rgb(var(--accent)); outline-offset: 1px; }
+    .card-ask-reply:focus-visible { outline: 2px solid rgb(var(--accent)); outline-offset: 1px; }
 
-    .merge-chip, .merged-mark {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 10px;
-      line-height: 1.5;
-      overflow-wrap: anywhere;
-    }
-    .merge-chip {
-      max-width: 100%;
-      padding: 1px 7px;
-      border: 1px solid hsl(var(--st-review) / .28);
-      border-radius: 9999px;
-      background: hsl(var(--st-review) / .12);
-      color: hsl(var(--st-review));
-    }
-    .merge-chip svg, .merged-mark svg { flex-shrink: 0; }
-    .merge-chip .base { color: rgb(var(--tx-3)); }
-    .merged-mark, .kt-card.is-merged .text-tx-log { color: rgb(var(--tx-3)); }
-    .kt-card.is-merged:not(:hover, :focus-within, .is-selected, .menu-open) {
-      background-color: rgba(var(--surface-900), .62);
-      border-color: rgba(var(--edge-card), .62);
-    }
-    .kt-card.is-merged:not(:hover, :focus-within, .is-selected, .menu-open) .card-title { color: rgb(var(--tx-2)); }
     .board-column-cards > :not([hidden]) ~ :not([hidden]) { margin-top: .5rem; }
-    #board-cols .col-divider {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      margin-top: 14px;
-      flex-shrink: 0;
-      font: 10px 'JetBrains Mono', monospace;
+    :is(.kt-card, .kt-seg, .kt-legend)[data-state="waiting"],
+    :is(.kt-card, .kt-seg, .kt-legend)[data-state="review"],
+    :is(.kt-card, .kt-seg, .kt-legend)[data-state="unmerged"]  { --k: hsl(var(--st-review)); }
+    :is(.kt-card, .kt-seg, .kt-legend)[data-state="running"]   { --k: hsl(var(--st-progress)); }
+    :is(.kt-card, .kt-seg, .kt-legend)[data-state="queued"]    { --k: rgb(var(--accent-bright)); }
+    :is(.kt-card, .kt-seg, .kt-legend)[data-state="open"],
+    :is(.kt-card, .kt-seg, .kt-legend)[data-state="scheduled"] { --k: hsl(var(--st-open)); }
+    :is(.kt-card, .kt-seg, .kt-legend)[data-state="paused"]    { --k: hsl(var(--st-paused)); }
+    :is(.kt-card, .kt-seg, .kt-legend)[data-state="idle"],
+    :is(.kt-card, .kt-seg, .kt-legend)[data-state="other"]     { --k: rgb(var(--tx-3)); }
+    :is(.kt-card, .kt-seg, .kt-legend)[data-state="stale"]     { --k: rgb(var(--warn)); }
+    :is(.kt-card, .kt-seg, .kt-legend)[data-state="merged"],
+    :is(.kt-card, .kt-seg, .kt-legend)[data-state="done"]      { --k: hsl(var(--st-done)); }
+    :is(.kt-card, .kt-seg, .kt-legend)[data-state="cancelled"] { --k: hsl(var(--st-cancel)); }
+
+    .kt-state-line {
+      display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 20px;
+      font: 11px/16px 'JetBrains Mono', monospace;
+    }
+    .kt-state {
+      display: inline-flex; align-items: center; gap: 5px; flex: none; box-sizing: border-box;
+      height: 20px; padding: 0 2px 0 0; border: 1px solid transparent; border-radius: 9999px;
+      color: var(--k); font: 600 11.5px/1 'DM Sans', sans-serif; white-space: nowrap;
+    }
+    .kt-state svg { flex: none; display: block; }
+    .kt-state-dot { flex: none; width: 6px; height: 6px; border-radius: 9999px; background: currentColor; }
+    .kt-card[data-tier="active"] .kt-state {
+      padding: 0 8px 0 7px;
+      background: color-mix(in srgb, var(--k) 12%, transparent);
+      border-color: color-mix(in srgb, var(--k) 32%, transparent);
+    }
+    .kt-card[data-tier="attention"] .kt-state {
+      padding: 0 8px 0 7px;
+      background: color-mix(in srgb, var(--k) 18%, transparent);
+      border-color: color-mix(in srgb, var(--k) 50%, transparent);
+    }
+    .kt-state-detail { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: rgb(var(--tx-3)); }
+    .kt-state-retry { flex: none; padding: 0 5px; border-radius: 4px; font-size: 10px; color: rgb(var(--err)); background: rgba(var(--err), .15); }
+    .kt-state-time { flex: none; color: rgb(var(--tx-log)); font-variant-numeric: tabular-nums; transition: opacity .15s; }
+    .kt-state-time.is-tinted { color: var(--k); }
+
+    .kt-card.has-menu:is(:hover, :focus-within, .menu-open) .kt-state-time { opacity: 0; }
+    @media (pointer: coarse) {
+      .kt-card.has-menu .card-menu-btn { opacity: 1; }
+      .kt-card.has-menu .kt-state-line { padding-right: 28px; }
+      .kt-card.has-menu:is(:hover, :focus-within, .menu-open) .kt-state-time { opacity: 1; }
+    }
+
+    .kt-card[data-dim]:not(:hover, :focus-within, .is-selected, .menu-open) {
+      background-color: rgba(var(--surface-900), .55);
+      border-color: rgba(var(--edge-card), .7);
+    }
+    .kt-card[data-dim]:not(:hover, :focus-within, .is-selected, .menu-open) .card-title { color: rgb(var(--tx-2)); }
+    .kt-card[data-state="cancelled"] .card-title { color: rgb(var(--tx-3)); }
+    .kt-card[data-dim] :is(.kt-foot, .kt-state-time, .text-tx-log) { color: rgb(var(--tx-3)); }
+
+    .kt-track.card-stage-track { flex: none; display: flex; gap: 3px; min-width: 0; height: 3px; }
+    .kt-card .card-seg { flex: 1; height: 3px; border-radius: 9999px; background: rgb(var(--surface-700)); }
+    .kt-card .card-seg[data-state="done"] { background: color-mix(in srgb, var(--k) 45%, transparent); }
+    .kt-card .card-seg[data-state="current"] { background: var(--k); }
+
+    .kt-foot {
+      display: flex; align-items: center; gap: 7px; min-width: 0;
+      font: 10.5px/16px 'JetBrains Mono', monospace; color: rgb(var(--tx-log));
+    }
+    .kt-foot-left { display: contents; white-space: nowrap; }
+    .kt-foot-left > :last-child { margin-right: auto; }
+    .kt-foot-dot { flex: none; width: 7px; height: 7px; border-radius: 2px; background: hsl(var(--pipe-h)); }
+    .kt-foot-project { flex: 0 1 auto; min-width: 4ch; overflow: hidden; text-overflow: ellipsis; color: rgb(var(--tx-2)); }
+    .kt-foot-id { flex: none; max-width: calc(100% - 4ch - 48px); white-space: normal; }
+    .kt-foot:has(.kt-foot-machine) .kt-foot-id { max-width: calc(100% - 13ch - 55px); }
+    .kt-foot-id:has(.card-pr-link) { flex-shrink: 1; min-width: 10ch; }
+    .kt-foot-agent { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .kt-foot-machine {
+      display: inline-flex; align-items: center; gap: 4px; flex: 0 10 auto; min-width: 9ch; max-width: 45%;
+      padding: 0; border: 0; background: none; color: inherit; font: inherit; white-space: nowrap;
+    }
+    .kt-foot .kt-foot-machine.machine-tag { height: auto; flex-shrink: 10; max-width: 45%; padding: 0; border: 0; border-radius: 0; background: none; color: inherit; font: inherit; }
+    button.kt-foot-machine { cursor: pointer; }
+    button.kt-foot-machine:hover, .kt-foot .kt-foot-machine.machine-tag:hover { color: rgb(var(--tx-2)); background: none; }
+    .kt-foot-machine > span { overflow: hidden; text-overflow: ellipsis; }
+    .kt-foot-machine svg, .kt-foot-flow svg { flex: none; display: block; }
+    .kt-foot-flow { flex: none; display: inline-flex; }
+
+    #board-cols .col-divider.kt-section {
+      display: flex; align-items: center; flex-shrink: 0; user-select: none; gap: 8px; margin-top: 10px; padding: 0 2px;
+      font: 10.5px 'JetBrains Mono', monospace; letter-spacing: .07em; text-transform: uppercase;
       color: rgb(var(--tx-3));
-      user-select: none;
     }
-    .col-divider::before, .col-divider::after {
-      content: '';
-      flex: 1;
-      border-top: 1px solid rgb(var(--edge-card));
+    #board-cols .board-column-cards > .col-divider.kt-section:first-child { margin-top: 0; }
+    .col-divider.kt-section::after { content: ''; flex: 1; border-top: 1px solid rgb(var(--edge-card)); }
+    .kt-section-count { color: rgb(var(--tx-log)); letter-spacing: 0; }
+
+    .col-head.has-summary { border-bottom: 0; padding-bottom: 4px; margin-bottom: 0; }
+    .kt-col-sum { display: flex; flex-direction: column; gap: 7px; padding: 0 2px 10px; }
+    .kt-col-bar { display: flex; gap: 2px; height: 3px; }
+    .kt-seg { flex: var(--grow, 1) 1 0; min-width: 6px; border-radius: 9999px; background: var(--k); }
+    .kt-seg:is([data-state="paused"], [data-state="idle"], [data-state="merged"], [data-state="done"]) {
+      background: color-mix(in srgb, var(--k) 40%, transparent);
     }
-    .col-head-note[data-kind="unmerged"] {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      color: hsl(var(--st-review));
+    .kt-seg:is([data-state="open"], [data-state="review"]) { background: color-mix(in srgb, var(--k) 70%, transparent); }
+    .kt-legend-list { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; min-height: 20px; font-size: 12px; color: rgb(var(--tx-3)); }
+    .kt-legend {
+      display: inline-flex; align-items: center; gap: 5px; padding: 0; border: 0; background: none;
+      color: inherit; font: inherit; white-space: nowrap;
     }
+    button.kt-legend { cursor: pointer; border-radius: 4px; }
+    button.kt-legend:hover { color: rgb(var(--tx-hi)); }
+    button.kt-legend[aria-pressed="true"] { color: rgb(var(--tx-hi)); text-decoration: underline; text-underline-offset: 3px; }
+    button.kt-legend:focus-visible { outline: 2px solid rgb(var(--accent)); outline-offset: 2px; }
+    .kt-legend-mark { display: inline-flex; color: var(--k); }
+    .kt-legend-mark .kt-state-dot { width: 6px; height: 6px; }
+    .kt-legend-count { font-family: 'JetBrains Mono', monospace; color: rgb(var(--tx-hi)); }
 
     .workflow-release, .workflow-pane { --workflow-hue: var(--st-review); }
     .workflow-release[data-state="accepted"], .workflow-pane [data-state="done"] { --workflow-hue: var(--st-done); }
@@ -1121,30 +1140,6 @@
     .notify-chip[data-on][data-kind="inherit"] { color: rgba(var(--accent-bright), 1); background: rgba(var(--accent), 0.1); border-color: rgba(var(--accent), 0.5); }
     .notify-chip[data-on][data-kind="channel"] { color: rgba(var(--accent-bright), 1); background: rgba(var(--accent), 0.14); border-color: rgba(var(--accent), 0.5); }
 
-    /* Scheduled pickup on an Open card. It takes the open hue: the ticket is
-       still open, and the chip only says when it stops being. */
-    .sched-chip {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 10px;
-      line-height: 1.5;
-      padding: 1px 7px;
-      border-radius: 9999px;
-      flex: none;
-      color: hsl(var(--st-open));
-      background: hsl(var(--st-open) / 0.12);
-      border: 1px solid hsl(var(--st-open) / 0.28);
-      white-space: nowrap;
-    }
-    /* The distance half ("· 18h"). Dimmer than the time itself: the instant is
-       the fact, the distance is a convenience, and it goes stale between card
-       rebuilds because nothing ticks it. */
-    .sched-chip-rel { opacity: .62; }
-    /* A scheduled draft is parked, so it steps back and leaves an unscheduled
-       one the loudest card in the column. Distinct from cancelled (.6). */
-    .kt-card-scheduled { opacity: .72; }
     /* The chosen preset, and a field holding a schedule: both take the open
        hue, so every control that sets a pickup time reads as one group. */
     .sched-preset-on {
@@ -2665,18 +2660,20 @@
     <button type="button" class="min-h-11 text-accent" @click="pluginLoadCatalog()">Reload plugins</button>
   </div>
   <div x-show="isMobile && !loading && currentView === 'board' && mobileBoardListVisible()" x-cloak class="mobile-board-safe-top" aria-hidden="true"></div>
-  <div x-show="!loading && currentView === 'board' && !selectedTicket && !selectedEpic && (ticketsRefreshing || ticketsLoadError || ticketSourcesFailed() || (isMobile && mobileFreshnessMessage))" x-cloak
+  <div x-show="!loading && currentView === 'board' && !selectedTicket && !selectedEpic && (ticketsRefreshing || boardAwaitingRefresh || ticketsLoadError || ticketSourcesFailed() || epicRailError || (isMobile && mobileFreshnessMessage))" x-cloak
        class="ticket-refresh-banner shrink-0 px-4 py-2 font-mono text-[12px] text-warn border-b border-surface-700" data-mobile-sheet-background>
-    <div role="status" aria-label="Ticket refresh status" :tabindex="isMobile && (ticketsLoadError || ticketSourcesFailed()) ? 0 : null">
-      <p x-show="isMobile && mobileFreshnessMessage" x-text="mobileFreshnessMessage"></p>
-      <p x-show="ticketsRefreshing">Refreshing tickets…</p>
+    <div role="status" aria-label="Ticket refresh status" :tabindex="isMobile && (ticketsLoadError || ticketSourcesFailed() || epicRailError || mobileFreshnessRetry) ? 0 : null">
+      <p x-show="isMobile && mobileFreshnessMessage && !ticketsLoadError" x-text="mobileFreshnessMessage"></p>
+      <p x-show="(!isMobile || !mobileFreshnessMessage) && (ticketsRefreshing || (boardAwaitingRefresh && !ticketsLoadError))">Refreshing tickets…</p>
+      <p x-show="epicRailError">Could not refresh epics.</p>
       <p x-show="ticketsLoadError">Could not refresh the board.</p>
-      <p x-show="ticketsLoadError && ticketsLastLoaded !== null" x-text="'Showing results from ' + new Date(ticketsLastLoaded).toLocaleString()"></p>
+      <p x-show="ticketsLoadError && ticketsLastLoaded !== null && !boardAwaitingRefresh" x-text="'Showing results from ' + new Date(ticketsLastLoaded).toLocaleString()"></p>
       <p x-show="sourcesError" x-text="sourcesError"></p>
       <template x-for="source in ticketSources.filter(s => s.available === false)" :key="source.id">
         <p x-text="(source.path || source.id) + ': ' + (source.error || 'Folder unavailable')"></p>
       </template>
     </div>
+    <button type="button" x-show="epicRailError" @click="_epicRefreshRail()" class="px-2 py-2 text-accent underline">Retry epics</button>
     <button type="button" x-show="ticketsLoadError || ticketSourcesFailed() || (isMobile && mobileFreshnessRetry)"
             @click="isMobile && mobileFreshnessRetry ? retryMobileFreshness() : refreshTickets({ retrySources: true })"
             :disabled="ticketsRefreshing" class="px-2 py-2 text-accent underline">Retry</button>
@@ -3071,14 +3068,14 @@
 
     <!-- Kanban board -->
     <div x-data="boardOverflowOwner('x')"
-         class="board-scroll flex-1 overflow-x-auto overflow-y-hidden"
+         class="board-scroll flex-1 overflow-x-auto overflow-y-hidden" :style="{ visibility: boardAwaitingRefresh ? 'hidden' : '' }"
          :class="hasOverflowRight ? 'has-overflow-right' : ''">
       <div id="board-cols" class="flex gap-[14px] p-4 h-full min-w-0">
         <template x-for="col in expandedColumns()" :key="col.key">
           <div class="kanban-col flex flex-col h-full relative flex-1 min-w-[280px] basis-0"
                :style="'--col-tint: ' + (col.tint || '240 10% 55%')"
                x-data="{ colHover: false }" @mouseenter="colHover = true" @mouseleave="colHover = false">
-            <div class="col-head" tabindex="-1" role="group" :aria-label="col.label + ' column'" :data-status="col.key">
+            <div class="col-head" :class="colSummary(col.key) ? 'has-summary' : ''" tabindex="-1" role="group" :aria-label="col.label + ' column'" :data-status="col.key">
               <span class="col-head-label" :data-tip="col.tip" x-text="col.label"></span>
               <span class="col-head-count num" x-text="colCount(col.key)"></span>
               <button x-show="col.key === 'open' && colHover"
@@ -3092,19 +3089,9 @@
                           class="truncate rounded-md border border-edge-input px-2 py-1 text-xs text-tx-hi hover:bg-surface-800"
                           :title="reviewQueueLauncherLabel()" x-text="reviewQueueLauncherLabel()"></button>
                 </template>
-                <template x-if="col.key === 'in_progress' && colNeedsInput(col.key)">
-                  <button type="button" class="col-head-attn"
-                          @click.stop="boardFilterEdit('is', 'needs-input')"
-                          :aria-pressed="boardNeedsInputFilterOn() ? 'true' : 'false'"
-                          :title="boardNeedsInputFilterOn() ? 'Show every ticket' : 'Show only tickets that need input'">
-                    <span class="waiting-dot" aria-hidden="true"></span>
-                    <span x-text="colNeedsInput(col.key) + (colNeedsInput(col.key) === 1 ? ' needs input' : ' need input')"></span>
-                  </button>
+                <template x-if="col.key === 'human_review'">
+                  <span class="col-head-note" x-show="colNote(col.key)" x-text="colNote(col.key)"></span>
                 </template>
-                <span x-show="colNote(col.key)" class="col-head-note" :data-kind="col.key === 'done' ? 'unmerged' : null">
-                  <svg x-show="col.key === 'done'" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>
-                  <span x-text="colNote(col.key)"></span>
-                </span>
                 <div class="relative" @click.outside="if (colMenuOpen === col.key) colMenuOpen = null">
                   <button type="button"
                           @click.stop="colMenuOpen = colMenuOpen === col.key ? null : col.key"
@@ -3128,6 +3115,38 @@
                 </div>
               </div>
             </div>
+            <template x-if="colSummary(col.key)">
+              <div class="kt-col-sum">
+                <div class="kt-col-bar" aria-hidden="true">
+                  <template x-for="seg in colSummary(col.key)?.segments || []" :key="seg.key">
+                    <span class="kt-seg" :data-state="seg.key" :style="'--grow: ' + seg.grow"></span>
+                  </template>
+                </div>
+                <div class="kt-legend-list" role="group" :aria-label="col.label + ' by state'">
+                  <template x-for="item in colSummary(col.key)?.items || []" :key="item.key">
+                    <span class="contents">
+                      <template x-if="item.filter">
+                        <button type="button" class="kt-legend" :data-state="item.key"
+                                @click="boardFilterEdit('is', item.filter)"
+                                :aria-pressed="boardFlagOn(item.filter) ? 'true' : 'false'"
+                                :title="boardFlagOn(item.filter) ? 'Remove this filter' : 'Show only these tickets'">
+                          <span class="kt-legend-mark" x-html="legendGlyph(item.key)"></span>
+                          <span class="kt-legend-count num" x-text="item.count"></span>
+                          <span x-text="item.text.slice(String(item.count).length + 1)"></span>
+                        </button>
+                      </template>
+                      <template x-if="!item.filter">
+                        <span class="kt-legend" :data-state="item.key">
+                          <span class="kt-legend-mark" x-html="legendGlyph(item.key)"></span>
+                          <span class="kt-legend-count num" x-text="item.count"></span>
+                          <span x-text="item.text.slice(String(item.count).length + 1)"></span>
+                        </span>
+                      </template>
+                    </span>
+                  </template>
+                </div>
+              </div>
+            </template>
             <div class="col-fade flex-1 min-h-0 flex flex-col relative"
                  x-data="boardOverflowOwner('y')"
                  :class="overflowBottom ? 'has-overflow-bottom' : ''">
@@ -8137,7 +8156,7 @@
     <!-- Keep the column mounted behind ticket detail so Back can restore the exact row and scroll offset. -->
     <template x-if="currentView === 'board' && (mobileBoardListVisible() || (mobileColumnKey && selectedTicket && !selectedEpic))">
     <div data-mobile-board-background x-ref="mobileCardList" class="mobile-ticket-list mobile-ios-list" tabindex="-1" data-compact-scroll
-         :hidden="!mobileBoardListVisible()">
+         :hidden="!mobileBoardListVisible() || boardAwaitingRefresh">
       <template x-if="!mobileColumnKey">
         <header class="mobile-ios-home-header">
           <div class="mobile-ios-top">

@@ -80,6 +80,7 @@ function todayDerive(data) {
 export function kontoraToday() {
   let read;
   let timer;
+  let missedPoll = false;
   let rewrite;
   return {
     today: null,
@@ -94,11 +95,22 @@ export function kontoraToday() {
     openToday() {
       this.closeToday();
       void this.fetchToday();
-      timer = setInterval(() => { if (!read) void this.fetchToday(); }, TODAY_POLL_MS);
+      timer = setInterval(() => {
+        missedPoll = true;
+        this.todayResume();
+      }, TODAY_POLL_MS);
+    },
+
+    todayResume() {
+      if (!missedPoll || document.hidden || this.needsAuth || this._appDestroyed) return;
+      missedPoll = false;
+      if (read) return;
+      return this.fetchToday();
     },
 
     closeToday() {
       clearInterval(timer);
+      missedPoll = false;
       read?.abort();
       rewrite?.abort();
       read = rewrite = null;

@@ -91,19 +91,24 @@ func ReadRefs(ctx context.Context, repo string) (Refs, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return Refs{}, fmt.Errorf("reading shallow boundary: %w", err)
 	}
-	out, err := mergeGit(ctx, repo, "for-each-ref", "--format=%(objectname)%00%(refname)%00%(symref)", "refs/heads", "refs/remotes")
+	out, err := mergeGit(ctx, repo, "for-each-ref", "--format=%(objectname)%00%(refname)%00%(symref)%00%(HEAD)", "refs/heads", "refs/remotes")
 	if err != nil {
 		return Refs{}, err
 	}
 	refs := Refs{OIDs: make(map[string]string), ShallowBoundary: string(shallow), symrefs: make(map[string]string)}
 	for line := range strings.Lines(out) {
 		fields := strings.Split(strings.TrimSuffix(line, "\n"), "\x00")
-		if len(fields) != 3 {
+		if len(fields) != 4 {
 			continue
 		}
 		refs.OIDs[fields[1]] = fields[0]
 		if fields[2] != "" {
 			refs.symrefs[fields[1]] = fields[2]
+		}
+		if fields[3] == "*" {
+			if branch, ok := strings.CutPrefix(fields[1], "refs/heads/"); ok {
+				refs.headBranch = branch
+			}
 		}
 		if fields[1] == "refs/remotes/origin/HEAD" {
 			if branch, ok := strings.CutPrefix(fields[2], "refs/remotes/origin/"); ok {
@@ -111,7 +116,8 @@ func ReadRefs(ctx context.Context, repo string) (Refs, error) {
 			}
 		}
 	}
-	if refs.defaultBranch == "" {
+	// An unborn branch has no ref for Git to mark, but it can have a remote-tracking ref.
+	if refs.defaultBranch == "" && refs.headBranch == "" {
 		out, err := mergeGit(ctx, repo, "symbolic-ref", "-q", "HEAD")
 		if err != nil && !gitExitOne(err) {
 			return Refs{}, err

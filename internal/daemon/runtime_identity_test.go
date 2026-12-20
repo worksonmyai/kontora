@@ -127,17 +127,61 @@ func journalTicketAlias(t *testing.T, path string) string {
 	return filepath.Join(alias, filepath.Base(path))
 }
 
-func TestGetConfigDoesNotWaitForUnresponsiveTmux(t *testing.T) {
-	h := newReloadHarness(t)
-	binDir := t.TempDir()
-	started := filepath.Join(binDir, "started")
-	require.NoError(t, os.WriteFile(filepath.Join(binDir, "tmux"), []byte(`#!/bin/sh
+func installTmuxSocketProbe(t *testing.T) string {
+	t.Helper()
+	bin := t.TempDir()
+	started := filepath.Join(bin, "started")
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "tmux"), []byte(`#!/bin/sh
 [ "$1" = -N ] && [ "$2" = display-message ] || exit 99
 printf ready > "$TEST_TMUX_STARTED"
 exec /bin/sleep 30
 `), 0o755))
-	t.Setenv("PATH", binDir)
+	t.Setenv("PATH", bin)
 	t.Setenv("TEST_TMUX_STARTED", started)
+	return started
+}
+
+func TestNoTmuxSocketDiscoveryWithoutWebListener(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		enabled bool
+	}{
+		{name: "disabled"},
+		{name: "port in use", enabled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newReloadHarness(t)
+			var port int
+			if tc.enabled {
+				ln, err := net.Listen("tcp", "127.0.0.1:0")
+				require.NoError(t, err)
+				defer ln.Close()
+				port = ln.Addr().(*net.TCPAddr).Port
+			}
+			started := installTmuxSocketProbe(t)
+			d := h.newDaemonWithConfig(t, h.yaml(configOpts{}), WithConfigOverride(func(cfg *config.Config) {
+				cfg.Web.Enabled = new(tc.enabled)
+				cfg.Web.Host = "127.0.0.1"
+				cfg.Web.Port = port
+			}))
+			stop := runDaemon(t, d)
+			require.Nil(t, d.webAddr.Load())
+			assert.Never(t, func() bool {
+				_, err := os.Stat(started)
+				return err == nil
+			}, 300*time.Millisecond, 10*time.Millisecond)
+			stop()
+			require.Nil(t, d.tmuxSocket.Load())
+			if tc.enabled {
+				require.Contains(t, h.logBuf.String(), "web server failed to listen")
+			}
+		})
+	}
+}
+
+func TestGetConfigDoesNotWaitForUnresponsiveTmux(t *testing.T) {
+	h := newReloadHarness(t)
+	started := installTmuxSocketProbe(t)
 	d := h.newDaemonWithConfig(t, h.yaml(configOpts{}), WithConfigOverride(func(cfg *config.Config) {
 		cfg.Web.Enabled = new(true)
 		cfg.Web.Host = "127.0.0.1"

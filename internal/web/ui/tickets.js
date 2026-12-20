@@ -1,3 +1,4 @@
+import { cardStateKey, COLUMN_SECTIONS } from './card_state.js';
 import { normalizeProjectPath } from './create.js';
 import { parsePRLink } from './pr_field.js';
 import { loadScreen } from './screens.js';
@@ -12,6 +13,8 @@ const SSE_OPEN_WAIT_MS = 1500;
 const TICKET_READ_TIMEOUT_MS = 10000;
 const FOREGROUND_GAP_MS = 15000;
 const BOARD_ACTIVITY_REFRESH_DELAY = 40;
+// A slow board must not hold the global counters until the normal read timeout.
+const EVENT_ACTIVITY_FALLBACK_MS = 250;
 
 function quoteShellArg(s) {
   return "'" + s.replaceAll("'", "'\\''") + "'";
@@ -173,6 +176,8 @@ export function kontoraTickets() {
   let activityFlight = null;
   let activityAgain = false;
   let activityTimer = null;
+  let eventActivity = null;
+  let boardFlushGeneration = 0;
   let streamGeneration = 0;
   let pageHidden = false;
   let openWaitTimer = null;
@@ -341,6 +346,13 @@ export function kontoraTickets() {
         this._ticketOffline = false;
         resume();
       };
+      const resumeDeferred = () => {
+        if (pageHidden || document.hidden || this.needsAuth || this._appDestroyed) return;
+        if (openWaitTimer === null) this.resumeHiddenBoard?.();
+        this.companionResume?.();
+        this.statsResume?.();
+        this.todayResume?.();
+      };
       const visibility = () => {
         if (document.hidden) {
           hiddenAt = Date.now();
@@ -351,6 +363,7 @@ export function kontoraTickets() {
           if (refreshOnReturn || (hiddenAt !== null &&
               (dirty || this.recheckOnShortReturn() || Date.now() - hiddenAt >= FOREGROUND_GAP_MS))) resume();
           else if (this.boardScoped) this.now = Date.now();
+          resumeDeferred();
           hiddenAt = null;
         }
       };
@@ -372,6 +385,10 @@ export function kontoraTickets() {
         hiddenAt = null;
         refreshOnReturn = false;
         this.connectSSE({ restored: true });
+        if (!document.hidden) {
+          this.statsResume?.();
+          this.todayResume?.();
+        }
       };
       refreshListeners = { online, offline, visibility, hide, show };
       document.addEventListener?.('visibilitychange', visibility);
@@ -880,16 +897,74 @@ export function kontoraTickets() {
       if (release) release();
     },
 
-    scheduleBoardActivityRefresh() {
+    scheduleBoardActivityRefresh({ ticketEvent = false } = {}) {
       if (!this.boardScoped || this.needsAuth || this._appDestroyed) return;
       if (activityFlight) {
         activityAgain = true;
-      } else if (activityTimer === null) {
+        return;
+      }
+      if (activityTimer === null) {
         activityTimer = setTimeout(() => {
           activityTimer = null;
           void this.refreshBoardActivity();
         }, BOARD_ACTIVITY_REFRESH_DELAY);
       }
+      if (ticketEvent && !this.loading && !document.hidden) {
+        const href = location.href, navigation = this._navigationSeq, generation = configGeneration, stream = streamGeneration;
+        eventActivity = () => href === location.href && navigation === this._navigationSeq && generation === configGeneration &&
+          stream === streamGeneration && !pageHidden && !document.hidden;
+      } else eventActivity = null;
+    },
+
+    // Ticket events queue the board first. If another read delays the board,
+    // the activity timer fires on its own and the board uses its normal query.
+    _eventBoardRead(plan, controller, current) {
+      const revision = this.configCache?.revision;
+      if (activityTimer === null || !eventActivity?.() || !Number.isSafeInteger(revision)) return null;
+      const owner = eventActivity, flush = boardFlushGeneration, stream = streamGeneration;
+      const fresh = () => current() && owner() && flush === boardFlushGeneration && revision === this.configCache?.revision;
+      const counters = ++activityGeneration;
+      clearTimeout(activityTimer);
+      activityTimer = eventActivity = null;
+      const ownsActivity = () => counters === activityGeneration && activityTimer === null &&
+        !pageHidden && stream === streamGeneration && !this.needsAuth && !this._appDestroyed;
+      const fallback = setTimeout(() => {
+        if (ownsActivity()) void this.refreshBoardActivity();
+      }, EVENT_ACTIVITY_FALLBACK_MS);
+      const query = this.boardSnapshotQuery(plan);
+      const options = this.boardRequestOptions({ config_revision: revision, board: query });
+      return this.ticketRead(signal => this.readTicketJSON('/api/bootstrap', signal, 'Failed to load board', fresh, options),
+        controller).catch(error => ({ reload: error.status === 409 })).then(async data => {
+        clearTimeout(fallback);
+        if (pageHidden || stream !== streamGeneration || this.needsAuth || this._appDestroyed) {
+          controller.abort(new Error('Board changed'));
+          return;
+        }
+        const valid = fresh();
+        if (valid && data?.config_revision === revision && Array.isArray(data.board?.windows)) {
+          if (ownsActivity()) this.applyBoardActivity(data.board);
+          return data.board;
+        }
+        if (ownsActivity()) void this.refreshBoardActivity();
+        if (controller.signal.aborted && controller.signal.reason?.message === 'Request timed out') throw controller.signal.reason;
+        if (!current()) return;
+        // A later flush already queued the next board. Do not start a second query for it.
+        if (flush !== boardFlushGeneration || document.hidden) {
+          controller.abort(new Error('Board changed'));
+          if (document.hidden) this.invalidateBoardQuery();
+          return;
+        }
+        if (valid && (data?.reload || (data?.config_revision != null && data.config_revision !== revision))) {
+          await this.readTicketColumnConfig();
+          if (!current()) return;
+          if (this.ticketColumnConfigFailed) throw new Error('Failed to load config');
+          this._deriveColumns();
+          controller.abort(new Error('Board changed'));
+          this.invalidateBoardQuery();
+          return;
+        }
+        return this.readBoardQuery(query, controller, current);
+      });
     },
 
     applyBoardActivity(data) {
@@ -904,11 +979,11 @@ export function kontoraTickets() {
       if (this.needsAuth || this._appDestroyed) return;
       activityGeneration++;
       clearTimeout(activityTimer);
-      activityTimer = null;
+      activityTimer = eventActivity = null;
       if (activityFlight) return activityFlight;
       activityFlight = this.ticketRead(signal => this.readTicketJSON('/api/board/activity', signal, 'Failed to load activity'))
         .then(data => {
-          if (this._appDestroyed || this.needsAuth) return;
+          if (this._appDestroyed || this.needsAuth || activityAgain) return;
           this.applyBoardActivity(data);
         }).catch(() => {
           // Keep the last metadata until a ticket event or refresh retries it.
@@ -1191,9 +1266,11 @@ export function kontoraTickets() {
       return ticket.finished_at || ticket.updated_at || ticket.created_at || '';
     },
 
-    // Desktop In progress and the scoped board query use the same wait order.
-    // Phone views and the palette keep their existing status order.
-    _sortColumn(list, statuses, waitingFirst = false) {
+    // Only the desktop board groups cards by state. The phone and palette sort by status.
+    _sortColumn(list, statuses, desktop = false) {
+      const sections = desktop && (statuses.includes('in_progress') ? COLUMN_SECTIONS.in_progress :
+        statuses.includes('done') ? COLUMN_SECTIONS.done : null);
+      const sectionRank = sections && new Map(sections.map(({ key }, i) => [key, i]));
       var ranked = statuses.length > 1;
       var isReview = statuses.length === 1 && statuses[0] === 'human_review';
       // Rank and timestamp per ticket rather than per comparison: a column of a
@@ -1202,12 +1279,11 @@ export function kontoraTickets() {
       var keys = new Map();
       for (var i = 0; i < list.length; i++) {
         var t = list[i];
-        var rank = 0;
-        if (ranked) {
-          rank = this._inflightRank[t.status];
-          if (rank === undefined) rank = 99;
-        }
-        const waiting = waitingFirst && this.needsLiveInput(t);
+        const state = sections ? cardStateKey(t, this) : '';
+        const waiting = state === 'waiting';
+        // Equal wait times still use the stored status as a tie-breaker.
+        let rank = ranked ? this._inflightRank[t.status] ?? 99 : 0;
+        if (state && !waiting) rank = sectionRank.get(state) ?? 99;
         const since = waiting ? Date.parse(t.waiting_since) : NaN;
         keys.set(t, {
           waiting,
@@ -1476,6 +1552,7 @@ export function kontoraTickets() {
     // A patched flush repaints only the columns the events patched; the board
     // query it invalidates repaints every column when it returns.
     scheduleBoardFlush({ patched = false } = {}) {
+      boardFlushGeneration++;
       if (!patched) repaintEvery = true;
       this._boardDirty = true;
       if (this.boardScoped) this.invalidateBoardQuery();
@@ -1645,6 +1722,7 @@ export function kontoraTickets() {
       on('assistant_chat_updated', () => this.assistantChatUpdated?.());
       on('companion_updated', () => { this.companionRefresh(); });
       on('ticket_sources_changed', () => {
+        boardFlushGeneration++;
         if (this.boardScoped) this.ticketLookupRefresh?.();
         if (this.boardScoped && this.scopedBoardPlan()) this.invalidateBoardQuery();
         else this.resyncTickets();
@@ -1661,7 +1739,7 @@ export function kontoraTickets() {
         const ticket = stampPluginRelease(JSON.parse(e.data));
         this.pluginTicketChanged?.(ticket.id);
         this.queueTicketUpdate(ticket, { fromEvent: true });
-        this.scheduleBoardActivityRefresh();
+        this.scheduleBoardActivityRefresh({ ticketEvent: true });
       });
       on('secondary_ticket_updated', (e) => {
         var payload = JSON.parse(e.data);
@@ -1685,7 +1763,6 @@ export function kontoraTickets() {
       on('ticket_deleted', (e) => {
         const ticket = JSON.parse(e.data);
         this.pluginTicketChanged?.(ticket.id);
-        this.scheduleBoardActivityRefresh();
         this._touchTicket(ticket);
         if (this.boardScoped) this.ticketLookupRefresh?.(ticket);
         const wasSelected = this.sameTicket(this.selectedTicket, ticket);
@@ -1704,6 +1781,7 @@ export function kontoraTickets() {
           this._flushTicketRelations();
         }
         this.scheduleBoardFlush();
+        this.scheduleBoardActivityRefresh({ ticketEvent: true });
       });
       on('activity_updated', e => this.activityUpdated(JSON.parse(e.data).id));
       on('terminal_ready', (e) => {

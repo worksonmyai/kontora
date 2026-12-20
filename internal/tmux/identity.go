@@ -84,8 +84,13 @@ func InspectWindowIdentity(id WindowIdentity) (bool, error) {
 }
 
 func InspectWindowIdentityContext(ctx context.Context, id WindowIdentity) (bool, error) {
+	windows, err := inspectServerWindows(ctx, id)
+	return windows[id.WindowID], err
+}
+
+func inspectServerWindows(ctx context.Context, id WindowIdentity) (map[string]bool, error) {
 	if err := id.validate(); err != nil {
-		return false, errors.Join(process.ErrTerminationUncertain, err)
+		return nil, errors.Join(process.ErrTerminationUncertain, err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -97,32 +102,30 @@ func InspectWindowIdentityContext(ctx context.Context, id WindowIdentity) (bool,
 	if err != nil {
 		// list-windows needs a session target even with -a.
 		if tmuxRejected(ctx, err) && string(out) == header+"\n" && stderr.String() == "no current target\n" {
-			return false, nil
+			return nil, nil
 		}
 		// An unreachable socket alone says nothing about the processes behind it.
 		// Only a dead server PID supplies absence evidence here.
 		if errors.Is(syscall.Kill(id.ServerPID, 0), syscall.ESRCH) {
-			return false, nil
+			return nil, nil
 		}
-		return false, errors.Join(process.ErrTerminationUncertain, fmt.Errorf("inspecting tmux identity: %s: %w", strings.TrimSpace(string(out)+stderr.String()), err))
+		return nil, errors.Join(process.ErrTerminationUncertain, fmt.Errorf("inspecting tmux identity: %s: %w", strings.TrimSpace(string(out)+stderr.String()), err))
 	}
 	if stderr.Len() != 0 {
-		return false, errors.Join(process.ErrTerminationUncertain, fmt.Errorf("unexpected tmux inspection diagnostics: %q", stderr.String()))
+		return nil, errors.Join(process.ErrTerminationUncertain, fmt.Errorf("unexpected tmux inspection diagnostics: %q", stderr.String()))
 	}
 	lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
 	if lines[0] != header {
-		return false, errors.Join(process.ErrTerminationUncertain, fmt.Errorf("tmux server identity changed"))
+		return nil, errors.Join(process.ErrTerminationUncertain, fmt.Errorf("tmux server identity changed"))
 	}
-	present := false
+	windows := make(map[string]bool, len(lines)-1)
 	for _, line := range lines[1:] {
 		if !numericID(line, "@") {
-			return false, errors.Join(process.ErrTerminationUncertain, fmt.Errorf("invalid tmux window listing"))
+			return nil, errors.Join(process.ErrTerminationUncertain, fmt.Errorf("invalid tmux window listing"))
 		}
-		if line == id.WindowID {
-			present = true
-		}
+		windows[line] = true
 	}
-	return present, nil
+	return windows, nil
 }
 
 // KillWindowIdentity destroys the window across all linked viewer sessions.

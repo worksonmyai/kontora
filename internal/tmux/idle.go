@@ -109,27 +109,8 @@ func idleLoop(ctx context.Context, tm idleTmux, p RunParams, startedAt time.Time
 	// synthetic idle latched on the server if the client had already exited.
 	defer cancel()
 
-	windowGone := make(chan error, 1)
-	go func() {
-		ticker := time.NewTicker(pollInterval)
-		defer ticker.Stop()
-		failures := inspectFailures{window: p.inspectRetryWindow()}
-		for {
-			select {
-			case <-ticker.C:
-				present, err := tm.InspectWindow()
-				if failures.tolerate(err) {
-					continue
-				}
-				if err != nil || !present {
-					windowGone <- err
-					return
-				}
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
+	windowGone, stopWatching := watchIdleWindow(ctx, tm, p.inspectRetryWindow())
+	defer stopWatching()
 
 	hookFired := make(chan error, 1)
 	arm := func() {
@@ -200,6 +181,7 @@ func idleLoop(ctx context.Context, tm idleTmux, p RunParams, startedAt time.Time
 				decision.Action = IdleFinish
 			}
 			if decision.Action == IdleFinish {
+				stopWatching()
 				return finishIdle(ctx, tm)
 			}
 
@@ -218,9 +200,36 @@ func idleLoop(ctx context.Context, tm idleTmux, p RunParams, startedAt time.Time
 			return 1, unexpectedWindowExit(p, startedAt, first)
 
 		case <-ctx.Done():
+			stopWatching()
 			return -1, interactiveStop(tm, ctx.Err())
 		}
 	}
+}
+
+func watchIdleWindow(ctx context.Context, tm idleTmux, retryWindow time.Duration) (<-chan error, func()) {
+	if w, ok := tm.(identityTmux); ok {
+		return watchWindow(w.id, retryWindow)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	gone := make(chan error, 1)
+	go func() {
+		ticker := time.NewTicker(pollInterval)
+		defer ticker.Stop()
+		failures := inspectFailures{window: retryWindow}
+		for {
+			select {
+			case <-ticker.C:
+				present, err := tm.InspectWindow()
+				if !failures.tolerate(err) && (err != nil || !present) {
+					gone <- err
+					return
+				}
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return gone, cancel
 }
 
 func inspectWithRetry(ctx context.Context, tm idleTmux, window time.Duration) (bool, error) {

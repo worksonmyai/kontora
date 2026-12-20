@@ -371,53 +371,75 @@ func runStandard(ctx context.Context, p RunParams, launchDir, gate string) (proc
 		defer cancel()
 	}
 
-	finish := func(code int) (process.Result, error) {
-		var err error
-		if p.RequireTermination {
-			// The wrapper writes its exit file before it exits. Seeing that file
-			// alone is not termination evidence, even for a successful command.
-			if waitErr := tm.WaitWindowExit(context.Background(), 5*time.Second); waitErr != nil {
-				err = errors.Join(process.ErrTerminationUncertain, waitErr)
-			}
-			if ctx.Err() != nil {
-				return windowResult(tm, -1, startedAt, errors.Join(ctx.Err(), err, stopWindow(tm)), p.RequireTermination)
-			}
-		}
-		result, err := windowResult(tm, code, startedAt, err, p.RequireTermination)
-		result.NormalExit = shellConfirmsNormalExit(code)
-		return result, err
+	code, err := waitStandardExit(ctx, tm, p, exitPath)
+	if ctx.Err() != nil {
+		return windowResult(tm, -1, startedAt, errors.Join(ctx.Err(), stopWindow(tm)), p.RequireTermination)
 	}
+	if err != nil {
+		return windowResult(tm, -1, startedAt, err, p.RequireTermination)
+	}
+	if p.RequireTermination {
+		// The wrapper writes its exit file before it exits. Seeing that file
+		// alone is not termination evidence, even for a successful command.
+		if waitErr := tm.WaitWindowExit(context.Background(), 5*time.Second); waitErr != nil {
+			err = errors.Join(process.ErrTerminationUncertain, waitErr)
+		}
+		if ctx.Err() != nil {
+			return windowResult(tm, -1, startedAt, errors.Join(ctx.Err(), err, stopWindow(tm)), p.RequireTermination)
+		}
+	}
+	result, err := windowResult(tm, code, startedAt, err, p.RequireTermination)
+	result.NormalExit = shellConfirmsNormalExit(code)
+	return result, err
+}
 
+func waitStandardExit(ctx context.Context, tm idleTmux, p RunParams, exitPath string) (int, error) {
+	var windowGone <-chan error
+	if w, ok := tm.(identityTmux); ok {
+		gone, stop := watchWindow(w.id, p.inspectRetryWindow())
+		defer stop()
+		windowGone = gone
+	}
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 	failures := inspectFailures{window: p.inspectRetryWindow()}
-
 	for {
 		select {
 		case <-ticker.C:
-			code, done := readExitFile(exitPath)
-			if done {
-				return finish(code)
+			if code, done := readExitFile(exitPath); done {
+				return code, nil
+			}
+			if windowGone != nil {
+				continue
 			}
 			present, err := tm.InspectWindow()
-			if failures.tolerate(err) {
+			if failures.tolerate(err) || (err == nil && present) {
 				continue
 			}
 			if err != nil {
-				return windowResult(tm, -1, startedAt, err, p.RequireTermination)
+				return -1, err
 			}
-			if !present {
-				for range 5 {
-					time.Sleep(pollInterval)
-					if code, ok := readExitFile(exitPath); ok {
-						return finish(code)
-					}
-				}
-				return windowResult(tm, -1, startedAt, fmt.Errorf("tmux window for ticket %q vanished without writing exit code", p.TicketID), p.RequireTermination)
+		case err := <-windowGone:
+			if code, done := readExitFile(exitPath); done {
+				return code, nil
+			}
+			if err != nil {
+				return -1, err
 			}
 		case <-ctx.Done():
-			return windowResult(tm, -1, startedAt, errors.Join(ctx.Err(), stopWindow(tm)), p.RequireTermination)
+			return -1, ctx.Err()
 		}
+		for range 5 {
+			select {
+			case <-ctx.Done():
+				return -1, ctx.Err()
+			case <-time.After(pollInterval):
+				if code, ok := readExitFile(exitPath); ok {
+					return code, nil
+				}
+			}
+		}
+		return -1, fmt.Errorf("tmux window for ticket %q vanished without writing exit code", p.TicketID)
 	}
 }
 

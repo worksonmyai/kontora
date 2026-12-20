@@ -6,6 +6,28 @@ import { reEscape } from './format.js';
 var mdCache = new Map();
 var MD_CACHE_MAX = 16;
 
+function cacheMarkdown(md, html) {
+  if (!mdCache.has(md) && mdCache.size >= MD_CACHE_MAX) mdCache.delete(mdCache.keys().next().value);
+  mdCache.set(md, html);
+  return html;
+}
+
+// Reference definitions can follow their links. Lex once, then split only
+// between complete blocks. Raw HTML can span blocks and needs one sanitizer pass.
+function* proseBatches(md) {
+  const tokens = marked.lexer(md);
+  let start = 0;
+  let size = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    size += tokens[i].raw.length;
+    if (i + 1 < tokens.length && size < (start ? 10000 : 2000)) continue;
+    const html = DOMPurify.sanitize(marked.parser(tokens.slice(start, i + 1)));
+    yield { html, last: i + 1 === tokens.length };
+    start = i + 1;
+    size = 0;
+  }
+}
+
 // Entities one summary may chip. The patterns below are heuristics: a dotted
 // lowercase run is an attribute path only most of the time, so the cap bounds a
 // wrong guess as well as a long body. The widest summary in the ticket corpus
@@ -141,10 +163,7 @@ export function kontoraMarkdown() {
           : undefined;
         html = DOMPurify.sanitize(marked.parse(md, options));
       } catch (e) { html = ''; }
-      // Insertion-ordered, so the first key is the least recently added.
-      if (mdCache.size >= MD_CACHE_MAX) mdCache.delete(mdCache.keys().next().value);
-      mdCache.set(md, html);
-      return html;
+      return cacheMarkdown(md, html);
     },
 
     // A qualified relation may name another folder; a bare mention stays in
@@ -204,6 +223,48 @@ export function kontoraMarkdown() {
       this._markTicketIds(el, subject);
     },
 
+    setMobileDescription(el) {
+      const ticket = this.selectedTicket;
+      const visible = ticket && this.currentView === 'board' && this.detailTab === 'ticket' && !this.detailLoading && !this.mobileDescriptionFocused();
+      const editable = visible && this.mobileCanEditDescription();
+      const md = editable ? (this.editing ? this.editForm.body : this.descriptionText(ticket)) : ticket?.body;
+      if (el._proseFrame != null) {
+        if (visible && el._proseSrc === this._proseFingerprint(md, false, ticket, el)) return;
+        cancelAnimationFrame(el._proseFrame);
+        el._proseFrame = el._proseSrc = null;
+      }
+      if (!visible) return;
+      // Replacing an existing document in pieces would clamp the scroll offset.
+      if (!md || md.length < 12000 || el.hasChildNodes() || md.includes('<') || mdCache.has(md) || this.hasSavedDescriptionScroll()) {
+        this.setProse(el, md, ticket);
+        return;
+      }
+      const src = this._proseFingerprint(md, false, ticket, el);
+      el._proseSrc = src;
+      const batches = proseBatches(md);
+      let complete = '';
+      const append = () => {
+        el._proseFrame = null;
+        if (!el.isConnected || this._appDestroyed || el._proseSrc !== src) return;
+        try {
+          const { value } = batches.next();
+          if (value) {
+            el.insertAdjacentHTML('beforeend', value.html);
+            complete += value.html;
+            if (!value.last) {
+              el._proseFrame = requestAnimationFrame(append);
+              return;
+            }
+          }
+          cacheMarkdown(md, complete);
+        } catch {
+          el.innerHTML = this.renderMarkdown(md);
+        }
+        this._markTicketIds(el, ticket);
+      };
+      append();
+    },
+
     // Plain text, not markdown. The notes tab renders a note through setProse
     // instead; this is what is left for anywhere a note has to read exactly as
     // it was typed. Ticket ids still become chips, so a note that answers
@@ -233,6 +294,7 @@ export function kontoraMarkdown() {
     // the reader can open, so it earns a chip, while a sha or a filename in a
     // body is only the words someone typed.
     _markTicketIds(root, subject = this.selectedTicket || this.selectedEpic) {
+      if (root.textContent?.includes('-') === false) return;
       this._markEntities(root, this._ticketRe(), subject);
     },
 

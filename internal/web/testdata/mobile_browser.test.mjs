@@ -13517,6 +13517,26 @@ test('desktop Overview loads Description and Notes together on first use', async
   });
 });
 
+test('long phone Description preserves late references, sanitization and scroll on return', async t => {
+  const description = '# Long report\n\n[Read the result][result]\n\n' +
+    '## Details\n\n- One **important** item\n- More `code`\n\n'.repeat(500) +
+    '[Unsafe](javascript:alert%281%29)\n\nLast paragraph\n\n[result]: /docs\n';
+  const item = ticket('kon-long', 'Long report', { status: 'done', description, body: description, description_tail: '' });
+  await withPage(t, 390, 'dark', async page => {
+    await openTicket(page, item.id);
+    const detail = mobileDetail(page), prose = detail.locator('.ticket-desc');
+    await expect(prose.getByRole('link', { name: 'Read the result' })).toHaveAttribute('href', '/docs');
+    await expect(prose).toContainText('Last paragraph');
+    await expect(prose.locator('a[href^="javascript:"]')).toHaveCount(0);
+    await expect(prose.locator('h2')).toHaveCount(500);
+    const pane = detail.locator('[data-detail-scroll="overview"]');
+    await pane.evaluate(el => { el.scrollTop = 5000; });
+    await routeTo(page, '#/');
+    await openTicket(page, item.id);
+    await expect.poll(() => pane.evaluate(el => el.scrollTop)).toBe(5000);
+  }, { records: [item] });
+});
+
 test('direct Overview retries a failed document read after switching to phone', async t => {
   await withPage(t, 1280, 'dark', async (page, fixture) => {
     await expect(page.getByText('Second code run complete.', { exact: true }).filter({ visible: true })).toBeVisible();

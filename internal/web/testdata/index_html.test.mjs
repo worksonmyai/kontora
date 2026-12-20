@@ -5373,6 +5373,51 @@ test("renderMarkdown passes GFM blocks and reference links through the sanitizer
   assert.doesNotMatch(html, /\[ref\]/);
 });
 
+for (const mode of ['progressive', 'replace', 'hide', 'scroll', 'html']) {
+  test(`long phone descriptions preserve complete Markdown blocks: ${mode}`, () => {
+    const marked = realMarked();
+    const frames = new Map(), sanitized = [];
+    let next = 0;
+    const state = loadKontoraState({ marked,
+      DOMPurify: { sanitize(html) { sanitized.push(html); return html.replaceAll('unsafe', 'safe'); } },
+      requestAnimationFrame(fn) { frames.set(++next, fn); return next; },
+      cancelAnimationFrame(id) { frames.delete(id); },
+    });
+    const body = '[Read more][end]\n\n' + '## Build\n\n- [x] **Build**\n- [ ] Review\n\n```go\nunsafe\n```\n\n'.repeat(410) +
+      (mode === 'html' ? '<b>HTML</b>\n\n' : '') + 'Last line\n\n[end]: /docs';
+    Object.assign(state, { selectedTicket: { id: 'preview', body }, detailTab: 'ticket',
+      mobileCanEditDescription: () => false, hasSavedDescriptionScroll: () => mode === 'scroll' });
+    const el = { isConnected: true, innerHTML: '', hasChildNodes() { return !!this.innerHTML; },
+      insertAdjacentHTML(where, html) { assert.equal(where, 'beforeend'); this.innerHTML += html; } };
+    state.setMobileDescription(el);
+    assert.match(el.innerHTML, /href="\/docs"/);
+    if (mode === 'html' || mode === 'scroll') {
+      assert.equal(frames.size, 0);
+      assert.equal(sanitized.length, 1);
+    } else {
+      assert.doesNotMatch(el.innerHTML, /Last line/);
+      state.setMobileDescription(el);
+      assert.equal(frames.size, 1);
+    }
+    if (mode === 'replace') state.selectedTicket = { id: 'other', body: 'Other document' };
+    if (mode === 'hide') state.detailTab = 'activity';
+    state.setMobileDescription(el);
+    if (mode === 'hide') {
+      assert.equal(frames.size, 0);
+      state.detailTab = 'ticket';
+      state.setMobileDescription(el);
+    }
+    for (const [id, fn] of frames) { frames.delete(id); fn(); }
+    assert.equal(el.innerHTML, marked.parse(state.selectedTicket.body).replaceAll('unsafe', 'safe'));
+    if (mode === 'progressive') {
+      assert.ok(sanitized.length > 1);
+      const count = sanitized.length;
+      assert.equal(state.renderMarkdown(body), el.innerHTML);
+      assert.equal(sanitized.length, count);
+    }
+  });
+}
+
 test("renderMarkdown keeps whitespace between raw HTML blocks", () => {
   const state = loadKontoraState({ marked: realMarked() });
   const images = '<img src="first.png">\n\n<img src="second.png">\n';
@@ -8181,7 +8226,8 @@ test("index.html renders every prose block through the idempotent write", () => 
   // both its brief and its own notes the same way in both layouts. The
   // read-only Description renders the sections after Notes on their own, and
   // the Overview renders a hand-set ticket summary apart from the picked run.
-  assert.equal(html.match(/x-effect="setProse\(\$el, /g).length, 25);
+  assert.equal(html.match(/x-effect="(?:if \([^"]+\) )?setProse\(\$el, /g).length, 24);
+  assert.equal(html.match(/x-effect="setMobileDescription\(\$el\)"/g).length, 1);
   assert.equal(html.match(/setSummaryProse\(\$el, /g).length, 3);
   assert.match(ARCHIVE_DETAIL, /x-effect="setProse\(\$el, archiveDescription\(\)\)"/);
   assert.match(ARCHIVE_DETAIL, /x-effect="setProse\(\$el, archiveDescriptionTail\(\)\)"/);

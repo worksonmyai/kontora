@@ -8940,8 +8940,8 @@
               <div x-data="mobileDescriptionPreview()" x-effect="_ticketDetailSeq; expanded = false" class="mobile-description-copy">
                 <div x-ref="preview" :class="mobileRunningOverview() && !expanded ? 'mobile-description-clamped' : ''" :inert="mobileRunningOverview() && !expanded && clipped">
                   <div x-ref="prose">
-                    <div class="ticket-prose ticket-desc" x-effect="setProse($el, mobileCanEditDescription() ? (editing ? editForm.body : descriptionText(selectedTicket)) : selectedTicket?.body || '')"></div>
-                    <div x-show="mobileCanEditDescription() && descriptionTail(selectedTicket)" class="ticket-prose mt-4" x-effect="setProse($el, descriptionTail(selectedTicket))"></div>
+                    <div class="ticket-prose ticket-desc" x-effect="setMobileDescription($el)"></div>
+                    <div x-show="mobileCanEditDescription() && descriptionTail(selectedTicket)" class="ticket-prose mt-4" x-effect="if (mobileCanEditDescription() && !mobileDescriptionFocused()) setProse($el, descriptionTail(selectedTicket))"></div>
                   </div>
                 </div>
                 <p x-show="!(editing ? editForm.body : selectedTicket?.body)" class="text-sm text-tx-3" x-text="mobileCanEditDescription() ? 'No description yet. Tap Edit to write one.' : 'No ticket description.'"></p>
@@ -8970,13 +8970,13 @@
           <template x-if="finalSummary()">
             <section class="mobile-ticket-callout mobile-ticket-outcome">
               <h2>Final outcome</h2>
-              <div class="ticket-prose" x-effect="setProse($el, finalSummary())"></div>
+              <div class="ticket-prose" x-effect="if (detailTab === 'ticket' && !mobileDescriptionFocused()) setProse($el, finalSummary())"></div>
             </section>
           </template>
           <template x-if="selectedTicket?.summary && selectedTicket.summary !== summaryBlocker?.why && selectedTicket.summary !== summaryBlocker?.nextStep && selectedTicket.summary !== summaryBlocker?.reason">
             <section class="mobile-ticket-callout">
               <div class="mobile-ticket-section-head"><h2>Summary</h2><small x-text="summaryStage()"></small></div>
-              <div class="ticket-prose" x-effect="setProse($el, selectedTicket.summary)"></div>
+              <div class="ticket-prose" x-effect="if (detailTab === 'ticket' && !mobileDescriptionFocused()) setProse($el, selectedTicket.summary)"></div>
               <button type="button" x-show="!isSecondary(selectedTicket) && ticketChanges?.commits?.length" @click="mobileSwitchPanel('changes')" class="mobile-ticket-text-button self-start">View changes</button>
             </section>
           </template>

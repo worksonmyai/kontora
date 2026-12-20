@@ -92,6 +92,10 @@ export function kontoraDetailView() {
       return previous?.key === key ? previous.revision !== revision : !views.get(key)?.scroll.notes;
     },
 
+    hasSavedDescriptionScroll() {
+      return !!views.get(this.ticketKey(this.selectedTicket))?.scroll.ticket?.get('overview');
+    },
+
     restoreDetailScroll() {
       cancelScrollRestore?.();
       const sequence = ++scrollSequence;

@@ -51,6 +51,7 @@ type BoardQueryRequest struct {
 	Column      string        `json:"column,omitempty"`
 	ProjectPick string        `json:"project_pick,omitempty"`
 	AgentPick   string        `json:"agent_pick,omitempty"`
+	StatePick   string        `json:"state_pick,omitempty"`
 	NeedsInput  bool          `json:"needs_input,omitempty"`
 	GroupBy     string        `json:"group_by,omitempty"`
 	Day         string        `json:"day,omitempty"`
@@ -91,7 +92,7 @@ type BoardCount struct {
 	Unfiltered int        `json:"unfiltered"`
 	Unmerged   int        `json:"unmerged,omitempty"`
 	Oldest     *time.Time `json:"oldest,omitempty"`
-	// States counts all matching cards in the desktop column, including later pages.
+	// States includes matching cards on later pages.
 	States map[string]int `json:"states,omitempty"`
 }
 
@@ -182,6 +183,16 @@ func (q BoardQueryRequest) Validate() error {
 }
 
 func (q BoardQueryRequest) validateFilters() error {
+	if q.StatePick != "" {
+		if q.View != "phone-home" {
+			return fmt.Errorf("state_pick requires the phone-home view")
+		}
+		switch q.StatePick {
+		case "running", "paused", "queued", "idle", "scheduled", "stale", "unmerged":
+		default:
+			return fmt.Errorf("unknown phone state %q", q.StatePick)
+		}
+	}
 	if len(q.Excluded) != 0 && q.View != "phone-column" {
 		return fmt.Errorf("exclusions require the phone-column view")
 	}

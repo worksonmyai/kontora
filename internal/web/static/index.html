@@ -8186,7 +8186,7 @@
           <h1 tabindex="-1" data-mobile-list-heading>Tickets</h1>
           <p class="mobile-ios-home-status">
             <span class="mobile-ios-run-dot" :class="{ 'is-running': runningAgents + automationsRunningCount() > 0 }" aria-hidden="true"></span>
-            <span><strong x-text="runningAgents + automationsRunningCount()"></strong> running</span>
+            <span title="Active agents and automations, including agents waiting for input"><strong x-text="runningAgents + automationsRunningCount()"></strong> active</span>
             <span x-show="globalNeedsInputCount" class="mobile-ios-needs-input" x-text="globalNeedsInputCount + (globalNeedsInputCount === 1 ? ' needs input' : ' need input')"></span>
           </p>
           <label class="mobile-ios-search">
@@ -8197,13 +8197,20 @@
             <span x-text="mobileFilterSummary()" class="mobile-filter-summary"></span>
             <span role="status" x-show="mobileTicketCountKnown()" x-text="mobileIncompleteCount() || mobileHomeTotal() + ' tickets'"></span>
             <button type="button" x-show="needsInputOnly" @click="toggleNeedsInput(); $nextTick(() => $el.closest('header').querySelector('[data-mobile-list-heading]')?.focus({ preventScroll: true }))">Turn off Needs input filter</button>
-            <button type="button" x-show="mobileHomeFiltered() || mobileProjectFilter || mobileAgentFilter || sourceFilter" @click="mobileClearFilters()">Clear filters</button>
+            <button type="button" data-clear-filters x-show="mobileHomeFiltered() || mobileProjectFilter || mobileAgentFilter || sourceFilter" @click="mobileClearFilters()">Clear filters</button>
           </div>
           <div class="mobile-ios-tiles" x-show="!mobileHomeFiltered() || !!searchQuery.trim()">
             <template x-for="tile in mobileHomeTiles()" :key="tile.key">
               <button type="button" class="mobile-ios-tile" :data-ios-status="tile.key" :class="{ 'has-input': tile.key === 'input' && tile.count > 0 }" :data-mobile-list-key="tile.key" @click="mobileHomeTile(tile)">
                 <span class="mobile-ios-tile-icon" aria-hidden="true" x-html="mobileListIcon(tile.key)"></span>
                 <strong x-text="mobileTicketCountKnown() ? tile.count : '–'"></strong><span x-text="tile.label"></span>
+              </button>
+            </template>
+          </div>
+          <div class="mobile-state-filters" role="group" aria-label="Filter tickets by state">
+            <template x-for="item in mobileStateCounts()" :key="item.key">
+              <button type="button" :data-card-state="item.key" @click="mobileFilterByState(item.key, $el.closest('header'))">
+                <span><strong x-text="item.count"></strong> <span x-text="item.label"></span></span>
               </button>
             </template>
           </div>
@@ -8283,8 +8290,9 @@
             </button></h2>
           </template>
           <ul class="mobile-ios-inset" x-show="!mobileColumnKey || group.expanded">
-            <template x-for="ticket in group.rows" :key="ticketKey(ticket)">
-              <li class="mobile-ios-row" :data-pipe-color="pipelineColorByName(ticketProjectName(ticket))" :class="{ 'is-selected': mobileSelecting && mobileIsSelected(ticket) }"
+            <template x-for="(ticket, index) in group.rows" :key="ticketKey(ticket)">
+              <li class="mobile-ios-row" :data-pipe-color="pipelineColorByName(ticketProjectName(ticket))" :data-card-state="mobileCardState(ticket)" :class="{ 'is-selected': mobileSelecting && mobileIsSelected(ticket) }"
+                  :data-state-start="group.windowColumn === ':progress' && (!index || mobileCardState(ticket) !== mobileCardState(group.rows[index - 1])) ? '' : null"
                   @pointerdown="mobileRowPointerDown($event, ticket)" @pointermove="mobileRowPointerMove($event)" @pointerup="mobileRowPointerUp($event)"
                   @pointercancel="mobileClearGesture()" @click.capture="mobileSuppressRowClick($event, ticket)">
                 <div class="mobile-ios-row-line">
@@ -8295,6 +8303,7 @@
                           :aria-description="mobileSelecting && mobileSelectionReason(ticket) || null"
                           :aria-current="mobileLayout === 'duo-split' && sameTicket(ticket, selectedTicket) ? 'true' : null">
                     <template x-if="mobileSelecting"><span class="mobile-ios-selection-circle" aria-hidden="true" x-text="mobileIsSelected(ticket) ? '✓' : ''"></span></template>
+                    <span class="mobile-card-state" x-show="group.windowColumn !== ':input' && (!mobileSelecting || ticket.status !== 'open')" x-text="mobileCardLabel(ticket)"></span>
                     <span class="mobile-card-title" :title="ticket.title" x-text="parseTitleTag(ticket).rest || ticket.id"></span>
                     <span x-show="!mobileSelecting && needsLiveInput(ticket)" class="mobile-ios-row-question" x-text="liveQuestion(ticket)"></span>
                     <template x-if="!mobileSelecting && ticket.status === 'paused' && ticket.pause_hint"><span class="card-pause-hint" x-text="ticket.pause_hint"></span></template>
@@ -8308,7 +8317,6 @@
                           <span class="truncate" x-text="remoteRunOwner(ticket) || sourceName(ticket)"></span>
                         </span>
                       </template>
-                      <span class="mobile-card-state" x-show="!['open', 'in_progress'].includes(ticket.status) || (ticket.status === 'in_progress' && !executionActive(ticket))" x-text="mobileTicketStatus(ticket)"></span>
                       <span x-show="epicIsAgent(ticket)">Supervisor</span>
                       <span x-show="ticket._boardStale" class="text-warn">Stale</span>
                       <template x-if="needsLiveInput(ticket) && ticket.waiting_since"><span x-text="noteAgo(ticket.waiting_since)"></span></template>
@@ -9311,6 +9319,7 @@
                 <select id="mobile-ticket-status" x-model="mobileStatusFilter">
                   <option value=":attention">Default</option>
                   <option value=":all">All statuses</option>
+                  <template x-if="mobileStatePick()"><option :value="mobileStatusFilter" selected x-text="mobileFilterLabel()"></option></template>
                   <template x-for="col in columns" :key="col.key"><option :value="col.key" :selected="mobileStatusFilter === col.key" x-text="col.label"></option></template>
                 </select>
               </label>

@@ -4592,8 +4592,8 @@ describe('custom execution activity', () => {
       const card = id => phone ? phoneRow(page, id) : page.locator(`#col-awaiting_data [data-ticket-id="${id}"]`);
       await visible(card(active.id)); await visible(card(parked.id));
       if (phone) {
-        await expect(running).toHaveText('2 running');
-        await expect(card(active.id).locator('.mobile-card-state:visible')).toHaveText('Awaiting data');
+        await expect(running).toHaveText('2 active');
+        await expect(card(active.id).locator('.mobile-card-state:visible')).toHaveText('Running · Awaiting data');
         await expect(card(active.id).locator('.mobile-ios-stage-name')).toHaveText('code');
         await expect(card(parked.id).locator('.mobile-card-state:visible')).toHaveText('Awaiting data');
       } else {
@@ -4641,7 +4641,7 @@ describe('custom execution activity', () => {
       await backToBoard(page);
       if (phone) {
         await expect(running).toBeVisible();
-        await expect(running).toHaveText('1 running');
+        await expect(running).toHaveText('1 active');
         await selectPhoneStatus(page, 'awaiting_data');
       }
       await visible(card(active.id)); await visible(card(parked.id));
@@ -6980,6 +6980,34 @@ test('small phone review tile, group fold and first row accept taps without scro
     records: [ticket('kon-attention', 'First attention ticket', { status: 'human_review', finished_at: stamp })] });
 });
 
+test('phone state counts reach tickets outside the progress preview', async t => {
+  const records = [
+    ...Array.from({ length: 5 }, (_, i) => ticket(`run-${i}`, `Live ${i}`, { status: 'in_progress', execution_active: true })),
+    ticket('paused', 'Stopped', { status: 'paused', pause_hint: 'Start Docker.' }),
+    ticket('queued', 'Next', { status: 'todo' }),
+    ticket('idle', 'Detached', { status: 'in_progress', execution_active: false }),
+    ticket('old', 'Check this', { status: 'human_review', finished_at: '2020-01-01T12:00:00Z' }),
+    ticket('pending', 'Ship this', { status: 'done', merge_state: 'unmerged', branch: 'topic', merge_target: 'main' }),
+  ];
+  await withPage(t, 390, 'dark', async page => {
+    const list = phoneList(page);
+    const counts = list.getByRole('group', { name: 'Filter tickets by state' });
+    await expect(counts.getByRole('button', { name: '5 Running' })).toBeVisible();
+    await expect(phoneRow(page, 'idle')).toHaveCount(0);
+    for (const [id, label] of [['idle', 'Not running'], ['old', 'Stale review'], ['pending', 'Unmerged']]) {
+      await counts.getByRole('button', { name: `1 ${label}`, exact: true }).click();
+      await expect(phoneRows(page)).toHaveCount(1);
+      await expect(phoneRow(page, id).locator('.mobile-card-state')).toHaveText(label);
+      await list.getByRole('button', { name: 'Clear filters' }).click();
+    }
+    const progress = list.locator('[data-mobile-section=in_progress]');
+    await progress.getByRole('button', { name: 'Show more' }).click();
+    await expect(progress.locator('.mobile-card-state')).toHaveText([...Array(5).fill('Running'), 'Paused', 'Queued', 'Not running']);
+    await expect(progress.locator('[data-state-start] .mobile-card-state')).toHaveText(['Running', 'Paused', 'Queued', 'Not running']);
+    await expect(phoneRow(page, 'paused')).toContainText('Start Docker.');
+  }, { onlyRecords: true, records });
+});
+
 test('phone home keeps the waiting row and Reply above the fold', async t => {
   await withPage(t, 390, 'dark', async (page, fixture) => {
     const list = phoneList(page);
@@ -7481,7 +7509,7 @@ describe('phone ticket navigation and recovery', () => {
       const failed = fixture.holdSnapshot();
       await refreshPhoneTickets(page);
       await expect.poll(() => failed.claimed).toBe(true);
-      await expect(page.getByText('Refreshing tickets…', { exact: true })).toBeVisible();
+      await expect(page.getByRole('status', { name: 'Ticket refresh status' }).getByText('Checking for updates…', { exact: true })).toBeVisible();
       await phoneFilterButton(page).click();
       await expect(phoneRefreshButton(page)).toBeDisabled();
       await closeCaptureSheet(page);
@@ -7816,7 +7844,7 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
           const bounds = await bar.boundingBox();
           const status = phoneList(page).locator('.mobile-ios-home-status');
           const running = [...fixture.records.values()].filter(ticket => ticket.source === 'primary' && ticket.status === 'in_progress').length;
-          await expect(status).toContainText(`${running} running`);
+          await expect(status).toContainText(`${running} active`);
           assert.ok((await status.boundingBox()).y >= bounds.y + bounds.height);
           let end = bounds.x;
           for (const name of ['Filters', 'New ticket']) {

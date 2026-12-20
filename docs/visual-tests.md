@@ -259,6 +259,13 @@ On December 20, 2026, Alexander Akhmetov approved six desktop updates for the
 - `board-desktop-dark`, `board-bb-desktop-dark`, and `board-bb-desktop-light`
 - `archive-confirm-short-desktop-light`, `chat-bot-desktop-dark`, and `chat-launcher-unread-desktop-dark`
 
+On December 21, 2026, Alexander Akhmetov approved seven updates for ticket
+states and filters on phones and Duo:
+
+- `board-mobile-dark`, `board-mobile-light`, and `board-empty-mobile-light`
+- `human-review-mobile-dark`
+- `duo-closed-home-dark`, `duo-open-landscape-dark`, and `duo-open-portrait-dark`
+
 ## Read failures
 
 - Screenshot mismatches save actual, expected, and diff PNGs in `test-results/visual/`.

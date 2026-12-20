@@ -2,7 +2,11 @@
 import { activeDialog, blockingInteraction, canReturnInteractionFocus, dialogFocusable, focusAvailable, stepDialogTab, syncInteractionCoverage } from './dialogs.js';
 import { boardDateInput } from './board_filter_time.js';
 import { mobileGroupList } from './mobile_groups.js';
+import { CARD_STATES, cardStateKey } from './card_state.js';
+import { countStates } from './column_summary.js';
 import { isoWithOffset, localScheduleText, parseScheduleInput, pickerToScheduleText, schedulePresets } from './format.js';
+
+const phoneStates = ['running', 'paused', 'queued', 'idle', 'stale', 'unmerged', 'scheduled'];
 
 function intersectsList(el, bounds) {
   const rect = el.getBoundingClientRect();
@@ -74,9 +78,10 @@ export function kontoraMobile() {
           textQuery: this.parseFilterQuery(this.mobileColumnPreference()?.query || ''),
         };
       }
-      const picked = ![':attention', ':all'].includes(this.mobileStatusFilter);
+      const state = this.mobileStatePick();
+      const picked = !state && ![':attention', ':all'].includes(this.mobileStatusFilter);
       return {
-        view: 'phone-home', ...(picked && { column: this.mobileStatusFilter }), ...facets,
+        view: 'phone-home', ...(picked && { column: this.mobileStatusFilter }), ...(state && { state_pick: state }), ...facets,
         windows: this.mobileHomeFiltered() ? [{ column: ':results', limit: listPageSize }]
           : [':input', ':progress', 'open'].map(column => ({ column, limit: previewSize })),
         textQuery: this.parseFilterQuery(this.searchQuery),
@@ -91,8 +96,43 @@ export function kontoraMobile() {
       return this.mobileScopedPage(column)?.total ?? this.scopedBoard?.columns?.[column]?.total ?? 0;
     },
 
+    mobileStatePick() {
+      return phoneStates.find(key => this.mobileStatusFilter === ':state:' + key);
+    },
+
+    mobileFilterByState(key, header) {
+      this.mobileStatusFilter = ':state:' + key;
+      this.$nextTick(() => header.querySelector('[data-clear-filters]')?.focus({ preventScroll: true }));
+    },
+
+    mobileStateCounts() {
+      if (this.mobileHomeFiltered()) return [];
+      const columns = this.boardScoped ? Object.values(this.scopedBoard?.columns || {}).map(col => col.states)
+        : [countStates(this.mobileTicketList().rows, this)];
+      return phoneStates.flatMap(key => {
+        const count = columns.reduce((sum, states) => sum + (states?.[key] || 0), 0);
+        return count ? [{ key, count, label: CARD_STATES[key].label }] : [];
+      });
+    },
+
+    mobileCardState(ticket) {
+      return cardStateKey(ticket, this);
+    },
+
+    mobileCardLabel(ticket) {
+      const key = this.mobileCardState(ticket);
+      const label = CARD_STATES[key].label;
+      if (!label) return this.mobileTicketStatus(ticket);
+      if (key === 'running' && !['in_progress', 'todo', 'paused'].includes(ticket.status)) {
+        return label + ' · ' + this.mobileTicketStatus(ticket);
+      }
+      return label;
+    },
+
     mobileFilterLabel() {
       if (this.mobileStatusFilter === ':attention') return 'Default';
+      const state = this.mobileStatePick();
+      if (state) return CARD_STATES[state].label;
       return this.columns.find(col => col.key === this.mobileStatusFilter)?.label || 'All statuses';
     },
 
@@ -147,9 +187,11 @@ export function kontoraMobile() {
       facets.agent = exact(this.mobileAgentFilter);
       facets.text = '';
       const statuses = this.columns.find(col => col.key === column)?.statuses;
+      const state = column === this.mobileStatusFilter && this.mobileStatePick();
       const matched = new Map();
       for (const ticket of this.allBoardTickets()) {
         if (statuses && !statuses.includes(ticket.status)) continue;
+        if (state && (this.mobileCardState(ticket) !== state || (ticket.kind === 'epic' && !this.isSecondary(ticket) && !this.epicIsAgent(ticket)))) continue;
         if (this.sourceFilter && (ticket.source || 'primary') !== this.sourceFilter) continue;
         if (this.needsInputOnly && !this.needsLiveInput(ticket)) continue;
         if (project && this.ticketProjectName(ticket) !== project) continue;
@@ -163,8 +205,8 @@ export function kontoraMobile() {
       const statuses = new Set(this.columns.find(col => col.key === 'in_progress')?.statuses || []);
       const ranked = [];
       for (const ticket of rows) {
-        const active = !this.isSecondary(ticket) && this.executionActive(ticket);
-        if (!statuses.has(ticket.status) && !active) continue;
+        const active = this.executionActive(ticket);
+        if (!statuses.has(ticket.status) && (!active || this.isSecondary(ticket))) continue;
         const rank = this.needsLiveInput(ticket) ? 0 : active ? 1
           : ticket.status === 'paused' ? 2 : ticket.status === 'todo' ? 3 : 4;
         ranked.push({ ticket, rank, started: rank < 2 ? (Date.parse(ticket.started_at) || 0) : 0 });
@@ -211,6 +253,7 @@ export function kontoraMobile() {
 
     mobileScopedHomeEpics() {
       // Epic summaries are a separate scoped resource, not part of the status windows.
+      if (this.mobileStatePick()) return [];
       const query = this.parseFilterQuery(this.searchQuery);
       const statuses = this.columns.find(col => col.key === this.mobileStatusFilter)?.statuses;
       return (this.epics || []).filter(epic => (!this.sourceFilter || this.sourceFilter === 'primary') &&
@@ -277,8 +320,8 @@ export function kontoraMobile() {
         ];
       }
       if (!this.mobileHomeFiltered()) return [
-        ...(projection.waiting.length ? [{ key: 'input', label: 'Needs input', rows: projection.waiting }] : []),
-        { key: 'in_progress', label: 'In progress', rows: projection.progress.filter(t => !this.needsLiveInput(t)) },
+        ...(projection.waiting.length ? [{ key: 'input', label: 'Needs input', windowColumn: ':input', rows: projection.waiting }] : []),
+        { key: 'in_progress', label: 'In progress', windowColumn: ':progress', rows: projection.progress.filter(t => !this.needsLiveInput(t)) },
         { key: 'open', label: 'Open', rows: projection.open.slice(0, 4) },
       ];
       let remaining = this._mobileWindowKey === this.mobileWindowKey() ? this._mobileWindowSize : listPageSize;

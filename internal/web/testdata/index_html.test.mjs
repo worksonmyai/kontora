@@ -5194,7 +5194,7 @@ test("index.html shares routed pages and builds board layers exclusively", () =>
 });
 
 function mobileRowsHTML(html = fs.readFileSync(htmlPath, 'utf8')) {
-  const loop = '<template x-for="ticket in group.rows" :key="ticketKey(ticket)">';
+  const loop = '<template x-for="(ticket, index) in group.rows" :key="ticketKey(ticket)">';
   const start = html.indexOf(loop);
   const end = html.indexOf('</li>', start);
   assert.ok(start >= 0 && end > start, 'mobile rows use a source-qualified key');
@@ -11433,6 +11433,10 @@ test('phone home projects prioritized runs, a four-ticket Open preview, and list
   state.searchQuery = '   ';
   assert.equal(state.mobileHomeFiltered(), false, 'whitespace does not replace the home projection');
   assert.equal(state.mobileListGroups().find(group => group.key === 'open').rows.length, 4);
+  assert.deepEqual(Array.from(state.mobileStateCounts(), item => [item.key, item.count]),
+    [['running', 2], ['paused', 1], ['queued', 1], ['idle', 1]]);
+  state.mobileStatusFilter = ':state:running';
+  assert.deepEqual(Array.from(state.mobileTicketList().rows, t => t.id).sort(), ['active-new', 'active-old']);
   state.mobileStatusFilter = ':all';
   assert.equal(state.mobileHomeFiltered(), true, 'All statuses switches from home to grouped results');
   assert.deepEqual(Array.from(state.mobileListGroups()[0].rows, ticket => ticket.id),
@@ -23573,13 +23577,13 @@ for (const [status, label] of [['in_progress', 'supervising'], ['todo', 'Queued'
 test('phone rows label worker and supervisor statuses even when metadata preferences are off', () => {
   const { state, epic } = epicSupervisorUI();
   const row = mobileRowsHTML();
-  assert.match(row, /<span class="mobile-card-state" x-show="[^"]+ticket\.status[^"]*" x-text="mobileTicketStatus\(ticket\)"><\/span>/);
+  assert.match(row, /class="mobile-card-state"[^>]*x-text="mobileCardLabel\(ticket\)"[\s\S]*class="mobile-card-title"/);
   assert.match(row, /<span x-show="epicIsAgent\(ticket\)">Supervisor<\/span>/);
   state.showPipelineBadges = false;
   state.showAgentMeta = false;
   for (const kind of ['ticket', 'epic']) {
-    for (const [status, label] of [['todo', 'Queued'], ['paused', 'Paused'], ['human_review', 'Human review']]) {
-      assert.equal(state.mobileTicketStatus({ ...epic, kind, status }), label);
+    for (const [status, label] of [['todo', 'Queued'], ['paused', 'Paused'], ['human_review', 'In review'], ['in_progress', 'Not running']]) {
+      assert.equal(state.mobileCardLabel({ ...epic, kind, status, execution_active: false }), label);
     }
   }
   state.destroy();

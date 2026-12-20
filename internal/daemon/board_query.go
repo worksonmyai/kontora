@@ -272,7 +272,7 @@ func boardStatusRank(status string) int {
 	}
 }
 
-// Keep the desktop counts and section order in sync with cardStateKey in ui/card_state.js.
+// Keep counts and section order in sync with cardStateKey in ui/card_state.js.
 func boardCardState(t *web.TicketInfo, waiting bool, now time.Time) string {
 	switch {
 	case waiting:
@@ -577,6 +577,9 @@ func filterBoardRows(q web.BoardQueryRequest, res *web.BoardQueryResponse, visib
 			res.ProjectStatus[c.project] = status
 		}
 		input := boardNeedsInput(c.info)
+		if q.StatePick != "" && boardCardState(&c.info, input, partitions.now) != q.StatePick {
+			continue
+		}
 		if filter.matchAndCountFacets(res, c, basename, input, sourceMatches) {
 			rows = append(rows, newBoardRow(c))
 			partitions.addMatch(res, c, &rows[len(rows)-1], input)
@@ -767,14 +770,14 @@ func newBoardPartitions(q *web.BoardQueryRequest) boardPartitions {
 func (p *boardPartitions) addMatch(res *web.BoardQueryResponse, c *boardCandidate, row *boardRow, input bool) {
 	count := res.Columns[row.column]
 	count.Total++
-	if p.view == "desktop" {
-		switch row.column {
-		case "open", "in_progress", "human_review", "done":
-			state := boardCardState(&c.info, input, p.now)
-			if count.States == nil {
-				count.States = make(map[string]int)
-			}
-			count.States[state]++
+	desktop := p.view == "desktop" && (row.column == "open" || row.column == "in_progress" || row.column == "human_review" || row.column == "done")
+	if desktop || p.view == "phone-home" {
+		state := boardCardState(&c.info, input, p.now)
+		if count.States == nil {
+			count.States = make(map[string]int)
+		}
+		count.States[state]++
+		if desktop {
 			row.setSectionRank(state)
 		}
 	}
@@ -811,7 +814,7 @@ func (p *boardPartitions) addPhoneProgress(res *web.BoardQueryResponse, c *board
 		key = ":input"
 	}
 	row.progressRank = boardStatusRank(t.Status) + 1
-	if input || active {
+	if input || t.ExecutionActive {
 		row.progressRank = 0
 		if t.StartedAt != nil {
 			row.progressTime = t.StartedAt.UnixMilli()

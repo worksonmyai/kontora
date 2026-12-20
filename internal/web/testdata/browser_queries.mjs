@@ -173,7 +173,7 @@ export function scopedQueries({ records, sources, config, projectName, projectFo
 
   function board(query, now = Date.now()) {
     checkFields(query, ['view', 'text', 'activity', 'activity_facets', ...facetKeys, 'flags', 'source', 'column', 'project_pick', 'agent_pick',
-      'needs_input', 'group_by', 'day', 'time_zone', 'retry', 'excluded', 'windows', 'projection']);
+      'needs_input', 'state_pick', 'group_by', 'day', 'time_zone', 'retry', 'excluded', 'windows', 'projection']);
     assert.ok(['desktop', 'phone-home', 'phone-column'].includes(query.view));
     const grouped = query.view === 'phone-column';
     if (grouped) assert.ok(query.column && ['day', 'project'].includes(query.group_by));
@@ -211,19 +211,20 @@ export function scopedQueries({ records, sources, config, projectName, projectFo
       if (waiting(t)) globalNeedsInput++;
     }
     const inSource = inColumn.filter(t => !query.source || query.source === folderOf(t));
-    const inView = t => (!query.column || query.column.startsWith(':') || columnOf(t) === query.column) &&
+    const helpers = { executionActive: active, needsLiveInput: waiting, reviewFinishedAt: reviewTime, now };
+    const inView = t => (!query.state_pick || cardStateKey(t, helpers) === query.state_pick) &&
+      (!query.column || query.column.startsWith(':') || columnOf(t) === query.column) &&
       (!query.agent_pick || lower(t.agent) === lower(query.agent_pick));
     const withoutProject = inSource.filter(t => inView(t) && (!query.needs_input || waiting(t)) && matches(t, query, facetValue));
     const picked = t => !query.project_pick || projectName(t) === query.project_pick;
     const matched = withoutProject.filter(picked);
-    const helpers = { executionActive: active, needsLiveInput: waiting, reviewFinishedAt: reviewTime, now };
     const states = query.view === 'desktop' ? new Map(matched.map(t => [t, cardStateKey(t, helpers)])) : null;
     const byColumn = Object.fromEntries(columns.map(col => [col, listSort(matched.filter(t => columnOf(t) === col), col, states)]));
     const columnCounts = Object.fromEntries(columns.map(col => {
       const rows = byColumn[col];
       const counts = counter();
-      if (states && ['open', 'in_progress', 'human_review', 'done'].includes(col)) {
-        for (const t of rows) inc(counts, states.get(t));
+      if (query.view === 'phone-home' || (states && ['open', 'in_progress', 'human_review', 'done'].includes(col))) {
+        for (const t of rows) inc(counts, cardStateKey(t, helpers));
       }
       const oldest = col === 'human_review' ? Math.min(...rows.map(t => Date.parse(reviewTime(t))).filter(Number.isFinite)) : Infinity;
       return [col, { total: rows.length, unfiltered: inSource.filter(t => columnOf(t) === col).length,
@@ -270,7 +271,7 @@ export function scopedQueries({ records, sources, config, projectName, projectFo
     for (const t of withoutProject) if (projectName(t)) inc(facets.project_pick, projectName(t));
 
     const attention = query.view === 'phone-home' ? matched.filter(t => progressStatuses.includes(t.status) || (primary(t) && active(t))) : [];
-    const attentionRank = t => waiting(t) ? 0 : primary(t) && active(t) ? 1 : t.status === 'paused' ? 2 : t.status === 'todo' ? 3 : 4;
+    const attentionRank = t => waiting(t) ? 0 : active(t) ? 1 : t.status === 'paused' ? 2 : t.status === 'todo' ? 3 : 4;
     attention.sort((a, b) => attentionRank(a) - attentionRank(b) ||
       (attentionRank(a) < 2 ? millis(b.started_at) - millis(a.started_at) : 0) || compareIdentity(a, b));
     const rowsInColumn = key => Object.hasOwn(byColumn, key) ? byColumn[key] : [];

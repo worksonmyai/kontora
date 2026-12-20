@@ -74,6 +74,18 @@ func TestBoardQueryFilteredStates(t *testing.T) {
 	assert.Equal(t, map[string]int{"stale": 1, "review": 1}, res.Columns["human_review"].States)
 	assert.Equal(t, 1, res.Columns["cancelled"].Total)
 	assert.Nil(t, res.Columns["cancelled"].States)
+
+	q.View = "phone-home"
+	q.Windows = []web.BoardWindow{{Column: ":results", Limit: 1}}
+	for _, tc := range []struct{ pick, want string }{{"stale", "old"}, {"scheduled", "scheduled"}} {
+		q.StatePick = tc.pick
+		require.NoError(t, q.Validate())
+		page := d.QueryBoard(t.Context(), q).Windows[0]
+		require.Equal(t, 1, page.Total)
+		assert.Equal(t, tc.want, page.Tickets[0].ID)
+	}
+	q.StatePick = "unknown"
+	assert.Error(t, q.Validate())
 }
 
 func TestBoardQueryStatePages(t *testing.T) {
@@ -109,6 +121,9 @@ func TestBoardQueryStatePages(t *testing.T) {
 			[]string{"question", "active-paused", "active-todo", "run", "queued", "paused", "idle"}},
 		{"desktop", "done", map[string]int{"unmerged": 1, "done": 3, "merged": 1},
 			[]string{"pending", "b-no-branch", "c-no-target", "done", "a-merged"}},
+		{"phone-home", "in_progress", map[string]int{"waiting": 1, "running": 3, "queued": 1, "paused": 1, "idle": 1},
+			[]string{"idle", "question", "run", "active-paused", "paused", "active-todo", "queued"}},
+		{"phone-home", ":progress", nil, []string{"active-paused", "active-todo", "run", "paused", "queued", "idle"}},
 		{"phone-column", "in_progress", nil,
 			[]string{"idle", "question", "run", "active-paused", "paused", "active-todo", "queued"}},
 		{"phone-column", "done", nil,

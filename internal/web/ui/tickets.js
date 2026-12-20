@@ -580,7 +580,7 @@ export function kontoraTickets() {
       if (signature !== this._columnsSignature) {
         this._columns = cols;
         this._columnsSignature = signature;
-        if (![':all', ':attention'].includes(this.mobileStatusFilter) && !cols.some(col => col.key === this.mobileStatusFilter)) {
+        if (![':all', ':attention'].includes(this.mobileStatusFilter) && !this.mobileStatePick?.() && !cols.some(col => col.key === this.mobileStatusFilter)) {
           this.mobileStatusFilter = ':all';
         }
       }

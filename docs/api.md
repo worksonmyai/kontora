@@ -2155,7 +2155,9 @@ For `desktop`, `columns.<column>.states` counts matching cards by display state 
 
 For `desktop`, `project_status` breaks down the project facet totals into `running`, `open`, and `human_review`. `has_running` reports whether the project has any running tickets in available folders, regardless of board filters. The API omits zero counts and false flags.
 
-`phone-home` reports `:progress` and `:input` column totals even without preview windows. `phone-column` supports `group_by: "project"` or `"day"`. For day grouping, send `day` as `YYYY-MM-DD` and `time_zone` as an IANA time zone name. `project_pick` and `agent_pick` narrow the phone view independently of the search tokens. Send excluded primary IDs in `excluded` to find which still match `:eligible`. The response lists those IDs in `eligible_excluded` without changing the order, totals, or continuations.
+`phone-home` reports `:progress` and `:input` totals even without preview windows. Each status column includes `states` counts across all matching pages, including custom statuses. The `:input` preview lists tickets that need a reply. The `:progress` preview groups the remaining tickets by state: running, paused, queued, then idle. To filter the whole list, set `state_pick` to `running`, `paused`, `queued`, `idle`, `scheduled`, `stale`, or `unmerged` and request the `:results` window. `running` excludes tickets that need a reply.
+
+`phone-column` supports `group_by: "project"` or `"day"`. For day grouping, send `day` as `YYYY-MM-DD` and `time_zone` as an IANA time zone name. `project_pick` and `agent_pick` narrow the phone view independently of the search tokens. Send excluded primary IDs in `excluded` to find which still match `:eligible`. The response lists those IDs in `eligible_excluded` without changing the order, totals, or continuations.
 
 For a `phone-column` window that requests the full column without `group`,
 `ticket_groups` lists the group key for each entry in `tickets`, in the same

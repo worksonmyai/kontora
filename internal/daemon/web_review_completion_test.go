@@ -24,6 +24,43 @@ func reviewTestTicket(h *testHarness, status, fields string) string {
 	return strings.Replace(h.taskMD(reviewTestID, status, "one-stage"), "\n---\n", "\n"+fields+"---\n", 1)
 }
 
+func TestTicketOverview(t *testing.T) {
+	const summary = "summary: checked\nfinal_summary: All checks passed\n"
+	const history = "history:\n  - stage: step1\n    summary: first\n  - stage: step1\n    summary: second\n"
+	const notes = "\n## Notes\n\n**2026-08-26T09:10:00Z · a · a1b2**\n\nParent\n\n**2026-08-26T09:20:00Z · b · b2c3 · re:a1b2**\n\nReply\n\n## Audit\n\nKeep this.\n"
+	for _, tc := range []struct {
+		name, status, fields, body string
+		deferDocument              bool
+		count                      int
+	}{
+		{"review with replies", "human_review", summary + history, notes, true, 1},
+		{"done without notes", "done", summary + history, "", true, 0},
+		{"no history", "done", summary, notes, false, 0},
+		{"no summary", "human_review", history, notes, false, 0},
+		{"active", "in_progress", summary + history, notes, false, 0},
+		{"paused", "paused", summary + history, notes, false, 0},
+		{"epic", "done", "kind: epic\n" + summary + history, notes, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			d := h.newDaemon(h.cfg)
+			seedPluginEventTicket(h, d, reviewTestID, reviewTestTicket(h, tc.status, tc.fields))
+			// Simulate an edit the watcher has not observed yet.
+			h.writeTicket(reviewTestID+".md", reviewTestTicket(h, tc.status, tc.fields)+tc.body)
+			full, err := d.GetTicketDetail(reviewTestID)
+			require.NoError(t, err)
+			got, err := d.GetTicketOverview(reviewTestID)
+			require.NoError(t, err)
+			if tc.deferDocument {
+				full.DocumentDeferred = true
+				full.NoteCount = &tc.count
+				full.Body, full.Description, full.DescriptionTail, full.Notes = "", nil, nil, nil
+			}
+			require.Equal(t, full, got)
+		})
+	}
+}
+
 func TestReviewCompleteRejectsChangedSnapshotWithoutEffects(t *testing.T) {
 	for _, tc := range []struct {
 		name, field, value string

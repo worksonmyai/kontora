@@ -2945,7 +2945,8 @@ body:has(#assistant-launcher, #assistant-pane) :is(#stats-view, #settings-view .
 .mobile-management-results { display:grid; gap:10px; padding-top:4px; }
 .mobile-management-group { margin:0; padding:0 0 0 13px; list-style:none; border-radius:13px; background:rgb(var(--surface-900)); }
 .mobile-management-row { display:flex; align-items:center; gap:6px; min-width:0; padding-right:12px; }
-.mobile-management-row + .mobile-management-row { border-top:1px solid rgb(var(--edge-card)); }
+.mobile-management-row + .mobile-management-row,
+.mobile-archive-month .archive-chunk + .archive-chunk .mobile-management-row:first-of-type { border-top:1px solid rgb(var(--edge-card)); }
 .mobile-management-open {
   display:flex; flex:1; min-width:0; min-height:44px; flex-direction:column; gap:3px; padding:11px 0;
   text-align:left; -webkit-touch-callout:none; user-select:none;

@@ -11,16 +11,25 @@ import (
 )
 
 func TestPendingTransferRejectsUnsafeRoot(t *testing.T) {
-	for _, kind := range []string{"file", "symlink"} {
+	for _, kind := range []string{"file", "symlink", "dangling symlink"} {
 		t.Run(kind, func(t *testing.T) {
 			dir := t.TempDir()
+			pending, err := HasPendingTransferForScan(dir, "held")
+			require.NoError(t, err)
+			require.False(t, pending)
 			root := filepath.Join(dir, transferDirectory)
-			if kind == "file" {
+			switch kind {
+			case "file":
 				require.NoError(t, os.WriteFile(root, []byte("unsafe"), 0o600))
-			} else {
+			case "symlink":
 				require.NoError(t, os.Symlink(t.TempDir(), root))
+			case "dangling symlink":
+				require.NoError(t, os.Symlink(filepath.Join(dir, "missing"), root))
 			}
-			pending, err := HasPendingTransfer(dir, "held")
+			pending, err = HasPendingTransfer(dir, "held")
+			require.Error(t, err)
+			assert.False(t, pending)
+			pending, err = HasPendingTransferForScan(dir, "held")
 			require.Error(t, err)
 			assert.False(t, pending)
 		})

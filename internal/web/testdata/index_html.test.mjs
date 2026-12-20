@@ -6661,7 +6661,7 @@ for (const boundary of ['tab', 'close', 'selection', 'breakpoint']) {
     state.startEditing = () => assert.fail('a boundary must flush, not restart the editor');
     state._mountBoard = () => {};
     const other = { id: 'next', status: 'in_progress', body: 'Other ticket' };
-    ui.respond(async (url, _opts, full) => ({ ok: true, json: async () => url.endsWith('/next') ? other : full }));
+    ui.respond(async (url, _opts, full) => ({ ok: true, json: async () => url.endsWith('/next?view=compact') ? other : full }));
     if (boundary === 'tab') state.mobileSwitchTab('logs');
     if (boundary === 'close') state.closeDetail(false);
     if (boundary === 'selection') await state.selectTicket(other);
@@ -8372,13 +8372,13 @@ test("closing the ticket page disconnects the stream before removing the pane", 
 
 test("the archive list draws its window, and offers the rest behind show more", () => {
   const html = fs.readFileSync(htmlPath, "utf8");
-  assert.match(html, /x-for="row in archiveVisibleRows\(\)"/);
+  assert.match(html, /in archiveChunks\(archiveVisibleRows\(\)\)/);
   assert.equal(html.includes('x-for="row in archiveView().rows"'), false, "the whole list is never drawn");
   assert.match(html, /@click="archiveShowMore\(\)"/);
   assert.match(html, /x-show="archiveHiddenCount\(\) > 0"/);
 
   // The two icon buttons delegate to the row's click handler.
-  const rowStart = html.indexOf('x-for="row in archiveVisibleRows()"');
+  const rowStart = html.indexOf('x-for="row in spacer ? [] : chunk"', html.indexOf('in archiveChunks(archiveVisibleRows())'));
   const row = html.slice(rowStart, html.indexOf("</template>", rowStart));
   assert.match(row, /@click="archiveRowClick\(row, \$event\)"/);
   assert.equal((row.match(/@click="/g) || []).length, 1, "the action buttons carry data-act, not a binding");
@@ -13377,8 +13377,9 @@ function archiveRouteUI(hash = '#/archive/t/kon-history', hook) {
   const requests = [];
   const archived = { id: 'kon-history', source: 'primary', status: 'archived', archived_from: 'done', title: 'Historical ticket', description: '# Archived body', body: '# Archived body', history: [] };
   const live = { id: 'kon-visible', source: 'primary', status: 'open', title: 'Visible ticket', history: [] };
-  const { state, location } = routerState(hash, { fetch: async (url, options) => {
-    requests.push(url);
+  const { state, location } = routerState(hash, { fetch: async (request, options) => {
+    requests.push(request);
+    const url = request.replace(/\?view=(overview|compact)$/, '');
     const result = await hook?.(url, options);
     if (result) return result;
     if (url === '/api/tickets/archived') return { ok: true, json: async () => ({ tickets: [] }) };
@@ -13402,6 +13403,7 @@ test('primary history lookup opens an addressable read-only archive without inhe
   assert.equal(state.editing, false);
   assert.equal(location.hash, '#/archive/t/kon-history');
   assert.equal(state.selectedTicket.body, '# Archived body');
+  assert.equal(ui.requests.filter(url => url.startsWith('/api/tickets/kon-history')).length, 1, 'reuse the exact lookup on redirect');
   state.applyTicketUpdate({ ...ui.archived, title: 'Updated through SSE', body: undefined });
   assert.equal(state.selectedTicket.title, 'Updated through SSE');
   assert.equal(state.selectedTicket.body, '# Archived body');
@@ -13537,8 +13539,8 @@ test("changing or closing the selected ticket clears Run confirmation", async ()
 });
 
 for (const { hash, id, url } of [
-  { hash: '#/t/ghost', id: 'ghost', url: '/api/tickets/ghost' },
-  { hash: '#/t/%', id: '%', url: '/api/tickets/%25' },
+  { hash: '#/t/ghost', id: 'ghost', url: '/api/tickets/ghost?view=overview' },
+  { hash: '#/t/%', id: '%', url: '/api/tickets/%25?view=overview' },
 ]) {
   test(`an exact 404 for ${hash} falls back to the board`, async () => {
     const requests = [];
@@ -13563,7 +13565,7 @@ for (const { hash, id, url } of [
 for (const failure of ['network error', 'HTTP 503']) {
   test(`an exact ticket lookup ${failure} preserves the deep link for retry`, async () => {
     const hash = '#/t/kon-off-page';
-    const url = '/api/tickets/kon-off-page';
+    const url = '/api/tickets/kon-off-page?view=overview';
     const ticket = { id: 'kon-off-page', status: 'open', body: 'Full detail' };
     const requests = [];
     const { state, location } = routerState(hash, { fetch: async (url, options) => {
@@ -24383,7 +24385,8 @@ for (const mobile of [false, true]) {
   for (const alreadySelected of [false, true]) {
     test(`inbox links leave Stats and show ticket detail (mobile=${mobile}, selected=${alreadySelected})`, async () => {
       const ticket = { id: "kon-1", title: "A question", status: "open", body: "" };
-      const { state, requests } = companionState({ routes: { "/api/tickets/kon-1": ticket } });
+      const url = '/api/tickets/kon-1?view=' + (mobile ? 'compact' : 'overview');
+      const { state, requests } = companionState({ routes: { [url]: ticket } });
       state.isMobile = mobile;
       state.currentView = mobile ? "assistant" : "stats";
       state.tickets = [ticket];
@@ -24393,7 +24396,7 @@ for (const mobile of [false, true]) {
       assert.equal(state.selectedTicket.id, ticket.id);
       assert.equal(state.routeHash(), "#/t/kon-1");
       assert.equal(state.sheet, null);
-      assert.equal(requests.filter(r => r.url === "/api/tickets/kon-1").length, alreadySelected ? 0 : 1);
+      assert.equal(requests.filter(r => r.url === url).length, alreadySelected ? 0 : 1);
       state.destroy();
     });
   }
@@ -24676,7 +24679,7 @@ for (const mobile of [false, true]) {
       queueMicrotask(() => state.applyRoute());
     } };
     state = loadKontoraState({ location, fetch: async url => {
-      assert.equal(url, '/api/tickets/route-next');
+      assert.equal(url, '/api/tickets/route-next?view=' + (mobile ? 'compact' : 'overview'));
       await detail.promise;
       return { ok: true, json: async () => next };
     } });
@@ -25020,7 +25023,7 @@ test('a successful ticket refresh replaces stalled initial hydration', async () 
   let reads = 0, initialSignal;
   const ticket = { id: 'selected', status: 'open' };
   const state = loadKontoraState({ fetch: async (url, options) => {
-    assert.equal(url, '/api/tickets/selected');
+    assert.equal(url, reads === 0 ? '/api/tickets/selected?view=overview' : '/api/tickets/selected');
     if (++reads === 1) {
       initialSignal = options.signal;
       return { ok: true, json: () => decode.promise };

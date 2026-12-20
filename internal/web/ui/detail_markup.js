@@ -63,6 +63,11 @@ export function kontoraDetailMarkup() {
     detailWorkflowInputDialogMarkup: DETAIL_WORKFLOW_INPUT_DIALOG,
     detailRelationshipsMarkup: DETAIL_RELATIONSHIPS,
     detailNotesMarkup: DETAIL_NOTES,
+    detailDocumentStatusMarkup: `
+      <div class="flex items-center gap-3 p-4 text-sm text-tx-3" role="status">
+        <span x-text="ticketDocumentError || 'Loading description and notes…'"></span>
+        <button type="button" x-show="ticketDocumentError" @click="retryTicketDocument()" class="text-accent hover:underline">Retry</button>
+      </div>`,
     detailSessionControlsMarkup: DETAIL_SESSION_CONTROLS,
     detailRunEvidenceMarkup: DETAIL_RUN_EVIDENCE,
     detailChangesMarkup: DETAIL_CHANGES,
@@ -148,9 +153,7 @@ export function kontoraDetailMarkup() {
       const t = this.selectedTicket;
       if (!t) return;
       this.runSettingsTicket = this.ticketKey(t);
-      // The settings used to sit on the Ticket tab, which started the editor
-      // on entry. The popover owns them now, so opening it does the same.
-      if (!this.editing) this.startEditing();
+      this._activateTicketPane('run-settings');
     },
 
     closeRunSettings(focusTrigger = false) {

@@ -1,4 +1,5 @@
 import { ARCHIVE_ACTIONS, ARCHIVE_DETAIL } from './archive_markup.js';
+import { archiveAnchor, archiveChunk, archiveChunks, archiveWindowRead, archiveWindowRows } from './archive_pages.js';
 import { filterSplitTerms, filterUnquote } from './filter.js';
 import { managementRowClickConsumed, managementRowGesture } from './mobile-management.js';
 
@@ -27,8 +28,6 @@ const ARCHIVE_SORT_KEYS = Object.keys(ARCHIVE_SORT_LABELS);
 // columns read the other way.
 const ARCHIVE_SORT_DESC_FIRST = { archived: true, wall: true };
 
-// Fetch and render one page at a time: Alpine's row bindings are expensive
-// enough that drawing a large archive all at once can exhaust phone memory.
 const ARCHIVE_WINDOW = 100;
 const ARCHIVE_SEARCH_DELAY = 150;
 const ARCHIVE_MOBILE_FILTERS = { status: 'Status', project: 'Project', pipeline: 'Workflow', agent: 'Agent', range: 'Any time' };
@@ -205,6 +204,14 @@ export function kontoraArchive() {
 
   return {
     archiveRows: [],
+    archiveChunk,
+    archiveChunks,
+    archiveAnchorID: '',
+    archiveVirtual(chunk) {
+      if (this.archiveRows.length <= 200) return false;
+      const anchor = this.archiveAnchorID, detail = this._archiveDetailId, picker = this.archiveMobilePicker?.id;
+      return !(anchor || detail || picker) || !chunk.some(row => row.id === anchor || row.id === detail || row.id === picker);
+    },
     archiveLoading: false,
     archiveError: null,
     _archiveQuery: '',
@@ -279,6 +286,7 @@ export function kontoraArchive() {
         this._archiveClearDetail();
       }
       this._archiveDetailId = null;
+      this.archiveAnchorID = '';
       this.archiveRows = [];
       this.archiveWindow = ARCHIVE_WINDOW;
       this._archivePage = null;
@@ -301,7 +309,7 @@ export function kontoraArchive() {
       };
     },
 
-    async archiveLoad(append = false) {
+    async archiveLoad(append = false, retry = false) {
       if (this.currentView !== 'archive' || this._appDestroyed || this.needsAuth || searchTimer !== undefined) return;
       if (flight) {
         // A reconnect, configuration read or clock tick may need a newer
@@ -311,10 +319,9 @@ export function kontoraArchive() {
       }
       const state = this._archiveState();
       const criteria = JSON.stringify(state);
-      const previous = this._archivePage;
-      const canAppend = append && previous?.criteria === criteria && !previous.dirty;
-      let offset = canAppend ? previous.offset : 0;
-      const cutoff = offset ? previous.cutoff : archiveCutoff(state.range, this.now);
+      const previous = !retry && this._archivePage?.criteria === criteria ? this._archivePage : null;
+      const canAppend = append && previous && !previous.dirty && previous.offset % ARCHIVE_WINDOW === 0;
+      const cutoff = canAppend ? previous.cutoff : archiveCutoff(state.range, this.now);
       const { tokens, text } = archiveParseQuery(state.query);
       const query = {
         text, tokens: tokens.map(({ key, value, exact }) => ({ key, value, exact })),
@@ -332,54 +339,31 @@ export function kontoraArchive() {
       this.archiveLoading = true;
       this.archiveError = null;
       const current = () => generation === read.generation && this.currentView === 'archive' && !this._appDestroyed;
-      const rows = offset ? [...this.archiveRows] : [];
-      const seen = new Set(rows.map(row => row.id));
-      const hidden = new Set(offset ? previous.hidden : []);
-      let latest;
-      let reconcile = false;
+      let reconcile = false, conflict = false;
       try {
-        await this.ticketRead(async signal => {
-          do {
-            const page = await this.readTicketJSON('/api/archive/query', signal, 'Could not load Archive.', current, {
-              method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...query, offset }),
-            });
-            if (!current() || read.restart) return;
-            const base = latest || (canAppend ? previous : null);
-            if (base && (base.total !== page.total || base.shown !== page.shown)) {
-              this._archiveInvalidatePage();
-              return;
-            }
-            latest = page;
-            for (const row of page.tickets) {
-              if (seen.has(row.id)) {
-                this._archiveInvalidatePage();
-                return;
-              }
-              seen.add(row.id);
-              if (read.hidden.has(row.id)) hidden.add(row.id);
-              else rows.push(row);
-            }
-            offset += page.tickets.length;
-            if (page.tickets.length < ARCHIVE_WINDOW) break;
-          } while (offset < this.archiveWindow && offset < latest.shown);
-        }, read.controller);
-        if (!current() || !latest || read.restart) return;
-        this.archiveRows = rows.filter(row => {
-          if (!read.hidden.has(row.id)) return true;
-          hidden.add(row.id);
-          return false;
-        });
-        const { total, shown, facets } = latest;
-        this._archivePage = { total, shown, facets, criteria, offset, cutoff, hidden };
+        const result = await this.ticketRead(signal => archiveWindowRead(this, query, previous, canAppend,
+          signal, () => current() && !read.restart), read.controller);
+        if (!current() || read.restart) return;
+        const { rows, hidden } = archiveWindowRows(this.archiveRows, result, read.hidden);
+        if (rows) {
+          const restore = canAppend ? null : archiveAnchor(this);
+          this.archiveRows = rows;
+          restore?.();
+        }
+        this._archivePage = { ...result, criteria, cutoff, hidden };
         reconcile = true;
       } catch (e) {
-        if (current() && !this.needsAuth) this.archiveError = String((e && e.message) || e);
+        if (!current() || this.needsAuth) return;
+        if (e.status === 409 && !retry) {
+          conflict = true;
+          this._archiveInvalidatePage();
+        } else this.archiveError = String((e && e.message) || e);
       } finally {
         if (flight === read) flight = null;
         if (current()) {
           this.archiveLoading = false;
           if (reconcile) this.archiveReconcileProjectFilter();
-          if (current() && !this.archiveError && (read.restart || read.refresh)) this.archiveLoad();
+          if (current() && !this.archiveError && (read.restart || read.refresh)) this.archiveLoad(false, conflict);
         }
       }
     },
@@ -437,6 +421,7 @@ export function kontoraArchive() {
       if (this.currentView !== 'archive') return;
       cancelRead();
       this._archiveCriteria = criteria;
+      this.archiveAnchorID = '';
       this.archiveRows = [];
       this.archiveError = null;
       if (delay) {
@@ -649,6 +634,15 @@ export function kontoraArchive() {
       if (!this.isMobile || this.currentView !== 'archive' || this.archiveDetailOpen()) return;
       const opener = id && [...(refs.archiveMobileList?.querySelectorAll('[data-archive-mobile-open]') || [])]
         .find(button => button.dataset.archiveMobileOpen === id);
+      if (!opener && id && this.archiveAnchorID !== id && this.archiveRows.some(row => row.id === id)) {
+        this.archiveAnchorID = id;
+        this.$nextTick(() => {
+          if (this.archiveAnchorID !== id) return;
+          this.archiveMobileFocusList(id, refs);
+          this.archiveAnchorID = '';
+        });
+        return;
+      }
       this.restoreUiFocus(opener || refs.archiveMobileHeading);
     },
 
@@ -739,7 +733,7 @@ export function kontoraArchive() {
         && this.selectedTicket.id === this._archiveDetailId;
     },
 
-    async archiveOpenRow(row, navigation = ++this._navigationSeq) {
+    async archiveOpenRow(row, navigation = ++this._navigationSeq, lookupCurrent) {
       if (!row || !row.id || this.currentView !== 'archive' || navigation !== this._navigationSeq) return;
       if (this.archiveDetailOpen() && this.selectedTicket.id === row.id && !this.isSecondary(this.selectedTicket)) return;
       this.archiveMobileClosePicker();
@@ -764,7 +758,10 @@ export function kontoraArchive() {
       this.fetchTicketCost(row.id);
       this.archiveDetailLoading = true;
       try {
-        while (mine()) {
+        // An off-board deep link may already have read the exact ticket to find its status.
+        const reuse = lookupCurrent?.() && this.ticketDescriptionLoaded(row);
+        if (reuse) this.selectedTicket = row;
+        while (!reuse && mine()) {
           const res = await fetch(this.ticketURL({ id: row.id }));
           if (!mine()) return;
           if (res.status === 401) this.needsAuth = true;
@@ -985,7 +982,14 @@ export function kontoraArchive() {
             const state = this._archiveState();
             if (archiveRowMatches(archiveKeys(row), archiveParseQuery(state.query), state, this._archivePage?.cutoff ?? archiveCutoff(state.range, this.now))) {
               const back = this.archiveRows.filter(r => r.id !== id);
-              back.splice(Math.min(idx, back.length), 0, row);
+              // A refresh while Restore was pending may have moved the ticket.
+              const latest = this._archivePage?.parts?.flatMap(part => part.tickets) || [];
+              const position = latest.findIndex(item => item.id === id);
+              if (position < 0) back.splice(Math.min(idx, back.length), 0, row);
+              else {
+                const prior = new Set(latest.slice(0, position).map(item => item.id));
+                back.splice(back.filter(item => prior.has(item.id)).length, 0, latest[position]);
+              }
               this.archiveRows = back;
               this._archivePage?.hidden.delete(id);
               // A read begun during the restore can still be hiding this row.

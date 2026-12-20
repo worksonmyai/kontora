@@ -422,7 +422,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
   const requests = [], mutations = [], sockets = [], socketRoutes = [], messages = [], terminalInputs = [], violations = [], expectedHTTPFailures = [];
   const descriptionWrites = [], pendingResizes = [], pickupRequests = [], enqueued = [], artifactReads = [];
   const uploads = [], stylesheetRequests = [], authNavigations = [];
-  const boardQueries = [], archiveQueries = [], ticketLookups = [], reviewCompletions = [];
+  const boardQueries = [], archiveQueries = [], ticketLookups = [], reviewCompletions = [], detailReads = [];
   const rawOutputs = new Map(Object.entries(options.rawOutputs || {
     'kon-done/code/0': 'Recorded occurrence zero: failed code visit.\n',
     'kon-done/code/1': 'Recorded occurrence one: completed code visit.\n',
@@ -578,6 +578,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
     const request = route.request(), method = request.method(), path = url.pathname;
     requests.push(`${method} ${path}`);
     const allowedQuery = /\/reactions(?:\/[^/]+)?$/.test(path) ? ['actor']
+      : method === 'GET' && /^\/api\/tickets?\/[^/]+$/.test(path) ? ['view']
       : path === '/api/stats' ? ['range', 'project', 'pipeline']
       : ['/api/today', '/api/today/briefing'].includes(path) ? ['project']
       : path === '/api/whats-new' ? ['since']
@@ -628,7 +629,12 @@ export function fixtures({ base, assets, engine }, options = {}) {
     if (method === 'POST' && path === archiveQueryPath) {
       const query = request.postDataJSON();
       archiveQueries.push(query);
-      return readResponse(route, path, scoped.archive(query));
+      const result = scoped.archive(query);
+      if (result.stale) {
+        expectedHTTPFailures.push(base + path);
+        return json(route, { error: 'Archive changed' }, 409);
+      }
+      return readResponse(route, path, result);
     }
     if (method === 'GET' && path === archiveCountPath) return readResponse(route, path, scoped.archiveCount());
     if (method === 'POST' && path === ticketLookupPath) {
@@ -1304,13 +1310,24 @@ export function fixtures({ base, assets, engine }, options = {}) {
       const id = decodeURIComponent(match[2]), action = match[3];
       const record = records.get(key(folder, id));
       if (folder === 'primary' && !record && !action && method === 'GET' && (exactPrimary || id === 'kon-deleted')) {
-        expectedHTTPFailures.push(base + path);
+        expectedHTTPFailures.push(url.href);
         return json(route, { error: 'Ticket not found' }, 404);
       }
       assert.ok(record, `Unknown source-qualified ticket: ${folder}/${id}`);
       if (method === 'GET' && !action) {
         const detail = isArchived(record) ? { ...record, status: 'archived', archived_from: record.archived_from ??
           (['archived', 'closed'].includes(record.status) ? '' : record.status) } : { ...record };
+        const view = url.searchParams.get('view');
+        assert.ok([null, 'compact', 'overview'].includes(view));
+        detailReads.push({ folder, id, view });
+        if (view === 'overview' && ['human_review', 'done'].includes(detail.status) && !active(detail) &&
+            detail.kind !== 'epic' && detail.history?.length && detail.summary) {
+          detail.document_deferred = true;
+          detail.note_count = (detail.notes || []).filter(note => !note.parent_id).length;
+          for (const field of ['body', 'description', 'description_tail', 'notes']) delete detail[field];
+        } else if (view && typeof detail.description === 'string' && typeof detail.description_tail === 'string') {
+          delete detail.body;
+        }
         if (folder !== 'primary') delete detail.review_revision;
         const moving = folder !== 'primary' && record.can_claim;
         if (record.kontora && (moving || (folder === 'primary' && record.status === 'open' && !record.scheduled_at))) {
@@ -1664,7 +1681,8 @@ export function fixtures({ base, assets, engine }, options = {}) {
         assert.equal(request.method(), 'GET');
         if (url.pathname === '/' || url.pathname === '/index.html') return await themedDocument(route, base + url.pathname);
         // index.html names its scripts and stylesheets with a ?v= content hash.
-        assert.ok(assets.has(url.pathname) && (!url.search || /^\?v=[0-9a-f]+$/.test(url.search)), `Unknown asset: ${url}`);
+        const terminalRetry = /^\/vendor\/(xterm|addon-(fit|unicode11|webgl))@[^/]+\/[^/]+\.mjs$/.test(url.pathname) && /^\?retry=\d+$/.test(url.search);
+        assert.ok(assets.has(url.pathname) && (!url.search || /^\?v=[0-9a-f]+$/.test(url.search) || terminalRetry), `Unknown asset: ${url}`);
         if (url.pathname === '/vendor/xterm@6.0.0/xterm.css') {
           stylesheetRequests.push(url.href);
           if (behavior.stylesheetFailures > 0) {
@@ -1775,7 +1793,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
   }
   return { install, api, config, configWrites, records, fileUploads, attachments, definitions, runs, receipts, runReceipts, assistantThreads, botChats, requests, mutations, sockets, socketRoutes, messages, violations, behavior, expectedHTTPFailures, releaseConfig, descriptionWrites, pendingResizes, terminalMarkers, writeTerminalMarker,
     holdSnapshot, holdDetail, holdRead, pendingSnapshot, releaseReads, pickupRequests, enqueued, artifactReads, terminalInputs,
-    boardQueries, archiveQueries, ticketLookups, reviewCompletions,
+    boardQueries, archiveQueries, ticketLookups, reviewCompletions, detailReads,
     uploads, stylesheetRequests, authNavigations, rawOutputs,
     get rawConfig() { return rawConfig; }, set rawConfig(content) { rawConfig = content; } };
 }

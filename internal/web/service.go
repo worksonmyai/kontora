@@ -861,8 +861,10 @@ type TicketInfo struct {
 	Summary         string               `json:"summary,omitempty"`
 	// FinalSummary is the ticket-level outcome. Like the other detail fields it
 	// is absent from board list payloads, which never render it.
-	FinalSummary string     `json:"final_summary,omitempty"`
-	Notes        []NoteInfo `json:"notes,omitempty"`
+	FinalSummary     string     `json:"final_summary,omitempty"`
+	Notes            []NoteInfo `json:"notes,omitempty"`
+	DocumentDeferred bool       `json:"document_deferred,omitempty"`
+	NoteCount        *int       `json:"note_count,omitempty"`
 
 	// The archive stamp, present only while Status is archived. ArchivedFrom is
 	// the closed status the ticket held before it was archived, and is where a

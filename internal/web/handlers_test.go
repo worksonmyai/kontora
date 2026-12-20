@@ -444,6 +444,51 @@ func TestHandleGetTicket_Found(t *testing.T) {
 	assert.Equal(t, "ticket body here", tkt.Body)
 }
 
+type overviewService struct{ *mockService }
+
+func (s overviewService) GetTicketOverview(id string) (TicketInfo, error) {
+	if id == "review" {
+		return TicketInfo{ID: id, DocumentDeferred: true, NoteCount: new(0), Summary: "ready"}, nil
+	}
+	return s.GetTicket(id)
+}
+
+func TestHandleGetTicketViews(t *testing.T) {
+	const description = "\n# Issue å\r\n\r\n"
+	const tail = "## Notes\r\n\r\nold notes\n## Audit\nkept"
+	srv := startHandlerTestServer(t, overviewService{&mockService{tickets: []TicketInfo{
+		{ID: "review", Body: description + tail, Description: new(description), DescriptionTail: new(tail)},
+		{ID: "archived", Body: description + tail, Description: new(description), DescriptionTail: new(tail)},
+		{ID: "legacy", Body: "only body"},
+	}}})
+	for _, tc := range []struct {
+		path, body string
+		deferred   bool
+	}{
+		{"/api/tickets/review", description + tail, false},
+		{"/api/tickets/review?view=compact", "", false},
+		{"/api/tickets/review?view=overview", "", true},
+		{"/api/ticket/archived?view=overview", "", false},
+		{"/api/tickets/legacy?view=compact", "only body", false},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			res := get(t, srv, tc.path)
+			require.Equal(t, http.StatusOK, res.statusCode)
+			var got TicketInfo
+			require.NoError(t, json.Unmarshal([]byte(res.body), &got))
+			require.Equal(t, tc.body, got.Body)
+			require.Equal(t, tc.deferred, got.DocumentDeferred)
+			if tc.deferred {
+				require.Equal(t, new(0), got.NoteCount)
+				require.Nil(t, got.Description)
+			} else if tc.body == "" {
+				require.Equal(t, description+tail, *got.Description+*got.DescriptionTail)
+			}
+		})
+	}
+	require.Equal(t, http.StatusBadRequest, get(t, srv, "/api/tickets/review?view=unknown").statusCode)
+}
+
 func TestHandleGetTicket_NotFound(t *testing.T) {
 	svc := &mockService{getErr: ErrTicketNotFound}
 	srv := startHandlerTestServer(t, svc)

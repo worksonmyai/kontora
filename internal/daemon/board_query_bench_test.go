@@ -52,7 +52,7 @@ func boardQueryFixture(visible, archived int) *Daemon {
 	return d
 }
 
-func BenchmarkQueryArchive(b *testing.B) {
+func archiveQueryFixture() *Daemon {
 	d := boardQueryFixture(450, 1900)
 	cfg := &config.Config{Projects: make(map[string]config.Project)}
 	for i := range 16 {
@@ -60,12 +60,48 @@ func BenchmarkQueryArchive(b *testing.B) {
 		cfg.Projects[name] = config.Project{Path: "/repos/" + name}
 	}
 	d.cfg.Store(cfg)
+	return d
+}
+
+func BenchmarkQueryArchive(b *testing.B) {
+	d := archiveQueryFixture()
 	b.ReportAllocs()
 	for b.Loop() {
 		page, err := d.QueryArchive(b.Context(), web.ArchiveQueryRequest{Limit: 50})
 		if err != nil || len(page.Tickets) != 50 {
 			b.Fatalf("got %d tickets, error: %v", len(page.Tickets), err)
 		}
+	}
+}
+
+func BenchmarkQueryArchiveBatch1900(b *testing.B) {
+	d := archiveQueryFixture()
+	req := web.ArchiveQueryRequest{Pages: 19}
+	first, err := d.QueryArchive(b.Context(), req)
+	if err != nil || len(first.Pages) != req.Pages {
+		b.Fatalf("expected 19 archive pages, error: %v", err)
+	}
+	var revisions []string
+	for _, page := range first.Pages {
+		revisions = append(revisions, page.Revision)
+	}
+	for _, tc := range []struct {
+		name      string
+		revisions []string
+	}{
+		{"full", nil},
+		{"unchanged", revisions},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			req.Revisions = tc.revisions
+			b.ReportAllocs()
+			for b.Loop() {
+				result, err := d.QueryArchive(b.Context(), req)
+				if err != nil || len(result.Pages) != req.Pages || result.Pages[0].Unchanged != (tc.revisions != nil) {
+					b.Fatalf("unexpected archive batch, error: %v", err)
+				}
+			}
+		})
 	}
 }
 

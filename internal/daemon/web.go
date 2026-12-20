@@ -118,15 +118,27 @@ func (d *Daemon) ListTickets(opts web.ListTicketsOptions) []web.TicketInfo {
 }
 
 // GetTicket returns detailed info for a single ticket, including the body.
+type ticketReadMode int
+
+const (
+	cachedTicket ticketReadMode = iota
+	exactTicket
+	overviewTicket
+)
+
 func (d *Daemon) GetTicket(id string) (web.TicketInfo, error) {
-	return d.getTicket(id, false)
+	return d.getTicket(id, cachedTicket)
 }
 
 func (d *Daemon) GetTicketDetail(id string) (web.TicketInfo, error) {
-	return d.getTicket(id, true)
+	return d.getTicket(id, exactTicket)
 }
 
-func (d *Daemon) getTicket(id string, exactDetail bool) (web.TicketInfo, error) {
+func (d *Daemon) GetTicketOverview(id string) (web.TicketInfo, error) {
+	return d.getTicket(id, overviewTicket)
+}
+
+func (d *Daemon) getTicket(id string, mode ticketReadMode) (web.TicketInfo, error) {
 	d.mu.Lock()
 	ts, ok := d.tickets[id]
 	if !ok {
@@ -136,7 +148,7 @@ func (d *Daemon) getTicket(id string, exactDetail bool) (web.TicketInfo, error) 
 	cfg := d.config()
 	dir := expandTilde(cfg.TicketsDir)
 	var revision string
-	if exactDetail && ticket.IsSafeID(id) && filepath.Clean(ts.filePath) == filepath.Join(dir, id+".md") {
+	if mode != cachedTicket && ticket.IsSafeID(id) && filepath.Clean(ts.filePath) == filepath.Join(dir, id+".md") {
 		st, err := store.NewDiskRepo(dir).GetRegular(id)
 		if err != nil {
 			d.mu.Unlock()
@@ -148,7 +160,24 @@ func (d *Daemon) getTicket(id string, exactDetail bool) (web.TicketInfo, error) 
 		ts = newTicketState(st.Ticket, st.FilePath)
 		revision = d.reviewRevisionLocked(dir, st.Ticket)
 	}
-	info := d.buildTicketDetailLocked(cfg, ts)
+	var info web.TicketInfo
+	t := ts.ticket
+	// Match the desktop landing tab. Other tickets need their document on the first read.
+	if mode == overviewTicket && !t.IsRunning() && t.Kind != ticket.KindEpic &&
+		(t.Status == ticket.StatusHumanReview || t.Status == ticket.StatusDone) && len(t.History) > 0 && t.Summary != "" {
+		info = d.projectTicketInfo(cfg, ts, app.BuildOverview(cfg, t), true)
+		info.DocumentDeferred = true
+		info.BodyHash = ticket.BodyHash(t.Body)
+		count := 0
+		for _, note := range ticket.ParseNotes(t.Body) {
+			if note.ParentID == "" {
+				count++
+			}
+		}
+		info.NoteCount = &count
+	} else {
+		info = d.buildTicketDetailLocked(cfg, ts)
+	}
 	info.ReviewRevision = revision
 	if f := ts.ticket.FollowUp; f != nil {
 		source := d.tickets[f.Ticket]
@@ -2760,7 +2789,10 @@ func (d *Daemon) broadcastTerminalReady(id string) {
 // Workflow card progress comes from the claim's pickup config instead.
 // Must be called with d.mu held.
 func (d *Daemon) buildTicketInfo(cfg *config.Config, ts *ticketState, includeBody bool) web.TicketInfo {
-	v := app.BuildView(cfg, ts.ticket, includeBody)
+	return d.projectTicketInfo(cfg, ts, app.BuildView(cfg, ts.ticket, includeBody), includeBody)
+}
+
+func (d *Daemon) projectTicketInfo(cfg *config.Config, ts *ticketState, v app.View, detail bool) web.TicketInfo {
 	info := web.TicketInfoFromView(v)
 	info.WorkflowCardProgress = d.workflowCardProgressLocked(ts)
 	if info.Supervisor = supervisorInfo(ts.ticket); info.Supervisor != nil {
@@ -2793,7 +2825,7 @@ func (d *Daemon) buildTicketInfo(cfg *config.Config, ts *ticketState, includeBod
 	}
 	// Relations are resolved for the detail projection only. A board card shows
 	// the ids it already has; the rail is what names the other ticket.
-	if includeBody {
+	if detail {
 		for i := range info.Deps {
 			ref := &info.Deps[i]
 			if prerequisite, source := d.dependencyLocked(ref.ID); prerequisite != nil {

@@ -709,12 +709,17 @@ func (d *Daemon) clearLiveRun(ticketID string) {
 // Construction sites all run after the file has been written/parsed, so the
 // cached modtime is fresh.
 func newTicketState(t *ticket.Ticket, filePath string) *ticketState {
+	info, _ := os.Stat(filePath)
+	return ticketStateFromFile(t, filePath, info)
+}
+
+func ticketStateFromFile(t *ticket.Ticket, filePath string, info os.FileInfo) *ticketState {
 	ts := &ticketState{ticket: t, filePath: filePath}
 	if continuesTicketRun(t) {
 		ts.triggerChain = t.RunTriggerChain()
 	}
-	if st, err := os.Stat(filePath); err == nil {
-		ts.modTime = st.ModTime()
+	if info != nil {
+		ts.modTime = info.ModTime()
 	}
 	return ts
 }
@@ -1163,51 +1168,17 @@ func (d *Daemon) releaseLock(f *os.File) {
 // first todo ticket.
 func (d *Daemon) initialScan(dir string) error {
 	d.freezeStoreIdentity(dir)
-	entries, err := os.ReadDir(dir)
+	paths, err := ticket.ListFiles(dir)
 	if err != nil {
 		return err
 	}
 	cfg := d.config()
-	var scanned []*ticket.Ticket
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
-			continue
+	scanned := make([]*ticket.Ticket, 0, len(paths))
+	ticket.ParseFilesOrdered(paths, d.readInitialTicket, func(f ticket.ParsedFile) {
+		if t := d.registerInitialTicket(cfg, f); t != nil {
+			scanned = append(scanned, t)
 		}
-		path := filepath.Join(dir, entry.Name())
-		if d.isTransferBlocked(strings.TrimSuffix(entry.Name(), ".md")) {
-			continue
-		}
-		t, err := ticket.ParseFile(path)
-		if err != nil {
-			if errors.Is(err, syscall.EDEADLK) {
-				d.retryWatchedTicket(path, err)
-			} else {
-				d.log.Warn("skipping file", "file", entry.Name(), "err", err)
-			}
-			d.mu.Lock()
-			d.reserveUnparsedExecutionLocked(path)
-			d.mu.Unlock()
-			continue
-		}
-		if t.ID == "" {
-			continue
-		}
-		if !ticket.IsCanonicalPath(path, t.ID) {
-			d.log.Warn("skipping non-canonical ticket file", "file", entry.Name(), "id", t.ID)
-			continue
-		}
-
-		d.mu.Lock()
-
-		d.tickets[t.ID] = newTicketState(t, path)
-		// Seed from the file's current status before crash recovery.
-		// Successful recovery writes update the remembered status.
-		d.observe(t, notify.OriginObserved)
-		d.warnUnmatchedNotifyLocked(cfg, t)
-		d.warnObservedWorkflowMismatchLocked(nil, t)
-		d.mu.Unlock()
-		scanned = append(scanned, t)
-	}
+	})
 
 	// Recovery needs the complete ticket set before deciding supervision scope.
 	d.mu.Lock()

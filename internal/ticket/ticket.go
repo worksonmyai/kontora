@@ -388,6 +388,10 @@ func ParseFile(path string) (*Ticket, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseFileBytes(path, data)
+}
+
+func parseFileBytes(path string, data []byte) (*Ticket, error) {
 	t, err := ParseBytes(data)
 	if err != nil {
 		return nil, fmt.Errorf("parsing %s: %w", path, err)

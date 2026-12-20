@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // assetContentTypes maps the file extensions the embedded UI ships to their
@@ -51,10 +52,8 @@ const (
 	documentTheme = `data-theme-preference="system"`
 )
 
-// staticAsset is one embedded UI file, read into memory once with everything a
-// response needs: the bytes, their ETag, and a gzip copy for clients that take
-// one. Compressing at startup instead of per request makes serving the UI a
-// header write plus one memory copy.
+// Production requests can serve the original bytes or gzip immediately.
+// A single background worker adds Brotli without delaying the first request.
 type staticAsset struct {
 	contentType  string
 	cacheControl string
@@ -71,6 +70,7 @@ type staticAsset struct {
 	// compressed at startup; the dev bundle defers the work, so a 304 or an
 	// identity request does not pay for it.
 	gzipBody func() []byte
+	br       atomic.Pointer[brotliAsset]
 
 	// Prebuilt variants of the embedded document. Each variant keeps the original asset URLs.
 	themeVariants map[string]*staticAsset
@@ -80,7 +80,13 @@ type staticAsset struct {
 // no request pays for it; keeping it out of package init matters because the
 // CLI commands link this package too and would otherwise gzip the whole UI and
 // compile the bundle on every invocation.
-var loadAssets = sync.OnceValues(buildAssets)
+var loadAssets = sync.OnceValues(func() (map[string]*staticAsset, error) {
+	assets, err := buildAssets()
+	if err == nil && devWebDir() == "" {
+		go prepareBrotli(assets)
+	}
+	return assets, err
+})
 
 func buildAssets() (map[string]*staticAsset, error) {
 	assets := make(map[string]*staticAsset)
@@ -424,15 +430,22 @@ func (s *Server) serveNamedAsset(w http.ResponseWriter, r *http.Request, name st
 	} else {
 		h.Set("Cache-Control", a.cacheControl)
 	}
-	body, etag := a.body, a.etag
-	sendGzip := false
-	if a.gzipETag != "" {
-		// Which of the two representations we send depends on the request
-		// header, so any cache in between has to key on it as well.
+	br := a.br.Load()
+	encoding, ok := assetEncoding(r.Header, br != nil, a.gzipETag != "")
+	if a.gzipETag != "" || !ok {
 		h.Set("Vary", "Accept-Encoding")
-		if acceptsGzip(r) {
-			etag, sendGzip = a.gzipETag, true
-		}
+	}
+	if !ok {
+		h.Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusNotAcceptable)
+		return
+	}
+	body, etag := a.body, a.etag
+	switch encoding {
+	case "br":
+		body, etag = br.body, br.etag
+	case "gzip":
+		etag = a.gzipETag
 	}
 	if frameOrigin == "" {
 		h.Set("Etag", etag)
@@ -443,11 +456,12 @@ func (s *Server) serveNamedAsset(w http.ResponseWriter, r *http.Request, name st
 	}
 
 	h.Set("Content-Type", a.contentType)
-	if sendGzip {
-		// After the 304 check: an asset that compresses in the request path
-		// would otherwise do the work to send an empty body.
+	if encoding == "gzip" {
+		// Dev assets and sourcemaps need no compression for a 304.
 		body = a.gzipBody()
-		h.Set("Content-Encoding", "gzip")
+	}
+	if encoding != "" {
+		h.Set("Content-Encoding", encoding)
 	}
 	h.Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(http.StatusOK)

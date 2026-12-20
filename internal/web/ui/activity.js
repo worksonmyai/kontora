@@ -336,6 +336,7 @@ export function kontoraActivity() {
         return;
       }
       if (!t || t.id !== previous?.id) return;
+      if (this.executionActive(t) && !this.hasLiveTerminal(previous)) void this.preloadTerminal?.(t);
       if (!this.executionActive(t)) {
         this.closeTerminal();
         this.terminalRW = false;

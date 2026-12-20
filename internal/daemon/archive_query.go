@@ -1,8 +1,12 @@
 package daemon
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"slices"
 	"strings"
 	"unicode"
@@ -63,8 +67,26 @@ func (f archiveFields) value(key string) string {
 	}
 }
 
+type archiveMatch struct {
+	index   int
+	project string
+	id      string
+	label   string
+	number  int64
+}
+
+func projectArchivePage(dst, rows []web.ArchivedTicketInfo, matches []archiveMatch) {
+	for i, m := range matches {
+		dst[i] = rows[m.index]
+		dst[i].Project = m.project
+	}
+}
+
 func queryArchive(ctx context.Context, rows []web.ArchivedTicketInfo, req web.ArchiveQueryRequest) (web.ArchiveQueryResponse, error) {
-	result := web.ArchiveQueryResponse{Total: len(rows), Tickets: []web.ArchivedTicketInfo{}}
+	if err := req.Validate(); err != nil {
+		return web.ArchiveQueryResponse{}, err
+	}
+	result := web.ArchiveQueryResponse{Total: len(rows)}
 	facets := map[string]map[string]struct{}{
 		"status": {}, "project": {}, "pipeline": {}, "agent": {},
 	}
@@ -76,13 +98,6 @@ func queryArchive(ctx context.Context, rows []web.ArchivedTicketInfo, req web.Ar
 		tokens[token.Key] = append(tokens[token.Key], token)
 	}
 	text := archiveLower(req.Text)
-	type archiveMatch struct {
-		index   int
-		project string
-		id      string
-		label   string
-		number  int64
-	}
 	matches := make([]archiveMatch, 0, len(rows))
 	for i, row := range rows {
 		if err := ctx.Err(); err != nil {
@@ -122,8 +137,8 @@ func queryArchive(ctx context.Context, rows []web.ArchivedTicketInfo, req web.Ar
 		Status: archiveFacetValues(facets["status"]), Project: archiveFacetValues(facets["project"]),
 		Pipeline: archiveFacetValues(facets["pipeline"]), Agent: archiveFacetValues(facets["agent"]),
 	}
-	offset := max(req.Offset, 0)
-	if offset >= len(matches) {
+	if req.Pages == 0 && req.Offset >= len(matches) {
+		result.Tickets = []web.ArchivedTicketInfo{}
 		return result, ctx.Err()
 	}
 	slices.SortFunc(matches, func(a, b archiveMatch) int {
@@ -144,17 +159,111 @@ func queryArchive(ctx context.Context, rows []web.ArchivedTicketInfo, req web.Ar
 		}
 		return order
 	})
-	limit := req.Limit
-	if limit <= 0 {
-		limit = web.ArchivePageMax
+	if req.Pages > 0 {
+		req.Text = text
+		req.Tokens = make([]web.ArchiveToken, 0, len(req.Tokens))
+		for _, choices := range tokens {
+			req.Tokens = append(req.Tokens, choices...)
+		}
+		return archiveBatch(ctx, req, rows, matches, result)
 	}
-	size := min(limit, web.ArchivePageMax, len(matches)-offset)
+	size := min(cmp.Or(req.Limit, web.ArchivePageMax), len(matches)-req.Offset)
 	result.Tickets = make([]web.ArchivedTicketInfo, size)
-	for i, m := range matches[offset : offset+size] {
-		result.Tickets[i] = rows[m.index]
-		result.Tickets[i].Project = m.project
-	}
+	projectArchivePage(result.Tickets, rows, matches[req.Offset:req.Offset+size])
 	return result, ctx.Err()
+}
+
+const archiveBatchMaxBytes = 2 << 20
+
+// A revision identifies the effective search, not how much of it the client
+// has loaded. Token order and repeated identical choices do not affect matches.
+func archiveCriteria(q web.ArchiveQueryRequest) web.ArchiveQueryRequest {
+	q.Offset, q.Limit, q.Pages, q.Revisions, q.Snapshot = 0, 0, 0, nil, ""
+	q.SortKey, q.SortDir = cmp.Or(q.SortKey, "archived"), cmp.Or(q.SortDir, "desc")
+	q.Status, q.Pipeline, q.Agent = cmp.Or(q.Status, "all"), cmp.Or(q.Pipeline, "all"), cmp.Or(q.Agent, "all")
+	slices.SortFunc(q.Tokens, func(a, b web.ArchiveToken) int {
+		if a.Exact != b.Exact {
+			if a.Exact {
+				return 1
+			}
+			return -1
+		}
+		return cmp.Or(strings.Compare(a.Key, b.Key), strings.Compare(a.Value, b.Value))
+	})
+	q.Tokens = slices.Compact(q.Tokens)
+	return q
+}
+
+func archiveBatch(ctx context.Context, req web.ArchiveQueryRequest, rows []web.ArchivedTicketInfo, matches []archiveMatch, result web.ArchiveQueryResponse) (web.ArchiveQueryResponse, error) {
+	// Keep the criteria as a prefix for every page hash. The snapshot also
+	// includes the global counts, facets and every page outside this request.
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	if err := enc.Encode(archiveCriteria(req)); err != nil {
+		return web.ArchiveQueryResponse{}, err
+	}
+	prefix := buf.Len()
+	if err := enc.Encode(result); err != nil {
+		return web.ArchiveQueryResponse{}, err
+	}
+	snapshot := sha256.New()
+	snapshot.Write(buf.Bytes())
+	// The three batch fields add at most 128 bytes, including the 64-byte
+	// snapshot and up to 19 decimal digits for next_offset.
+	remaining := archiveBatchMaxBytes - (buf.Len() - prefix) - 128
+	batch := &web.ArchiveBatch{Pages: make([]web.ArchivePage, 0, req.Pages)}
+	result.ArchiveBatch = batch
+	var scratch [web.ArchivePageMax]web.ArchivedTicketInfo
+	for offset := 0; offset < result.Shown; offset += web.ArchivePageMax {
+		if err := ctx.Err(); err != nil {
+			return web.ArchiveQueryResponse{}, err
+		}
+		end := min(offset+web.ArchivePageMax, result.Shown)
+		page := web.ArchivePage{Offset: offset, Tickets: scratch[:end-offset]}
+		projectArchivePage(page.Tickets, rows, matches[offset:end])
+		buf.Truncate(prefix)
+		if err := enc.Encode(page); err != nil {
+			return web.ArchiveQueryResponse{}, err
+		}
+		digest := sha256.Sum256(buf.Bytes())
+		snapshot.Write(digest[:])
+		i := len(batch.Pages)
+		if offset < req.Offset || i == req.Pages || (i > 0 && remaining <= 0) {
+			continue
+		}
+		page.Revision = hex.EncodeToString(digest[:])
+		// The encoded newline accounts for the comma between pages.
+		size := buf.Len() - prefix + len(page.Revision)
+		if req.Revisions != nil && req.Revisions[i] == page.Revision {
+			page.Tickets, page.Unchanged = nil, true
+			buf.Truncate(prefix)
+			if err := enc.Encode(page); err != nil {
+				return web.ArchiveQueryResponse{}, err
+			}
+			size = buf.Len() - prefix
+		}
+		// Always send the first page. After the first page that does not
+		// fit, only the snapshot still needs the rest of the rows.
+		if i > 0 && size > remaining {
+			remaining = 0
+			continue
+		}
+		remaining -= size
+		page.Tickets = slices.Clone(page.Tickets)
+		batch.Pages = append(batch.Pages, page)
+		batch.NextOffset = end
+	}
+	if batch.NextOffset == result.Shown {
+		batch.NextOffset = 0
+	}
+	if err := ctx.Err(); err != nil {
+		return web.ArchiveQueryResponse{}, err
+	}
+	batch.Snapshot = hex.EncodeToString(snapshot.Sum(nil))
+	if req.Snapshot != "" && req.Snapshot != batch.Snapshot {
+		return web.ArchiveQueryResponse{}, web.ErrArchiveSnapshot
+	}
+	return result, nil
 }
 
 func archiveSortValue(row web.ArchivedTicketInfo, fields archiveFields, id, key string, archived int64) (string, int64) {

@@ -460,6 +460,15 @@ func ResolveViewAgent(cfg *config.Config, t *ticket.Ticket) string {
 // (History, LastError, LastLog, Body) are left empty; the board cards never read
 // them. The detail endpoint and SSE ticket_updated events pass detail=true.
 func BuildView(cfg *config.Config, t *ticket.Ticket, detail bool) View {
+	return buildView(cfg, t, detail, detail)
+}
+
+// BuildOverview keeps every run in order because the UI uses history positions for logs and costs.
+func BuildOverview(cfg *config.Config, t *ticket.Ticket) View {
+	return buildView(cfg, t, true, false)
+}
+
+func buildView(cfg *config.Config, t *ticket.Ticket, detail, document bool) View {
 	t = t.Clone()
 	v := View{
 		Managed:                 t.Managed,
@@ -579,6 +588,8 @@ func BuildView(cfg *config.Config, t *ticket.Ticket, detail bool) View {
 		v.LastLog = t.LastLog
 		v.Summary = t.Summary
 		v.FinalSummary = t.FinalSummary
+	}
+	if document {
 		v.Body = t.Body
 		description, tail := ticket.SplitDescription(t.Body)
 		v.Description = &description

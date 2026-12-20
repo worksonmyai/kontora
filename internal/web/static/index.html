@@ -3342,8 +3342,9 @@
               Run settings
             </button>
             <div id="run-settings-popover" class="run-settings-pop" role="dialog" aria-label="Run settings" x-show="runSettingsShown()" x-cloak
-                 x-effect="if (runSettingsShown()) $nextTick(() => $el.querySelectorAll('details.detail-disclosure').forEach(d => { d.open = true; }))">
-              <div x-html="detailMetadataMarkup"></div>
+                 x-effect="if (runSettingsShown() && ticketDocumentReady()) $nextTick(() => $el.querySelectorAll('details.detail-disclosure').forEach(d => { d.open = true; }))">
+              <template x-if="runSettingsShown() && !ticketDocumentReady()"><div x-html="detailDocumentStatusMarkup"></div></template>
+              <template x-if="ticketDocumentReady()"><div x-html="detailMetadataMarkup"></div></template>
             </div>
           </div>
         </div>
@@ -3692,7 +3693,11 @@
               </div>
             </div>
 
+            <template x-if="!detailLoading && (activeTab === 'ticket' || activeTab === 'notes') && !ticketDocumentReady()">
+              <div x-html="detailDocumentStatusMarkup"></div>
+            </template>
             <!-- Ticket: the markdown body, editable while the ticket is idle -->
+            <template x-if="descriptionMounted()">
             <div x-show="activeTab === 'ticket'"
                  class="h-full flex flex-col bg-surface-frame">
               <div class="flex-1 min-h-0 overflow-y-auto">
@@ -3772,6 +3777,8 @@
                 </div>
               </div>
             </div>
+
+            </template>
 
             <!-- Notes: the ticket's conversation, available before the first run. It mounts on first
                  access in each detail opening; x-show keeps drafts and scroll across tab changes. -->
@@ -5610,9 +5617,11 @@
             <template x-for="group in archiveMobileGroups()" :key="group.key">
               <section class="mobile-archive-month" x-show="group.rows.length">
                 <h2 x-show="group.label" x-text="group.label"></h2>
-                <ul class="mobile-management-group">
-                  <template x-for="row in group.rows" :key="row.id">
-                    <li class="mobile-management-row">
+                <div class="mobile-management-group" role="list">
+                  <template x-for="(chunk, part) in archiveChunks(group.rows)" :key="part">
+                  <div class="archive-chunk" x-data="archiveChunk($el)" x-effect="watchPage(archiveVirtual(chunk))" :style="spacer ? { height: spacer + 'px' } : {}">
+                  <template x-for="row in spacer ? [] : chunk" :key="row.id">
+                    <div class="mobile-management-row" role="listitem" :data-archive-id="row.id">
                       <button type="button" class="mobile-management-open mobile-archive-open" :title="row.title" :data-archive-mobile-open="row.id"
                               @click="archiveMobileOpenRow(row, $event)" @contextmenu.prevent
                               @pointerdown="archiveMobileRowGesture($event, row)" @pointermove="archiveMobileRowGesture($event, row)"
@@ -5628,9 +5637,11 @@
                         </span>
                         <time class="mobile-archive-age" :datetime="row.archived_at" :title="row.archived_at" x-text="archiveMobileAge(row)"></time>
                       </button>
-                    </li>
+                    </div>
                   </template>
-                </ul>
+                  </div>
+                  </template>
+                </div>
               </section>
             </template>
             <div x-show="archiveHiddenCount()" class="mobile-management-empty">
@@ -5754,8 +5765,10 @@
             <span class="archive-row-actions text-right">Actions</span>
           </div>
 
-          <template x-for="row in archiveVisibleRows()" :key="row.id">
-            <div @click="archiveRowClick(row, $event)"
+          <template x-for="(chunk, part) in archiveChunks(archiveVisibleRows())" :key="part">
+          <div class="archive-chunk" x-data="archiveChunk($el)" x-effect="watchPage(archiveVirtual(chunk))" :style="spacer ? { height: spacer + 'px' } : {}">
+          <template x-for="row in spacer ? [] : chunk" :key="row.id">
+            <div @click="archiveRowClick(row, $event)" :data-archive-id="row.id"
                  class="archive-row min-h-11 px-3.5 border-b border-edge-card cursor-pointer transition-colors hover:bg-surface-850">
               <span class="archive-row-identity font-mono text-[11.5px] text-tx-3 truncate pr-2" :title="row.id" x-text="row.id"></span>
               <button type="button" @click.stop="archiveOpenRow(row)" class="archive-row-title text-left text-[13px] text-tx-hi truncate pr-3" :title="row.title">
@@ -5791,8 +5804,8 @@
             </div>
           </template>
 
-          <!-- Rendering the whole archive is what made this page cost hundreds
-               of megabytes: Alpine holds every binding of every row it draws. -->
+          </div>
+          </template>
           <div x-show="archiveHiddenCount() > 0" class="flex items-center justify-center gap-3 py-4">
             <button type="button" @click="archiveShowMore()"
                     class="btn-outline">Show more</button>
@@ -8644,6 +8657,7 @@
         <template x-if="pluginTabAvailable(detailTab)">
           <div class="mobile-ticket-pane overflow-y-auto" data-detail-scroll="plugin" x-html="pluginMarkup('ticket_tab')" @click="pluginViewClick($event)"></div>
         </template>
+        <template x-if="mobilePanel() === 'notes' && (ticketDocumentLoading || ticketDocumentError) && !ticketDocumentReady()"><div x-html="detailDocumentStatusMarkup"></div></template>
         <template x-if="notesMounted()"><div x-show="mobilePanel() === 'notes'" class="flex-1 min-h-0" x-html="detailNotesMarkup"></div></template>
         <template x-if="mobilePanel() === 'changes'">
           <div data-detail-scroll="changes" class="mobile-ticket-pane overflow-y-auto" x-html="detailChangesMarkup"></div>
@@ -8896,7 +8910,8 @@
           <template x-if="ticketDeliverables().length"><div x-html="detailDeliverablesMarkup"></div></template>
           <template x-if="followUpSectionVisible(selectedTicket)"><div x-html="detailFollowUpMarkup"></div></template>
           <div x-show="selectedTicket?.bot_actions?.length" x-html="detailBotActionsMarkup"></div>
-          <template x-if="isSecondary(selectedTicket) && editing && editorCanEdit(selectedTicket)">
+          <template x-if="(ticketDocumentLoading || ticketDocumentError) && !ticketDocumentReady()"><div x-html="detailDocumentStatusMarkup"></div></template>
+          <template x-if="ticketDocumentReady() && isSecondary(selectedTicket) && editing && editorCanEdit(selectedTicket)">
             <fieldset :disabled="editorClaimLocked() || lifecycleBusy(selectedTicket)" class="flex flex-col gap-3 mb-4">
               <label for="mobile-secondary-description" class="font-mono text-[12px] text-tx-3">Description</label>
               <textarea id="mobile-secondary-description" x-model="editForm.body" @input="debounceSaveEdit()" @blur="saveEdit()" rows="8"
@@ -8905,7 +8920,7 @@
               <div x-show="descriptionTail(selectedTicket)" class="ticket-prose text-sm" x-effect="setProse($el, descriptionTail(selectedTicket))"></div>
             </fieldset>
           </template>
-          <template x-if="!(isSecondary(selectedTicket) && editing && editorCanEdit(selectedTicket))">
+          <template x-if="ticketDocumentReady() && !(isSecondary(selectedTicket) && editing && editorCanEdit(selectedTicket))">
             <section class="mobile-description">
               <template x-if="mobileDescriptionFocused()">
                 <div class="mobile-description-editor flex flex-col">
@@ -9355,7 +9370,10 @@
           </template>
 
           <template x-if="sheet.type === 'run-settings'">
-            <div class="mobile-ticket-sub-sheet" data-compact-scroll x-html="detailMetadataMarkup"></div>
+            <div class="mobile-ticket-sub-sheet" data-compact-scroll>
+              <template x-if="!ticketDocumentReady()"><div x-html="detailDocumentStatusMarkup"></div></template>
+              <template x-if="ticketDocumentReady()"><div x-html="detailMetadataMarkup"></div></template>
+            </div>
           </template>
 
           <template x-if="sheet.type === 'related'">

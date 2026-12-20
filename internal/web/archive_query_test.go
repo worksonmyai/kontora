@@ -14,10 +14,15 @@ type archiveQueryStub struct {
 	*mockService
 	queries []ArchiveQueryRequest
 	count   int
+	batch   *ArchiveBatch
+	err     error
 }
 
 func (s *archiveQueryStub) QueryArchive(_ context.Context, req ArchiveQueryRequest) (ArchiveQueryResponse, error) {
 	s.queries = append(s.queries, req)
+	if req.Pages > 0 {
+		return ArchiveQueryResponse{Total: 250, Shown: 201, ArchiveBatch: s.batch}, s.err
+	}
 	return ArchiveQueryResponse{
 		Tickets: []ArchivedTicketInfo{{ID: "arc-a", Title: "Old work", Status: "done"}}, Total: 3, Shown: 2,
 		Facets: ArchiveFacets{Status: []string{"done", "unknown"}, Project: []string{}, Pipeline: []string{}, Agent: []string{}},
@@ -32,6 +37,7 @@ func TestArchiveQueryHandler(t *testing.T) {
 		status     int
 	}{
 		{"default", `{}`, http.StatusOK},
+		{"legacy zero limit", `{"limit":0}`, http.StatusOK},
 		{"filtered page", `{"text":"old work","tokens":[{"key":"project","value":"Core API","exact":true}],"status":"done","cutoff_ms":123,"sort_key":"title","sort_dir":"asc","offset":1,"limit":1}`, http.StatusOK},
 		{"empty", ``, http.StatusBadRequest},
 		{"null", `null`, http.StatusBadRequest},
@@ -40,6 +46,26 @@ func TestArchiveQueryHandler(t *testing.T) {
 		{"unknown field", `{"source":"secondary"}`, http.StatusBadRequest},
 		{"bad offset", `{"offset":-1}`, http.StatusBadRequest},
 		{"bad limit", `{"limit":101}`, http.StatusBadRequest},
+		{"zero pages", `{"pages":0}`, http.StatusBadRequest},
+		{"negative pages", `{"pages":-1}`, http.StatusBadRequest},
+		{"too many pages", `{"pages":21}`, http.StatusBadRequest},
+		{"non-integer pages", `{"pages":1.5}`, http.StatusBadRequest},
+		{"null pages", `{"pages":null}`, http.StatusBadRequest},
+		{"misaligned batch", `{"pages":1,"offset":99}`, http.StatusBadRequest},
+		{"null batch offset", `{"pages":1,"offset":null}`, http.StatusBadRequest},
+		{"short batch limit", `{"pages":1,"limit":50}`, http.StatusBadRequest},
+		{"zero batch limit", `{"pages":1,"limit":0}`, http.StatusBadRequest},
+		{"revisions without pages", `{"revisions":["rev"]}`, http.StatusBadRequest},
+		{"snapshot without pages", `{"snapshot":"old"}`, http.StatusBadRequest},
+		{"missing revision", `{"pages":2,"revisions":["rev"]}`, http.StatusBadRequest},
+		{"extra revision", `{"pages":1,"revisions":["rev",""]}`, http.StatusBadRequest},
+		{"null revisions", `{"pages":1,"revisions":null}`, http.StatusBadRequest},
+		{"null revision", `{"pages":1,"revisions":[null]}`, http.StatusBadRequest},
+		{"invalid revision", `{"pages":1,"revisions":[123]}`, http.StatusBadRequest},
+		{"long revision", `{"pages":1,"revisions":["` + strings.Repeat("a", archiveRevisionMax+1) + `"]}`, http.StatusBadRequest},
+		{"null snapshot", `{"pages":1,"snapshot":null}`, http.StatusBadRequest},
+		{"bad snapshot", `{"pages":1,"snapshot":{}}`, http.StatusBadRequest},
+		{"long snapshot", `{"pages":1,"snapshot":"` + strings.Repeat("a", archiveRevisionMax+1) + `"}`, http.StatusBadRequest},
 		{"bad sort key", `{"sort_key":"pipeline"}`, http.StatusBadRequest},
 		{"bad direction", `{"sort_dir":"up"}`, http.StatusBadRequest},
 		{"unknown token", `{"tokens":[{"key":"machine","value":"local"}]}`, http.StatusBadRequest},
@@ -67,6 +93,40 @@ func TestArchiveQueryHandler(t *testing.T) {
 			require.JSONEq(t, `{"tickets":[{"id":"arc-a","title":"Old work","status":"done","wall_seconds":0}],"total":3,"shown":2,"facets":{"status":["done","unknown"],"project":[],"pipeline":[],"agent":[]}}`, w.Body.String())
 		})
 	}
+}
+
+func TestArchiveBatchHandler(t *testing.T) {
+	stub := &archiveQueryStub{mockService: &mockService{}, batch: &ArchiveBatch{
+		Snapshot: "current", Pages: []ArchivePage{
+			{Offset: 100, Revision: "a", Unchanged: true},
+			{Offset: 200, Revision: "b", Tickets: []ArchivedTicketInfo{{ID: "end"}}},
+		},
+	}}
+	s := &Server{svc: stub}
+	query := func(body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		s.handleArchiveQuery(w, httptest.NewRequest(http.MethodPost, "/api/archive/query", strings.NewReader(body)))
+		return w
+	}
+	w := query(`{"pages":2,"offset":100,"limit":100,"revisions":["a",""],"snapshot":"current","text":"test"}`)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, []ArchiveQueryRequest{{Pages: 2, Offset: 100, Limit: 100, Revisions: []string{"a", ""}, Snapshot: "current", Text: "test"}}, stub.queries)
+	require.JSONEq(t, `{"total":250,"shown":201,"facets":{"status":null,"project":null,"pipeline":null,"agent":null},"snapshot":"current","next_offset":0,"pages":[
+		{"offset":100,"revision":"a","unchanged":true},
+		{"offset":200,"revision":"b","tickets":[{"id":"end","title":"","status":"","wall_seconds":0}]}
+	]}`, w.Body.String())
+
+	stub.batch.Pages = []ArchivePage{}
+	w = query(`{"pages":20,"offset":300}`)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"pages":[]`)
+	require.NotContains(t, w.Body.String(), `"tickets"`)
+
+	stub.err = ErrArchiveSnapshot
+	w = query(`{"pages":1,"offset":100,"snapshot":"stale"}`)
+	require.Equal(t, http.StatusConflict, w.Code)
+	require.Contains(t, w.Body.String(), `"error"`)
+	require.NotContains(t, w.Body.String(), `"pages"`)
 }
 
 func TestArchiveCountHandler(t *testing.T) {

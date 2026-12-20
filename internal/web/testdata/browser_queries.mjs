@@ -321,7 +321,7 @@ export function scopedQueries({ records, sources, config, projectName, projectFo
   });
 
   function archive(query) {
-    checkFields(query, ['text', 'tokens', 'status', 'project', 'pipeline', 'agent', 'cutoff_ms', 'sort_key', 'sort_dir', 'offset', 'limit']);
+    checkFields(query, ['text', 'tokens', 'status', 'project', 'pipeline', 'agent', 'cutoff_ms', 'sort_key', 'sort_dir', 'offset', 'limit', 'pages', 'revisions', 'snapshot']);
     const { offset = 0, limit = 100, sort_key = 'archived', sort_dir = 'desc' } = query;
     assert.ok(Number.isInteger(offset) && offset >= 0 && Number.isInteger(limit) && limit >= 0 && limit <= 100);
     const rows = archiveRows();
@@ -336,7 +336,23 @@ export function scopedQueries({ records, sources, config, projectName, projectFo
       includesText([row.id, row.title, row.branch, row.project, row.agent], query.text));
     const sortValue = row => sort_key === 'archived' ? millis(row.archived_at) : sort_key === 'wall' ? row.wall_seconds : lower(field(row, sort_key));
     filtered.sort((a, b) => (sort_dir === 'asc' ? 1 : -1) * order(sortValue(a), sortValue(b)) || order(lower(a.id), lower(b.id)));
-    return { tickets: filtered.slice(offset, offset + (limit || 100)), total: rows.length, shown: filtered.length, facets };
+    const meta = { total: rows.length, shown: filtered.length, facets };
+    if (!query.pages) return { tickets: filtered.slice(offset, offset + (limit || 100)), ...meta };
+    assert.ok(Number.isInteger(query.pages) && query.pages >= 1 && query.pages <= 20 && offset % 100 === 0 && limit === 100);
+    if (query.revisions) assert.equal(query.revisions.length, query.pages);
+    const { pages: count, revisions, snapshot: expected, offset: start, ...scope } = query;
+    const hash = value => createHash('sha256').update(stableJSON(value)).digest('hex');
+    const snapshot = hash([scope, meta, filtered]);
+    if (expected && expected !== snapshot) return { stale: true };
+    const pages = [];
+    let next = start;
+    while (next < filtered.length && pages.length < count) {
+      const tickets = filtered.slice(next, next + 100);
+      const revision = hash([scope, next, tickets]);
+      pages.push({ offset: next, revision, ...(revisions?.[pages.length] === revision ? { unchanged: true } : { tickets }) });
+      next += tickets.length;
+    }
+    return { ...meta, snapshot, pages, next_offset: next < filtered.length ? next : 0 };
   }
 
   function lookup(query) {

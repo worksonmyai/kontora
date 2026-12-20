@@ -28,7 +28,7 @@ When the web server is enabled, the following endpoints are exposed:
 | `GET /` | Static dashboard UI. |
 | `GET /api/tickets` | List all board tickets (JSON). `?all=true` adds the ones whose status has no board column: archived, legacy `closed`, and any foreign status. |
 | `POST /api/tickets` | Create a new ticket (JSON body: `title`, `path`, optional `pipeline`, `agent`, `status`, `body`, `branch`, `base_branch`, `scheduled_at`, `kind`, `parent`, `notify`, `notify_channels`). The notify fields are arrays; an absent `notify` inherits project then global status defaults for ordinary tickets, while `[]` stores persistent Off. Unknown statuses or channels return 400. A `scheduled_at` creates the ticket `open` and cannot be combined with another status; one that is malformed or already past answers 400. |
-| `GET /api/tickets/{id}` | Get ticket details (JSON). The reserved `archived` path lists Archive rows. |
+| `GET /api/tickets/{id}` | Get [ticket details](#ticket-detail-views) as JSON. The reserved `archived` path lists Archive rows. |
 | `GET /api/ticket/{id}` | Get one primary ticket, including a ticket with the ID `archived`. |
 | `POST /api/board/query` | Read card pages and counts. See [Board query](#board-query). |
 | `GET /api/board/activity` | Read primary activity counts without card pages. |
@@ -51,7 +51,7 @@ When the web server is enabled, the following endpoints are exposed:
 | `POST /api/tickets/{id}/review-complete` | Move an inspected ticket to Done if its review revision still matches. See [Review completion](#review-completion). |
 | `GET /api/tickets/archived` | List every primary Archive row. The response is unchanged for existing clients. |
 | `GET /api/archive/count` | Count primary archived tickets. Returns `{"count": 123}` without rows. |
-| `POST /api/archive/query` | Read a filtered, sorted Archive page. See [Archive](#archive). |
+| `POST /api/archive/query` | Read one Archive page or refresh several pages together. See [Archive](#archive). |
 | `GET /api/stats` | Aggregate ticket and run statistics (JSON). Optional filters: `range` (`1d`, `1w`, `30d`, `90d`, or `all`; default `90d`), `project`, and `pipeline`. |
 | `GET /api/today` | Read today's primary-board activity and any cached briefing. Accepts an optional `project` filter. |
 | `POST /api/today/briefing` | Write or replace the briefing for today's board or the optional `project` filter. |
@@ -1694,6 +1694,17 @@ The daemon keeps this state in memory. Ticket files do not store it. Empty
 fields are omitted. A [durable workflow wait](#durable-wait-releases) does not
 set `waiting_for_input`.
 
+## Ticket detail views
+
+`GET /api/tickets/{id}` and `GET /api/ticket/{id}` return full primary ticket details by default. Use the second path for a ticket named `archived`. Both accept an optional `view`:
+
+- `compact` omits `body` when the response includes both `description` and `description_tail`. Concatenate these fields in order without changing whitespace to recover the exact body.
+- `overview` requests the summary without the document. The ticket must be a non-running `human_review` or `done` ticket with a summary and at least one history entry. Epics and other ineligible tickets get the compact view instead.
+
+When `document_deferred` is true, the response omits `body`, `description`, `description_tail` and `notes`. `note_count` counts top-level notes, not replies. Read `?view=compact` before displaying or editing the document. Do not treat omitted fields as empty strings or empty lists.
+
+Both views retain the full run history in its original order, permissions and `body_hash`. The same eligibility checks apply to `review_revision` as for full details. An unknown view returns 400.
+
 ## Ticket event stream
 
 `GET /api/events` reports changes over SSE. It is not an initial snapshot or a durable
@@ -1778,7 +1789,7 @@ For a guarded full-body replacement, send `PUT /api/tickets/{id}/body` with `bod
 
 Use the exact detail endpoint, `GET /api/ticket/{id}`, to check for description support before sending `description`. Older responses can omit `description` and `description_tail`. If the dedicated body endpoint is unsupported, do not resend the replacement as a generic ticket update.
 
-Detail responses include `description` and `description_tail`, even when empty. Board lists and ticket events omit both fields. `description_tail` runs from the `## Notes` heading through the end of the body, including later sections. Remote `kontora view --notes TICKET_ID` prints that field without a pager. Remote `kontora view --last 5 TICKET_ID` prints from the start of the fifth-last note in `body` and retains later sections. Legacy notes without bylines also count. See [view flags](cli.md#kontora-view-ticket_id) for limits and conflicts.
+Full and compact detail responses include `description` and `description_tail`, even when empty. Board lists and ticket events omit both fields. `description_tail` runs from the `## Notes` heading through the end of the body, including later sections. Remote `kontora view --notes TICKET_ID` prints that field without a pager. Remote `kontora view --last 5 TICKET_ID` prints from the start of the fifth-last note in `body` and retains later sections. Legacy notes without bylines also count. See [view flags](cli.md#kontora-view-ticket_id) for limits and conflicts.
 
 Browser editors change only `description` and show the protected tail read-only. Saves for one ticket remain ordered across closing and reopening its editor. Failed description drafts remain recoverable in the current page, but do not survive a page reload. Independent browser sessions still use last-write-wins for description edits.
 
@@ -2105,6 +2116,12 @@ Search and reference results omit ticket bodies and Claim revisions. Unavailable
 
 `POST /api/archive/query` accepts text, parsed tokens, and exact `status`, `project`, `pipeline`, and `agent` filters. Omitted or empty filters are unrestricted. `status`, `pipeline`, and `agent` also accept `all` to mean unrestricted; for `project`, `all` matches a project named `all`. The optional `cutoff_ms` is an inclusive lower bound in Unix milliseconds: tickets archived at or after it match. Omit it for no date filter. Archive time comes from `archived_at`, or the file modification time if the archive stamp is missing. By default, rows are sorted by archive time, newest first (`sort_key: "archived"`, `sort_dir: "desc"`). The response lists the requested `offset` and `limit` window in `tickets`; `offset` defaults to 0 and an omitted or zero `limit` defaults to the maximum of 100. `shown` counts matches before paging. `total` and `facets` describe the full primary Archive. On the primary event stream, `ticket_restored` identifies a ticket that left Archive, including after a file edit. A `ticket_updated` or `ticket_deleted` event with `status: "archived"` also indicates a change to Archive results.
 
+To refresh several pages together, include `pages` (1 to 20) in `POST /api/archive/query`. Use an `offset` divisible by 100. Omit `limit` or set it to 100. For example, `{"offset":0,"pages":6}` requests up to 600 matches.
+
+The batch response returns `pages` instead of `tickets`. Each page includes `offset`, `revision` and `tickets`. To reuse pages, send `revisions` with one string per requested page, starting at `offset`. Use an empty string for a page you do not have. A matching page returns `unchanged: true` instead of its rows. The server still returns HTTP 200 with current `total`, `shown` and `facets`.
+
+The server can stop a batch early to keep the response near 2 MiB. It always includes the first available page. `next_offset` gives the next unread position, or zero at the end. To continue, send the same filters, sort and cutoff, with the returned `snapshot` and `next_offset` as the new `offset`. A 409 means the results changed. Restart without `snapshot` rather than joining different versions. Omit `snapshot` when checking for changes to retained pages.
+
 `POST /api/tickets/{id}/archive` sets `status: archived` and writes four frontmatter fields: `archived_from`, the closed status the ticket held; `archived_at`; `archived_by`, which is `web` here and `sweep` for [`kontora archive`](cli.md); and `archive_note` when the body carried one. It answers 409 unless the ticket is `done`, `cancelled` or the legacy `closed`, and writes no file when it refuses. An archived ticket keeps its file, its branch and its logs, and leaves `GET /api/tickets` — `?all=true` still lists it, and `GET /api/tickets/{id}` still answers it, with the four fields on the payload.
 
 `POST /api/tickets/{id}/restore` writes `archived_from` back into `status` and removes all four fields. A ticket archived before those fields existed, or one whose `archived_from` names a status that is no longer a board column, restores to `done` rather than staying stranded in `archived`. It answers 409 for a ticket that is not archived.
@@ -2159,7 +2176,7 @@ An empty `author` signs as the daemon's configured [`author`](configuration.md#t
 
 A `parent` makes the note a reply. One level only: a `parent` naming a note that is itself a reply answers 409 and writes nothing. Deleting a note deletes its replies with it.
 
-Notes ride `GET /api/tickets/{id}` and the SSE `ticket_updated` event as `notes`, and are absent from `GET /api/tickets`, which carries no body. Each entry is `{id, at, author, author_kind, parent_id, edited, text, reactions}`. `at` is the byline's first field when the full grammar matches; it may be empty. Kontora writes RFC3339 timestamps. For a date-led legacy byline that does not match the full grammar, `at` holds the entire inner text, without an author or stored id. `author_kind` is derived from the config, not stored — `system` for `kontora`, `agent` for an author a configured agent is named after, `human` for anything else, and absent for a note with no author.
+Full and compact ticket responses and the SSE `ticket_updated` event include `notes` when present. `GET /api/tickets` omits both notes and body. Each entry is `{id, at, author, author_kind, parent_id, edited, text, reactions}`. `at` is the byline's first field when the full grammar matches; it may be empty. Kontora writes RFC3339 timestamps. For a date-led legacy byline that does not match the full grammar, `at` holds the entire inner text, without an author or stored id. The daemon derives `author_kind` from the configuration. It returns `system` for `kontora`, `agent` for a configured agent name and `human` for other authors. Notes without an author omit this field.
 
 Reactions are stored in `<tickets_dir>/<ticket-id>.notes.json`, never in the ticket body, so the body stays readable to the agent that receives it in a stage prompt. The sidecar is invisible to ticket listing and to the file watcher, a missing one reads as no reactions, and `DELETE /api/tickets/{id}` removes it with the ticket file. A ticket copied without its sidecar keeps its conversation and loses its reactions.
 

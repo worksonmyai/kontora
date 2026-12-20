@@ -11368,6 +11368,46 @@ for (const width of [390, 1280]) {
     });
   });
 
+  test(`deep Archive refresh keeps the visible row and requests six pages once / ${width}px`, async t => {
+    const records = Array.from({ length: 620 }, (_, i) => ticket(`task-${i}`, `Archived work ${i}`, {
+      status: 'done', archived_at: new Date(Date.UTC(2026, 9, 15) - i * 3600000 * 8).toISOString(),
+    }));
+    await withPage(t, width, 'dark', async (page, fixture) => {
+      const archive = page.locator('#archive-view');
+      const scroller = archive.locator(width === 390 ? '.mobile-management-page' : '.archive-table-scroll');
+      const rows = archive.locator(width === 390 ? '[data-archive-mobile-open]' : '.archive-row-title');
+      const more = archive.getByRole('button', { name: /^Show more/ });
+      for (let i = 2; i <= 6; i++) {
+        await more.click();
+        await page.waitForFunction(count => {
+          const state = Alpine.$data(document.body);
+          return !state.archiveLoading && state.archiveRows.length === count;
+        }, i * 100);
+      }
+      await scroller.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      const last = archive.getByTitle('Archived work 599', { exact: true });
+      await expect(last).toBeInViewport();
+      await expect.poll(() => rows.count()).toBeLessThan(300);
+      const before = await last.boundingBox();
+      const queries = fixture.archiveQueries.length;
+      await page.evaluate(() => window.__fixtureSSE.findLast(s => s.url === '/api/events' && !s.closed).emit('open'));
+      await expect.poll(() => fixture.archiveQueries.length).toBe(queries + 1);
+      await page.waitForFunction(() => !Alpine.$data(document.body).archiveLoading);
+      assert.equal(fixture.archiveQueries.at(-1).pages, 6);
+      assert.equal(fixture.archiveQueries.at(-1).revisions.filter(Boolean).length, 6);
+      await expect(last).toBeInViewport();
+      await expect.poll(async () => Math.abs((await last.boundingBox())?.y - before.y)).toBeLessThan(3);
+      await scroller.evaluate(el => { el.scrollTop = 0; });
+      await expect(archive.getByTitle('Archived work 0', { exact: true })).toBeInViewport();
+      await expect(last).toHaveCount(0);
+      await page.setViewportSize({ width: width === 390 ? 360 : 1160, height: 800 });
+      await scroller.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await expect(last).toBeInViewport();
+      assert.equal(fixture.archiveQueries.length, queries + 1);
+      assert.deepEqual(fixture.mutations, []);
+    }, { onlyRecords: true, records, hash: '#/archive' });
+  });
+
   test(`large-board search finds a secondary row beyond the initial window / ${width}px`, async t => {
     const records = Array.from({ length: 110 }, (_, i) => ticket(`kon-offpage-${i}`, `Secondary ${String(i).padStart(3, '0')}`,
       { source, kontora: false, can_control: false }));
@@ -11552,7 +11592,7 @@ test('phone More counts Archive, then Archive filters and pages by archive date'
     await expect(more).toBeVisible();
     assert.deepEqual(fixture.archiveQueries.at(-1), {
       text: '', tokens: [], status: 'all', project: '', pipeline: 'all', agent: 'all',
-      cutoff_ms: now.getTime() - 7 * 86400000, sort_key: 'archived', sort_dir: 'desc', limit: 100, offset: 0,
+      cutoff_ms: now.getTime() - 7 * 86400000, sort_key: 'archived', sort_dir: 'desc', limit: 100, offset: 0, pages: 1,
     });
     await more.click();
     await expect(rows).toHaveCount(102);
@@ -13439,13 +13479,76 @@ test('audit32-export selected Raw bytes and separately requested latest stage', 
   }, { distinctRaw: true });
 });
 
+test('desktop Overview loads Description and Notes together on first use', async t => {
+  await withPage(t, 1280, 'dark', async (page, fixture) => {
+    await openTicket(page, 'kon-done');
+    const detail = page.locator('[data-ticket-detail]');
+    const views = () => fixture.detailReads.filter(read => read.id === 'kon-done').map(read => read.view);
+    await expect(detail.getByText('Second code run complete.', { exact: true }).filter({ visible: true })).toBeVisible();
+    await expect(detail.locator('.ticket-desc')).toHaveCount(0);
+    assert.deepEqual(views(), ['overview']);
+    assert.equal(fixture.stylesheetRequests.length, 0);
+    const held = fixture.holdDetail('primary', 'kon-done');
+    try {
+      await detailPanel(page, 'Ticket');
+      await held.started;
+      await expect(detail.getByText('Loading description and notes…')).toBeVisible();
+      await detailPanel(page, 'Notes');
+      await detailPanel(page, 'Ticket');
+      assert.deepEqual(views(), ['overview', 'compact']);
+    } finally { held.release(); }
+    await expect(detail.locator('.ticket-desc')).toContainText('Fixture description.');
+    await detailPanel(page, 'Summary');
+    await detailPanel(page, 'Ticket');
+    await expect(detail.locator('.ticket-desc')).toBeVisible();
+    assert.deepEqual(views(), ['overview', 'compact']);
+    assert.equal(await page.evaluate(() => Alpine.$data(document.body).selectedTicket.body), fixture.records.get('primary/kon-done').body);
+  });
+});
+
+test('direct Overview retries a failed document read after switching to phone', async t => {
+  await withPage(t, 1280, 'dark', async (page, fixture) => {
+    await expect(page.getByText('Second code run complete.', { exact: true }).filter({ visible: true })).toBeVisible();
+    const held = fixture.holdDetail('primary', 'kon-done');
+    held.release({ failure: 'http' });
+    await page.setViewportSize({ width: 390, height: 844 });
+    const phone = mobileDetail(page);
+    await expect(phone.getByText('Could not load the description and notes.')).toBeVisible();
+    await phone.getByRole('button', { name: 'Retry', exact: true }).click();
+    await expect(phone.locator('.ticket-desc')).toContainText('Fixture description.');
+    assert.deepEqual(fixture.detailReads.map(read => read.view), ['overview', 'compact', 'compact']);
+  }, { hash: '#/t/kon-done' });
+});
+
+test('a live card preloads terminal assets before hydration without opening a socket', async t => {
+  await withPage(t, 1280, 'dark', async (page, fixture) => {
+    const held = fixture.holdDetail('primary', 'kon-live');
+    try {
+      await page.locator('[data-ticket-id="kon-live"]').click();
+      await held.started;
+      await expect.poll(() => fixture.stylesheetRequests.length).toBe(1);
+      await page.waitForFunction(() => !!window.termState.Terminal);
+      assert.equal(fixture.sockets.length, 0);
+    } finally { held.release(); }
+    await page.waitForFunction(terminalGrid);
+    await expect.poll(() => fixture.sockets.length).toBe(1);
+    assert.equal(fixture.stylesheetRequests.length, 1);
+  });
+});
+
 test('audit32-recovery terminal stylesheet retries', async t => {
   await withPage(t, 1280, 'light', async (page, fixture) => {
-    await openTicket(page, 'kon-live');
+    const held = fixture.holdDetail('primary', 'kon-live');
+    try {
+      await page.locator('[data-ticket-id="kon-live"]').click();
+      await held.started;
+      await expect.poll(() => fixture.stylesheetRequests.length).toBe(1);
+      await page.waitForFunction(() => window.termState.cssLoad === null);
+    } finally { held.release(); }
     await page.getByRole('button', { name: 'retry connection', exact: true }).click();
-    await expect.poll(() => fixture.stylesheetRequests.length).toBe(2);
+    await expect.poll(() => fixture.stylesheetRequests.length).toBe(3);
     await expect.poll(() => fixture.sockets.length).toBeGreaterThan(0);
-  }, { stylesheetFailures: 1 });
+  }, { stylesheetFailures: 2 });
 });
 
 for (const { name, response, message, files } of [

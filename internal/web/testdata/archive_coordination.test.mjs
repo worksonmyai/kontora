@@ -46,6 +46,22 @@ function harness({ reactive = false, events = false } = {}) {
     navigator: {}, location: { protocol: 'http:', host: 'localhost' },
     fetch(url, options) {
       const request = { url, options, ...deferred() };
+      if (url === '/api/archive/query') {
+        const resolve = request.resolve;
+        request.resolve = reply => {
+          if (!reply.ok) return resolve(reply);
+          const { offset } = query(request);
+          resolve({ ...reply, json: async () => {
+            const result = await reply.json();
+            if (result.pages) return result;
+            // Return one page per batch to exercise continuations even for small fixtures.
+            const { tickets, ...meta } = result;
+            return { ...meta, snapshot: `${meta.total}:${meta.shown}`,
+              pages: tickets.length ? [{ offset, revision: `page-${offset}`, tickets }] : [],
+              next_offset: offset + tickets.length < meta.shown ? offset + tickets.length : 0 };
+          } });
+        };
+      }
       requests.push(request);
       return request.promise;
     },
@@ -114,7 +130,7 @@ for (const reactive of [false, true]) {
         { key: 'branch', value: 'wip/old fix', exact: false },
       ],
       status: 'done', project: '', pipeline: 'all', agent: 'all', cutoff_ms: Date.UTC(2026, 5, 24, 12),
-      sort_key: 'archived', sort_dir: 'desc', offset: 0, limit: 100,
+      sort_key: 'archived', sort_dir: 'desc', offset: 0, limit: 100, pages: 1,
     });
     assert.deepEqual([...state.archiveView().tokens].map(t => t.term), ['project:="Core API"', 'branch:wip/"old fix"']);
     requests[0].resolve({ ok: false, status: 401 });
@@ -169,6 +185,54 @@ test('Show more fetches the next slice; counts and facets describe the whole que
   requests[4].resolve(response(rows(0, 100), meta));
   await tick();
   assert.equal(state.archiveVisibleRows().length, 100, 'sort starts the window over');
+});
+
+test('batch refresh reuses unchanged objects and applies same-count replacements', async () => {
+  const { state, requests } = harness({ reactive: true });
+  const meta = { total: 102, shown: 102, facets: { project: [] } };
+  const first = state.openArchive();
+  requests[0].resolve(response(rows(0, 100), meta));
+  await first;
+  const more = state.archiveShowMore();
+  assert.equal(query(requests[1]).snapshot, '102:102');
+  requests[1].resolve(response(rows(100, 2), meta));
+  await more;
+  const initial = state.archiveRows;
+  const pages = [0, 100].map(offset => ({ offset, revision: `page-${offset}`, unchanged: true }));
+  const refresh = state.archiveLoad();
+  assert.deepEqual(query(requests[2]).revisions, ['page-0', 'page-100']);
+  assert.equal(query(requests[2]).snapshot, undefined);
+  requests[2].resolve(response([], { ...meta, pages, snapshot: 'first', next_offset: 0 }));
+  await refresh;
+  assert.equal(state.archiveRows, initial);
+  const changed = state.archiveLoad();
+  requests[3].resolve(response([], { ...meta, pages: [pages[0],
+    { offset: 100, revision: 'new', tickets: [row('arc-100'), row('new')] }], snapshot: 'second', next_offset: 0 }));
+  await changed;
+  assert.equal(state.archiveRows[0], initial[0]);
+  assert.equal(state.archiveRows[100], initial[100]);
+  assert.equal(state.archiveRows.at(-1).id, 'new');
+  assert.equal(requests.length, 4);
+});
+
+test('a stale continuation starts over once and rejects a missing unchanged page', async () => {
+  const { state, requests } = harness();
+  const first = state.openArchive();
+  requests[0].resolve(response(rows(0, 100), { total: 120, shown: 120 }));
+  await first;
+  const more = state.archiveShowMore();
+  requests[1].resolve({ ok: false, status: 409, json: async () => ({ error: 'snapshot changed' }) });
+  await more;
+  assert.equal(query(requests[2]).offset, 0);
+  assert.equal(query(requests[2]).pages, 2);
+  assert.equal(query(requests[2]).snapshot, undefined);
+  assert.equal(query(requests[2]).revisions, undefined);
+  requests[2].resolve(response([], { total: 120, shown: 120, pages: [{ offset: 0, revision: 'missing', unchanged: true }],
+    snapshot: 'new', next_offset: 100 }));
+  await tick();
+  assert.match(state.archiveError, /Archive changed/);
+  assert.equal(requests.length, 3);
+  assert.deepEqual(ids(state), rows(0, 100).map(row => row.id));
 });
 
 test('a changed count rebuilds the prefix instead of mixing pages', async () => {
@@ -419,6 +483,24 @@ test('refresh and Show more never duplicate a pending restore; refusal rolls bac
   requests[4].resolve(response([row('other')], meta));
   await tick();
   assert.equal(ids(state).filter(id => id === 'restore').length, 1);
+});
+
+test('a refused restore uses the updated position and label after a refresh', async () => {
+  const { state, requests } = harness();
+  const first = state.openArchive();
+  requests[0].resolve(response([row('restore'), row('other')]));
+  await first;
+  const restoring = state.archiveRestore('restore');
+  const refreshing = state.archiveLoad();
+  requests[2].resolve(response([row('other'), row('restore', { title: 'Current title' })]));
+  await refreshing;
+  assert.deepEqual(ids(state), ['other']);
+  requests[1].reject(new Error('refused'));
+  await restoring;
+  assert.deepEqual(ids(state), ['other', 'restore']);
+  assert.equal(state.archiveRows[1].title, 'Current title');
+  requests[3].resolve(response([row('other'), row('restore', { title: 'Current title' })]));
+  await tick();
 });
 
 test('a read started during a refused restore cannot hide the rolled-back row again', async () => {

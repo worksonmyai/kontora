@@ -54,6 +54,8 @@ const BACKGROUND = [COMPANION, AUTOMATIONS, BOTS, THREADS, '/api/assistant'];
 const LOOKUP = '/api/tickets/lookup';
 const CATALOG = '/api/plugins/catalog';
 const DETAIL = '/api/tickets/kon-detail';
+const OVERVIEW = `${DETAIL}?view=overview`;
+const COMPACT = `${DETAIL}?view=compact`;
 const json = data => ({ ok: true, status: 200, json: async () => structuredClone(data) });
 
 function harness({ status = 200, preference = 'system', dark = true, width = 1200, search = '', hash = '#/', saveTheme, readConfig, read, background = false, stored = {}, wait } = {}) {
@@ -172,6 +174,8 @@ function harness({ status = 200, preference = 'system', dark = true, width = 120
         assert.equal(options?.method, 'POST');
         return json(queries.lookup(JSON.parse(options.body)));
       case DETAIL:
+      case OVERVIEW:
+      case COMPACT:
         assert.equal(options?.method ?? 'GET', 'GET');
         return json(detail);
       case `${DETAIL}/cost`: return json({ id: detail.id });
@@ -368,14 +372,15 @@ test('pagehide cancels a pending retry and a stalled restore still refreshes det
   h.streams[1].emit('open');
   await h.flushWork();
   assert.equal(h.state.selectedTicket.title, 'Before subscription');
-  assert.equal(h.count(DETAIL), 3);
+  assert.equal(h.count(OVERVIEW), 1);
+  assert.equal(h.count(DETAIL), 2);
   assert.equal(h.count(BOARD), 0);
 });
 
 test('a restore during the first ticket lookup discards the snapshot from before pagehide', async () => {
   let release;
   const h = harness({ hash: '#/t/kon-detail', read(url) {
-    if (url !== DETAIL || h.count(DETAIL) !== 1) return;
+    if (url !== OVERVIEW || h.count(OVERVIEW) !== 1) return;
     const before = { ...h.detail };
     return new Promise(resolve => { release = () => resolve(json(before)); });
   } });
@@ -390,7 +395,7 @@ test('a restore during the first ticket lookup discards the snapshot from before
   await init;
   await h.flushWork();
   assert.equal(h.state.selectedTicket?.body, h.detail.body);
-  assert.equal(h.count(DETAIL), 2);
+  assert.equal(h.count(OVERVIEW), 2);
   assert.equal(h.count(BOARD), 0);
 });
 
@@ -484,7 +489,8 @@ test('a reconnect under a detail keeps the same board query dirty until the list
   h.streams[1].emit('open');
   await h.flushWork();
   assert.equal(h.count(BOARD), 1);
-  assert.equal(h.count(DETAIL), 2);
+  assert.equal(h.count(OVERVIEW), 1);
+  assert.equal(h.count(DETAIL), 1);
   assert.equal(h.count(ACTIVITY), 2);
   assert.equal(h.state.runningAgents, 1);
 
@@ -500,7 +506,7 @@ test('a reconnect under a detail keeps the same board query dirty until the list
 test('a foreground resume during a detail read queues another exact read, not a board query', async () => {
   let release;
   const h = harness({ hash: '#/t/kon-detail', read(url) {
-    if (url !== DETAIL || h.count(DETAIL) !== 2) return;
+    if (url !== DETAIL || h.count(DETAIL) !== 1) return;
     const before = { ...h.detail };
     return { ok: true, json: () => new Promise(resolve => { release = () => resolve(before); }) };
   } });
@@ -515,7 +521,8 @@ test('a foreground resume during a detail read queues another exact read, not a 
   release();
   await refresh;
   await h.flushWork();
-  assert.equal(h.count(DETAIL), 3);
+  assert.equal(h.count(OVERVIEW), 1);
+  assert.equal(h.count(DETAIL), 2);
   assert.equal(h.count(BOARD), startupBoardReads);
   assert.equal(h.state.selectedTicket?.title, h.detail.title);
 });
@@ -734,7 +741,7 @@ test('a phone column deep link starts with a grouped query instead of Home', asy
 
 for (const [name, hash, endpoints, verify] of [
   ['Archive', '#/archive', ['/api/archive/query'], h => assert.deepEqual(ids(h.state.archiveRows), ['archived'])],
-  ['ticket detail', '#/t/kon-detail', [DETAIL, `${DETAIL}/cost`, `${DETAIL}/chain`], h => assert.equal(h.state.selectedTicket?.body, h.detail.body)],
+  ['ticket detail', '#/t/kon-detail', [OVERVIEW, `${DETAIL}/cost`, `${DETAIL}/chain`], h => assert.equal(h.state.selectedTicket?.body, h.detail.body)],
 ]) {
   test(`${name} startup reads its own data and global activity, not board windows`, async () => {
     const h = harness({ hash });
@@ -743,6 +750,21 @@ for (const [name, hash, endpoints, verify] of [
     assert.deepEqual(h.requests, ['/api/config', ACTIVITY, ...endpoints, '/api/bots', '/api/assistant/threads', '/api/whats-new?since=', CATALOG]);
     assert.equal(h.state.scopedBoard, null);
     verify(h);
+  });
+}
+
+for (const [width, view] of [[1200, OVERVIEW], [390, COMPACT]]) {
+  test(`direct ticket at ${width}px uses one exact read and reconstructs the compact body`, async () => {
+    const h = harness({ hash: '#/t/kon-detail', width });
+    const description = '\n# Title\r\n\r\nBody without a final newline';
+    const description_tail = '\r\n## Notes\r\n\r\nA note\r\n\r\n## Later\n';
+    delete h.detail.body;
+    Object.assign(h.detail, { description, description_tail });
+    await openStartup(h);
+    await h.flushWork();
+    assert.deepEqual(h.requests.filter(url => url.split('?')[0] === DETAIL), [view]);
+    assert.equal(h.state.selectedTicket.body, description + description_tail);
+    assert.equal(h.state.ticketDocumentReady(), true);
   });
 }
 
@@ -791,7 +813,7 @@ test('cold detail initializes activity and coalesces off-page events and deletes
   assert.equal(h.document.title, 'mac-studio · 2 running');
   assert.match(decodeURIComponent(h.favicon.href), /r='4\.25' fill='hsl\(110 80% 50%\)'/);
   assert.equal(h.count(BOARD), 0);
-  assert.equal(h.count(DETAIL), 1);
+  assert.equal(h.count(OVERVIEW), 1);
 });
 
 test('plugin pages load from a deep link, refresh on state changes and leave no controls after removal', async () => {
@@ -865,7 +887,7 @@ test('a direct ticket waits for subscription and config, then renders while acti
   assert.deepEqual(h.requests, ['/api/config', ACTIVITY]);
   gate.release('/api/config');
   await settle();
-  assert.equal(h.count(DETAIL), 1);
+  assert.equal(h.count(OVERVIEW), 1);
   assert.equal(h.state.loading, false);
   assert.equal(h.state.selectedTicket?.body, h.detail.body);
   assert.equal(h.state.runningAgents, 0);
@@ -876,7 +898,7 @@ test('a direct ticket waits for subscription and config, then renders while acti
   assert.equal(h.state.runningAgents, 1);
   assert.deepEqual(background(h), once);
   assert.equal(h.count(BOARD), 0);
-  assert.equal(h.count(DETAIL), 1);
+  assert.equal(h.count(OVERVIEW), 1);
 });
 
 test('a direct ticket starts its default Activity before background reads without waiting for the transcript', async () => {
@@ -923,7 +945,7 @@ test('changing a direct ticket link to Bots during config lets the route join it
   gate.release('/api/config');
   await settle();
   assert.equal(gate.pending(BOTS), 1);
-  assert.equal(h.count(DETAIL), 0);
+  assert.equal(h.count(OVERVIEW), 0);
   gate.release(BOTS);
   await init;
   assert.equal(h.state.currentView, 'bots');
@@ -947,17 +969,17 @@ test('a late activity 401 cannot strand a replacement route waiting for held bac
 });
 
 test('opening Automations during a ticket lookup releases the shared read without waiting for the ticket', async () => {
-  const gate = gates(DETAIL, AUTOMATIONS);
+  const gate = gates(OVERVIEW, AUTOMATIONS);
   const h = harness({ hash: '#/t/kon-detail', background: true, wait: gate.wait });
   const init = openStartup(h);
   await settle();
-  assert.equal(gate.pending(DETAIL), 1);
+  assert.equal(gate.pending(OVERVIEW), 1);
   const navigation = h.state.gotoView('automations');
   await settle();
   assert.equal(gate.pending(AUTOMATIONS), 1);
   gate.release(AUTOMATIONS);
   await navigation;
-  gate.release(DETAIL);
+  gate.release(OVERVIEW);
   await init;
   assert.equal(h.state.currentView, 'automations');
   assert.equal(h.state.selectedTicket, null);
@@ -966,8 +988,14 @@ test('opening Automations during a ticket lookup releases the shared read withou
 
 test('a stalled archive redirect cannot hold background reads indefinitely', async () => {
   const gate = gates(DETAIL);
-  const h = harness({ hash: '#/t/kon-detail', background: true, wait: url => h.count(DETAIL) > 1 && gate.wait(url) });
+  const h = harness({ hash: '#/t/kon-detail', background: true, wait: gate.wait });
   h.detail.status = 'archived';
+  // An update during the redirect invalidates the first lookup and forces a fresh read.
+  const open = h.state.archiveOpenRow;
+  h.state.archiveOpenRow = function (row, ...args) {
+    this._touchTicket(row);
+    return open.call(this, row, ...args);
+  };
   const init = openStartup(h);
   await settle();
   assert.equal(gate.pending(DETAIL), 1);
@@ -982,13 +1010,13 @@ test('a stalled archive redirect cannot hold background reads indefinitely', asy
 });
 
 test('a direct ticket 401 stops the stream before any background reads', async () => {
-  const gate = gates(DETAIL);
+  const gate = gates(OVERVIEW);
   const h = harness({ hash: '#/t/kon-detail', background: true, wait: gate.wait, read(url) {
-    if (url === DETAIL) return { ok: false, status: 401 };
+    if (url === OVERVIEW) return { ok: false, status: 401 };
   } });
   const init = openStartup(h);
   await settle();
-  gate.release(DETAIL);
+  gate.release(OVERVIEW);
   await init;
   await h.flushWork();
   assert.equal(h.state.needsAuth, true);
@@ -1000,14 +1028,14 @@ test('an activity 401 cancels an in-flight direct ticket and keeps the sign-in d
   let reject, complete, signal;
   const h = harness({ hash: '#/t/kon-detail', background: true, read(url, options) {
     if (url === ACTIVITY) return new Promise(resolve => { reject = resolve; });
-    if (url === DETAIL) {
+    if (url === OVERVIEW) {
       signal = options.signal;
       return new Promise(resolve => { complete = resolve; });
     }
   } });
   const init = openStartup(h);
   await settle();
-  assert.equal(h.count(DETAIL), 1);
+  assert.equal(h.count(OVERVIEW), 1);
   reject({ ok: false, status: 401 });
   await init;
   assert.equal(signal.aborted, true);
@@ -1410,7 +1438,7 @@ test('a config 401 on a direct ticket link stops startup before the ticket or ba
   assert.equal(h.state.needsAuth, true);
   assert.match(h.state.authError, /token was rejected/);
   assert.equal(h.streams[0].closed, true);
-  assert.equal(h.count(DETAIL), 0);
+  assert.equal(h.count(OVERVIEW), 0);
   assert.equal(h.count(BOARD), 0);
   assert.deepEqual(background(h), none);
 });
@@ -1431,7 +1459,7 @@ test('when config fails, a direct ticket link still waits for the activity auth 
   assert.equal(h.state.needsAuth, true);
   assert.equal(h.streams[0].closed, true);
   assert.deepEqual(background(h), none);
-  assert.equal(h.count(DETAIL), 0);
+  assert.equal(h.count(OVERVIEW), 0);
   assert.equal(h.count(BOARD), 0);
 });
 

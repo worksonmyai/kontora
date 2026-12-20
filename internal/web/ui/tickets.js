@@ -873,6 +873,7 @@ export function kontoraTickets() {
             this.selectedTicket = this.isSecondary(previous) && !this.detailLoading ? { ...full, revision: previous.revision } : full;
           }
           if (this.editing) this.selectedTicket.bot_actions = full.bot_actions;
+          if (this.ticketDocumentError && this.ticketDescriptionLoaded()) this.ticketDocumentError = null;
           this.supersedeTicketHydration();
           this.scheduleBoardFlush();
           return;
@@ -1075,7 +1076,7 @@ export function kontoraTickets() {
     // Board entries omit detail-only data: keeping the body and notes would
     // pin the full text in memory, and Run reviews saved settings from detail.
     boardEntry(ticket) {
-      var { body, notes, description, description_tail, run_preview, bot_actions, _outputsPending, ...rest } = ticket;
+      var { body, notes, description, description_tail, document_deferred, note_count, run_preview, bot_actions, _outputsPending, ...rest } = ticket;
       return rest;
     },
 
@@ -1084,6 +1085,10 @@ export function kontoraTickets() {
       ['body', 'description', 'description_tail'].forEach(key => {
         if (key in previous) merged[key] = previous[key];
       });
+      if (previous.document_deferred && !this.ticketDescriptionLoaded(update)) {
+        merged.document_deferred = true;
+        merged.note_count = update.note_count ?? update.notes?.filter(note => !note.parent_id).length ?? previous.note_count;
+      }
       if (!('bot_actions' in update) && 'bot_actions' in previous) merged.bot_actions = previous.bot_actions;
       // A secondary revision authorizes Claim of the displayed document, not an unseen SSE update.
       if (this.isSecondary(previous)) merged.revision = previous.revision;
@@ -1205,12 +1210,12 @@ export function kontoraTickets() {
             this.selectedTicket = this._mergeDetailProjection(this.selectedTicket, ticket);
           }
           if (this.runConfirmOpen && !this.lifecycleCanQueueSaved(ticket)) this.closeRunConfirm(false);
-          if (this.logTabActive() && !this.showTerminalTab()) {
-            this.activeTab = 'ticket';
-          }
-          if ((this.activeTab === 'summary' && !this.showSummaryTab()) ||
+          if ((this.logTabActive() && !this.showTerminalTab()) ||
+              (this.activeTab === 'summary' && !this.showSummaryTab()) ||
               (this.activeTab === 'workflow' && !this.showWorkflowGraph(this.selectedTicket))) {
             this.activeTab = 'ticket';
+            // A status update can reveal Description but must not reopen an editor.
+            if (!this.isMobile && !this.detailLoading) this._activateTicketPane('ticket', { edit: false });
           }
           // A stage that just wrote a new summary usually also committed, so
           // the open summary tab re-reads the commit list.
@@ -1226,6 +1231,8 @@ export function kontoraTickets() {
       if (this.isSecondary(ticket) && !this.acceptSecondaryEvent(ticket)) return;
       const selected = this.selectedTicket;
       if (outputOptions?.fromEvent && this.sameTicket(selected, ticket)) {
+        // A primary update omits notes when the last one was deleted.
+        if (selected.document_deferred && !ticket.notes) ticket.notes = [];
         if (selected.outputs_revision !== ticket.outputs_revision || selected._outputsPending) {
           ticket._outputsPending = true;
         } else if (ticket.outputs_revision) {

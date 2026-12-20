@@ -43,6 +43,7 @@ export function kontoraDetail() {
   // Retain its list position by entry identity until we can write it back.
   const mobileLists = new Map();
   let hydration = null;
+  let documentRead = null;
   let routeLookup = null;
   let unverifiedRoute = null;
   let rawLogPopup = null;
@@ -116,13 +117,114 @@ export function kontoraDetail() {
       ];
     },
 
-    async readExactTicket(subject, signal, message, current, options) {
+    async readExactTicket(subject, signal, message, current, { view, ...options } = {}) {
       const identity = this.ticketIdentity(subject);
-      const full = await this.readTicketJSON(this.ticketURL(identity), signal, message, current, options);
+      const url = this.ticketURL(identity) + (view ? '?view=' + view : '');
+      if (view) options.priority = 'high';
+      const full = await this.readTicketJSON(url, signal, message, current, options);
       if (full?.id !== identity.id || !this.sameTicket(full, identity)) {
         throw new Error('The ticket lookup returned a different ticket.');
       }
+      if (view && !full.document_deferred && typeof full.body !== 'string' &&
+          typeof full.description === 'string' && typeof full.description_tail === 'string') {
+        full.body = full.description + full.description_tail;
+      }
       return full;
+    },
+
+    ticketDocumentLoading: false,
+    ticketDocumentError: null,
+
+    ticketDocumentReady() {
+      return !this.detailLoading && this.ticketDescriptionLoaded();
+    },
+
+    cancelTicketDocument() {
+      documentRead?.controller.abort();
+      documentRead = null;
+      this.ticketDocumentLoading = false;
+      this.ticketDocumentError = null;
+    },
+
+    ensureTicketDocument() {
+      if (this.ticketDocumentReady()) return true;
+      const ticket = this.selectedTicket;
+      if (!ticket || this.detailLoading || this.currentView !== 'board' || this._appDestroyed || this.needsAuth) return false;
+      const key = this.ticketKey(ticket);
+      const detail = this._ticketDetailSeq;
+      const navigation = this._navigationSeq;
+      const current = () => detail === this._ticketDetailSeq && navigation === this._navigationSeq &&
+        this.currentView === 'board' && this.ticketKey(this.selectedTicket) === key && !this._appDestroyed && !this.needsAuth;
+      if (documentRead?.current()) return documentRead.promise;
+      this.cancelTicketDocument();
+      const failure = 'Could not load the description and notes.';
+      // A failed initial read leaves a board row, not an accepted overview.
+      if (!ticket.document_deferred) {
+        this.ticketDocumentError = failure;
+        return false;
+      }
+      const read = documentRead = { current, controller: new AbortController() };
+      this.ticketDocumentLoading = true;
+      read.promise = this.ticketRead(async signal => {
+        const mine = () => documentRead === read && !signal.aborted && current();
+        while (mine() && !this.ticketDocumentReady()) {
+          if (this._editorSaves[key]?.pending) await this._waitEditorSaves(key);
+          if (this._noteHasTail?.(key)) await this._noteWaitForTail(key);
+          if (!mine() || this.ticketDocumentReady()) break;
+          const update = this._selectedTicketUpdateSeq;
+          const ack = this._editorAckVersion(key);
+          const stale = () => update !== this._selectedTicketUpdateSeq || ack !== this._editorAckVersion(key) ||
+            this._editorSaves[key]?.pending || this._noteHasTail?.(key);
+          let full;
+          try {
+            full = await this.readExactTicket(ticket, signal, failure, () => mine() && !stale(), { view: 'compact' });
+          } catch (error) {
+            if (mine() && stale()) continue;
+            throw error;
+          }
+          if (!mine() || this.ticketDocumentReady()) break;
+          if (stale()) continue;
+          if (full.document_deferred || typeof full.body !== 'string') throw new Error(failure);
+          // Preserve local changes outside the document, but honor revoked permissions
+          // even if the corresponding ticket event has not arrived yet.
+          const { document_deferred, note_count, ...selected } = this.selectedTicket;
+          const { body, body_hash, description, description_tail, notes } = full;
+          if (full.can_edit === false) selected.can_edit = false;
+          if (full.can_control === false) selected.can_control = false;
+          this._noteReconcileTicket?.(full);
+          this.selectedTicket = { ...selected, body, body_hash, description, description_tail, notes };
+          ++this._selectedTicketUpdateSeq;
+        }
+        return mine() && this.ticketDocumentReady();
+      }, read.controller).catch(() => {
+        if (documentRead === read && current() && !this.ticketDocumentReady()) this.ticketDocumentError = failure;
+        return false;
+      }).finally(() => {
+        if (documentRead !== read) return;
+        documentRead = null;
+        this.ticketDocumentLoading = false;
+      });
+      return read.promise;
+    },
+
+    async retryTicketDocument() {
+      if (!this.selectedTicket || this.ticketDocumentLoading) return;
+      const detail = this._ticketDetailSeq;
+      const navigation = this._navigationSeq;
+      if (this.selectedTicket.document_deferred) await this.ensureTicketDocument();
+      else {
+        this.ticketDocumentLoading = true;
+        this.ticketDocumentError = null;
+        await this.reloadTicketDetail({ fresh: true });
+        if (detail !== this._ticketDetailSeq || navigation !== this._navigationSeq) return;
+        this.ticketDocumentLoading = false;
+        if (!this.ticketDocumentReady()) this.ticketDocumentError = 'Could not load the description and notes.';
+      }
+      if (detail !== this._ticketDetailSeq || navigation !== this._navigationSeq || !this.ticketDocumentReady()) return;
+      this.ticketDocumentError = null;
+      if (this.runSettingsShown() || this.sheet?.type === 'run-settings' || this.detailMode() === 'ticket') {
+        if (!this.editing) await this.startEditing();
+      }
     },
 
     cancelTicketRouteLookup() {
@@ -186,6 +288,7 @@ export function kontoraDetail() {
       this.childrenCollapsed = false;
       this.childrenExpanded = false;
       this.noteResetDrafts();
+      this.cancelTicketDocument();
       this.supersedeTicketHydration();
       var detailSeq = ++this._ticketDetailSeq;
       var key = this.ticketKey(ticket);
@@ -208,8 +311,8 @@ export function kontoraDetail() {
       const opening = { controller: new AbortController(), detailSeq, replaced: false };
       hydration = opening;
       try {
-        await this.ticketRead(async signal => {
-          const waitForEditor = this._editorSaves[key];
+        const loading = this.ticketRead(async signal => {
+          const waitForEditor = this._editorSaves[key]?.pending;
           if (waitForEditor) await this._waitEditorSaves(key);
           const waitForNotes = this._noteHasTail?.(key);
           if (waitForNotes) await this._noteWaitForTail(key);
@@ -221,7 +324,7 @@ export function kontoraDetail() {
             try {
               full = !waitForEditor && !waitForNotes && lookupCurrent?.() ? ticket :
                 await this.readExactTicket(ticket, signal, 'Failed to load ticket details',
-                  () => mine() && updateSeq === this._selectedTicketUpdateSeq);
+                  () => mine() && updateSeq === this._selectedTicketUpdateSeq, { view: this.ticketOpeningView?.(ticket) });
             } catch (e) {
               if (!signal.aborted && mine()) {
                 if (updateSeq !== this._selectedTicketUpdateSeq) continue;
@@ -241,6 +344,7 @@ export function kontoraDetail() {
             this._reconcileWorkflowReleaseReceipts?.(updated);
             this._noteReconcileTicket?.(updated);
             this.selectedTicket = updated;
+            if (!this.hasLiveTerminal(ticket)) void this.preloadTerminal?.(updated);
             this._touchTicket(updated);
             const entries = this.isSecondary(ticket) ? this.secondaryTickets : this.tickets;
             const idx = this.isSecondary(updated) ? this.secondarySlot(updated) : entries.findIndex(t => this.sameTicket(t, updated));
@@ -258,6 +362,9 @@ export function kontoraDetail() {
             return;
           }
         }, opening.controller);
+        // Queue the detail request before xterm can occupy the remaining HTTP/1.1 connections.
+        void this.preloadTerminal?.(ticket);
+        await loading;
       } catch (e) {
         if (mine() && !this.needsAuth && !opening.replaced) {
           this.ticketDetailRefreshError = 'Could not load this ticket.';
@@ -268,10 +375,11 @@ export function kontoraDetail() {
       }
       if (!mine()) return;
       this.detailLoading = false;
+      if (this.runSettingsShown?.()) this._activateTicketPane('run-settings');
       if (this.isSecondary(this.selectedTicket)) {
         this.activeTab = 'ticket';
         this.detailTab = 'ticket';
-        await this.startEditing();
+        await this._activateTicketPane('ticket');
         if (!mine()) return;
         await this.restoreDetailView();
         if (!mine()) return;
@@ -283,12 +391,14 @@ export function kontoraDetail() {
       if (this.selectedTicket?.id) {
         this.fetchChain(this.selectedTicket.id);
       }
-      const explicitPane = phoneTicketDefault && this.isMobile && this.detailTab !== 'ticket' && this.executionActive(this.selectedTicket);
+      const explicitPane = this._notesDetailSeq === detailSeq || this._descriptionDetailSeq === detailSeq ||
+        (phoneTicketDefault && this.isMobile && this.detailTab !== 'ticket' && this.executionActive(this.selectedTicket));
+      if (explicitPane) this._activateTicketPane(this.detailMode());
       const restored = explicitPane || await this.restoreDetailView();
       if (!mine()) return;
       // The changed-files sidebar needs the branch comparison on other tabs too.
-      // Restoring Changes already starts that read.
-      if (this.canCompareChanges() && !(restored && this.detailMode() === 'diff')) {
+      // Restoring Changes or Overview already starts that read.
+      if (this.canCompareChanges() && !(restored && ['diff', 'summary'].includes(this.detailMode()))) {
         this.fetchChanges(this.selectedTicket.id);
       }
       if (restored) {
@@ -313,8 +423,8 @@ export function kontoraDetail() {
       } else {
         this.activeTab = 'ticket';
         this.detailTab = 'ticket';
-        if (['open', 'todo', 'paused'].concat(this.configCache?.custom_statuses || []).includes(this.selectedTicket?.status)) this.startEditing();
       }
+      this._activateTicketPane(this.detailMode());
       this.writeHash();
     },
 
@@ -691,7 +801,6 @@ export function kontoraDetail() {
         this._invalidateStageLogs();
         this._invalidateRawLog();
       }
-      if (tab === 'notes') this._activateNotes();
       this.activeTab = tab;
       // Leaving the session tab keeps the stream and the terminal: the tab
       // content is x-show, so the container survives, and output that arrives
@@ -720,9 +829,7 @@ export function kontoraDetail() {
       } else if (this.activity?.live) {
         this._armActivityPoll(this.activityStage, this.activityRun, true);
       }
-      if (tab === 'ticket' && !this.editing) {
-        this.startEditing();
-      }
+      this._activateTicketPane(tab);
       // A running ticket keeps committing, so the commit list is re-read every
       // time a tab that shows it is opened rather than only once on select.
       if ((tab === 'summary' || tab === 'diff') && this.selectedTicket) {
@@ -733,6 +840,7 @@ export function kontoraDetail() {
 
     closeDetail(writeRoute = true) {
       this.cancelTicketRouteLookup();
+      this.cancelTicketDocument();
       this.supersedeTicketHydration();
       // A phone column owns the return route even after widening to desktop.
       const returnToList = writeRoute && this.boardDetailOpen() && (this.isMobile || this.mobileColumnKey);
@@ -1324,11 +1432,14 @@ export function kontoraDetail() {
             const current = () => mine() && routeLookup === lookup;
             try {
               t = await this.ticketRead(async signal => {
+                const view = this.ticketOpeningView?.(identity);
+                if (this._editorSaves[key]?.pending) await this._waitEditorSaves(key);
+                if (this._noteHasTail?.(key)) await this._noteWaitForTail(key);
                 while (current() && !signal.aborted) {
                   lookupTouched.delete(key);
                   try {
                     const full = await this.readExactTicket(identity, signal, 'Failed to look up ticket',
-                      () => current() && !lookupTouched.has(key));
+                      () => current() && !lookupTouched.has(key), { view });
                     if (!lookupTouched.has(key)) return { ...full, source: identity.source };
                   } catch (e) {
                     if (signal.aborted || !lookupTouched.has(key)) throw e;
@@ -1359,6 +1470,8 @@ export function kontoraDetail() {
             if (this.isMobile) await this.openMobileTicket(t, navigation, lookupCurrent);
             else await this.selectTicket(t, navigation, lookupCurrent);
             if (!mine()) return false;
+          } else if (alreadySelected && t.document_deferred && !this.detailLoading) {
+            this._activateTicketPane(this.detailMode());
           }
         } else if (this.selectedTicket) {
           this.closeDetail(false);
@@ -1691,7 +1804,14 @@ export function kontoraDetail() {
     },
 
     async startEditing() {
-      if (!this.editorCanEdit() || !this.ticketDescriptionLoaded()) return;
+      if (this.detailLoading) return;
+      if (!this.ticketDescriptionLoaded()) {
+        const detail = this._ticketDetailSeq;
+        const navigation = this._navigationSeq;
+        if (!await this.ensureTicketDocument() || detail !== this._ticketDetailSeq || navigation !== this._navigationSeq ||
+            this.editing || !this.ticketDocumentReady()) return;
+      }
+      if (!this.editorCanEdit()) return;
       this.editingBody = false;
       var pipeline = this.selectedTicket.pipeline || '';
       this._editAgentFollowsProject = !this.selectedTicket.agent_override;
@@ -1797,7 +1917,7 @@ export function kontoraDetail() {
 
     ticketDescriptionLoaded(ticket = this.selectedTicket) {
       // Board and SSE projections omit both fields, including for empty descriptions.
-      return typeof ticket?.description === 'string' || typeof ticket?.body === 'string';
+      return !ticket?.document_deferred && (typeof ticket?.description === 'string' || typeof ticket?.body === 'string');
     },
 
     descriptionText(ticket) {

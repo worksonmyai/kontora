@@ -1368,6 +1368,7 @@ export function kontoraMobile() {
     mobileBeforeNavigate(view) {
       if (view === this.currentView) return;
       this.resetTicketInputDraft?.();
+      this.cancelTicketDocument?.();
       this.closeRunSettings?.();
       if (this.moveRunTicket) this.closeMoveRun(false);
       if (this.currentView === 'assistant') this.mobileAssistantLeave();
@@ -1555,6 +1556,7 @@ export function kontoraMobile() {
       // full ticket selectTicket fetched.
       if (this.detailTab === 'logs' && this.summaryFirst(this.selectedTicket)) {
         this.detailTab = 'ticket';
+        this._activateTicketPane('ticket');
       }
       // selectTicket() applies the desktop tab heuristics, which only fetch logs
       // when the ticket carries history. The mobile logs tab needs them either
@@ -1586,10 +1588,9 @@ export function kontoraMobile() {
         this.activityLoading = false;
       }
       this._stopActivityPoll();
-      if (tab === 'notes') this._activateNotes();
       this.detailTab = tab;
       this.activeTab = tab === 'terminal' ? 'session' : tab;
-      if (tab === 'ticket' && !this.editing && this.editorCanEdit(this.selectedTicket)) this.startEditing();
+      this._activateTicketPane(tab);
       if (tab === 'diff') this.fetchChanges(this.selectedTicket.id);
       this.restoreDetailScroll();
       if (tab === 'terminal') {
@@ -1681,6 +1682,7 @@ export function kontoraMobile() {
     mobileOpenTicketSubSheet(type) {
       if (!this.selectedTicket || this.detailLoading) return;
       this.sheet = { type, ticket: this.selectedTicket };
+      if (type === 'run-settings') this._activateTicketPane(type);
       this._syncMobileSheet();
     },
 
@@ -2009,7 +2011,7 @@ export function kontoraMobile() {
     mobileNavigationCount(view) {
       if (view === 'board') return this.boardScoped ? this.scopedBoard?.source_counts?.primary ?? '' : (this.tickets || []).length;
       if (view === 'automations') return (this.automations || []).length;
-      if (view === 'archive') return (this.archiveRows || []).length;
+      if (view === 'archive') return this._archivePage ? this.archiveView().total : this.mobileArchiveCount ?? (this.archiveRows || []).length;
       if (view === 'settings' && (this.settingsDirty() || this._settingsHasDrafts())) return 'Unsaved changes';
       if (view === 'new' && this.createSubmitting) return 'Creating…';
       return '';

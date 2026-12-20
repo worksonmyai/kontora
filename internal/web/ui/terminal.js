@@ -44,6 +44,34 @@ export const termState = {
   mobile: false,
 };
 
+// Keep the first import literal so the bundler checks the vendored file.
+// Browsers can cache a failed import by URL. Only retry the failed module.
+function terminalModule(path, firstLoad, optional = false) {
+  let pending;
+  let failures = 0;
+  return () => {
+    if (pending) return pending;
+    const attempt = failures ? import(path + '?retry=' + failures) : firstLoad();
+    pending = attempt.catch(error => {
+      pending = null;
+      failures++;
+      if (!optional) throw error;
+      console.warn('webgl addon failed to load, using DOM renderer:', error);
+      return null;
+    });
+    return pending;
+  };
+}
+
+const loadXterm = terminalModule('/vendor/xterm@6.0.0/xterm.mjs',
+  () => import('/vendor/xterm@6.0.0/xterm.mjs'));
+const loadFit = terminalModule('/vendor/addon-fit@0.11.0/addon-fit.mjs',
+  () => import('/vendor/addon-fit@0.11.0/addon-fit.mjs'));
+const loadUnicode = terminalModule('/vendor/addon-unicode11@0.9.0/addon-unicode11.mjs',
+  () => import('/vendor/addon-unicode11@0.9.0/addon-unicode11.mjs'));
+const loadWebgl = terminalModule('/vendor/addon-webgl@0.19.0/addon-webgl.mjs',
+  () => import('/vendor/addon-webgl@0.19.0/addon-webgl.mjs'), true);
+
 // xterm's paste() and input() emit onData synchronously. Only that listener
 // can confirm a frame was queued on the intended socket.
 let guardedTerminalInput = null;
@@ -189,6 +217,8 @@ export function kontoraTerminal() {
       var attempt = new Promise(function (resolve, reject) {
         link = document.createElement('link');
         link.rel = 'stylesheet';
+        // A preload must not displace the ticket request on HTTP/1.1.
+        link.fetchPriority = 'low';
         link.href = '/vendor/xterm@6.0.0/xterm.css';
         link.onload = resolve;
         link.onerror = () => reject(new Error('Could not load terminal styles'));
@@ -199,6 +229,30 @@ export function kontoraTerminal() {
         throw error;
       });
       return termState.cssLoad = attempt;
+    },
+
+    async _loadTerminalAssets() {
+      const core = !termState.Terminal || !termState.FitAddon;
+      const webgl = this.terminalRenderer !== 'dom' && !termState.WebglAddon;
+      const [term, fit, unicode, gl] = await Promise.all([
+        core && loadXterm(),
+        core && loadFit(),
+        core && loadUnicode(),
+        webgl && loadWebgl(),
+        core && this._loadTerminalCSS(),
+      ]);
+      if (core) {
+        termState.Terminal = term.Terminal;
+        termState.FitAddon = fit.FitAddon;
+        termState.Unicode11Addon = unicode.Unicode11Addon;
+      }
+      if (gl) termState.WebglAddon = gl.WebglAddon;
+    },
+
+    preloadTerminal(ticket) {
+      if (this._appDestroyed || !this.hasLiveTerminal(ticket)) return;
+      // Only a requested session owns the error UI. Its open can retry a failed preload.
+      return this._loadTerminalAssets().catch(() => {});
     },
 
     terminalConnected: false,
@@ -594,41 +648,27 @@ export function kontoraTerminal() {
       if (!this.outputSubject() || !this.terminalWanted() || this.terminalOpen) return;
       var seq = ++this._terminalSeq;
       var ticketId = this.outputSubjectKey();
+      const mobile = this.isMobile;
+      const wanted = () => !this._appDestroyed && this.isMobile === mobile && this.terminalWanted() && this.outputSubjectKey() === ticketId;
       this.terminalSubjectKey = ticketId;
       this.terminalError = null;
       this.terminalOpen = true;
       this._terminalOpening = true;
       try {
-        if (!termState.Terminal || !termState.FitAddon) {
-          var [termMod, fitMod, unicodeMod, webglMod] = await Promise.all([
-            import('/vendor/xterm@6.0.0/xterm.mjs'),
-            import('/vendor/addon-fit@0.11.0/addon-fit.mjs'),
-            import('/vendor/addon-unicode11@0.9.0/addon-unicode11.mjs'),
-            // Optional: a failed load means the terminal falls back to the DOM renderer.
-            import('/vendor/addon-webgl@0.19.0/addon-webgl.mjs').catch(function(e) {
-              console.warn('webgl addon failed to load, using DOM renderer:', e);
-              return null;
-            }),
-            // Last on purpose, after the four entries destructured above: it
-            // resolves to nothing and only has to finish before the first paint.
-            this._loadTerminalCSS(),
-          ]);
-          termState.Terminal = termMod.Terminal;
-          termState.FitAddon = fitMod.FitAddon;
-          termState.Unicode11Addon = unicodeMod.Unicode11Addon;
-          termState.WebglAddon = webglMod ? webglMod.WebglAddon : null;
-        }
+        await this._loadTerminalAssets();
         await this.$nextTick();
         if (!this.terminalOpen || this._terminalSeq !== seq) return;
-        if (!this.terminalWanted() || this.outputSubjectKey() !== ticketId) {
+        if (!wanted()) {
           this.closeTerminal();
           return;
         }
         this._connectTerminal(seq);
       } catch (e) {
-        console.warn('terminal load error:', e);
         if (this._terminalSeq !== seq) return;
-        this.terminalError = 'Failed to load terminal';
+        if (wanted()) {
+          console.warn('terminal load error:', e);
+          this.terminalError = 'Failed to load terminal';
+        }
         // _connectTerminal may already have attached the resize observer.
         this.closeTerminal();
       } finally {
@@ -767,7 +807,7 @@ export function kontoraTerminal() {
     // Called when a terminal opens. A retained terminal changes renderer only
     // when the preference changed; xterm returns to DOM when WebGL is disposed.
     _applyTerminalRenderer() {
-      var mode = this.terminalRenderer === 'dom' ? 'dom' : 'auto';
+      var mode = this.terminalRenderer === 'dom' || !termState.WebglAddon ? 'dom' : 'auto';
       if (!termState.term || termState.renderer === mode) return;
       termState.renderer = mode;
       if (mode === 'dom') {

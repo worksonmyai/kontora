@@ -2,8 +2,11 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -14,7 +17,6 @@ import (
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
-	"github.com/worksonmyai/kontora/internal/ticket/store"
 )
 
 // ListItem is one row of `kontora ls`, in local and in remote mode. It is also
@@ -130,9 +132,6 @@ func hiddenByDefault(status ticket.Status, opts ListOpts) bool {
 // a dependency on an archived ticket is resolved, and dropping archived tickets
 // first would make it look missing.
 func classifyList(items []ListItem, status map[string]ticket.Status) {
-	for _, it := range items {
-		status[it.ID] = ticket.Status(it.Status)
-	}
 	for i := range items {
 		items[i].Ready = true
 		items[i].Blockers = nil
@@ -337,37 +336,67 @@ func renderListTable(items []ListItem) string {
 // LocalItems lists primary tickets. Dependencies absent from the primary folder
 // use a unique matching ID from an available secondary folder.
 func LocalItems(cfg *config.Config) ([]ListItem, error) {
-	stored, err := store.NewDiskRepo(cfg.TicketsDir).List()
-	if err != nil {
+	paths, err := ticket.ListFiles(config.ExpandTilde(cfg.TicketsDir))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	items := make([]ListItem, 0, len(stored))
-	for _, st := range stored {
-		items = append(items, listItem(cfg, st.Ticket))
-	}
+	items := make([]ListItem, 0, len(paths))
+	status := make(map[string]ticket.Status, len(paths))
+	readListTickets(paths, func(t *ticket.Ticket) {
+		items = append(items, listItem(cfg, t))
+		status[t.ID] = t.Status
+	})
 	sources, err := cfg.SecondarySources()
 	if err != nil {
 		return nil, err
 	}
-	status := make(map[string]ticket.Status)
+	if len(sources) > 0 {
+		addSecondaryStatuses(sources, items, status)
+	}
+	classifyList(items, status)
+	return items, nil
+}
+
+// Project each ticket before reading the rest of the folder. The listing
+// doesn't need to retain the YAML trees used by the mutation repository.
+func readListTickets(paths []string, visit func(*ticket.Ticket)) {
+	ticket.ParseFilesOrdered(paths, nil, func(f ticket.ParsedFile) {
+		if f.Err == nil && ticket.IsCanonicalPath(f.Path, f.Ticket.ID) {
+			visit(f.Ticket)
+		}
+	})
+}
+
+func addSecondaryStatuses(sources []config.TicketSource, items []ListItem, status map[string]ticket.Status) {
+	needed := make(map[string]bool)
+	for _, item := range items {
+		for _, dep := range item.Deps {
+			if _, primary := status[dep]; !primary && dep != "" {
+				needed[dep] = true
+			}
+		}
+	}
 	for _, source := range sources {
-		secondary, err := store.NewDiskRepo(source.Path).List()
+		if len(needed) == 0 {
+			break
+		}
+		paths, err := ticket.ListFiles(source.Path)
 		if err != nil {
 			continue
 		}
-		for _, st := range secondary {
-			id := st.Ticket.ID
-			if _, exists := status[id]; exists {
-				// Repeated IDs cannot identify a prerequisite, even when their statuses agree.
-				status[id] = ""
-				continue
+		paths = slices.DeleteFunc(paths, func(path string) bool {
+			return !needed[strings.TrimSuffix(filepath.Base(path), ".md")]
+		})
+		readListTickets(paths, func(t *ticket.Ticket) {
+			if _, exists := status[t.ID]; exists {
+				// Even two matching statuses leave the prerequisite ambiguous.
+				status[t.ID] = ""
+				delete(needed, t.ID)
+				return
 			}
-			status[id] = st.Ticket.Status
-		}
+			status[t.ID] = t.Status
+		})
 	}
-	// Primary statuses override secondary matches, including unresolved and unknown statuses.
-	classifyList(items, status)
-	return items, nil
 }
 
 func listItem(cfg *config.Config, t *ticket.Ticket) ListItem {

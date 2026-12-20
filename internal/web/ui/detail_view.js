@@ -11,21 +11,40 @@ export function kontoraDetailView() {
 
   return {
     _notesDetailSeq: null,
+    _descriptionDetailSeq: null,
 
-    notesMounted() {
-      return this._notesDetailSeq === this._ticketDetailSeq;
+    ticketOpeningView(ticket) {
+      if (this.isSecondary(ticket) || ticket.kind === 'epic') return;
+      const key = this.ticketKey(ticket);
+      const mode = views.get(key)?.mode;
+      return this.isMobile || mode === 'ticket' || mode === 'notes' || this._editorSaves[key] || this._noteHasTail?.(key)
+        ? 'compact' : 'overview';
     },
 
-    _activateNotes() {
-      this._notesDetailSeq = this._ticketDetailSeq;
+    notesMounted() {
+      return this._notesDetailSeq === this._ticketDetailSeq && this.ticketDocumentReady();
+    },
+
+    descriptionMounted() {
+      return this._descriptionDetailSeq === this._ticketDetailSeq && this.ticketDocumentReady();
+    },
+
+    _activateTicketPane(tab, { edit = true } = {}) {
+      if (!this.selectedTicket) return;
+      if (tab === 'notes') this._notesDetailSeq = this._ticketDetailSeq;
+      else if (tab === 'ticket') this._descriptionDetailSeq = this._ticketDetailSeq;
+      else if (tab !== 'run-settings') return;
+      if (this.detailLoading) return;
+      if (edit && !this.editing && (tab === 'run-settings' || (tab === 'ticket' && this.editorCanEdit()))) return this.startEditing();
+      if (!this.ticketDocumentReady()) return this.ensureTicketDocument();
     },
 
     detailMode(mobile = this.isMobile) {
-      return mobile ? this.detailTab : this.activeTab === 'session' ? 'terminal'
-        : this.activeTab === 'summary' ? 'ticket' : this.activeTab;
+      return mobile ? this.detailTab : this.activeTab === 'session' ? 'terminal' : this.activeTab;
     },
 
     supportedDetailMode(mode, ticket = this.selectedTicket, mobile = this.isMobile) {
+      if (mode === 'summary') return !mobile && this.showSummaryTab() ? mode : 'ticket';
       if (mode?.startsWith('plugin:')) return this.pluginTabAvailable?.(mode) ? mode : 'ticket';
       if (mode === 'workflow') return !mobile && this.showWorkflowGraph(ticket) ? mode : 'ticket';
       if (this.isSecondary(ticket)) {
@@ -54,8 +73,10 @@ export function kontoraDetailView() {
       const key = this.ticketKey(ticket);
       const previous = views.get(key) || { scroll: {} };
       const mode = this.detailMode(mobile);
-      previous.scroll[mode] = new Map(this.detailViewScrollers(mobile).map((el, i) =>
-        [el.dataset?.detailScroll || i, el.scrollTop]));
+      if (!['ticket', 'notes'].includes(mode) || this.ticketDocumentReady()) {
+        previous.scroll[mode] = new Map(this.detailViewScrollers(mobile).map((el, i) =>
+          [el.dataset?.detailScroll || i, el.scrollTop]));
+      }
       views.set(key, { ...previous, mode, stage: this.activityStage, run: this.activityRun,
         explicit: this._activityExplicit, hadLiveTerminal: this.hasLiveTerminal(ticket),
         logStage: this.logViewStage, follow: this.logFollow });
@@ -78,6 +99,14 @@ export function kontoraDetailView() {
       const mode = this.detailMode();
       const mobile = this.isMobile;
       const detailSequence = this._ticketDetailSeq;
+      // A breakpoint change and Back from Assistant restore the pane directly,
+      // without going through either layout's tab handler.
+      if (this.currentView === 'board' && !this.detailLoading &&
+          ((mode === 'ticket' && this._descriptionDetailSeq !== detailSequence) ||
+           (mode === 'notes' && this._notesDetailSeq !== detailSequence) ||
+           (!this.ticketDocumentReady() && !this.ticketDocumentLoading && !this.ticketDocumentError))) {
+        this._activateTicketPane(mode);
+      }
       const positions = views.get(key)?.scroll[mode];
       if (!positions) return;
       let stop = null;
@@ -88,7 +117,8 @@ export function kontoraDetailView() {
         if (cancelScrollRestore === finish) cancelScrollRestore = null;
       };
       cancelScrollRestore = finish;
-      const pending = () => mode === 'activity' ? this.activityLoading
+      const pending = () => ['ticket', 'notes'].includes(mode) ? !this.ticketDocumentReady()
+        : mode === 'activity' ? this.activityLoading
         : mode === 'diff' ? this.ticketChangesLoading : mode === 'logs' ? this.logViewLoading : false;
       const restore = () => this.$nextTick(() => requestAnimationFrame(() => {
         if (finished) return;
@@ -130,14 +160,14 @@ export function kontoraDetailView() {
         this._activityExplicit = saved.explicit;
       }
       this.logFollow = saved.follow;
+      const detail = this._ticketDetailSeq;
       if (this.isMobile) this.mobileSwitchTab(mode, { logStage: saved.logStage });
       else {
         this.activeTab = mode === 'terminal' ? 'session' : mode;
         if (mode === 'activity' && available && saved.explicit) this.openActivity(saved.stage, saved.run);
         else this.switchTab(this.activeTab);
       }
-      if (mode === 'ticket' && !this.editing && this.editorCanEdit(ticket)) await this.startEditing();
-      if (!this.sameTicket(this.selectedTicket, ticket)) return true;
+      if (detail !== this._ticketDetailSeq || !this.sameTicket(this.selectedTicket, ticket)) return true;
       this.restoreDetailScroll();
       this.syncDetailCoverage();
       return true;

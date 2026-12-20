@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { kontoraActivity } from '../ui/activity.js';
 import { kontoraDetail } from '../ui/detail.js';
+import { kontoraDetailView } from '../ui/detail_view.js';
 import { kontoraNotes } from '../ui/notes.js';
 import { kontoraNotify } from '../ui/notify.js';
 import { kontoraSources } from '../ui/sources.js';
@@ -12,7 +13,7 @@ const deferred = () => { let resolve; const promise = new Promise(r => { resolve
 const tick = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
 const response = data => ({ ok: true, headers: { get: () => null }, json: async () => structuredClone(data) });
 function fixture(ticket = {}) {
-  const state = Object.assign({}, kontoraSources(), kontoraActivity(), kontoraDetail(), kontoraNotes(), kontoraNotify(), { mobileSwitchTab: kontoraMobile().mobileSwitchTab }, {
+  const state = Object.assign({}, kontoraSources(), kontoraActivity(), kontoraDetail(), kontoraDetailView(), kontoraNotes(), kontoraNotify(), { mobileSwitchTab: kontoraMobile().mobileSwitchTab }, {
     selectedTicket: { id: 'one', status: 'open', notify: [], notify_channels: [], notes: [], description: 'Description\n', description_tail: '', ...ticket },
     tickets: [], secondaryTickets: [], _selectedTicketUpdateSeq: 0, _ticketDetailSeq: 1, _editorSaves: {}, _editorAckVersions: Object.create(null),
     _activityLoadSeq: 0, _activityPoll: null, activityStage: null, activityRun: 0, activity: null,

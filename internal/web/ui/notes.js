@@ -215,7 +215,9 @@ export function kontoraNotes() {
     },
 
     noteCount() {
-      return (this.selectedTicket?.notes || []).filter(function (n) { return !n.parent_id; }).length;
+      const ticket = this.selectedTicket;
+      if (ticket?.document_deferred && !ticket.notes) return ticket.note_count;
+      return (ticket?.notes || []).filter(function (n) { return !n.parent_id; }).length;
     },
 
     // The header's right-hand meta: how long ago the newest note landed.
@@ -500,7 +502,10 @@ export function kontoraNotes() {
     // mutations; if a newer local snapshot overtakes an ack, re-read instead.
     async _noteRequest(path, method, body, failure, owner, target) {
       var t = this.selectedTicket;
-      if (!this.ticketCanEdit(t)) return false;
+      if (!this.ticketCanEdit(t) || t.document_deferred || this.detailLoading) {
+        if (owner) owner.pending = false;
+        return false;
+      }
       t = { ...t };
       body = body ? { ...body } : null;
       var id = this.ticketKey(t), epoch = this._noteDraftEpoch;

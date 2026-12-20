@@ -39,15 +39,34 @@ func (s *Server) handleListTickets(w http.ResponseWriter, r *http.Request) {
 	}{tickets, s.svc.RunningAgents(), automationRunning})
 }
 
+type ticketOverviewService interface {
+	GetTicketOverview(id string) (TicketInfo, error)
+}
+
 func (s *Server) handleGetTicket(w http.ResponseWriter, r *http.Request) {
 	get := s.svc.GetTicket
 	if svc, ok := s.svc.(ReviewCompletionService); ok {
 		get = svc.GetTicketDetail
 	}
+	view := r.URL.Query().Get("view")
+	switch view {
+	case "", "compact":
+	case "overview":
+		if svc, ok := s.svc.(ticketOverviewService); ok {
+			get = svc.GetTicketOverview
+		}
+	default:
+		writeJSONError(w, http.StatusBadRequest, "view must be compact or overview")
+		return
+	}
 	tkt, err := get(r.PathValue("id"))
 	if err != nil {
 		writeServiceError(w, err)
 		return
+	}
+	if view != "" && tkt.Description != nil && tkt.DescriptionTail != nil {
+		// SplitDescription preserves every byte, including the separator before Notes.
+		tkt.Body = ""
 	}
 	writeJSON(w, http.StatusOK, tkt)
 }

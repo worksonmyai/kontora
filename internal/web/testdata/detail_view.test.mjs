@@ -7,6 +7,7 @@ import { kontoraDetail } from '../ui/detail.js';
 import { kontoraMobile } from '../ui/mobile.js';
 import { kontoraActivity } from '../ui/activity.js';
 import { kontoraTickets } from '../ui/tickets.js';
+import '../ui/index.js';
 
 function app() {
   const scroller = { scrollTop: 85, getClientRects: () => [1] };
@@ -22,7 +23,7 @@ function app() {
     selectedTicket: { id: 'kon-test', status: 'paused', history: [
       { stage: 'code', run: 0 }, { stage: 'code', run: 0 },
     ] },
-    isMobile: true, currentView: 'board', detailLoading: false, editing: false,
+    isMobile: true, currentView: 'board', detailLoading: false, editing: false, ticketDocumentReady: () => true,
     detailTab: 'notes', activeTab: 'notes', activityStage: 'code', activityRun: 1,
     _activityExplicit: true, logFollow: false, logViewStage: 'code',
     $nextTick: fn => { fn?.(); return Promise.resolve(); },
@@ -130,7 +131,7 @@ function integratedApp() {
     Object.defineProperties(state, Object.getOwnPropertyDescriptors(mixin));
   }
   Object.assign(state, {
-    selectedTicket: { id: 'kon-test', status: 'paused', stage: 'code', history: [
+    selectedTicket: { id: 'kon-test', status: 'paused', stage: 'code', body: 'Description', history: [
       { stage: 'plan' }, { stage: 'code' }, { stage: 'code' },
     ] },
     activityStage: 'code', activityRun: 1, _activityExplicit: true,
@@ -198,7 +199,7 @@ for (const [label, mobile, kind, saved, expected, explicit] of [
   ['phone supervisor', true, 'epic', null, 'terminal'],
 ]) test(`running ${label} opens ${expected} without an early Terminal attachment`, async () => {
   const { state } = integratedApp();
-  const ticket = { id: 'kon-running', kind, status: 'in_progress' };
+  const ticket = { id: 'kon-running', kind, status: 'in_progress', body: 'Description' };
   let hydrate, terminals = 0;
   Object.assign(state, {
     isMobile: mobile, _navigationSeq: 0, _editorSaves: {}, tickets: [],
@@ -425,6 +426,225 @@ for (const mobile of [true, false]) {
     }
   });
 }
+
+const overview = { id: 'archived', title: 'Review', status: 'human_review', summary: 'Ready to review',
+  history: [{ stage: 'code' }], document_deferred: true, note_count: 1 };
+const compact = { id: overview.id, description: '\n# Description\r\n', description_tail: '## Notes\r\n\r\nText\r\n',
+  notes: [{ id: 'a', text: 'Text' }, { id: 'b', parent_id: 'a', text: 'Reply' }] };
+const turn = () => new Promise(resolve => setImmediate(resolve));
+
+function documentApp() {
+  app();
+  globalThis.window = { innerWidth: 1200 };
+  globalThis.localStorage = { getItem: () => null };
+  globalThis.document.documentElement = { dataset: {} };
+  const state = Object.assign(globalThis.kontora(), {
+    currentView: 'board', configCache: {}, selectedTicket: { ...overview }, activeTab: 'summary',
+    $nextTick(cb) { cb?.(); return Promise.resolve(); },
+    writeHash() {}, syncDetailCoverage() {}, _pushRecentTicket() {}, closeTerminal() {}, _destroyTerminal() {},
+    fetchChain() {}, fetchTicketCost() {}, fetchChanges() {}, scheduleBoardFlush() {},
+    mobileBreakpointChanged() {}, _mountBoard() {}, closeAgentPicker() {},
+  });
+  const reads = [];
+  globalThis.fetch = (url, { signal }) => new Promise(resolve => {
+    reads.push({ url, signal, reply: (data, status = 200) => resolve({ ok: status === 200, status, json: async () => structuredClone(data) }) });
+  });
+  return { state, reads };
+}
+
+for (const tab of ['ticket', 'notes', 'run-settings']) test(`${tab} shares one deferred read with the other document panes`, async () => {
+  const { state, reads } = documentApp();
+  assert.equal(state.noteCount(), 1);
+  assert.equal(state.notesMounted(), false);
+  assert.equal(state.descriptionMounted(), false);
+  assert.equal(state.boardEntry(overview).document_deferred, undefined);
+  assert.equal(state.boardEntry(overview).note_count, undefined);
+  if (tab === 'run-settings') state.toggleRunSettings();
+  else state.switchTab(tab);
+  assert.equal(state.ticketDocumentLoading, true);
+  state.switchTab('ticket');
+  state.switchTab('notes');
+  assert.equal(state.notesMounted(), false);
+  assert.equal(state.descriptionMounted(), false);
+  assert.deepEqual(reads.map(read => read.url), ['/api/ticket/archived?view=compact']);
+  reads[0].reply(compact);
+  await turn();
+  assert.equal(state.selectedTicket.body, compact.description + compact.description_tail);
+  assert.equal(state.selectedTicket.summary, overview.summary);
+  assert.equal(state.noteCount(), 1);
+  assert.equal(state.ticketDocumentLoading, false);
+  assert.equal(state.notesMounted(), true);
+  assert.equal(state.descriptionMounted(), true);
+  state.noteDraft = 'Keep this';
+  state.switchTab('ticket');
+  state.switchTab('notes');
+  assert.equal(state.noteDraft, 'Keep this');
+  assert.equal(reads.length, 1);
+});
+
+for (const mode of ['summary', 'notes', 'ticket']) test(`reopening ${mode} requests the view it needs`, async () => {
+  const { state, reads } = documentApp();
+  state.activeTab = mode;
+  state.closeDetail(false);
+  const opening = state.selectTicket({ id: overview.id });
+  const summary = mode === 'summary';
+  assert.equal(reads[0].url, '/api/ticket/archived?view=' + (summary ? 'overview' : 'compact'));
+  const { document_deferred, note_count, ...fields } = overview;
+  reads[0].reply(summary ? overview : { ...fields, ...compact });
+  await opening;
+  assert.equal(state.activeTab, mode);
+  assert.equal(state.notesMounted(), mode === 'notes');
+  assert.equal(state.descriptionMounted(), mode === 'ticket');
+  assert.equal(reads.length, 1);
+});
+
+test('a phone resize of Overview waits for the document before displaying the description', async () => {
+  const { state, reads } = documentApp();
+  state.isMobile = true;
+  state._onBreakpointChange();
+  assert.equal(state.detailTab, 'ticket');
+  assert.equal(state.ticketDocumentReady(), false);
+  assert.equal(reads.length, 1);
+  reads[0].reply(compact);
+  await turn();
+  assert.equal(state.ticketDocumentReady(), true);
+  assert.equal(state.selectedTicket.body, compact.description + compact.description_tail);
+});
+
+for (const [label, invalid, status] of [
+  ['server failure', null, 503], ['another source', { ...compact, source: 'other' }],
+  ['incomplete response', { id: overview.id, description: '' }], ['deferred response', overview],
+]) test(`document retry after ${label} keeps missing content distinct from an empty document`, async () => {
+  const { state, reads } = documentApp();
+  state.switchTab('notes');
+  reads[0].reply(invalid, status);
+  await turn();
+  assert.match(state.ticketDocumentError, /description and notes/);
+  assert.equal(state.notesMounted(), false);
+  assert.equal(state.noteCount(), 1);
+  const retry = state.retryTicketDocument();
+  reads[1].reply({ id: overview.id, description: '', description_tail: '' });
+  await retry;
+  assert.equal(state.ticketDocumentError, null);
+  assert.equal(state.selectedTicket.body, '');
+  assert.equal(state.notesMounted(), true);
+  assert.equal(state.noteCount(), 0);
+});
+
+for (const change of ['selection', 'source', 'reopen', 'navigation', 'destroy']) test(`a late document cannot cross ${change}`, async () => {
+  const { state, reads } = documentApp();
+  state.switchTab('ticket');
+  if (change === 'selection') state.selectedTicket = { ...overview, id: 'other' };
+  if (change === 'source') state.selectedTicket = { ...overview, source: 'other' };
+  if (change === 'reopen') ++state._ticketDetailSeq;
+  if (change === 'navigation') ++state._navigationSeq;
+  if (change === 'destroy') state._appDestroyed = true;
+  reads[0].reply(compact);
+  await turn();
+  assert.equal(state.selectedTicket.body, undefined);
+  assert.equal(state.ticketDocumentError, null);
+});
+
+test('a deferred document cannot leave stale edit permissions or a stale hash', async () => {
+  const { state, reads } = documentApp();
+  Object.assign(state.selectedTicket, { can_edit: true, can_control: true, body_hash: 'old' });
+  state.switchTab('notes');
+  reads[0].reply({ ...compact, body_hash: 'current', can_edit: false, can_control: false });
+  await turn();
+  assert.equal(state.selectedTicket.body_hash, 'current');
+  assert.equal(state.ticketCanEdit(state.selectedTicket), false);
+  assert.equal(state.ticketCanControl(state.selectedTicket), false);
+});
+
+test('removing the last note updates a deferred badge without reading the document', () => {
+  const { state, reads } = documentApp();
+  assert.equal(state.noteCount(), 1);
+  state.queueTicketUpdate({ id: overview.id, status: 'human_review', summary: 'Ready to review', history: overview.history }, { fromEvent: true });
+  assert.equal(state.noteCount(), 0);
+  assert.equal(state.ticketDocumentReady(), false);
+  assert.equal(reads.length, 0);
+});
+
+test('a document tab chosen while Overview loads wins over the default tab', async () => {
+  const { state, reads } = documentApp();
+  state.selectedTicket = null;
+  const opening = state.selectTicket({ id: overview.id });
+  state.switchTab('notes');
+  assert.equal(state.notesMounted(), false);
+  assert.equal(reads.length, 1);
+  reads[0].reply(overview);
+  await opening;
+  assert.equal(state.activeTab, 'notes');
+  assert.equal(state.notesMounted(), false);
+  reads[1].reply(compact);
+  await turn();
+  assert.equal(state.notesMounted(), true);
+  assert.equal(state.descriptionMounted(), false);
+});
+
+test('a full refresh supersedes a pending document without discarding a new draft', async () => {
+  const { state, reads } = documentApp();
+  state.switchTab('ticket');
+  const refresh = state.reloadTicketDetail({ fresh: true });
+  assert.equal(reads[1].url, '/api/ticket/archived');
+  reads[1].reply({ id: overview.id, status: 'open', body: 'Fresh' });
+  await refresh;
+  await state.startEditing();
+  state.editForm.body = 'New typing';
+  reads[0].reply(compact);
+  await turn();
+  assert.equal(state.selectedTicket.body, 'Fresh');
+  assert.equal(state.editForm.body, 'New typing');
+  assert.equal(reads.length, 2);
+});
+
+for (const tab of ['notes', 'ticket']) test(`reopening ${tab} waits for a pending write and preserves the draft on failure`, async () => {
+  const { state, reads } = documentApp();
+  const original = { ...compact, status: 'open' };
+  state.selectedTicket = { ...original };
+  state.activeTab = tab;
+  let write;
+  if (tab === 'notes') {
+    state.noteDraft = 'Pending note';
+    write = state.submitNote();
+  } else {
+    await state.startEditing();
+    state.editForm.body = 'Pending description';
+    write = state.saveEdit();
+  }
+  state.closeDetail(false);
+  const opening = state.selectTicket({ id: overview.id, status: 'open' });
+  await turn();
+  assert.equal(reads.length, 1);
+  reads[0].reply({ error: 'Write failed' }, 503);
+  await write;
+  await turn();
+  assert.equal(reads[1].url, '/api/ticket/archived?view=compact');
+  reads[1].reply(original);
+  await opening;
+  if (tab === 'notes') assert.equal(state.noteRecoveryItems()[0].text, 'Pending note');
+  else assert.equal(state.editForm.body, 'Pending description');
+  assert.equal(reads.length, 2);
+});
+
+test('SSE overtaking a document read retries without reverting metadata or starting an empty editor', async () => {
+  const { state, reads } = documentApp();
+  state.switchTab('notes');
+  state.applyTicketUpdate({ id: overview.id, title: 'Changed', status: 'open', summary: 'Changed', notes: compact.notes });
+  state.toggleRunSettings();
+  assert.equal(state.editing, false);
+  reads[0].reply({ id: overview.id, body: 'Stale' });
+  await turn();
+  assert.equal(state.ticketDocumentReady(), false);
+  reads[1].reply(compact);
+  await turn();
+  assert.equal(state.selectedTicket.title, 'Changed');
+  assert.equal(state.editing, true);
+  assert.equal(state.editForm.body, '# Description\r\n');
+  state.editForm.body = 'Keep typing';
+  state.switchTab('ticket');
+  assert.equal(state.editForm.body, 'Keep typing');
+});
 
 test('phone Stage logs restore the inspected stage rather than the current stage', async () => {
   const fixture = integratedApp();

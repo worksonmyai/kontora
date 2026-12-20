@@ -347,7 +347,7 @@ func (s *Server) handleBoardQuery(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusNotImplemented, "Board review IDs are unavailable")
 			return
 		}
-		writeJSON(w, http.StatusOK, reviews.QueryBoardReviewIDs(r.Context(), req.BoardQueryRequest))
+		s.writeBoardReviews(w, r, reviews.QueryBoardReviewIDs(r.Context(), req.BoardQueryRequest))
 		return
 	}
 	result := svc.QueryBoard(r.Context(), req.BoardQueryRequest)

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -77,6 +78,62 @@ func TestBoardReviewIDs(t *testing.T) {
 			assert.Equal(t, web.BoardReviewIDs{IDs: tc.ids, Groups: tc.groups}, got)
 		})
 	}
+}
+
+func TestBoardReviewOutcome(t *testing.T) {
+	const final = "final_summary: Verified on disk\n"
+	for _, tc := range []struct {
+		name, status, fields string
+		block                func(*Daemon)
+		canComplete          bool
+	}{
+		{name: "fresh outcome", status: "human_review", fields: final, canComplete: true},
+		{name: "stage summary only", status: "human_review", fields: "summary: Not an outcome\n"},
+		{name: "moved", status: "done", fields: final},
+		{name: "managed", status: "human_review", fields: final + "managed: {}\n"},
+		{name: "running", status: "human_review", fields: final, block: func(d *Daemon) { d.running[reviewTestID] = func() {} }},
+		{name: "transfer", status: "human_review", fields: final, block: func(d *Daemon) { d.transferBlocked = map[string]bool{reviewTestID: true} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			d := h.newDaemon(h.cfg)
+			seedPluginEventTicket(h, d, reviewTestID, reviewTestTicket(h, "human_review", "final_summary: Stale\n"))
+			h.writeTicket(reviewTestID+".md", reviewTestTicket(h, tc.status, tc.fields+"custom_key: edited\n"))
+			if tc.block != nil {
+				tc.block(d)
+			}
+			full, err := d.GetTicketDetail(reviewTestID)
+			require.NoError(t, err)
+			got, err := d.GetBoardReviewOutcome(t.Context(), reviewTestID)
+			require.NoError(t, err)
+			want := web.BoardReviewOutcome{ID: full.ID, Title: full.Title, Status: full.Status, CanControl: full.CanControl, ReviewRevision: full.ReviewRevision}
+			if tc.status == "human_review" {
+				want.FinalSummary = full.FinalSummary
+			}
+			require.Equal(t, want, got)
+			require.Equal(t, tc.canComplete, got.ReviewRevision != "")
+		})
+	}
+}
+
+func TestBoardReviewOutcomeRequiresTrackedPrimaryFile(t *testing.T) {
+	h := newHarness(t)
+	d := h.newDaemon(h.cfg)
+	content := reviewTestTicket(h, "human_review", "final_summary: Outcome\n")
+	path := h.writeTicket(reviewTestID+".md", content)
+	_, err := d.GetBoardReviewOutcome(t.Context(), reviewTestID)
+	require.ErrorIs(t, err, web.ErrTicketNotFound)
+	seedPluginEventTicket(h, d, reviewTestID, content)
+	_, err = d.GetBoardReviewOutcome(t.Context(), "other/"+reviewTestID)
+	require.ErrorIs(t, err, web.ErrTicketNotFound)
+	require.NoError(t, os.Remove(path))
+	_, err = d.GetBoardReviewOutcome(t.Context(), reviewTestID)
+	require.ErrorIs(t, err, web.ErrTicketNotFound)
+	other := h.writeTicket("other.md", content)
+	require.NoError(t, os.Symlink(other, path))
+	got, err := d.GetBoardReviewOutcome(t.Context(), reviewTestID)
+	require.Error(t, err)
+	require.Empty(t, got)
 }
 
 func TestBoardReviewIDLimits(t *testing.T) {

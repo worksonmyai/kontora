@@ -527,6 +527,8 @@ export function fixtures({ base, assets, engine }, options = {}) {
     }
     return page;
   }
+  const reviewOutcome = ({ id, title, status, can_control, final_summary, review_revision }) =>
+    ({ id, title, status, can_control, final_summary, review_revision });
   function holdRead(path, { delayBody = false, method = 'GET' } = {}) {
     const started = deferred(), response = deferred(), done = deferred(), body = deferred(), decoding = deferred();
     const held = { path, method, started: started.promise, done: done.promise, decoding: decoding.promise, claimed: false,
@@ -626,6 +628,10 @@ export function fixtures({ base, assets, engine }, options = {}) {
         return json(route, { error: behavior.boardFailure }, 503);
       }
       const result = scoped.board(query);
+      if (result.review_ids?.length) {
+        const first = records.get(key('primary', result.review_ids[0]));
+        if (first) result.first_outcome = reviewOutcome(first);
+      }
       if (result.stale) {
         expectedHTTPFailures.push(base + path);
         return json(route, { error: 'Board results changed; restart from the first page' }, 409);
@@ -1313,12 +1319,15 @@ export function fixtures({ base, assets, engine }, options = {}) {
     }
     const exactPrimary = method === 'GET' && path.match(/^\/api\/ticket\/([^/]+)$/);
     const match = exactPrimary ? [path, undefined, exactPrimary[1]] :
-      path.match(/^\/api(?:\/sources\/([^/]+))?\/tickets\/([^/]+)(?:\/(cost|chain|changes|logs|activity|claim|move|pause|retry|init|run|schedule|set-stage|review-complete))?$/);
+      path.match(/^\/api(?:\/sources\/([^/]+))?\/tickets\/([^/]+)(?:\/(cost|chain|changes|logs|activity|claim|move|pause|retry|init|run|schedule|set-stage|review-outcome|review-complete))?$/);
     if (match) {
       const folder = match[1] ? decodeURIComponent(match[1]) : 'primary';
       const id = decodeURIComponent(match[2]), action = match[3];
       const record = records.get(key(folder, id));
-      if (folder === 'primary' && !record && !action && method === 'GET' && (exactPrimary || id === 'kon-deleted')) {
+      if (folder === 'primary' && method === 'GET' && action === 'review-outcome' && record) {
+        return readResponse(route, path, reviewOutcome(record));
+      }
+      if (folder === 'primary' && !record && method === 'GET' && (action === 'review-outcome' || (!action && (exactPrimary || id === 'kon-deleted')))) {
         expectedHTTPFailures.push(url.href);
         return json(route, { error: 'Ticket not found' }, 404);
       }

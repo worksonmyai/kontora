@@ -49,6 +49,7 @@ When the web server is enabled, the following endpoints are exposed:
 | `POST /api/tickets/{id}/set-stage` | Select a stage or executable graph node (`{"stage": "..."}` body). |
 | `POST /api/tickets/{id}/schedule` | Set or clear the ticket's future pickup time (`{"scheduled_at": "<RFC 3339>"}` or `{"clear": true}` body). A `scheduled_at` that is malformed or already past answers 400. Clearing is refused only while the ticket is running. Answers the updated ticket. See [scheduled pickup](tickets.md#scheduled-pickup). |
 | `POST /api/tickets/{id}/move` | Set ticket status (`{"status": "..."}` body). |
+| `GET /api/tickets/{id}/review-outcome` | Read the current primary ticket's status, title, control permission and review outcome. See [Review completion](#review-completion). |
 | `POST /api/tickets/{id}/review-complete` | Move an inspected ticket to Done if its review revision still matches. See [Review completion](#review-completion). |
 | `GET /api/tickets/archived` | List every primary Archive row. The response is unchanged for existing clients. |
 | `GET /api/archive/count` | Count primary archived tickets. Returns `{"count": 123}` without rows. |
@@ -1765,11 +1766,14 @@ A link is written to both tickets, one file at a time, because two markdown file
 
 ## Review completion
 
-Read `GET /api/ticket/{id}` with the full primary ticket ID. Eligible ticket
-details include an opaque `review_revision` from the same fresh file read as the
-Final Outcome (`final_summary`). The revision covers the frontmatter and body.
-Even an unrelated edit can invalidate it.
-Use the revision from the detail you inspected, not a board card or an event.
+Read `GET /api/tickets/{id}/review-outcome` with the full primary ticket ID.
+The response contains `id`, `title`, `status` and `can_control`. For a ticket in
+`human_review`, it includes the Final Outcome (`final_summary`) if present.
+Eligible tickets also include an opaque `review_revision` from the same fresh
+file read. Full ticket details from `GET /api/ticket/{id}` include the same
+revision. It covers the frontmatter and body, so even an unrelated edit can
+invalidate it. Use the revision from the outcome you inspected, not a board
+card or an event.
 
 To move the reviewed ticket to Done, send `POST /api/tickets/{id}/review-complete`:
 
@@ -2114,7 +2118,9 @@ The browser starts this read alongside [event replay](#ticket-event-stream) from
 
 The API applies the filters before sorting and paging. The `machine` filter does not restrict `open` tickets. Other filters still apply. Omit `activity` for Any time. Each range needs at least one inclusive Unix millisecond bound. An omitted edge stays open. Repeated ranges match if any range contains the latest valid update, finish, start, or creation time. The client resolves local dates before sending ranges.
 
-For the Human review queue, send `projection: "review_ids"` and `windows: []` with the desktop filters or the phone's `human_review` column filters. Omit `retry`, `excluded` and `activity_facets`. The response lists matching primary `review_ids` in one snapshot. On the phone, each entry in `groups` describes the next `count` IDs. Reorder groups using the board's locale. If the list exceeds 10,000 IDs or 1 MiB of IDs and group keys, the server returns `{"paged":true}` instead. Use ordinary board pages in that case. Read the current ticket and its review revision before completing a review.
+For the Human review queue, send `projection: "review_ids"` and `windows: []` with the desktop filters or the phone's `human_review` column filters. Omit `retry`, `excluded` and `activity_facets`. The response lists matching primary `review_ids` in one snapshot. On the phone, each entry in `groups` describes the next `count` IDs. Reorder groups using the board's locale. If the list exceeds 10,000 IDs or 1 MiB of IDs and group keys, the server returns `{"paged":true}` instead. Use ordinary board pages in that case.
+
+The response can include `first_outcome` for `review_ids[0]`, with the same fields as [the review outcome endpoint](#review-completion). Use it only if the ID still comes first after sorting and no update or reconnect interrupted the read. Otherwise fetch that outcome separately. Read each subsequent outcome when the reviewer advances.
 
 Each window accepts a limit from 1 to 100. Send its `continue` value with the same window column and group. Keep the query fields unchanged, including `day`, `time_zone`, and `group_by`. `retry` and `excluded` can change. The API returns 409 if the window's ordered ticket identities changed. Start over at the first page. The API does not keep a fixed snapshot across requests.
 

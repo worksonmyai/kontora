@@ -93,6 +93,188 @@ func TestTranscriptCacheVersions(t *testing.T) {
 	}
 }
 
+func TestTranscriptCachePiGrowth(t *testing.T) {
+	for _, kind := range []string{"ticket", "assistant"} {
+		t.Run(kind, func(t *testing.T) {
+			d, path, read := newPiActivityPoller(t, kind)
+			appendFile(t, path, piSessionJSONL+piPendingTool)
+			first, err := read(0, "")
+			require.NoError(t, err)
+			require.NotNil(t, first.Tape)
+			after := first.Tape.StableCount()
+			require.Equal(t, len(first.Tape.Events)-1, after)
+			pendingIndex := after
+			pending := first.Tape.Events[pendingIndex]
+			tag := first.ETag
+			first.Tape.ModelUsage["sonnet"] = logfmt.Usage{}
+			first.Tape.Events[0].Model = "mutated"
+			*first.Tape.Events[0].Time = time.Time{}
+			first.Tape.Events[1].Usage.Input = 999
+			first.Tape.Partial[0] = "mutated"
+
+			for _, chunk := range []string{piTextlessResult, piPendingTool, piTextlessResult + piSessionJSONL} {
+				appendFile(t, path, chunk)
+				delta, err := read(after, tag)
+				require.NoError(t, err)
+				require.NotNil(t, delta.Tape)
+				require.NotEmpty(t, delta.ETag)
+				require.NotEqual(t, tag, delta.ETag)
+				tag = delta.ETag
+				want, err := sessionTape(path, true)
+				require.NoError(t, err)
+				full, err := read(0, "")
+				require.NoError(t, err)
+				require.Equal(t, want, *full.Tape)
+				require.Equal(t, after, delta.Offset)
+				require.Equal(t, want.SliceAt(after), delta.Offset)
+				require.Equal(t, want, *delta.Tape)
+				after = delta.Offset + delta.Tape.StableCount()
+				delta.Tape.Events[0].Result = "mutated"
+				unchanged, err := read(after, delta.ETag)
+				require.NoError(t, err)
+				require.True(t, unchanged.NotModified)
+				require.Nil(t, unchanged.Tape)
+			}
+			assert.Equal(t, pending, first.Tape.Events[pendingIndex], "late results must not mutate earlier responses")
+			if d.transcripts.previousPi(path) == nil {
+				t.Skip("no file change time on this platform")
+			}
+			require.Len(t, d.transcripts.entries, 1)
+
+			// Another reader can be first to notice a rewrite. A later client
+			// must not keep the old prefix, even after a subsequent append.
+			require.NoError(t, os.WriteFile(path, []byte(piSessionJSONL), 0o600))
+			_, err = read(0, "")
+			require.NoError(t, err)
+			appendFile(t, path, piSessionJSONL)
+			reset, err := read(after, tag)
+			require.NoError(t, err)
+			require.Zero(t, reset.Offset)
+			want, err := sessionTape(path, true)
+			require.NoError(t, err)
+			require.Equal(t, want, *reset.Tape)
+		})
+	}
+}
+
+func TestTranscriptCachePiFileChanges(t *testing.T) {
+	const line = `{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"one"}]}}`
+	const next = `{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"two"}]}}` + "\n"
+	padding := strings.Repeat("{}\n", 32<<10)
+	for _, tc := range []struct {
+		name, operation, before, change string
+	}{
+		{"finish partial JSON", "append", piSessionJSONL + strings.TrimSuffix(line, "}"), "}\n" + next},
+		{"extend valid final record", "append", piSessionJSONL + line, "invalid\n" + next},
+		{"truncate", "rewrite", piSessionJSONL, next},
+		{"replace", "replace", piSessionJSONL, next + piSessionJSONL},
+		{"same size and mtime", "rewrite", line + "\n", next},
+		{"rewrite middle and grow", "rewrite", padding + line + "\n" + padding, padding + next + padding + next},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "s.jsonl")
+			appendFile(t, path, tc.before)
+			st, err := os.Stat(path)
+			require.NoError(t, err)
+			if _, ok := identityOf(st); !ok {
+				t.Skip("no file change time on this platform")
+			}
+			var c transcriptCache
+			first, version, err := c.read(path, true)
+			require.NoError(t, err)
+			require.NotEmpty(t, version)
+			switch tc.operation {
+			case "append":
+				appendFile(t, path, tc.change)
+			case "replace":
+				appendFile(t, path+".new", tc.change)
+				require.NoError(t, os.Rename(path+".new", path))
+			default:
+				require.NoError(t, os.WriteFile(path, []byte(tc.change), 0o600))
+				require.NoError(t, os.Chtimes(path, st.ModTime(), st.ModTime()))
+			}
+			got, changed, err := c.readConditional(path, true, func(v string) bool { return v == version })
+			require.NoError(t, err)
+			require.NotEmpty(t, changed)
+			require.NotEqual(t, version, changed)
+			want, err := sessionTape(path, true)
+			require.NoError(t, err)
+			require.Equal(t, want, got)
+			tag := web.ContentETag([]byte(version), transcriptSuffix(version))
+			assert.Zero(t, transcriptAfter(first.StableCount(), tag, changed))
+			appendFile(t, path, next)
+			got, _, err = c.read(path, true)
+			require.NoError(t, err)
+			want, err = sessionTape(path, true)
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+		})
+	}
+}
+
+func TestTranscriptCachePiUnstableAppend(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	appendFile(t, path, piSessionJSONL+piPendingTool)
+	var c transcriptCache
+	first, version, err := c.read(path, true)
+	require.NoError(t, err)
+	appendFile(t, path, piTextlessResult)
+	_, unstable, err := c.readConditional(path, true, func(string) bool {
+		appendFile(t, path, piPendingTool)
+		return true
+	})
+	require.NoError(t, err)
+	require.Empty(t, unstable)
+	require.Len(t, c.entries, 1)
+	for _, e := range c.entries {
+		require.Equal(t, first, e.tape)
+	}
+
+	// All readers must see the result and the second use of the same ID.
+	want, err := sessionTape(path, true)
+	require.NoError(t, err)
+	var wg sync.WaitGroup
+	for range 12 {
+		wg.Go(func() {
+			got, current, err := c.readConditional(path, true, func(v string) bool { return v == version })
+			assert.NoError(t, err)
+			assert.NotEmpty(t, current)
+			if assert.Equal(t, want, got) {
+				got.Events[1].Usage.Input = 999
+				got.ModelUsage["sonnet"] = logfmt.Usage{}
+			}
+		})
+	}
+	wg.Wait()
+	got, _, err := c.read(path, true)
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+}
+
+func TestTranscriptCachePiFailedAppend(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	appendFile(t, path, piPendingTool)
+	var c transcriptCache
+	first, version, err := c.read(path, true)
+	require.NoError(t, err)
+	appendFile(t, path, piTextlessResult+strings.Repeat("x", 2<<20))
+	_, failed, err := c.read(path, true)
+	require.Error(t, err)
+	require.Empty(t, failed)
+	require.Empty(t, c.flights)
+	require.Len(t, c.entries, 1)
+	for _, e := range c.entries {
+		require.Equal(t, first, e.tape)
+		require.Equal(t, e.bytes, c.bytes)
+	}
+	require.NoError(t, os.Truncate(path, int64(len(piPendingTool))))
+	appendFile(t, path, strings.Replace(piTextlessResult, "false", "true", 1))
+	got, changed, err := c.read(path, true)
+	require.NoError(t, err)
+	assert.NotEqual(t, version, changed)
+	assert.Equal(t, logfmt.ResultError, got.Events[1].ResultState)
+}
+
 func TestTranscriptCacheDetachedResponses(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "s.jsonl")
 	require.NoError(t, os.WriteFile(path, []byte(piSessionJSONL), 0o644))
@@ -358,6 +540,49 @@ func TestTranscriptCacheLimits(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.entries+1, calls, "evicted and oversized data must be parsed again")
 		})
+	}
+}
+
+// BenchmarkTranscriptCachePiAppend polls a growing session with 21 MiB of
+// tool output. Each poll adds one event and requests just the new rows.
+func BenchmarkTranscriptCachePiAppend(b *testing.B) {
+	path := filepath.Join(b.TempDir(), "s.jsonl")
+	f, err := os.Create(path)
+	require.NoError(b, err)
+	defer f.Close()
+	const call = `{"type":"message","message":{"role":"assistant","model":"m","usage":{"output":1},"content":[{"type":"toolCall","id":"a","name":"bash"}]}}` + "\n"
+	result := `{"type":"message","message":{"role":"toolResult","toolCallId":"a","isError":false,"content":[{"type":"text","text":"` + strings.Repeat("x", 21<<10) + `"}]}}` + "\n"
+	for range 1024 {
+		_, err = f.WriteString(call + result)
+		require.NoError(b, err)
+	}
+	base, err := f.Seek(0, io.SeekCurrent)
+	require.NoError(b, err)
+	var c transcriptCache
+	tape, version, err := c.read(path, true)
+	require.NoError(b, err)
+	after := tape.StableCount()
+	const event = `{"type":"message","message":{"role":"assistant","model":"m","usage":{"output":1},"content":[{"type":"text","text":"next"}]}}` + "\n"
+	b.ReportAllocs()
+	for b.Loop() {
+		if after == logfmt.MaxTapeEvents {
+			b.StopTimer()
+			require.NoError(b, f.Truncate(base))
+			_, err = f.Seek(base, io.SeekStart)
+			require.NoError(b, err)
+			tape, version, err = c.read(path, true)
+			require.NoError(b, err)
+			after = tape.StableCount()
+			b.StartTimer()
+		}
+		_, err = f.WriteString(event)
+		require.NoError(b, err)
+		tape, version, err = c.readConditional(path, true, func(v string) bool { return v == version })
+		require.NoError(b, err)
+		require.NotEmpty(b, version)
+		tape.SliceAt(after)
+		require.Len(b, tape.Events, 1)
+		after++
 	}
 }
 

@@ -19,6 +19,7 @@ const ACTIVITY_POLL_MS = 2000;
 
 // The activity tab: the transcript tape, its poller, and the stage ribbon.
 export function kontoraActivity() {
+  const runsByHistory = new WeakMap();
   return {
     _activityExplicit: false,
 
@@ -217,14 +218,22 @@ export function kontoraActivity() {
     // Artifact indexes count occurrences, not the stored attempt/graph visit.
     // Keep the original history index for cost lookup and never rewrite history.
     historyArtifactRuns(ticket = this.outputSubject()) {
-      var counts = Object.create(null);
-      return (ticket?.history || []).map((h, historyIndex) => {
+      const history = ticket?.history;
+      if (!history?.length) return [];
+      // Ticket refreshes replace the history array. A different array can have
+      // the same number of runs but different stage indexes or imported rows.
+      const cached = runsByHistory.get(history);
+      if (cached?.length === history.length) return cached;
+      const counts = Object.create(null);
+      const rows = history.map((h, historyIndex) => {
         var run = counts[h.stage] || 0;
         counts[h.stage] = run + 1;
         return { stage: h.stage, run, key: h.stage + '#' + run,
           historyIndex, history: h, imported: !!h.imported,
           label: (h.node_visit_id ? this.historyLabel(h) : h.stage + ' · attempt ' + (run + 1)) + (h.imported ? ' · imported' : '') };
       });
+      runsByHistory.set(history, Object.freeze(rows));
+      return rows;
     },
 
     historyArtifactRun(historyIndex, ticket = this.outputSubject()) {
@@ -238,7 +247,7 @@ export function kontoraActivity() {
     outputRuns() {
       var t = this.outputSubject();
       if (!t) return [];
-      var runs = this.historyArtifactRuns(t);
+      var runs = this.historyArtifactRuns(t).slice();
       var live = this.runningRun();
       if (live) runs.push({ ...live, key: live.stage + '#' + live.run,
         label: t.graph_execution ? live.stage + ' · visit ' + t.graph_execution.visit + ' · attempt ' + ((t.graph_execution.attempt || 0) + 1) + ' · live' : live.stage + ' · attempt ' + (live.run + 1) + ' · live' });
@@ -359,7 +368,10 @@ export function kontoraActivity() {
     },
 
     tapeEvents() {
-      return (this.activity && this.activity.tape && this.activity.tape.events) || [];
+      // Polls replace the array. Tracking every field in the stable prefix
+      // makes a one-event update depend on thousands of Alpine proxies.
+      const events = this.activity?.tape?.events || [];
+      return globalThis.Alpine?.raw ? Alpine.raw(events) : events;
     },
 
     activityRows() {
@@ -425,7 +437,7 @@ export function kontoraActivity() {
         if (ev?.kind === 'text' || !step) {
           const idx = Math.max(row.idx, start);
           const keyIndex = entries.length === 0 ? this._activityStepStart(events, idx, hiddenModel) : idx;
-          step = { key: 'step:' + this.toolKey(events[keyIndex], keyIndex), idx, end: idx, ev: events[idx],
+          step = { key: 'step:' + this.toolKey(events[keyIndex], keyIndex), keyIndex, idx, end: idx, ev: events[idx],
             note: ev?.kind === 'text', tools: [], count: 0, programs: [], failed: 0 };
           if (previous && !this.tapePartial('time') && step.ev.time && previous.ev.time) {
             const elapsed = (Date.parse(step.ev.time) - Date.parse(previous.ev.time)) / 1000;

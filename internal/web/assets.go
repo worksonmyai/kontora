@@ -154,9 +154,13 @@ func versionAssetURLs(assets map[string]*staticAsset) {
 			continue
 		}
 		a.version = strings.Trim(a.etag, `"`)[:12]
-		html = bytes.ReplaceAll(html, ref, []byte(`"/`+name+`?v=`+a.version+`"`))
+		html = bytes.ReplaceAll(html, ref, []byte(`"`+a.versionedURL(name)+`"`))
 	}
 	assets["index.html"] = newAsset("index.html", html)
+}
+
+func (a *staticAsset) versionedURL(name string) string {
+	return "/" + name + "?v=" + a.version
 }
 
 // embeddedUIAssets is the compiled-in bundle and its sourcemap, packed for
@@ -349,10 +353,16 @@ func (s *Server) serveNamedAsset(w http.ResponseWriter, r *http.Request, name st
 
 	h := w.Header()
 	if name == "index.html" {
+		embedded := a == s.assets[name]
+		// The script tag is at the end of the document. Preload its exact
+		// URL so the browser can start the download before parsing the page.
+		if app := s.assets[uiBundleAsset]; embedded && app != nil && app.version != "" {
+			h.Add("Link", "<"+app.versionedURL(uiBundleAsset)+">; rel=preload; as=script")
+		}
 		mode := s.svc.ThemePreference()
 		if variant := a.themeVariants[mode]; variant != nil {
 			a = variant
-		} else if a != s.assets[name] && (mode == "light" || mode == "dark") {
+		} else if !embedded && (mode == "light" || mode == "dark") {
 			a = newLazyAsset(name, themedDocument(a.body, mode))
 		}
 		if frameOrigin == "" {

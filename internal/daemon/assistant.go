@@ -588,7 +588,7 @@ func (d *Daemon) AssistantActivity(q web.AssistantActivityQuery) (web.AssistantA
 		return web.AssistantActivityInfo{NotModified: true, ETag: info.ETag}, nil
 	}
 	info.Tape = &tape
-	info.Offset = tape.SliceAt(transcriptAfter(q.After, q.IfNoneMatch))
+	info.Offset = tape.SliceAt(transcriptAfter(q.After, q.IfNoneMatch, version))
 	return info, nil
 }
 
@@ -671,7 +671,7 @@ func assistantETag(base string, turns int, info web.AssistantActivityInfo) strin
 	info.ETag = ""
 	info.NotModified = false
 	data, _ := json.Marshal(info)
-	return web.ContentETag(fmt.Appendf(data, "|%s|turns=%d", base, turns), transcriptETagSuffix)
+	return web.ContentETag(fmt.Appendf(data, "|%s|turns=%d", base, turns), transcriptSuffix(base))
 }
 
 // assistantSessionPath locates the JSONL this thread's agent writes to. A

@@ -555,7 +555,44 @@ func TestEventsPi(t *testing.T) {
 			assert.Equal(t, "pi", tape.Agent)
 			assert.Equal(t, tc.wantPartial, tape.Partial)
 			tc.assert(t, tape)
+
+			// Check each multi-record case with the final record arriving later.
+			if split := strings.LastIndexByte(tc.input, '\n') + 1; split > 0 {
+				var state PiState
+				var grown Tape
+				require.NoError(t, state.Read(strings.NewReader(tc.input[:split]), &grown))
+				state = state.Clone()
+				require.NoError(t, state.Read(strings.NewReader(tc.input[split:]), &grown))
+				assert.Equal(t, tape, grown)
+			}
 		})
+	}
+}
+
+func TestPiStateAcrossAppends(t *testing.T) {
+	var state PiState
+	var tape Tape
+	var file strings.Builder
+	for i, chunk := range []string{
+		"bad record\r\n\n",
+		// Once a record decodes, the file is no longer wholly unreadable.
+		`{"type":"model_change","modelId":"m","timestamp":"2026-08-03T18:12:46Z"}`,
+		`{"type":"message","message":{"role":"assistant","usage":{"input":2},"content":[{"type":"toolCall","id":"a","name":"bash"},{"type":"toolCall","name":"read"}]}}`,
+		`{"type":"message","message":{"role":"assistant","model":"m","usage":{"output":3},"content":[{"type":"toolCall","id":"a","name":"duplicate"},{"type":"text","text":"next"}]}}`,
+		`{"type":"message","message":{"role":"toolResult","toolCallId":"a","isError":false}}`,
+		`{"type":"message","message":{"role":"toolResult","toolName":"read","content":[{"type":"text","text":"ok"}]}}`,
+		`{"type":"usage","model":"worker","usage":{"cacheRead":4}}`,
+		`{"type":"branch_summary","modelId":"m","usage":{"output":5}}`,
+		`{"type":"compaction","usage":"unknown"}`,
+		`{"type":"message","message":{"role":"assistant","model":"other","usage":{"input":1},"content":[{"type":"toolCall","id":"a","name":"read"}]}}`,
+	} {
+		chunk += "\r\n"
+		file.WriteString(chunk)
+		state = state.Clone()
+		require.NoError(t, state.Read(strings.NewReader(chunk), &tape))
+		want, err := EventsPi(strings.NewReader(file.String()))
+		require.NoError(t, err)
+		require.Equal(t, want, tape, "append %d", i)
 	}
 }
 

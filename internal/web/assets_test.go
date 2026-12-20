@@ -134,11 +134,18 @@ func TestServer_UISourceMapIsLinked(t *testing.T) {
 	resp := rawGet(t, srv, "/"+uiSourceMapAsset, nil)
 	require.Equal(t, http.StatusOK, resp.status)
 	var sourceMap struct {
-		Sources []string `json:"sources"`
+		Sources        []string `json:"sources"`
+		SourcesContent []string `json:"sourcesContent"`
+		Mappings       string   `json:"mappings"`
 	}
 	require.NoError(t, json.Unmarshal(resp.body, &sourceMap))
-	assert.True(t, slices.ContainsFunc(sourceMap.Sources, func(s string) bool { return strings.HasSuffix(s, "tickets.js") }),
-		"the map does not name the UI modules: %v", sourceMap.Sources)
+	assert.NotEmpty(t, sourceMap.Mappings)
+	require.Len(t, sourceMap.SourcesContent, len(sourceMap.Sources))
+	i := slices.IndexFunc(sourceMap.Sources, func(s string) bool { return strings.HasSuffix(s, "tickets.js") })
+	require.NotEqual(t, -1, i, "the map does not name the UI modules: %v", sourceMap.Sources)
+	source, err := uiFS.ReadFile("ui/tickets.js")
+	require.NoError(t, err)
+	assert.Equal(t, string(source), sourceMap.SourcesContent[i])
 }
 
 // TestServer_VersionedAssetURLs covers the reload path: index.html is the one
@@ -146,7 +153,8 @@ func TestServer_UISourceMapIsLinked(t *testing.T) {
 // a content hash that makes its bytes cacheable without asking again.
 func TestServer_VersionedAssetURLs(t *testing.T) {
 	srv := newTestServer(t)
-	html := string(rawGet(t, srv, "/", nil).body)
+	page := rawGet(t, srv, "/", nil)
+	html := string(page.body)
 
 	cases := []struct {
 		path          string
@@ -172,7 +180,11 @@ func TestServer_VersionedAssetURLs(t *testing.T) {
 			require.NotNil(t, versioned, "index.html does not version %s", tc.path)
 			assert.NotContains(t, html, `"`+tc.path+`"`)
 
-			current := rawGet(t, srv, tc.path+"?v="+versioned[1], gzipHeader())
+			url := tc.path + "?v=" + versioned[1]
+			if tc.path == "/app.js" {
+				assert.Equal(t, "<"+url+">; rel=preload; as=script", page.get("Link"))
+			}
+			current := rawGet(t, srv, url, gzipHeader())
 			require.Equal(t, http.StatusOK, current.status)
 			assert.Equal(t, cacheImmutable, current.get("Cache-Control"))
 			assert.Equal(t, rawGet(t, srv, tc.path, gzipHeader()).body, current.body)
@@ -292,6 +304,7 @@ func TestServer_DevStaticOverlay(t *testing.T) {
 		require.NoError(t, err)
 		defer resp.Body.Close()
 		require.Equal(t, http.StatusOK, resp.StatusCode)
+		assert.Empty(t, resp.Header.Get("Link"), "a dev page must not preload the embedded bundle")
 		body, err := io.ReadAll(resp.Body)
 		require.NoError(t, err)
 		return string(body)

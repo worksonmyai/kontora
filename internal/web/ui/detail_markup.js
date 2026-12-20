@@ -243,9 +243,9 @@ export function kontoraDetailMarkup() {
     overviewRunKey() {
       const t = this.selectedTicket;
       if (!t) return '';
-      const keys = this.historyArtifactRuns(t).map(row => row.key);
+      const rows = this.historyArtifactRuns(t);
       const picked = this.overviewRun && this.overviewRun.ticket === this.ticketKey(t) ? this.overviewRun.key : '';
-      return keys.includes(picked) ? picked : (keys.at(-1) || '');
+      return picked && rows.some(row => row.key === picked) ? picked : (rows.at(-1)?.key || '');
     },
 
     overviewCard() {

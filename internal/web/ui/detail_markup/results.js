@@ -62,11 +62,12 @@ export const DETAIL_BLOCKER = `
 // (an outcome other than complete, live, a verdict), so color is never the only
 // signal. The full outcome text lives on the Overview, not here.
 export const DETAIL_RUNS = `
-<section class="runs-rail" aria-labelledby="runs-rail-title">
-  <div class="runs-rail-head"><h2 id="runs-rail-title" class="side-label">Runs</h2><span class="num font-mono text-[10.5px] text-tx-log" x-text="railRuns().length"></span></div>
-  <ol class="runs-rail-list">
-    <template x-for="row in railRuns()" :key="row.key">
-      <li><button type="button" class="run-row" :data-run-key="row.key" :aria-current="row.key === railRunKey() ? 'true' : null" :aria-label="runRowAria(row)" @click="pickRailRun(row)">
+<section class="runs-rail" aria-labelledby="runs-rail-title" x-data="{ runs: [], currentRunKey: '' }"
+         x-effect="runs = railRuns()">
+  <div class="runs-rail-head"><h2 id="runs-rail-title" class="side-label">Runs</h2><span class="num font-mono text-[10.5px] text-tx-log" x-text="runs.length"></span></div>
+  <ol class="runs-rail-list" x-effect="currentRunKey = railRunKey()">
+    <template x-for="row in runs" :key="row.key">
+      <li><button type="button" class="run-row" :data-run-key="row.key" :aria-current="row.key === currentRunKey ? 'true' : null" :aria-label="runRowAria(row)" @click="pickRailRun(row)">
         <span class="run-row-line">
           <span class="run-row-dot" :data-state="row.state" aria-hidden="true"></span>
           <span class="run-row-name" x-text="row.name"></span>

@@ -1144,9 +1144,11 @@ the first tool event where `result_state`, `summary`, and `result` are all
 absent or empty. The server can reduce `after` to its own stable prefix length.
 Send the last `ETag` for that tape as `If-None-Match`. If the supplied validator
 does not identify the current tape revision, the server sends the full tape.
-A changed `ETag` within the same revision can still return a suffix. Without
-`If-None-Match`, the server cannot detect a revision mismatch and uses `after`
-as usual. To force a full tape, omit `If-None-Match` and set `after=0`.
+A changed `ETag` within the same revision can still return a suffix. For live
+Pi sessions, the server can send the full tape if it cannot verify that the
+session still starts with the same records. Without `If-None-Match`, the server
+cannot detect a revision mismatch and uses `after` as usual. To force a full
+tape, omit `If-None-Match` and set `after=0`.
 
 Replace the tape from the returned `offset` onward, treating an omitted offset
 as zero. A 304 leaves the tape unchanged. Completed ticket runs ignore `after`

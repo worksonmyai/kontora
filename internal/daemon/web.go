@@ -2298,17 +2298,17 @@ func (d *Daemon) liveActivity(q web.ActivityQuery, lr liveRun) (web.ActivityInfo
 	}
 
 	tape, version, err := d.transcripts.readConditional(path, isPi, func(version string) bool {
-		return q.IfNoneMatch != "" && activityETag(version, q, info, transcriptETagSuffix) == q.IfNoneMatch
+		return q.IfNoneMatch != "" && activityETag(version, q, info, transcriptSuffix(version)) == q.IfNoneMatch
 	})
 	if err != nil {
 		return web.ActivityInfo{}, false
 	}
-	info.ETag = activityETag(version, q, info, transcriptETagSuffix)
+	info.ETag = activityETag(version, q, info, transcriptSuffix(version))
 	if info.ETag != "" && info.ETag == q.IfNoneMatch {
 		return web.ActivityInfo{NotModified: true, ETag: info.ETag}, true
 	}
 	info.Tape = &tape
-	info.Offset = tape.SliceAt(transcriptAfter(q.After, q.IfNoneMatch))
+	info.Offset = tape.SliceAt(transcriptAfter(q.After, q.IfNoneMatch, version))
 	return info, true
 }
 

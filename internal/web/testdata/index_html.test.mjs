@@ -13596,7 +13596,7 @@ for (const row of [
   { name: 'completed phone', mobile: true, status: 'done', activity: 1 },
   { name: 'summary phone', mobile: true, status: 'done', summary: 'Result' },
   { name: 'completed desktop', mobile: false, status: 'done', activity: 1 },
-  { name: 'summary desktop', mobile: false, status: 'done', summary: 'Result', activity: 1 },
+  { name: 'summary desktop', mobile: false, status: 'done', summary: 'Result' },
   { name: 'running phone', mobile: true, status: 'in_progress', pane: 'ticket' },
   { name: 'running desktop', mobile: false, status: 'in_progress', pane: 'terminal', terminal: 1 },
   { name: 'open phone', mobile: true, status: 'open', history: [] },
@@ -13626,6 +13626,12 @@ for (const row of [
     assert.equal(requests.filter(url => /\/logs(?:\?|$)/.test(url)).length, row.logs || 0);
     assert.equal(terminals, row.terminal || 0);
     if (row.pane) assert.equal(state.detailTab, row.pane);
+    if (row.summary) {
+      if (row.mobile) state.mobileSwitchTab('activity');
+      else state.switchTab('activity');
+      await flushMicrotasks();
+      assert.equal(requests.filter(url => url.includes('/activity?stage=code&run=0')).length, 1);
+    }
     state.closeDetail(false);
   });
 }
@@ -14403,6 +14409,43 @@ test("a tape at the event cap mounts only its newest window", () => {
   assert.equal(state.activityRows()[0].ev, state.tapeEvents()[5000 - size], "a row uses the event at its own index");
 });
 
+test('Activity reuses unchanged pages across appends, earlier events and corrected tool results', () => {
+  const state = tapeState(800);
+  state.activity.live = true;
+  state.logFollow = false;
+  const list = state.activityList();
+  const refresh = () => list.syncActivityRows(state.activitySteps());
+  refresh();
+  const old = list.pages[1];
+  state.loadEarlierTapeEvents();
+  refresh();
+  assert.equal(list.pages.find(page => page.key === old.key), old);
+  state._mergeActivity({ live: true, offset: 800, tape: { events: [{ kind: 'text', text: 'Now running' }] } });
+  refresh();
+  assert.equal(list.pages.find(page => page.key === old.key), old);
+  assert.equal(list.pages.at(-1).items.at(-1).ev.text, 'Now running');
+  const idx = old.items[0].tools[0].idx;
+  const replacement = { ...state.tapeEvents()[idx], result: 'Corrected result' };
+  state._mergeActivity({ live: true, offset: idx, tape: { events: [replacement] } });
+  refresh();
+  assert.notEqual(list.pages.at(-1), old);
+  assert.equal(list.pages.at(-1).items.at(-1).tools[0].ev.result, 'Corrected result');
+});
+
+test('run projection follows the history snapshot and never includes the live row', () => {
+  const state = tapeState(0);
+  state.selectedTicket = { id: 'run-test', status: 'in_progress', stage: 'code', history: [{ stage: 'code' }] };
+  const rows = state.historyArtifactRuns();
+  assert.equal(rows, state.historyArtifactRuns());
+  assert.deepEqual(vmValue(state.outputRuns().map(row => row.key)), ['code#1', 'code#0']);
+  assert.equal(rows.length, 1);
+  state.selectedTicket.history = [{ stage: 'review', imported: true }];
+  assert.equal(state.importedRun('review', 0), true);
+  assert.equal(state.historyArtifactRuns()[0].key, 'review#0');
+  state.selectedTicket.history.push({ stage: 'review' });
+  assert.equal(state.historyArtifactRuns()[1].key, 'review#1');
+});
+
 test("a tape shorter than the window renders whole", () => {
   const state = tapeState(12);
 
@@ -14604,8 +14647,8 @@ test("index.html binds the transcript to the windowed tail", () => {
   const html = indexMarkup();
   const { activityTapeMarkup: fragment } = kontoraActivityMarkup();
   assert.equal(html.split(fragment).length - 1, 4);
-  assert.match(fragment, /x-for="step in steps" :key="step.key"/);
-  assert.match(fragment, /x-for="row in step.tools" :key="row.key"/);
+  assert.match(fragment, /x-for="step in page.items" :key="step.key"/);
+  assert.match(fragment, /x-for="row in page.items" :key="row.key"/);
   assert.match(fragment, /@click="toggleTool\(row.ev, row.idx, row.groupKey, step.key\)"/);
   assert.match(fragment, /<template x-if="chainOpen && activityCaptureExpanded\(row.ev, row.idx\)">/);
   assert.match(fragment, /<template x-if="hiddenTapeEventCount\(\) > 0">/);
@@ -14631,7 +14674,7 @@ test("index.html marks a live run and holds back the finished-run states", () =>
   // so once for both the structured and the plaintext source.
   assert.match(html, /x-if="!activityLoading && activity\?\.live && !tapeEvents\(\)\.length && !activity\.content"/);
   assert.equal((html.match(/Waiting for the agent's first step/g) || []).length, 4);
-  assert.match(indexMarkup(), /x-if="!steps\.length && !activity\.live"/);
+  assert.match(indexMarkup(), /x-if="!pages\.length && !activity\.live"/);
 });
 
 test("error styling is suppressed when the tape cannot verify it", () => {
@@ -22859,8 +22902,12 @@ test('finished supervisors reuse summaries, activity and the integration diff', 
   assert.equal(state.showSummaryTab(), true);
   assert.equal(state.showDiffTab(), true);
   assert.equal(state.summaryCards()[0].summary, epic.summary);
-  assert.ok(requests.some(r => r.url.startsWith('/api/tickets/' + epic.id + '/activity')));
   assert.ok(requests.some(r => r.url === '/api/tickets/' + epic.id + '/changes'));
+  const activityReads = () => requests.filter(r => r.url.startsWith('/api/tickets/' + epic.id + '/activity'));
+  assert.equal(activityReads().length, 0);
+  state.switchTab('activity');
+  await flushMicrotasks();
+  assert.equal(activityReads().length, 1);
   state.closeDetail();
 });
 

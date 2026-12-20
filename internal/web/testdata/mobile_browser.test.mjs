@@ -7097,6 +7097,53 @@ for (const width of [320, 1280]) for (const epic of [false, true]) {
   });
 }
 
+for (const width of [390, 1280]) test(`long Activity keeps the visible page and releases distant rows / ${width}px`, async t => {
+  const events = Array.from({ length: 5000 }, (_, i) => i % 3 === 0
+    ? { kind: 'text', text: `Checking file ${i}.` }
+    : { kind: 'tool', id: String(i), tool: 'Bash', input: `test ${i}`, result: 'ok' });
+  await withPage(t, width, 'dark', async (page, fixture) => {
+    await openTicket(page, 'kon-done');
+    assert.equal(fixture.artifactReads.length, 0, 'Overview must not fetch the hidden transcript');
+    if (width < 768) await phoneOutputView(page, 'Activity');
+    else await page.getByRole('button', { name: 'Activity', exact: true }).click();
+    const pane = page.locator('#activity-scroll');
+    const rows = pane.locator('.activity-step');
+    const earlier = pane.locator('[data-activity-earlier]');
+    await expect(earlier).toContainText('4800 hidden');
+    assert.equal(fixture.artifactReads.length, 1);
+    // Keep the live toolbar at the same height before and after the simulated poll.
+    await page.evaluate(() => { Alpine.$data(document.body).activity.live = true; });
+    const last = pane.locator('.activity-step[data-activity-start="4998"]');
+    await expect(last.locator('.activity-step-toggle')).toHaveAttribute('aria-expanded', 'true');
+    await last.locator('.activity-command').click();
+    await page.getByRole('button', { name: /follow output/i }).filter({ visible: true }).click();
+    for (let i = 1; i <= 6; i++) {
+      await earlier.click();
+      await expect(earlier).toContainText(`${4800 - i * 200} hidden`);
+    }
+    await pane.evaluate(el => { el.scrollTop = 0; });
+    const first = pane.locator('.activity-step[data-activity-start="3600"]');
+    await expect(first).toBeInViewport();
+    await expect(last).toHaveCount(0);
+    await expect.poll(() => rows.count()).toBeLessThan(200);
+    const anchor = await first.elementHandle();
+    const offset = () => first.evaluate(el => el.getBoundingClientRect().top - el.closest('#activity-scroll').getBoundingClientRect().top);
+    const top = await offset();
+    await page.evaluate(async () => {
+      const app = Alpine.$data(document.body);
+      app._mergeActivity({ ...app.activity, offset: 5000, tape: { ...app.activity.tape, events: [{ kind: 'text', text: 'New output.' }] } });
+      await app.$nextTick();
+    });
+    await expect.poll(async () => Math.abs(await offset() - top)).toBeLessThan(2);
+    assert.ok(await first.evaluate((el, node) => el === node, anchor));
+    await pane.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await expect(pane.getByText('New output.', { exact: true })).toBeInViewport();
+    await expect(last.locator('.activity-command')).toHaveAttribute('aria-expanded', 'true');
+    await expect(first).toHaveCount(0);
+    await expect.poll(() => rows.count()).toBeLessThan(200);
+  }, { artifacts: { 'kon-done/code/1': events } });
+});
+
 test('loading earlier Activity extends an open read group without moving the visible row', async t => {
   const events = [...Array.from({ length: 8 }, (_, i) => activityRead(`file-${i}`)),
     ...Array.from({ length: 197 }, (_, i) => ({ kind: 'text', text: `After the reads ${i}` }))];

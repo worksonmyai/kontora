@@ -46,7 +46,7 @@ func uiBundle() (uiBuild, error) {
 		return embeddedUIBundle()
 	}
 	src := filepath.Join(dir, "internal", "web", "ui")
-	bundle, err := buildUIBundle(os.DirFS(src))
+	bundle, err := buildUIBundle(os.DirFS(src), false)
 	if err != nil {
 		return uiBuild{}, fmt.Errorf("%s=%s: building the web UI from %s: %w", webDirEnv, dir, src, err)
 	}
@@ -60,7 +60,7 @@ var embeddedUIBundle = sync.OnceValues(func() (uiBuild, error) {
 	if err != nil {
 		return uiBuild{}, err
 	}
-	return buildUIBundle(sources)
+	return buildUIBundle(sources, true)
 })
 
 // buildUIBundle compiles the UI sources in sources into a single script.
@@ -70,7 +70,7 @@ var embeddedUIBundle = sync.OnceValues(func() (uiBuild, error) {
 // warning, and that is the defect a component split across a dozen mixin
 // literals invites: the later definition silently wins and the method it
 // replaced is simply gone.
-func buildUIBundle(sources fs.FS) (uiBuild, error) {
+func buildUIBundle(sources fs.FS, minify bool) (uiBuild, error) {
 	result := api.Build(api.BuildOptions{
 		EntryPoints: []string{uiEntry},
 		// Names the outputs, so the script links its map as uiSourceMapAsset.
@@ -81,10 +81,12 @@ func buildUIBundle(sources fs.FS) (uiBuild, error) {
 		// deferred and would run after Alpine started.
 		Format: api.FormatIIFE,
 		Target: api.ES2022,
-		// A browser stack trace otherwise points into a generated file that
-		// exists nowhere on disk. Linked, not inline: the map is twice the size
-		// of the script, and a browser fetches a linked map only while DevTools
-		// is open.
+		// Alpine expressions in the markup refer to component properties by
+		// name. Minify local identifiers, but leave MangleProps unset.
+		MinifyIdentifiers: minify,
+		MinifySyntax:      minify,
+		MinifyWhitespace:  minify,
+		// Link the original sources so only DevTools downloads the map.
 		Sourcemap: api.SourceMapLinked,
 		Plugins:   []api.Plugin{uiPlugin(sources)},
 		Write:     false,

@@ -1,9 +1,10 @@
 package web
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
+	"regexp"
 	"testing"
 	"testing/fstest"
 
@@ -22,21 +23,34 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// TestUIBundle covers what the page and the node suite depend on: the embedded
-// sources compile, the result is a classic script rather than an ES module, and
-// the three values reached from outside the IIFE are assigned to the global.
 func TestUIBundle(t *testing.T) {
 	bundle, err := embeddedUIBundle()
 	require.NoError(t, err)
-	js := string(bundle.js)
+	assert.True(t, regexp.MustCompile(`^\(\(\)\s*=>\s*\{`).Match(bundle.js), "the bundle must be a classic IIFE")
+	for _, name := range []string{"kontora", "termState", "assistantStream", "statsDerive", "archiveDerive"} {
+		assignment := regexp.MustCompile(`globalThis\.` + name + `\s*=`)
+		assert.True(t, assignment.Match(bundle.js), "missing globalThis.%s assignment", name)
+	}
+}
 
-	for _, global := range []string{"globalThis.kontora =", "globalThis.termState =", "globalThis.statsDerive ="} {
-		assert.Contains(t, js, global)
-	}
-	for line := range strings.SplitSeq(js, "\n") {
-		assert.False(t, strings.HasPrefix(line, "import ") || strings.HasPrefix(line, "export "),
-			"the bundle must be an IIFE, not an ES module: %q", line)
-	}
+func TestUIBundleSize(t *testing.T) {
+	assets, err := embeddedUIAssets()
+	require.NoError(t, err)
+	app := assets[uiBundleAsset]
+	require.NotNil(t, app)
+	require.NotNil(t, app.gzipBody)
+	appGzip := app.gzipBody()
+
+	// Compare the same sources so edits to the UI do not need a new byte limit.
+	sources, err := fs.Sub(uiFS, "ui")
+	require.NoError(t, err)
+	dev, err := buildUIBundle(sources, false)
+	require.NoError(t, err)
+	devGzip := gzipBytes(dev.js)
+
+	t.Logf("app.js: %d to %d bytes, %d to %d gzipped", len(dev.js), len(app.body), len(devGzip), len(appGzip))
+	assert.Less(t, len(app.body), len(dev.js))
+	assert.Less(t, len(appGzip), len(devGzip))
 }
 
 func TestBuildUIBundleErrors(t *testing.T) {
@@ -95,7 +109,7 @@ func TestBuildUIBundleErrors(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := buildUIBundle(tc.sources)
+			_, err := buildUIBundle(tc.sources, true)
 			require.Error(t, err)
 			for _, want := range tc.want {
 				assert.Contains(t, err.Error(), want)
@@ -115,7 +129,7 @@ func TestUIBundleIgnoresWorkingDirectory(t *testing.T) {
 
 	bundle, err := buildUIBundle(fstest.MapFS{
 		uiEntry: &fstest.MapFile{Data: []byte("globalThis.kontora = () => ({});\n")},
-	})
+	}, true)
 	require.NoError(t, err)
 	assert.NotContains(t, string(bundle.js), "decoy")
 }
@@ -128,12 +142,13 @@ func TestUIBundleWebDirOverride(t *testing.T) {
 	ui := filepath.Join(dir, "internal", "web", "ui")
 	require.NoError(t, os.MkdirAll(ui, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(ui, "index.js"),
-		[]byte("globalThis.kontora = () => ({ from: 'the working copy' });\n"), 0o600))
+		[]byte("globalThis.kontora = (projectName) => ({ name: projectName, from: 'the working copy' });\n"), 0o600))
 
 	t.Setenv(webDirEnv, dir)
 	bundle, err := uiBundle()
 	require.NoError(t, err)
 	assert.Contains(t, string(bundle.js), "the working copy")
+	assert.Contains(t, string(bundle.js), "projectName", "dev reloads must keep local names for debugging")
 
 	t.Setenv(webDirEnv, t.TempDir())
 	_, err = uiBundle()

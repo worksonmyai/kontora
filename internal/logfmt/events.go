@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+	"unsafe"
 )
 
 // TapeVersion is the schema version of a Tape. Bump it when a field changes
@@ -336,27 +337,58 @@ func (t *Tape) addUsage(model string, u Usage) {
 // extension tool that calls a model) is not read and not flagged, so a tape
 // holding one under-reports its totals while still declaring them complete.
 func EventsPi(r io.Reader) (Tape, error) {
-	tape := Tape{Version: TapeVersion, Agent: "pi", Events: []Event{}}
-	b := tapeBuilder{tape: &tape}
-	var noUsage, noIsError bool
-	var lines, decoded int
-	tools := piTools{builder: &b, pendingByID: make(map[string]int), pending: make(map[int]bool)}
+	var tape Tape
+	var state PiState
+	err := state.Read(r, &tape)
+	return tape, err
+}
 
+// PiState keeps the information that the tape alone cannot recover, including
+// whether a pending call omitted its ID or supplied an unreadable one.
+type PiState struct {
+	sawLine, decoded   bool
+	noUsage, noIsError bool
+	pendingByID        map[string]int // IDs can be reused after a result settles a call
+	pending            map[int]bool   // true if the call omitted its ID
+	dropped            bool
+}
+
+// Clone lets a reader extend a copy of the tape without changing the original.
+func (s PiState) Clone() PiState {
+	s.pendingByID = maps.Clone(s.pendingByID)
+	s.pending = maps.Clone(s.pending)
+	return s
+}
+
+// PendingBytes counts map entries. The tape already accounts for the ID strings.
+func (s PiState) PendingBytes() int {
+	return len(s.pendingByID)*int(unsafe.Sizeof("")+unsafe.Sizeof(0)) + len(s.pending)*int(unsafe.Sizeof(0)+unsafe.Sizeof(false))
+}
+
+// Read starts a tape on the first call. Subsequent calls extend that same
+// unsliced tape and must start on a new line. Discard the state on error.
+func (s *PiState) Read(r io.Reader, tape *Tape) error {
+	if s.pending == nil {
+		*tape = Tape{Version: TapeVersion, Agent: "pi", Events: []Event{}}
+		s.pendingByID = make(map[string]int)
+		s.pending = make(map[int]bool)
+	}
+	b := tapeBuilder{tape: tape}
 	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, maxScanBuf), maxScanBuf)
+	scanner.Buffer(make([]byte, 0, 64<<10), maxScanBuf)
 
 	for scanner.Scan() {
 		line := scanner.Bytes()
 		if len(line) == 0 {
 			continue
 		}
-		lines++
+		s.sawLine = true
 
 		var ev piEntry
 		if err := json.Unmarshal(line, &ev); err != nil {
 			continue
 		}
-		decoded++
+		s.decoded = true
 		ts := piTime(ev.Timestamp)
 
 		switch ev.Type {
@@ -365,7 +397,7 @@ func EventsPi(r io.Reader) (Tape, error) {
 		case "usage", "compaction", "branch_summary":
 			// These calls spend tokens without adding transcript rows.
 			usage := piUsageOf(ev.Usage)
-			noUsage = noUsage || usage == nil
+			s.noUsage = s.noUsage || usage == nil
 			model := ev.ModelID
 			if ev.Type == "usage" {
 				model = ev.Model
@@ -379,7 +411,7 @@ func EventsPi(r io.Reader) (Tape, error) {
 				// a zero count, so the event carries no figure at all.
 				var pending *Usage
 				if u := piUsageOf(ev.Message.Usage); u == nil {
-					noUsage = true
+					s.noUsage = true
 				} else {
 					usage := u.total()
 					tape.addUsage(tape.Model, usage)
@@ -394,13 +426,13 @@ func EventsPi(r io.Reader) (Tape, error) {
 						}
 						b.append(Event{Kind: "text", Time: ts, Text: block.Text, Usage: takeUsage(&pending)})
 					case "toolCall":
-						tools.call(block, ts, &pending)
+						s.call(&b, block, ts, &pending)
 					}
 				}
 			case "toolResult":
 				isError := piBool(ev.Message.IsError)
-				noIsError = noIsError || isError == nil
-				tools.result(ev.Message.ToolCallID, ev.Message.ToolName, ev.Message.Content, isError)
+				s.noIsError = s.noIsError || isError == nil
+				s.result(&b, ev.Message.ToolCallID, ev.Message.ToolName, ev.Message.Content, isError)
 			}
 		}
 	}
@@ -408,7 +440,8 @@ func EventsPi(r io.Reader) (Tape, error) {
 	// The time dimension is just "no event in this tape lacks a time", so it is
 	// read off the events rather than tracked as they are appended.
 	noTime := slices.ContainsFunc(tape.Events, func(e Event) bool { return e.Time == nil })
-	if lines > 0 && decoded == 0 {
+	noUsage, noIsError := s.noUsage, s.noIsError
+	if s.sawLine && !s.decoded {
 		// A file whose every line failed to decode is not a run that spent
 		// nothing: it is a file this decoder cannot read at all.
 		noTime, noUsage, noIsError = true, true, true
@@ -424,38 +457,31 @@ func EventsPi(r io.Reader) (Tape, error) {
 		partial = append(partial, PartialIsError)
 	}
 	tape.Partial = partial
-	return tape, scanner.Err()
+	return scanner.Err()
 }
 
-type piTools struct {
-	builder     *tapeBuilder
-	pendingByID map[string]int // IDs can be reused after a result settles a call
-	pending     map[int]bool   // true if the call omitted its ID
-	dropped     bool
-}
-
-func (p *piTools) call(block piContentBlock, ts *time.Time, usage **Usage) {
+func (s *PiState) call(b *tapeBuilder, block piContentBlock, ts *time.Time, usage **Usage) {
 	id := piToolID(block.ID)
-	if _, duplicate := p.pendingByID[id]; duplicate {
+	if _, duplicate := s.pendingByID[id]; duplicate {
 		return
 	}
-	idx := p.builder.tool(id, block.Name, block.Arguments, ts, takeUsage(usage))
+	idx := b.tool(id, block.Name, block.Arguments, ts, takeUsage(usage))
 	if idx < 0 {
-		p.dropped = true
+		s.dropped = true
 		return
 	}
-	p.pending[idx] = len(block.ID) == 0
+	s.pending[idx] = len(block.ID) == 0
 	if id != "" {
-		p.pendingByID[id] = idx
+		s.pendingByID[id] = idx
 	}
 }
 
-func (p *piTools) result(id json.RawMessage, name string, content []piContentBlock, isError *bool) {
-	events := p.builder.tape.Events
+func (s *PiState) result(b *tapeBuilder, id json.RawMessage, name string, content []piContentBlock, isError *bool) {
+	events := b.tape.Events
 	callID := piToolID(id)
-	idx, matched := p.pendingByID[callID]
-	if len(id) == 0 && !p.dropped && len(p.pending) == 1 {
-		for call, legacy := range p.pending {
+	idx, matched := s.pendingByID[callID]
+	if len(id) == 0 && !s.dropped && len(s.pending) == 1 {
+		for call, legacy := range s.pending {
 			idx = call
 			matched = legacy && strings.EqualFold(events[call].Tool, name)
 		}
@@ -463,10 +489,15 @@ func (p *piTools) result(id json.RawMessage, name string, content []piContentBlo
 	if !matched {
 		return
 	}
-	delete(p.pendingByID, callID)
-	delete(p.pending, idx)
+	delete(s.pendingByID, callID)
+	delete(s.pending, idx)
 	failed := isError != nil && *isError
-	p.builder.result(idx, events[idx].Tool, piTextBlocks(content), failed)
+	b.result(idx, events[idx].Tool, piTextBlocks(content), failed)
+	if events[idx].Truncated {
+		// Both fields can point into the full decoded tool output.
+		events[idx].Result = strings.Clone(events[idx].Result)
+		events[idx].Summary = strings.Clone(events[idx].Summary)
+	}
 	switch {
 	case isError == nil:
 		events[idx].ResultState = ResultUnknown

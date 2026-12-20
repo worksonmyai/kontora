@@ -297,12 +297,11 @@ export function kontoraDetail() {
       }
       if (!this.executionActive(this.selectedTicket) && this.selectedTicket?.status !== 'todo' && this.selectedTicket?.status !== 'open'
           && this.selectedTicket?.history?.length > 0) {
-        var latest = this.latestCompletedRun();
-        if (latest && (!this.isMobile || !this.summaryFirst(this.selectedTicket))) this.fetchActivity(latest.stage, latest.run);
-        // Finished tickets with a summary open on the summary tab; the
-        // transcript stays prefetched for the desktop activity tab.
-        this.activeTab = this.summaryFirst(this.selectedTicket) ? 'summary' : 'activity';
-        this.detailTab = this.summaryFirst(this.selectedTicket) ? 'ticket' : 'activity';
+        const summary = this.summaryFirst(this.selectedTicket);
+        this.activeTab = summary ? 'summary' : 'activity';
+        this.detailTab = summary ? 'ticket' : 'activity';
+        const latest = !summary && this.latestCompletedRun();
+        if (latest) this.fetchActivity(latest.stage, latest.run);
       } else if (this.executionActive(this.selectedTicket) &&
           (this.selectedTicket.kind !== 'epic' || this.epicIsAgent(this.selectedTicket))) {
         if (!this.isMobile || this.selectedTicket.kind === 'epic') {
@@ -427,7 +426,7 @@ export function kontoraDetail() {
       const t = this.selectedTicket;
       if (!t) return [];
       const cards = [];
-      for (const row of this.historyArtifactRuns(t).reverse()) {
+      for (const row of this.historyArtifactRuns(t).slice().reverse()) {
         const h = row.history;
         const stopped = ['blocked', 'waiting'].includes(this.runOutcomeLabel(h));
         if (!h.summary && !h.outcome_reason && !(stopped && h.next_step)) continue;

@@ -2,11 +2,14 @@ import { compareScopedBoardGroups } from './board_query.js';
 
 const reviewColumn = 'human_review';
 const queuePageSize = 50;
+const loadError = 'Could not load the current ticket.';
+const changedError = 'The ticket changed. Refresh and inspect the outcome before marking it done.';
 const viewKey = view => JSON.stringify([view.plugin, view.id]);
+const primaryID = id => typeof id === 'string' && !!id && !id.includes('/');
 
 function snapshotIDs(data, grouped) {
   const ids = data?.review_ids;
-  if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string' || !id || id.includes('/'))) {
+  if (!Array.isArray(ids) || !ids.every(primaryID)) {
     throw new Error('Could not read the Human review column.');
   }
   if (!grouped || !ids.length) return ids;
@@ -45,7 +48,8 @@ async function pagedReviewIDs(app, query, controller, active) {
           for (const { key } of [...(data.groups || [])].sort(compareScopedBoardGroups)) buckets.set(key, []);
         }
         for (const [i, ticket] of page.tickets.entries()) {
-          if (!ticket.id || ticket.status !== reviewColumn || app.isSecondary(ticket)) continue;
+          if (ticket.status !== reviewColumn || app.isSecondary(ticket)) continue;
+          if (!primaryID(ticket.id)) throw new Error('Could not read the Human review column.');
           const group = grouped ? page.ticket_groups?.[i] : '';
           const bucket = buckets.get(group);
           if (!bucket) throw new Error('Could not read the Human review groups.');
@@ -62,13 +66,79 @@ async function pagedReviewIDs(app, query, controller, active) {
   }
 }
 
+function outcome(ticket) {
+  return ticket?.status === reviewColumn && ticket.final_summary?.trim() ? ticket.final_summary : '';
+}
+
+function canComplete(app, ticket) {
+  return !!outcome(ticket) && !!ticket.review_revision &&
+    app.ticketCanControl(ticket) && !app.lifecycleBusy(ticket) && !app.lifecycleNeedsReconciliation(ticket);
+}
+
+// A reconnect can miss changes even when no event touched this ticket.
+function watchTicket(app, id) {
+  const touched = app._beginSnapshot();
+  const stream = app._eventSource;
+  const connected = app.daemonConnected;
+  const revision = app.configCache?.revision;
+  return {
+    fresh: () => !touched.has(id) && stream === app._eventSource && connected === app.daemonConnected &&
+      revision === app.configCache?.revision,
+    end: () => app._endSnapshot(touched),
+  };
+}
+
 export function kontoraReviewQueue() {
   let session;
   let read;
+  let next;
   const current = (app, owner) => session === owner && app.reviewQueueOpen && !app._appDestroyed && !app.needsAuth &&
     owner.navigation === app._navigationSeq && app.currentView === 'board' && owner.mobile === app.isMobile &&
     (!owner.mobile || app.mobileColumnKey === reviewColumn) &&
     (owner.key ? app.reviewQueueViews().some(view => viewKey(view) === owner.key) : app.reviewQueueViews().length > 0);
+
+  function discardNext() {
+    if (!next) return;
+    next.watch.end();
+    next.controller.abort();
+    next = null;
+  }
+
+  async function prefetchNext(app, owner) {
+    const id = owner.ids[app.reviewQueueIndex + 1];
+    if (next || !id || !app.daemonConnected || !app._eventSource ||
+        app.lifecycleBusy(id) || app.lifecycleNeedsReconciliation(id)) return;
+    const slot = next = { id, controller: new AbortController(), watch: watchTicket(app, id) };
+    try {
+      // Only a foreground read may prompt for sign-in or report a missing ticket.
+      slot.ticket = await app.ticketRead(signal => app.readExactTicket(id, signal, loadError, () => false,
+        { cache: 'no-store', priority: 'low' }), slot.controller);
+    } catch {
+      if (next === slot) discardNext();
+    }
+  }
+
+  async function readCurrent(app, owner, id) {
+    const controller = read = new AbortController();
+    const active = () => current(app, owner) && read === controller;
+    const watch = watchTicket(app, id);
+    try {
+      const ticket = await app.ticketRead(signal => app.readExactTicket(id, signal, loadError,
+        () => active() && watch.fresh(), { cache: 'no-store' }), controller);
+      if (!active()) return;
+      if (!watch.fresh()) throw new Error(changedError);
+      return ticket;
+    } catch (error) {
+      if (!active()) return;
+      const missing = error.status === 404 && watch.fresh();
+      if (missing) app.reviewQueueTicket = null;
+      app.reviewQueuePhase = missing ? 'ready' : 'refresh';
+      app.reviewQueueError = missing ? 'This ticket is no longer available.' : error.message;
+    } finally {
+      watch.end();
+      if (read === controller) read = null;
+    }
+  }
 
   return {
     reviewQueueOpen: false,
@@ -93,7 +163,9 @@ export function kontoraReviewQueue() {
     },
 
     reviewQueueSync() {
-      if (this.reviewQueueOpen && session && !current(this, session)) this.closeReviewQueue();
+      if (!this.reviewQueueOpen || !session) return;
+      if (!current(this, session)) this.closeReviewQueue();
+      else if (!this.daemonConnected) discardNext();
     },
 
     openReviewQueue(trigger) {
@@ -110,6 +182,7 @@ export function kontoraReviewQueue() {
 
     closeReviewQueue() {
       session = null;
+      discardNext();
       read?.abort(new Error('Review queue closed'));
       read = null;
       this.reviewQueueOpen = false;
@@ -157,8 +230,7 @@ export function kontoraReviewQueue() {
     },
 
     reviewQueueOutcome() {
-      const ticket = this.reviewQueueTicket;
-      return ticket?.status === reviewColumn && ticket.final_summary?.trim() ? ticket.final_summary : '';
+      return outcome(this.reviewQueueTicket);
     },
 
     reviewQueueRenderOutcome(el) {
@@ -169,9 +241,7 @@ export function kontoraReviewQueue() {
     },
 
     reviewQueueCanComplete() {
-      const ticket = this.reviewQueueTicket;
-      return this.reviewQueuePhase === 'ready' && !!this.reviewQueueOutcome() && !!ticket.review_revision &&
-        this.ticketCanControl(ticket) && !this.lifecycleBusy(ticket) && !this.lifecycleNeedsReconciliation(ticket);
+      return this.reviewQueuePhase === 'ready' && canComplete(this, this.reviewQueueTicket);
     },
 
     reviewQueueCanRefresh() {
@@ -186,38 +256,34 @@ export function kontoraReviewQueue() {
         ? 'A request for this ticket is still unconfirmed. Refresh outcome before trying again.' : '');
     },
 
-    async _reviewQueueInspect(owner) {
+    async _reviewQueueInspect(owner, preview = null) {
       const id = owner.ids[this.reviewQueueIndex];
-      this.reviewQueueTicket = null;
+      owner.preview = !!preview;
+      this.reviewQueueTicket = preview;
       this.reviewQueueError = '';
       if (!id) {
         this.reviewQueuePhase = 'finished';
         return;
       }
-      this.reviewQueuePhase = 'loading-ticket';
-      const controller = read = new AbortController();
-      const active = () => current(this, owner) && read === controller;
-      try {
-        const ticket = await this.ticketRead(signal => this.readExactTicket(id, signal,
-          'Could not load the current ticket.', active, { cache: 'no-store' }), controller);
-        if (!active()) return;
+      if (!preview) {
+        this.reviewQueuePhase = 'loading-ticket';
+        const ticket = await readCurrent(this, owner, id);
+        if (!ticket || !current(this, owner)) return;
         this.reviewQueueTicket = ticket;
-        this.reviewQueuePhase = 'ready';
-      } catch (error) {
-        if (!active()) return;
-        this.reviewQueuePhase = error.status === 404 ? 'ready' : 'refresh';
-        this.reviewQueueError = error.status === 404 ? 'This ticket is no longer available.' : error.message;
-      } finally {
-        if (read === controller) read = null;
       }
+      this.reviewQueuePhase = 'ready';
+      void prefetchNext(this, owner);
     },
 
     _reviewQueueAdvance(owner) {
       if (!current(this, owner)) return;
       this.$refs?.reviewQueueHeading?.focus({ preventScroll: true });
       if (this.$refs?.reviewQueueScroll) this.$refs.reviewQueueScroll.scrollTop = 0;
-      this.reviewQueueIndex++;
-      return this._reviewQueueInspect(owner);
+      const id = owner.ids[++this.reviewQueueIndex];
+      const preview = next?.ticket && next.id === id && next.watch.fresh() &&
+        !this.lifecycleBusy(id) && !this.lifecycleNeedsReconciliation(id) ? next.ticket : null;
+      discardNext();
+      return this._reviewQueueInspect(owner, preview);
     },
 
     reviewQueueSkip() {
@@ -237,6 +303,7 @@ export function kontoraReviewQueue() {
       if (!owner || !current(this, owner) || !this.reviewQueueCanRefresh()) return;
       this.$refs?.reviewQueueHeading?.focus({ preventScroll: true });
       const id = owner.ids[this.reviewQueueIndex];
+      if (!next?.ticket) discardNext();
       if (this.lifecycleNeedsReconciliation(id)) {
         this.reviewQueuePhase = 'loading-ticket';
         const resolution = await this.lifecycleReconcile(id);
@@ -254,17 +321,30 @@ export function kontoraReviewQueue() {
     async reviewQueueComplete() {
       const owner = session;
       if (!owner || !current(this, owner) || !this.reviewQueueCanComplete()) return;
-      const ticket = this.reviewQueueTicket;
+      let ticket = this.reviewQueueTicket;
       const owned = () => current(this, owner);
       this.$refs?.reviewQueueHeading?.focus({ preventScroll: true });
       this.reviewQueuePhase = 'writing';
+      if (!next?.ticket) discardNext();
+      if (owner.preview) {
+        // Skip needs only the preview. Mark done needs a fresh read of the outcome the reviewer saw.
+        const inspected = ticket;
+        ticket = await readCurrent(this, owner, inspected.id);
+        if (!ticket || !owned()) return;
+        if (!canComplete(this, ticket) || ticket.review_revision !== inspected.review_revision ||
+            ticket.final_summary !== inspected.final_summary) {
+          this.reviewQueuePhase = 'refresh';
+          this.reviewQueueError = changedError;
+          return;
+        }
+      }
       const result = await this.dispatchLifecycle(ticket, {
         id: 'review-complete', body: { review_revision: ticket.review_revision },
       }, { isOwner: owned, reviewedTicket: ticket });
       if (!owned()) return;
       if (result.outcome === 'success' || result.resolution === 'confirmed') return this._reviewQueueAdvance(owner);
       this.reviewQueuePhase = 'refresh';
-      this.reviewQueueError = result.outcome === 'conflict' ? 'The ticket changed. Refresh and inspect the outcome before marking it done.'
+      this.reviewQueueError = result.outcome === 'conflict' ? changedError
         : ['uncertain', 'blocked'].includes(result.outcome) ? 'Completion is unconfirmed. Refresh the ticket before trying again.'
         : result.error || 'Could not mark the ticket done.';
     },

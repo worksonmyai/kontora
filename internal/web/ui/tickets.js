@@ -1497,6 +1497,7 @@ export function kontoraTickets() {
       });
       on('ticket_restored', e => {
         const { id } = JSON.parse(e.data);
+        this._touchTicket({ id });
         this.pluginTicketChanged?.(id);
         this.archiveDropRow(id, true);
       });

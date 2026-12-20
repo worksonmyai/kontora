@@ -252,29 +252,41 @@ export function registerReviewQueueTests(test, withPage) {
       await button(queue, 'Skip').click();
       await expect(outcome(queue, changed)).toBeVisible();
 
-      // A different status is not proof of completion. Return a concurrent
-      // pause on the verification GET, not a 409 refusal on the POST.
-      const changedRead = fixture.holdDetail('primary', changed.id);
-      try {
-        await markDone(queue).click();
-        await expect.poll(() => exactReads(fixture, changed)).toBe(2);
+      // A prefetched outcome also needs a verification GET before the POST.
+      // Hold only the reconciliation read that follows the lost response.
+      async function loseAndReconcile(item, check) {
+        const ack = deferred();
+        fixture.behavior.lifecycleAckWait = ack.promise;
+        let read;
+        try {
+          await markDone(queue).click();
+          await expect.poll(() => fixture.reviewCompletions.at(-1)?.path).toBe(completionPath(item.id));
+          const before = exactReads(fixture, item);
+          read = fixture.holdDetail('primary', item.id);
+          ack.resolve();
+          await expect.poll(() => exactReads(fixture, item)).toBe(before + 1);
+          await check(read);
+        } finally {
+          ack.resolve();
+          fixture.behavior.lifecycleAckWait = null;
+          read?.release();
+        }
+      }
+      await loseAndReconcile(changed, async changedRead => {
         const paused = { ...changed, status: 'paused', review_revision: undefined };
         fixture.records.set(`primary/${changed.id}`, paused);
         changedRead.release({ value: paused });
         await expect(refreshOutcome(queue)).toBeEnabled();
         await expect(markDone(queue)).toBeHidden();
         await expect(outcome(queue, committed)).toBeHidden();
-      } finally { changedRead.release(); }
+      });
       await button(queue, 'Skip').click();
       await expect(outcome(queue, committed)).toBeVisible();
 
-      const reconciliation = fixture.holdDetail('primary', committed.id);
-      try {
-        await markDone(queue).click();
-        await expect.poll(() => exactReads(fixture, committed)).toBe(2);
+      await loseAndReconcile(committed, async () => {
         await expect(outcome(queue, next)).toBeHidden();
         assert.equal(fixture.records.get(`primary/${committed.id}`).status, 'done');
-      } finally { reconciliation.release(); }
+      });
       await expect(outcome(queue, next)).toBeVisible();
       assert.deepEqual(fixture.reviewCompletions, [completion(unresolved), completion(changed), completion(committed)]);
       assert.deepEqual(fixture.mutations.map(({ path }) => path), [completionPath(committed.id)]);

@@ -30,6 +30,8 @@ export const termState = {
   resetRenderDisposable: null,
   resizeObserver: null,
   resizeTimer: null,
+  // Watches .xterm-screen, whose size changes with the row count and the cell height.
+  screenObserver: null,
   requestedDimensions: null,
   webglRetried: false,
   // The renderer preference applied to term: 'auto' or 'dom'.
@@ -209,6 +211,20 @@ export function kontoraTerminal() {
     terminalHistoryNotice: '',
     // Browser-local, like the board card preferences. Never saved to config.yaml.
     terminalRenderer: storedTerminalRenderer(),
+    // Distance in px from the viewport bottom to the top of the last 4 grid rows,
+    // where agents print their status. 0 when no desktop grid is measured.
+    terminalStatusClearance: 0,
+
+    _measureTerminalStatusClearance() {
+      var term = termState.term;
+      var screen = term?.element?.querySelector('.xterm-screen');
+      var rect = screen?.getBoundingClientRect();
+      var clearance = 0;
+      if (this.terminalOpen && !this.isMobile && !termState.mobile && rect?.height && term.rows) {
+        clearance = Math.max(0, Math.ceil(globalThis.innerHeight - rect.bottom + 4 * rect.height / term.rows));
+      }
+      if (this.terminalStatusClearance !== clearance) this.terminalStatusClearance = clearance;
+    },
 
     // Leaving desktop Session for another detail tab keeps the stream, so a quick
     // return shows output received meanwhile. A read-only viewer left hidden past
@@ -669,6 +685,7 @@ export function kontoraTerminal() {
         // Let the phone toolbar and software keyboard settle before resizing the shared pane.
         termState.resizeTimer = setTimeout(function() {
           termState.resizeTimer = null;
+          self._measureTerminalStatusClearance();
           self.refitTerminal();
         }, termState.mobile ? 220 : 100);
       });
@@ -739,6 +756,12 @@ export function kontoraTerminal() {
       termState.fit = fit;
       termState.renderer = null;
       this._applyTerminalRenderer();
+      // Unlike term.onResize, this runs after layout and also sees cell height changes.
+      termState.screenObserver = new ResizeObserver(() => {
+        if (termState.term === term) this._measureTerminalStatusClearance();
+      });
+      var screen = term.element?.querySelector('.xterm-screen');
+      if (screen) termState.screenObserver.observe(screen);
     },
 
     // Called when a terminal opens. A retained terminal changes renderer only
@@ -1003,6 +1026,9 @@ export function kontoraTerminal() {
           setTimeout(function() { try { term.dispose(); } catch (e) {} }, 0);
         });
       }
+      termState.screenObserver?.disconnect();
+      termState.screenObserver = null;
+      this.terminalStatusClearance = 0;
       termState.term = null;
       termState.fit = null;
       termState.webgl = null;
@@ -1019,6 +1045,7 @@ export function kontoraTerminal() {
       termState.historyReady = false;
       termState.historyPublished = null;
       this.terminalOpen = false;
+      this.terminalStatusClearance = 0;
       this.terminalConnected = false;
       this.terminalSubjectKey = null;
       this.terminalBufferType = null;

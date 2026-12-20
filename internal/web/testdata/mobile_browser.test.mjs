@@ -8494,6 +8494,52 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
     }, { beforeNavigation: holdSuspendTimers });
   });
 
+  for (const [kind, id] of [['ticket', 'kon-live'], ['epic', supervisorID]]) {
+    test(`desktop floating chat button stays above the ${kind} terminal status rows`, async t => {
+      await withPage(t, 1280, 'dark', async (page, fixture) => {
+        const launcher = page.locator('#assistant-launcher');
+        const stored = () => page.evaluate(() => localStorage.getItem('kontora-chat-position'));
+        const geometry = () => page.evaluate(() => {
+          const screen = termState.term?.element?.querySelector('.xterm-screen')?.getBoundingClientRect();
+          const button = document.getElementById('assistant-launcher').getBoundingClientRect();
+          const offsets = { right: innerWidth - button.right, bottom: innerHeight - button.bottom };
+          if (!screen?.height || !Alpine.$data(document.body).terminalOpen) return { offsets };
+          const statusTop = screen.bottom - 4 * screen.height / termState.term.rows;
+          return { offsets, gap: statusTop - button.bottom, overlapsColumns: button.left < screen.right && button.right > screen.left };
+        });
+        await openTerminalSubject(page, id);
+        await terminalGridFits(page, fixture);
+        await expect.poll(async () => (await geometry()).gap >= 8, { message: 'The default spot clears the last 4 rows' }).toBe(true);
+        const raised = await geometry();
+        // The epic page keeps a rail beside its terminal card.
+        if (kind === 'ticket') assert.equal(raised.overlapsColumns, true, 'The button sits over the grid columns, so only the row limit keeps the status visible');
+        assert.equal(raised.offsets.right, 20);
+        assert.equal(await stored(), null, 'Rendering over a terminal does not save a position');
+
+        const box = await launcher.boundingBox();
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(box.x + box.width / 2, 899, { steps: 4 });
+        await page.mouse.up();
+        await expect(page.locator('#assistant-pane')).toBeHidden();
+        const dropped = await geometry();
+        assert.ok(dropped.gap >= 8 && dropped.gap < 9, `The drag stops at the limit: ${JSON.stringify(dropped)}`);
+        assert.deepEqual(JSON.parse(await stored()), dropped.offsets, 'The saved offsets equal the displayed offsets');
+
+        await page.evaluate(() => localStorage.setItem('kontora-chat-position', JSON.stringify({ right: 20, bottom: 20 })));
+        await page.reload();
+        await ready(page);
+        await backToBoard(page);
+        await openTerminalSubject(page, id);
+        await terminalGridFits(page, fixture);
+        await expect.poll(async () => (await geometry()).gap >= 8).toBe(true);
+        await backToBoard(page);
+        await expect.poll(async () => (await geometry()).offsets).toEqual({ right: 20, bottom: 20 });
+        assert.equal(await stored(), JSON.stringify({ right: 20, bottom: 20 }));
+      }, { preserveChatStorage: true });
+    });
+  }
+
   test('desktop Session Details copy buttons receive clicks over the terminal', async t => {
     const record = ticket('kon-live', liveTitle, {
       status: 'in_progress', started_at: stamp, stage: 'code', branch: liveBranch, last_log: '/fixtures/logs/kon-live/code.log',

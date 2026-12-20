@@ -89,6 +89,86 @@ for (const reason of ['pointercancel', 'lostpointercapture', 'collapse', 'destro
   });
 }
 
+const desktopTerminal = { isMobile: false, terminalOpen: true, terminalWanted: () => true, terminalStatusClearance: 100 };
+for (const [name, stored, extra, launcherPos, windowPos] of [
+  ['default spot', null, {}, [20, 20], [20, 20]],
+  ['far corner', '{"right":9000,"bottom":9000}', {}, [1220, 840], [824, 252]],
+  ['negative offsets', '{"right":-5,"bottom":-5}', {}, [8, 8], [8, 8]],
+  ['high button keeps its own limit', '{"right":130,"bottom":600}', {}, [130, 600], [130, 252]],
+  ['terminal minimum', null, desktopTerminal, [20, 108], [20, 20]],
+  ['saved spot above the terminal minimum', '{"right":130,"bottom":600}', desktopTerminal, [130, 600], [130, 252]],
+  ['terminal not wanted', null, { ...desktopTerminal, terminalWanted: () => false }, [20, 20], [20, 20]],
+  ['terminal closed', null, { ...desktopTerminal, terminalOpen: false }, [20, 20], [20, 20]],
+  ['unmeasured grid', null, { ...desktopTerminal, terminalStatusClearance: 0 }, [20, 20], [20, 20]],
+  ['phone layout', null, { ...desktopTerminal, isMobile: true }, [20, 20], [20, 20]],
+  ['viewport top wins over the terminal minimum', null, { ...desktopTerminal, terminalStatusClearance: 2000 }, [20, 840], [20, 20]],
+]) {
+  test(`Floating launcher clamps the shared position: ${name}`, t => {
+    const { state, writes } = floatingFixture(t, stored);
+    Object.assign(state, extra);
+    const px = ([right, bottom]) => ({ right: right + 'px', bottom: bottom + 'px' });
+    assert.deepEqual(state.assistantLauncherStyle(), px(launcherPos));
+    assert.deepEqual(state.assistantFloatingStyle(), px(windowPos));
+    assert.deepEqual(writes, [], 'rendering never rewrites the saved position');
+  });
+}
+
+test('Floating launcher separates clicks from drags and shares the saved position with the window', t => {
+  const { state, pointer, writes, captured } = floatingFixture(t, null);
+  let toggles = 0;
+  state.toggleAssistant = () => { toggles++; };
+  const launcherDown = (extra = {}) => state.assistantFloatingPosition(pointer({ target: { closest: () => ({}) }, ...extra }), 'launcher');
+
+  launcherDown();
+  assert.deepEqual(captured, [1], 'the launcher is itself a button, so a press on it starts a drag');
+  state.assistantFloatingMove(pointer({ clientX: 703 }));
+  state.assistantFloatingMove(pointer({ clientX: 698, clientY: 402 }));
+  assert.deepEqual(state.assistantLauncherStyle(), { right: '20px', bottom: '20px' }, 'movement under 4px is not a drag');
+  state.assistantFloatingEnd(pointer({ type: 'pointerup' }));
+  state.assistantLauncherClick({ detail: 1 });
+  assert.equal(toggles, 1, 'a small movement is a click');
+  assert.deepEqual(writes, []);
+
+  launcherDown();
+  state.assistantFloatingMove(pointer({ clientX: 697, clientY: 397 }));
+  assert.deepEqual(state.assistantLauncherStyle(), { right: '23px', bottom: '23px' });
+  state.assistantFloatingMove(pointer({ clientX: 590, clientY: 330 }));
+  state.assistantFloatingEnd(pointer({ type: 'pointerup' }));
+  state.assistantLauncherClick({ detail: 1 });
+  assert.equal(toggles, 1, 'the click after a drag does not open the chat');
+  assert.deepEqual(writes, [{ right: 130, bottom: 90 }]);
+  assert.deepEqual(state.assistantFloatingStyle(), { right: '130px', bottom: '90px' }, 'the window opens at the button corner');
+  state.assistantLauncherClick({ detail: 1 });
+  assert.equal(toggles, 2, 'only the click that ends a drag is dropped');
+
+  for (const [label, next] of [
+    ['keyboard activation', () => state.assistantLauncherClick({ detail: 0 })],
+    ['the next press', () => { launcherDown(); state.assistantFloatingEnd(pointer({ type: 'pointerup' })); state.assistantLauncherClick({ detail: 1 }); }],
+  ]) {
+    const before = toggles;
+    launcherDown();
+    state.assistantFloatingMove(pointer({ clientX: 680 }));
+    state.assistantFloatingEnd(pointer({ type: 'pointerup' }));
+    next();
+    assert.equal(toggles, before + 1, `${label} opens the chat after a drag that sent no click`);
+  }
+
+  Object.assign(state, desktopTerminal);
+  writes.length = 0;
+  const start = parseFloat(state.assistantLauncherStyle().bottom);
+  launcherDown();
+  state.assistantFloatingMove(pointer({ clientY: 400 + start }));
+  assert.deepEqual(state.assistantLauncherStyle().bottom, '108px', 'a drag toward the bottom stops at the terminal limit');
+  state.assistantFloatingEnd(pointer({ type: 'pointerup' }));
+  assert.equal(writes.at(-1).bottom, 108, 'the saved bottom equals the displayed bottom');
+
+  state.assistantFloatingPosition(pointer());
+  state.assistantFloatingMove(pointer({ clientX: 600, clientY: 300 }));
+  state.assistantFloatingEnd(pointer({ type: 'pointerup' }));
+  const saved = writes.at(-1);
+  assert.deepEqual(state.assistantLauncherStyle(), { right: saved.right + 'px', bottom: saved.bottom + 'px' }, 'a collapsed window leaves the button at its corner');
+});
+
 const press = (state, init = {}) => {
   const result = { prevented: false, stopped: false };
   state.assistantComposerKey({ key: 'Enter', preventDefault() { result.prevented = true; }, stopPropagation() { result.stopped = true; }, ...init });

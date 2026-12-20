@@ -2458,10 +2458,11 @@ html, body { overflow-x:clip; }
 }
 .chat-new-divider::before { content:''; height:1px; flex:1; background:rgba(var(--chat-new-divider),.55); }
 #assistant-launcher {
-  position:fixed; right:max(20px,env(safe-area-inset-right)); bottom:max(20px,env(safe-area-inset-bottom)); z-index:40;
+  position:fixed; z-index:40; cursor:grab; touch-action:none;
   display:grid; place-items:center; width:52px; height:52px; border:1px solid rgb(var(--edge-hover)); border-radius:15px;
   color:hsl(var(--pipe-h)); background:rgb(var(--surface-rail)); box-shadow:0 22px 54px -16px rgb(0 0 0 / .8);
 }
+#assistant-launcher:active { cursor:grabbing; }
 #assistant-launcher:hover { background:rgb(var(--surface-900)); }
 body:has(#assistant-launcher, #assistant-pane) :is(#stats-view, #settings-view .settings-content-pane > .routed-form-scroll) {
   padding-bottom:88px;

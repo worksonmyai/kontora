@@ -25,12 +25,16 @@ func TestStatsCacheResultsAreBounded(t *testing.T) {
 	// project and pipeline reach the key straight from the query string, so a
 	// page on another origin can ask for as many distinct ones as it likes.
 	for i := range statsCacheMax + 20 {
-		c.store(fmt.Sprintf("98\x00p%d\x00", i), now.Add(time.Duration(i)*time.Millisecond), web.StatsInfo{})
+		c.result(fmt.Sprintf("98\x00p%d\x00", i), now.Add(time.Duration(i)*time.Millisecond), func() web.StatsInfo {
+			return web.StatsInfo{Live: stats.Live{Running: i}}
+		})
 	}
 	assert.LessOrEqual(t, len(c.results), statsCacheMax)
 
-	_, ok := c.result(fmt.Sprintf("98\x00p%d\x00", statsCacheMax+19), now.Add(time.Second))
-	assert.True(t, ok, "the newest entry survives; the oldest are the ones dropped")
+	newest := c.result(fmt.Sprintf("98\x00p%d\x00", statsCacheMax+19), now.Add(time.Second), func() web.StatsInfo {
+		return web.StatsInfo{}
+	})
+	assert.Equal(t, statsCacheMax+19, newest.Live.Running, "the newest entry survives; the oldest are the ones dropped")
 }
 
 func TestStatsCacheSidecar(t *testing.T) {
@@ -50,35 +54,27 @@ func TestStatsCacheSidecar(t *testing.T) {
 		c := newStatsCache()
 		path := filepath.Join(dir, "live.0.events.json")
 
-		_, _, ok := c.sidecar(path, false)
+		_, ok := c.sidecarMetadata(path, false)
 		require.False(t, ok, "nothing written yet")
 
 		write("live.0.events.json", 42)
-		_, usage, ok := c.sidecar(path, false)
-		require.True(t, ok)
-		require.NotNil(t, usage)
-		assert.Equal(t, 42, usage.In)
-
 		metadata, ok := c.sidecarMetadata(path, false)
 		require.True(t, ok)
 		require.NotNil(t, metadata.Usage)
 		assert.Equal(t, 42, metadata.Usage.Input, "the cache retains raw disjoint usage")
 	})
 
-	t.Run("a run that has ended and wrote no tape is remembered", func(t *testing.T) {
+	t.Run("cost and Today notice a late tape for a completed run", func(t *testing.T) {
 		c := newStatsCache()
 		path := filepath.Join(dir, "ended.0.events.json")
 
-		_, _, ok := c.sidecar(path, true)
+		_, ok := c.sidecarMetadata(path, true)
 		require.False(t, ok)
-
-		// The tape is written before the history row that names the run, so a
-		// completed run with no sidecar never gains one. Remembering that is
-		// what keeps an install whose agent writes no tapes from re-issuing the
-		// same failing stat on every poll, for every run it ever made.
 		write("ended.0.events.json", 7)
-		_, _, ok = c.sidecar(path, true)
-		assert.False(t, ok, "the absence is cached, not re-checked")
+		metadata, ok := c.sidecarMetadata(path, true)
+		require.True(t, ok)
+		require.NotNil(t, metadata.Usage)
+		assert.Equal(t, 7, metadata.Usage.Input)
 	})
 }
 

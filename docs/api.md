@@ -157,6 +157,10 @@ does not report a matching `tickets_dir`, the TUI opens read-only file mode. If
 a refresh detects a different board later, the TUI disables attachment until
 you restart it. Explicit remote clients do not require these identity fields.
 
+### Stats
+
+`GET /api/stats` caches each result for 10 seconds. For completed runs, Stats checks the ticket's log directory before reusing usage totals. New, removed or replaced files change the directory. Edits to file contents in place can take five minutes plus the result cache interval to appear. Today and ticket cost requests still check the files directly.
+
 ### Today
 
 Today uses the daemon's local calendar day. Activity from secondary ticket

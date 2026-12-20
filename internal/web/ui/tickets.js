@@ -1,5 +1,6 @@
 import { normalizeProjectPath } from './create.js';
 import { parsePRLink } from './pr_field.js';
+import { loadScreen } from './screens.js';
 import { storedTicketPR } from './ticket_inputs.js';
 import { buildWorkflowGraph, conditionLabel, isPluginWaitKind, pluginWaitDescription, workflowShortID as shortWorkflowID, workflowWaitOutput } from './workflow_graph.js';
 
@@ -77,10 +78,29 @@ function copyWithSelection(text) {
 export function kontoraTickets() {
   // Resolves the first load's wait for the event stream; null once released.
   let initialSnapshot = null;
-  let startupDetail;
-  function discardStartupDetail() {
-    startupDetail?.controller.abort();
-    startupDetail = null;
+  const startupReads = new Map();
+  function startRead(url, options = {}) {
+    const controller = new AbortController();
+    const response = fetch(url, { ...options, signal: controller.signal, priority: 'high' }).catch(() => null);
+    startupReads.set(url, { controller, response, body: options.body, method: options.method });
+  }
+  function preloadRoute(app) {
+    const route = app.parseHash(location.hash);
+    if (route.view === 'board' && route.ticketId && !route.source) {
+      const ticket = { id: route.ticketId };
+      startRead(app.ticketURL(ticket) + '?view=' + app.ticketOpeningView(ticket));
+      return;
+    }
+    startRead('/api/board/activity');
+    if (route.view !== 'board' || route.ticketId || route.epicId || app.createLink?.()) return;
+    app.mobileColumnKey = route.columnKey || '';
+    app._deriveColumns();
+    const plan = app.scopedBoardPlan({ startup: true });
+    if (plan) startRead('/api/board/query', app.boardRequestOptions(app.boardSnapshotQuery(plan)));
+  }
+  function discardStartupReads() {
+    for (const read of startupReads.values()) read.controller.abort();
+    startupReads.clear();
   }
   let primaryFlight = null;
   let primaryAgain = false;
@@ -152,9 +172,12 @@ export function kontoraTickets() {
 
     async readTicketJSON(url, signal, message, current = () => !this._appDestroyed, options = {}) {
       signal.throwIfAborted();
-      const early = startupDetail?.url === url && !options.method && !options.cache ? startupDetail : null;
+      // A filter or column can change during replay. Only reuse the exact
+      // request the current route would send.
+      const candidate = !initialSnapshot && !options.cache && startupReads.get(url);
+      const early = candidate && candidate.body === options.body && candidate.method === options.method ? candidate : null;
       if (early) {
-        startupDetail = null;
+        startupReads.delete(url);
         signal.addEventListener('abort', () => early.controller.abort(), { once: true });
       }
       const response = (early && await early.response) || await fetch(url, { ...options, signal });
@@ -193,6 +216,7 @@ export function kontoraTickets() {
       clearTimeout(activityTimer);
       activityTimer = null;
       this.needsAuth = true;
+      discardStartupReads();
       this._disconnectSSE();
       this._releaseInitialSnapshot();
       for (const controller of reads) controller.abort(new Error('Sign-in required'));
@@ -221,7 +245,7 @@ export function kontoraTickets() {
       // A page in the back/forward cache can keep an HTTP connection open until eviction.
       const hide = () => {
         pageHidden = true;
-        discardStartupDetail();
+        discardStartupReads();
         this._disconnectSSE();
       };
       const show = event => {
@@ -240,7 +264,7 @@ export function kontoraTickets() {
     },
 
     destroyTicketRefresh() {
-      discardStartupDetail();
+      discardStartupReads();
       this._disconnectSSE();
       clearTimeout(activityTimer);
       activityTimer = null;
@@ -496,32 +520,23 @@ export function kontoraTickets() {
       this.$watch('automationsEditing', syncAutomationTerminal);
       this._bindGlobalEvents();
       this.setupAgentPicker();
-      // Every startup request is a round trip, which costs most on a phone
-      // talking to a remote daemon, so they overlap. The ticket snapshots wait
-      // for the stream to open: a snapshot taken after the subscription misses
-      // no event, so the first open needs no second copy of every list. A
-      // stream that does not open in time (a proxy holding its headers) must
-      // not hold the board; its late open resynchronizes as any reconnect does.
       this._holdBackgroundReads();
       const subscribed = new Promise(resolve => { initialSnapshot = resolve; });
       this.setupTicketRefresh();
       const entry = this.parseHash(location.hash);
-      const direct = entry.view === 'board' && entry.ticketId && !entry.source && document.getElementById?.('startup-config');
-      if (!direct) this.connectSSE();
+      // Templates are static. Only the router may activate one after sign-in.
+      void loadScreen(entry.view)?.catch(() => {});
+      const preloaded = document.getElementById?.('startup-config');
+      if (!preloaded) this.connectSSE();
       let after;
       const config = this.readTicketColumnConfig({ reportError: true, onSnapshot: cursor => { after = cursor; } });
-      if (direct) {
+      if (preloaded) {
         await config;
         if (this._appDestroyed) return;
         if (initialSnapshot && !pageHidden && !this._eventSource && !this.needsAuth) {
-          if (after && this.parseHash(location.hash).ticketId === entry.ticketId) {
-            // Replay invalidates this speculative read before the router can adopt it.
-            const ticket = { id: entry.ticketId };
-            const url = this.ticketURL(ticket) + '?view=' + this.ticketOpeningView(ticket);
-            const controller = new AbortController();
-            const response = fetch(url, { signal: controller.signal, priority: 'high' }).catch(() => null);
-            startupDetail = { url, controller, response };
-          }
+          // The cursor precedes these reads. An intervening event or a replay
+          // gap discards them before the route can see their contents.
+          if (after) preloadRoute(this);
           this.connectSSE({ after });
         }
       }
@@ -578,7 +593,7 @@ export function kontoraTickets() {
         });
       } else this._startBackgroundReads();
       void Promise.allSettled([route, backgroundReads.get('assistant').promise]).then(() => { backgroundShared = false; });
-      const routed = await Promise.resolve(route).finally(discardStartupDetail);
+      const routed = await Promise.resolve(route).finally(discardStartupReads);
       if (this._appDestroyed || this.needsAuth) return;
       if (createLink && routed !== false) this.applyCreateLink(createLink);
       this._boardScopeStarting = false;
@@ -1388,7 +1403,7 @@ export function kontoraTickets() {
       this._eventSource = es;
       const fallback = () => {
         if (!current() || openWaitTimer === null) return;
-        discardStartupDetail();
+        discardStartupReads();
         clearOpenWait();
         if (initialSnapshot) this._releaseInitialSnapshot();
         else void this.resyncTickets();
@@ -1400,7 +1415,7 @@ export function kontoraTickets() {
       }, SSE_OPEN_WAIT_MS);
       const on = (type, fn) => es.addEventListener(type, event => {
         if (!current()) return;
-        if (type !== 'caught_up' && type !== 'open') discardStartupDetail();
+        if (type !== 'caught_up' && type !== 'open') discardStartupReads();
         fn(event);
       });
       if (after) on('reset', () => {

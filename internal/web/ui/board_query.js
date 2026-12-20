@@ -39,8 +39,8 @@ export function kontoraBoardQuery() {
     boardPageLoading: false,
     boardQueryDirty: true,
 
-    scopedBoardPlan() {
-      if (!this.boardScoped || this._boardScopeStarting || this.currentView !== 'board') return null;
+    scopedBoardPlan({ startup = false } = {}) {
+      if (!this.boardScoped || (this._boardScopeStarting && !startup) || this.currentView !== 'board') return null;
       if (this._boardTicketNavigation === this._navigationSeq) return null;
       if (this.isMobile ? !this.mobileBoardListVisible() : this.selectedTicket || this.selectedEpic) return null;
       const { textQuery, ...view } = this.isMobile ? this.mobileScopedBoardRequest() : {
@@ -138,7 +138,7 @@ export function kontoraBoardQuery() {
       const refreshSources = retryPending;
       retryPending = false;
       const current = () => firstRead === request && !controller.signal.aborted && !this._appDestroyed && !this.needsAuth && plan.key === this.scopedBoardSignature();
-      request.promise = this.readBoardQuery({ ...plan.query, excluded: plan.excluded, windows: plan.windows, ...(refreshSources && { retry: true }) }, controller, current)
+      request.promise = this.readBoardQuery(this.boardSnapshotQuery(plan, refreshSources), controller, current)
         .then(async data => {
           if (!current()) return;
           const assembled = await this._restorePhoneBoardDepth(plan, data, controller, current);
@@ -159,9 +159,17 @@ export function kontoraBoardQuery() {
       return request.promise;
     },
 
+    boardSnapshotQuery(plan, retry = false) {
+      return { ...plan.query, excluded: plan.excluded, windows: plan.windows, ...(retry && { retry: true }) };
+    },
+
+    boardRequestOptions(body) {
+      return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+    },
+
     readBoardQuery(body, controller, current) {
       return this.ticketRead(signal => this.readTicketJSON('/api/board/query', signal, 'Failed to load board', current,
-        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), controller);
+        this.boardRequestOptions(body)), controller);
     },
 
     async _restorePhoneBoardDepth(plan, data, controller, current) {

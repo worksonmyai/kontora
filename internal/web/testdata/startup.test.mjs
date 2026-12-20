@@ -874,13 +874,72 @@ test('config refresh updates the idle tab, and theme changes recolor the favicon
   assert.match(decodeURIComponent(h.favicon.href), /<rect .*fill='hsl\(202 80% 35%\)'/);
 });
 
+function preloaded(options) {
+  const h = harness({ ...options, readConfig: config => ({
+    ...json(config), headers: new Headers({ 'X-Kontora-Event-Cursor': 'fixture.42' }),
+  }) });
+  const get = h.document.getElementById;
+  h.document.getElementById = id => id === 'startup-config' ? {} : get(id);
+  return h;
+}
+
+for (const [hash, width, view] of [['#/', 1200, 'desktop'], ['#/', 390, 'phone-home'], ['#/column/open', 390, 'phone-column'], ['#/archive', 1200, null]]) {
+  test(`preloaded ${view || 'archive'} starts counters and visible board windows alongside replay`, async () => {
+    const h = preloaded({ hash, width });
+    const init = h.state.init();
+    await settle();
+    const early = ['/api/config', ACTIVITY, ...(view ? [BOARD] : [])];
+    assert.deepEqual(h.requests, early);
+    if (view) assert.equal(h.boardRequests[0].view, view);
+    assert.equal(h.state.scopedBoard, null);
+    assert.equal(h.state.loading, true);
+    h.streams[0].emit('caught_up');
+    await init;
+    await h.flushWork();
+    for (const url of early) assert.equal(h.count(url), 1, url);
+    if (view) assert.deepEqual(ids(h.state.tickets), ['kon-1']);
+    else assert.deepEqual(ids(h.state.archiveRows), ['archived']);
+  });
+}
+
+for (const change of ['event', 'filter', 'pagehide', '401']) {
+  test(`preloaded board handles ${change} before replay finishes`, async () => {
+    let early;
+    const h = preloaded({ background: true, read(url, options) {
+      if (url !== BOARD || early) return;
+      early = options.signal;
+      if (change === '401') return { ok: false, status: 401 };
+    } });
+    const init = h.state.init();
+    await settle();
+    h.tickets.get('kon-1').title = 'After subscription';
+    if (change === 'event') h.streams[0].emit('ticket_updated', h.tickets.get('kon-1'));
+    if (change === 'filter') {
+      h.state.searchQuery = 'after';
+      h.state.boardFilterWriteURL();
+    }
+    if (change === 'pagehide') {
+      h.dispatch('pagehide', { persisted: true });
+      h.dispatch('pageshow', { persisted: true });
+      h.streams[1].emit('open');
+    } else h.streams[0].emit('caught_up');
+    await init;
+    await h.flushWork();
+    if (change === '401') {
+      assert.equal(h.state.needsAuth, true);
+      assert.deepEqual(background(h), none);
+      assert.equal(h.count(BOARD), 1);
+    } else {
+      assert.equal(early.aborted, true);
+      assert.equal(h.count(BOARD), 2);
+      assert.equal(h.state.tickets[0]?.title, 'After subscription');
+    }
+  });
+}
+
 for (const replay of ['clean', 'event', 'reset', 'timeout']) {
   test(`preloaded config starts a direct ticket alongside replay: ${replay}`, async () => {
-    const h = harness({ hash: '#/t/kon-detail', readConfig: config => ({
-      ...json(config), headers: new Headers({ 'X-Kontora-Event-Cursor': 'fixture.42' }),
-    }) });
-    const get = h.document.getElementById;
-    h.document.getElementById = id => id === 'startup-config' ? {} : get(id);
+    const h = preloaded({ hash: '#/t/kon-detail' });
     const init = h.state.init();
     await settle();
     assert.equal(h.streams[0].url, '/api/events?startup=1&after=fixture.42');

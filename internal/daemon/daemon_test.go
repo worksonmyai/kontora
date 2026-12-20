@@ -4764,6 +4764,7 @@ func TestActivityFollowsTheRunningStage(t *testing.T) {
 }
 
 func TestMaterializeSessionEvents(t *testing.T) {
+	d := new(Daemon)
 	sessionLine := `{"type":"assistant","message":{"model":"m1","content":[{"type":"text","text":"hi"}]}}` + "\n"
 
 	t.Run("writes a tape atomically", func(t *testing.T) {
@@ -4772,7 +4773,7 @@ func TestMaterializeSessionEvents(t *testing.T) {
 		require.NoError(t, os.WriteFile(session, []byte(sessionLine), 0o644))
 
 		out := filepath.Join(dir, "logs", "step1.0.events.json")
-		returned, err := materializeSessionEvents(session, false, out, logfmt.Usage{})
+		returned, err := d.materializeSessionEvents(session, false, out, logfmt.Usage{})
 		require.NoError(t, err)
 		assert.Equal(t, "m1", returned.Model, "the parsed tape is returned for the token metrics")
 
@@ -4798,7 +4799,7 @@ func TestMaterializeSessionEvents(t *testing.T) {
 		require.NoError(t, os.WriteFile(blocker, nil, 0o644))
 
 		require.NoError(t, materializeSessionLog(session, false, logFile))
-		_, err := materializeSessionEvents(session, false, filepath.Join(blocker, "step1.0.events.json"), logfmt.Usage{})
+		_, err := d.materializeSessionEvents(session, false, filepath.Join(blocker, "step1.0.events.json"), logfmt.Usage{})
 		require.Error(t, err)
 		assert.FileExists(t, logFile)
 	})
@@ -4811,7 +4812,7 @@ func TestMaterializeSessionEvents(t *testing.T) {
 
 		out := filepath.Join(dir, "logs", "step1.1.events.json")
 		prior := logfmt.Usage{Input: 1000, Output: 200, CacheCreate: 50, CacheRead: 250}
-		returned, err := materializeSessionEvents(session, false, out, prior)
+		returned, err := d.materializeSessionEvents(session, false, out, prior)
 		require.NoError(t, err)
 
 		want := logfmt.Usage{Input: 300, Output: 30, CacheCreate: 5, CacheRead: 10}

@@ -108,7 +108,8 @@ export function kontoraAssistant(botID = '', floating = false) {
   const botChatPath = botID && '/api/bots/' + encodeURIComponent(botID) + '/chat';
   const chatPath = id => botChatPath || threadPath + '/' + encodeURIComponent(id);
   const mentionLane = botID ? 'bot-mention' : 'assistant-mention';
-  let presentationBound = false, chatWasVisible = false;
+  let presentationBound = false, chatWasVisible = false, visibilityListener;
+  let badgeTag = '', earlier = null;
   let configSeq = 0, threadsSeq = 0;
   const readRequests = new Set();
   let autonomySeed = assistantStored('kontora-assistant-autonomy-seed', null);
@@ -174,6 +175,8 @@ export function kontoraAssistant(botID = '', floating = false) {
 
     _assistantPoll: null,
     _assistantCursor: 0,
+    _assistantOffset: 0,
+    _assistantPriorTime: null,
     _assistantActivityLoaded: false,
     _assistantETag: '',
     _assistantSelectionSeq: 0,
@@ -300,11 +303,22 @@ export function kontoraAssistant(botID = '', floating = false) {
       this.assistantNewDivider = null;
     },
 
+    _assistantBadgeOnly() {
+      return !this.assistantOpen || globalThis.document?.hidden ||
+        (!botID && !this.isMobile && (!!this.assistantActiveBot || this.assistantFloatingAvailable?.() === false));
+    },
+
+    _assistantWatchVisibility() {
+      this.$watch?.('assistantChatVisible()', () => this._assistantChatVisibilityChanged());
+      visibilityListener = () => this._assistantChatVisibilityChanged();
+      globalThis.document?.addEventListener?.('visibilitychange', visibilityListener);
+    },
+
     _assistantChatVisibilityChanged() {
       if (!this.assistantChatVisible()) {
         this._assistantLeaveReadView();
         this._assistantCloseStream();
-      } else {
+      } else if (!lane.flight || lane.flight.badge || this._assistantETag) {
         this._assistantETag = '';
         void this._assistantResume();
       }
@@ -317,11 +331,15 @@ export function kontoraAssistant(botID = '', floating = false) {
         return;
       }
       const firstOpening = !chatWasVisible;
-      chatWasVisible = true;
-      if (!data.unread || !data.read_through) return;
-      if (firstOpening && !this.isMobile && botTurnJump === null && botTurnScrollTop === null) {
+      if (firstOpening && data.unread && data.read_through && !this.isMobile && botTurnJump === null && botTurnScrollTop === null) {
         const rows = this._assistantHistoryRows();
         const index = rows.findIndex(row => row.key === data.first_unread);
+        const event = /^e(\d+)$/.exec(data.first_unread);
+        if ((event && Number(event[1]) < this._assistantOffset) || (index >= 0 && index < history.first)) {
+          // Do not acknowledge the snapshot until we can place its divider.
+          this._assistantRequestEarlier(event ? Number(event[1]) : 0);
+          return;
+        }
         if (index >= 0) {
           this.assistantNewDivider = { key: data.first_unread, count: data.unread };
           this._assistantStick = false;
@@ -334,7 +352,8 @@ export function kontoraAssistant(botID = '', floating = false) {
           });
         }
       }
-      this._assistantMarkRead(data.read_through);
+      chatWasVisible = true;
+      if (data.unread && data.read_through) this._assistantMarkRead(data.read_through);
     },
 
     _assistantMarkRead(through) {
@@ -411,7 +430,7 @@ export function kontoraAssistant(botID = '', floating = false) {
     // measures the unread divider or the requested bot turn.
     _assistantRevealRow(index, place) {
       this.assistantWindow = Math.max(this.assistantWindow, this._assistantHistoryRows().length - index);
-      this._assistantJumpPage = Math.floor(index / ASSISTANT_PAGE);
+      this._assistantJumpPage = Math.floor((this._assistantOffset + index) / ASSISTANT_PAGE);
       this.$nextTick(() => {
         this._assistantJumpPage = null;
         place();
@@ -437,10 +456,14 @@ export function kontoraAssistant(botID = '', floating = false) {
 
     _assistantPlaceBotTurn() {
       const turn = botTurnJump;
-      if (turn === null) return;
+      if (turn === null || (!this._assistantActivityLoaded && !this.assistantEvents.length)) return;
       const rows = this._assistantHistoryRows();
       const index = rows.findIndex(row => row.msg?.n === turn);
       if (index < 0) return;
+      if (index < history.first) {
+        this._assistantRequestEarlier(0);
+        return;
+      }
       const context = this._assistantContextToken();
       this._assistantRevealRow(index, () => {
         if (!this._assistantContextCurrent(context) || botTurnJump !== turn) return;
@@ -485,7 +508,7 @@ export function kontoraAssistant(botID = '', floating = false) {
         }
       });
       this.$watch?.('botsChatHighlight', turn => this.assistantBotFocusTurn(turn));
-      this.$watch?.('assistantChatVisible()', () => this._assistantChatVisibilityChanged());
+      this._assistantWatchVisibility();
       this.$watch?.('_assistantChatUpdate', () => {
         if (!this.assistantChatVisible()) this._assistantLeaveReadView();
         else void this._loadAssistantActivity({ fresh: true });
@@ -504,7 +527,7 @@ export function kontoraAssistant(botID = '', floating = false) {
         presentationBound = true;
         // Alpine can remove the outgoing composer's blur handler before teardown dispatches blur.
         this.$watch('isMobile', () => this.assistantCompositionReset());
-        this.$watch('assistantChatVisible()', () => this._assistantChatVisibilityChanged());
+        this._assistantWatchVisibility();
         if (this.assistantFloatingAvailable) this.$watch('assistantFloatingAvailable()', available => {
           if (!available) this.assistantFloatingEnd();
         });
@@ -513,10 +536,17 @@ export function kontoraAssistant(botID = '', floating = false) {
       await this._assistantRefreshConfig();
       if (!this._assistantContextCurrent(context) || this.assistantViewIntent || this.assistantDraft) return;
       const last = assistantStored('kontora-assistant-thread', '');
+      const threads = this.assistantLoadThreads({ join: true });
       if (last && (this.assistantEnabled() || last.startsWith('k'))) {
-        await this.assistantSelectThread(last, { quiet: true });
+        // The thread list tells the closed launcher whether to poll for approvals.
+        let summary;
+        if (this._assistantBadgeOnly()) {
+          await threads;
+          if (!this._assistantContextCurrent(context) || this.assistantViewIntent || this.assistantDraft) return;
+          summary = this.assistantThreads.find(thread => thread.id === last);
+        }
+        await this.assistantSelectThread(last, { quiet: true, summary });
       }
-      this.assistantLoadThreads({ join: true });
     },
 
     // Re-read GET /api/assistant. Called from init and again on every
@@ -610,6 +640,8 @@ export function kontoraAssistant(botID = '', floating = false) {
     _assistantRetireActivity() {
       lane.epoch++;
       lane.again = false;
+      earlier = null;
+      badgeTag = '';
       this._assistantSelecting = false;
       this.companionBusy = false;
       const flight = lane.flight;
@@ -626,6 +658,7 @@ export function kontoraAssistant(botID = '', floating = false) {
 
     assistantDestroy() {
       lane.destroyed = true;
+      if (visibilityListener) globalThis.document?.removeEventListener?.('visibilitychange', visibilityListener);
       this.closeAssistant({ persist: !botID && !this.isMobile && !this.uiBB });
       if (botID) this.ticketLookupCancel?.(mentionLane);
       lane.resolved.clear();
@@ -676,7 +709,10 @@ export function kontoraAssistant(botID = '', floating = false) {
       const seq = this._navigationSeq;
       this.$nextTick(() => {
         if (seq === this._navigationSeq && this.isMobile && this.currentView === 'assistant' && !this.interactionOwner?.()) {
-          this.$refs?.mobileAssistantTitle?.focus({ preventScroll: true });
+          // A fast tap can start text composition before the route finishes mounting.
+          if (!globalThis.document?.activeElement?.closest?.('#assistant-page')) {
+            this.$refs?.mobileAssistantTitle?.focus({ preventScroll: true });
+          }
         }
       });
     },
@@ -719,7 +755,16 @@ export function kontoraAssistant(botID = '', floating = false) {
       try {
         const res = await this._assistantFetch(threadPath, undefined, current);
         const data = await res.json();
-        if (current()) this.assistantThreads = data?.threads || [];
+        if (!current()) return;
+        this.assistantThreads = data?.threads || [];
+        // Another client can start a turn while this launcher is idle.
+        if (this._assistantBadgeOnly() && this.assistantThread && !this._assistantSelecting && !this.assistantStreaming &&
+            this.assistantThreads.some(t => t.id === this.assistantThread.id && t.running)) {
+          badgeTag = '';
+          this.assistantThread.running = true;
+          this._assistantSetStreaming(true);
+          void this._loadAssistantActivity();
+        }
       } catch { /* Keep the last usable badge count. */ }
     },
 
@@ -803,8 +848,12 @@ export function kontoraAssistant(botID = '', floating = false) {
       this._assistantCloseStream();
       this._assistantClearPartial();
       try {
-        const res = await this._assistantFetch(threadPath + '/' + encodeURIComponent(id), undefined, current);
-        const thread = await res.json();
+        let thread;
+        if (opts?.summary) thread = { ...opts.summary };
+        else {
+          const res = await this._assistantFetch(threadPath + '/' + encodeURIComponent(id), undefined, current);
+          thread = await res.json();
+        }
         if (thread.purpose === 'companion') {
           if (quiet && this.mobileAssistantContext) {
             if (current()) this._assistantSelecting = false;
@@ -823,10 +872,9 @@ export function kontoraAssistant(botID = '', floating = false) {
         this._assistantSelecting = false;
         this._assistantAdopt(thread, thread.messages || []);
         this.assistantEvents = [];
-        this._assistantCursor = 0;
-        this._assistantActivityLoaded = false;
-        this._assistantETag = '';
+        this._assistantResetWindow();
         this.assistantView = 'thread';
+        if (quiet && !this.assistantChatVisible() && !this.assistantStreaming && !this.assistantGate) return true;
         const adopted = this._assistantContextToken();
         await this._assistantResume();
         if (!this._assistantContextCurrent(adopted)) return false;
@@ -860,6 +908,15 @@ export function kontoraAssistant(botID = '', floating = false) {
       this.assistantLoadThreads();
     },
 
+    _assistantResetWindow() {
+      this.assistantWindow = ASSISTANT_WINDOW;
+      this._assistantOffset = 0;
+      this._assistantPriorTime = null;
+      this._assistantCursor = 0;
+      this._assistantETag = '';
+      this._assistantActivityLoaded = false;
+    },
+
     // Transcript resets must preserve drafts and send/selection errors.
     _assistantEmptyThread() {
       lane.owner = {};
@@ -874,11 +931,8 @@ export function kontoraAssistant(botID = '', floating = false) {
       this._assistantLeaveReadView();
       this.assistantGate = null;
       this.assistantExpanded = Object.create(null);
-      this.assistantWindow = ASSISTANT_WINDOW;
+      this._assistantResetWindow();
       this._assistantStick = true;
-      this._assistantCursor = 0;
-      this._assistantETag = '';
-      this._assistantActivityLoaded = false;
       this._assistantResetReadRecovery();
       lane.resolved.clear();
       history = { events: null, messages: null, rows: [], visible: null, start: -1 };
@@ -901,13 +955,10 @@ export function kontoraAssistant(botID = '', floating = false) {
         partialSettled = false;
         this._assistantSetStreaming(false);
         this._assistantClearPartial();
-        this.assistantWindow = ASSISTANT_WINDOW;
+        this._assistantResetWindow();
         this._assistantStick = true;
-        this._assistantActivityLoaded = false;
         this.assistantExpanded = Object.create(null);
         this.assistantGate = null;
-        this._assistantCursor = 0;
-        this._assistantETag = '';
         lane.resolved.clear();
       }
       this.assistantThread = thread;
@@ -1090,7 +1141,8 @@ export function kontoraAssistant(botID = '', floating = false) {
         this.assistantNewDivider = null;
         this._assistantStick = true;
         this.assistantError = null;
-        const number = botID ? this.assistantBotTurnCount() : this.assistantMessages.length;
+        // A restored summary can accept a send before its first activity read.
+        const number = botID ? this.assistantBotTurnCount() : Math.max(thread.turns || 0, this.assistantMessages.length);
         const pending = { n: number + 1, text, at: new Date().toISOString() };
         if (botID) {
           pending.submissionID = payload.submission_id;
@@ -1264,6 +1316,13 @@ export function kontoraAssistant(botID = '', floating = false) {
     _loadAssistantActivity(options) {
       if (!this.assistantThread || this._appDestroyed || lane.destroyed) return Promise.resolve();
       if (this.assistantReadError && (!this.assistantReadRetryable || this.assistantReadRetries > ASSISTANT_STREAM_BACKOFF.length || this._assistantPoll !== null)) return Promise.resolve();
+      const badge = this._assistantBadgeOnly();
+      if (lane.flight?.badge && !badge) {
+        // Opening the chat must not wait on a status-only response or its retry.
+        lane.flight.controller.abort();
+        lane.flight = null;
+        lane.again = false;
+      }
       if (lane.flight) {
         if (options?.fresh) lane.again = true;
         return lane.flight.promise;
@@ -1274,26 +1333,51 @@ export function kontoraAssistant(botID = '', floating = false) {
       this._assistantFlushFrame();
       this._assistantCloseStream({ keepTries: true });
       const context = this._assistantContextToken();
-      const flight = { controller: new AbortController(), promise: null };
+      const page = badge ? null : earlier;
+      let query = 'after=' + this._assistantCursor;
+      if (badge) query = 'limit=0&after=0';
+      else if (page) {
+        // A live read ahead of this click may have appended more events.
+        const total = this._assistantOffset + this.assistantEvents.length;
+        query = 'limit=' + Math.max(ASSISTANT_WINDOW, total - page.start) + '&after=0';
+      } else if (!this._assistantActivityLoaded && !this._assistantCursor) {
+        query = 'limit=' + ASSISTANT_WINDOW + '&after=0';
+      }
+      const flight = { controller: new AbortController(), promise: null, badge };
       lane.flight = flight;
       const current = () => lane.flight === flight && this._assistantContextCurrent(context);
       flight.promise = (async () => {
         try {
           const headers = {};
-          if (this._assistantETag) headers['If-None-Match'] = this._assistantETag;
+          // The validator describes the whole chat, not which events we have.
+          // A wider window needs its own body even on an unchanged tape.
+          const tag = badge ? badgeTag : !page && this._assistantETag;
+          if (tag) headers['If-None-Match'] = tag;
           const res = await this._assistantFetch(
-            chatPath(context.id) + '/activity?after=' + this._assistantCursor,
+            chatPath(context.id) + '/activity?' + query,
             { headers, signal: flight.controller.signal }, current,
           );
           if (!current()) return;
           if (res.status === 304) {
+            if (page) throw new Error('The daemon did not return earlier messages.');
             this._assistantResetReadRecovery();
             return;
           }
           const data = await res.json();
           if (!current()) return;
-          this._mergeAssistantActivity(data);
-          this._assistantETag = res.headers?.get?.('ETag') || '';
+          const etag = res.headers?.get?.('ETag') || '';
+          if (badge) {
+            this._assistantMergeStatus(data);
+            badgeTag = etag;
+          } else {
+            if (page) {
+              if (!Array.isArray(data?.tape?.events)) throw new Error('The daemon did not return earlier messages.');
+              earlier = null;
+            }
+            this._mergeAssistantActivity(data, page);
+            this._assistantETag = etag;
+            badgeTag = '';
+          }
           this._assistantResetReadRecovery();
         } catch (e) {
           if (!current()) return;
@@ -1318,26 +1402,13 @@ export function kontoraAssistant(botID = '', floating = false) {
       return flight.promise;
     },
 
-    // Splice the new suffix onto the events already held. The daemon sends its
-    // own cursor, which walks back over tool rows whose results arrived late.
-    _mergeAssistantActivity(data) {
-      const loaded = this._assistantActivityLoaded;
-      const botFinished = botID && this.assistantStreaming && !data.running;
-      if (!botID) this._assistantNoteScroll();
-      const previousCount = loaded && !this._assistantStick ? this._assistantHistoryRows().length : 0;
-      const events = (data.tape && data.tape.events) || [];
-      const offset = data.offset || 0;
-      // Partial-only responses can repeat the unchanged, unstable tool suffix.
-      const previous = assistantRaw(this.assistantEvents);
-      const unchanged = offset + events.length === previous.length &&
-        events.every((event, i) => assistantEqual(event, previous[offset + i]));
-      if (!unchanged) this.assistantEvents = previous.slice(0, offset).concat(events);
-      if (Array.isArray(data.runs) && !assistantEqual(this._assistantRuns, data.runs)) this._assistantRuns = data.runs;
-      this._assistantCursor = stableTapeCount(assistantRaw(this.assistantEvents));
-      // After the splice, so the swap is one paint. Before the setter, which
-      // stops the caret once the turn is over.
-      this._assistantAdoptPartial(data);
+    _assistantMergeStatus(data) {
       this._assistantSetStreaming(!!data.running);
+      if (this.assistantThread && this.assistantThread.running !== !!data.running) {
+        this.assistantThread.running = !!data.running;
+        const summary = !botID && this.assistantThreads.find(t => t.id === this.assistantThread.id);
+        if (summary) summary.running = !!data.running;
+      }
       // A hidden gate can share an accepted validator. A 304 cannot restore it after a failed decision.
       for (const [id, resolution] of lane.resolved) {
         if (Object.hasOwn(resolution, 'gate')) {
@@ -1346,17 +1417,45 @@ export function kontoraAssistant(botID = '', floating = false) {
         }
       }
       this.assistantGate = data.gate && !lane.resolved.has(data.gate.id) ? data.gate : null;
+    },
+
+    // Splice at the daemon's absolute cursor. It can rewind past a late tool
+    // result, including one before the first event in the local window.
+    _mergeAssistantActivity(data, page) {
+      const loaded = this._assistantActivityLoaded;
+      const botFinished = botID && this.assistantStreaming && !data.running;
+      if (!botID) this._assistantNoteScroll();
+      const previousCount = loaded && !this._assistantStick ? this._assistantOffset + this._assistantHistoryRows().length : 0;
+      const events = data.tape?.events || [];
+      const offset = data.offset || 0;
+      const previous = assistantRaw(this.assistantEvents);
+      const local = offset - this._assistantOffset;
+      if (page || local < 0 || (!loaded && !previous.length)) {
+        this._assistantOffset = offset;
+        this._assistantPriorTime = assistantMs(data.prior_time);
+        this.assistantEvents = events;
+      } else {
+        if (local > previous.length) throw new Error('The chat transcript has a gap.');
+        // Partial-only responses can repeat the unchanged, unstable tool suffix.
+        const unchanged = local + events.length === previous.length &&
+          events.every((event, i) => assistantEqual(event, previous[local + i]));
+        if (!unchanged) this.assistantEvents = previous.slice(0, local).concat(events);
+      }
+      if (Array.isArray(data.runs) && !assistantEqual(this._assistantRuns, data.runs)) this._assistantRuns = data.runs;
+      this._assistantCursor = this._assistantOffset + stableTapeCount(assistantRaw(this.assistantEvents));
+      // After the splice, so the swap is one paint. Before the setter, which
+      // stops the caret once the turn is over.
+      this._assistantAdoptPartial(data);
+      this._assistantMergeStatus(data);
       const botAcknowledged = botID && this._assistantReconcileBotSubmissions(data.submissions);
       if (data.messages || (botID && data.submissions)) this.assistantMessages = this._assistantMergeMessages(data.messages || []);
       if (data.autonomy && !this.companionThread()) this.assistantAutonomy = data.autonomy;
-      if (this.assistantThread) {
-        this.assistantThread.running = !!data.running;
-        if (Object.hasOwn(data, 'evidence')) this.assistantThread.evidence = data.evidence;
-      }
+      if (this.assistantThread && Object.hasOwn(data, 'evidence')) this.assistantThread.evidence = data.evidence;
       if (loaded && !this._assistantStick) {
-        this.assistantWindow += Math.max(0, this._assistantHistoryRows().length - previousCount);
+        this.assistantWindow += Math.max(0, this._assistantOffset + this._assistantHistoryRows().length - previousCount);
       }
       this._assistantActivityLoaded = true;
+      if (page?.reveal) this._assistantGrowWindow();
       if (botID) this._assistantPlaceBotTurn();
       this._assistantReadActivity(data);
       if (botFinished) void this.botsRefreshActivity?.();
@@ -1418,7 +1517,7 @@ export function kontoraAssistant(botID = '', floating = false) {
       if (typeof EventSource !== 'function') return;
       const thread = this.assistantThread;
       if (this._appDestroyed || !thread || !this.assistantOpen || lane.destroyed || lane.flight || partialSettled || !this.assistantReadRetryable) return;
-      if (!botID && this.assistantActiveBot && !this.isMobile) return;
+      if (this._assistantBadgeOnly()) return;
       if (assistantStream.es && assistantStream.threadID === thread.id) return;
       if (assistantStream.exhausted || assistantStream.retry !== null) return;
       const wait = assistantStream.retryAt - Date.now();
@@ -1570,6 +1669,7 @@ export function kontoraAssistant(botID = '', floating = false) {
     _armAssistantPoll(delay) {
       this._stopAssistantPoll();
       if (this._appDestroyed || !this.assistantThread || lane.destroyed) return;
+      if (this._assistantBadgeOnly() && !this.assistantStreaming && !this.assistantGate && delay === undefined) return;
       if (lane.flight) {
         if (delay === undefined) return;
         // An explicitly scheduled refresh supersedes an older snapshot. Normal
@@ -1617,13 +1717,15 @@ export function kontoraAssistant(botID = '', floating = false) {
       const events = assistantRaw(this.assistantEvents);
       const messages = assistantRaw(this.assistantMessages);
       const rawRuns = assistantRaw(this._assistantRuns);
-      if (history.events === events && history.messages === messages && history.runs === rawRuns) return history.rows;
-      const rows = [], previous = history.rows;
-      history = { events, messages, runs: rawRuns, rows, visible: null, start: -1, pages: history.pages };
+      const offset = this._assistantOffset, prior = this._assistantPriorTime;
+      if (history.events === events && history.messages === messages && history.runs === rawRuns &&
+          history.offset === offset && history.prior === prior) return history.rows;
+      const rows = [], previous = history.rows, shift = offset - (history.offset || 0);
+      history = { events, messages, runs: rawRuns, offset, prior, rows, first: 0, visible: null, start: -1, pages: history.pages };
       // Alpine refreshes every binding when a keyed row gets a new object.
       // A poll can repeat unchanged messages and tools beside a late result.
       const append = row => {
-        const old = previous[rows.length];
+        const old = previous[rows.length + shift];
         rows.push(old?.key === row.key && assistantEqual(old, row) ? old : row);
       };
       let day = null, turn = null;
@@ -1638,7 +1740,7 @@ export function kontoraAssistant(botID = '', floating = false) {
         }
         return row;
       };
-      const event = (e, i) => ({ key: 'e' + i, index: i, event: e, ...(botID && { turn }) });
+      const event = (e, i) => ({ key: 'e' + (offset + i), index: offset + i, event: e, ...(botID && { turn }) });
       const runs = [...rawRuns].sort((a, b) => assistantMs(a.at) - assistantMs(b.at));
       let mi = 0, ri = 0;
       const insert = (at, all = false) => {
@@ -1660,15 +1762,22 @@ export function kontoraAssistant(botID = '', floating = false) {
         }
       };
 
-      if (!events.some((e) => assistantMs(e.time) !== null)) {
+      if (prior === null && !events.some((e) => assistantMs(e.time) !== null)) {
         insert(null, true);
+        if (offset) history.first = rows.length;
         if (messages.length > 1) turn = null;
         for (let i = 0; i < events.length; i++) append(event(events[i], i));
         return rows;
       }
 
+      // Keep older messages and run cards for turn context and jumps, but do
+      // not show them next to the window until the intervening events arrive.
+      if (prior !== null) {
+        insert(prior);
+        history.first = rows.length;
+      }
       // An event carrying no time of its own is grouped with the one before it.
-      let at = null;
+      let at = prior;
       for (let i = 0; i < events.length; i++) {
         const t = assistantMs(events[i].time);
         if (t !== null) at = t;
@@ -1681,7 +1790,7 @@ export function kontoraAssistant(botID = '', floating = false) {
 
     assistantThreadRows() {
       const rows = this._assistantHistoryRows();
-      const start = Math.max(0, rows.length - this.assistantWindow);
+      const start = Math.max(history.first, rows.length - this.assistantWindow);
       if (history.start !== start || !history.visible) {
         history.start = start;
         history.visible = rows.slice(start);
@@ -1691,14 +1800,14 @@ export function kontoraAssistant(botID = '', floating = false) {
 
     assistantThreadPages() {
       const rows = this._assistantHistoryRows();
-      const start = Math.max(0, rows.length - this.assistantWindow);
+      const start = Math.max(history.first, rows.length - this.assistantWindow);
       const virtual = rows.length - start > ASSISTANT_WINDOW;
       const groupTools = !botID && this.isMobile;
       const pages = new Map();
       // Load earlier must not move existing rows into different Alpine scopes.
       for (let i = start; i < rows.length;) {
-        const key = Math.floor(i / ASSISTANT_PAGE);
-        const end = (key + 1) * ASSISTANT_PAGE;
+        const key = Math.floor((this._assistantOffset + i) / ASSISTANT_PAGE);
+        const end = (key + 1) * ASSISTANT_PAGE - this._assistantOffset;
         const items = rows.slice(i, end);
         const beforeTool = groupTools && i > start && rows[i - 1].event?.kind === 'tool';
         const afterTool = groupTools && rows[end]?.event?.kind === 'tool';
@@ -1725,10 +1834,26 @@ export function kontoraAssistant(botID = '', floating = false) {
     },
 
     assistantHiddenRows() {
-      return Math.max(0, this._assistantHistoryRows().length - this.assistantWindow);
+      const rows = this._assistantHistoryRows();
+      return this._assistantOffset + Math.max(history.first, rows.length - this.assistantWindow);
+    },
+
+    _assistantRequestEarlier(start, reveal = false) {
+      if (earlier) return lane.flight?.promise;
+      earlier = { start, reveal };
+      return this._loadAssistantActivity({ fresh: true });
     },
 
     assistantLoadEarlier() {
+      const rows = this._assistantHistoryRows();
+      if (this._assistantOffset && rows.length - history.first < this.assistantWindow + ASSISTANT_WINDOW) {
+        return this._assistantRequestEarlier(Math.max(0, this._assistantOffset - ASSISTANT_WINDOW), true);
+      }
+      this._assistantGrowWindow();
+    },
+
+    _assistantGrowWindow() {
+      this._assistantStick = false;
       const el = this._assistantScrollEl();
       const height = el?.scrollHeight || 0;
       const top = el?.scrollTop || 0;

@@ -3403,7 +3403,7 @@ stage: step1
 		require.NotEmpty(t, q.IfNoneMatch)
 
 		out := filepath.Join(h.logsDir, id, "step1.0.events.json")
-		_, err = materializeSessionEvents(path, true, out, logfmt.Usage{})
+		_, err = d.materializeSessionEvents(path, true, out, logfmt.Usage{})
 		require.NoError(t, err)
 		d.tickets[id].ticket.Status = ticket.StatusDone
 		delete(d.liveRuns, id)

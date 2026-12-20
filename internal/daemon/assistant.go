@@ -535,16 +535,26 @@ func (d *Daemon) AssistantActivity(q web.AssistantActivityQuery) (web.AssistantA
 		return web.AssistantActivityInfo{}, fmt.Errorf("%w: %v", web.ErrAssistantActivityUnavailable, err)
 	}
 
-	info := web.AssistantActivityInfo{
-		Evidence:    d.companionEvidenceInfo(q.ID),
-		Running:     stamp.running,
-		Autonomy:    thread.Autonomy,
-		Messages:    assistantMessages(store, thread),
-		Submissions: botSubmissionTurns(thread),
-	}
+	info := web.AssistantActivityInfo{Running: stamp.running}
 	if pending, ok := d.assistant.gate.Pending(q.ID); ok {
 		info.Gate = &pending
 	}
+	if q.BadgeOnly {
+		d.assistant.mu.Lock()
+		current := d.assistant.activityMatchesLocked(q.ID, stamp, partial)
+		d.assistant.mu.Unlock()
+		if !current {
+			return web.AssistantActivityInfo{}, web.ErrAssistantActivityUnavailable
+		}
+		data, _ := json.Marshal(info)
+		info.ETag = web.ContentETag(data, "-badge")
+		info.NotModified = info.ETag == q.IfNoneMatch
+		return info, nil
+	}
+	info.Evidence = d.companionEvidenceInfo(q.ID)
+	info.Autonomy = thread.Autonomy
+	info.Messages = assistantMessages(store, thread)
+	info.Submissions = botSubmissionTurns(thread)
 	info.Partial = partial.Text
 	info.PartialGen = partial.Gen
 	info.PartialTool = partial.Tool

@@ -65,7 +65,7 @@ const commandBlock = `
             </template>
           </div>
           <template x-if="chainOpen && activityCaptureExpanded(row.ev, row.idx)">
-            <div class="activity-capture">
+            <div class="activity-capture" x-effect="loadActivityResult(row.ev, row.idx)">
               <template x-if="activityToolInput(row.ev)">
                 <div>
                   <p><span x-text="row.ev.input ? 'Input' : 'Argument preview'"></span> <span x-show="row.ev.input_truncated">(clipped)</span></p>
@@ -75,6 +75,7 @@ const commandBlock = `
               <div>
                 <p>Result <span x-show="row.ev.truncated">(clipped)</span></p>
                 <pre x-text="activityToolResult(row.ev)"></pre>
+                <template x-if="row.ev.resultError"><button type="button" class="underline" @click="loadActivityResult(row.ev, row.idx, true)">Retry result</button></template>
               </div>
               <template x-if="row.ev.truncated && row.ev.result && row.ev.summary && row.ev.summary !== row.ev.result">
                 <div>

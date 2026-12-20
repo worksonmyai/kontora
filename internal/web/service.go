@@ -329,6 +329,7 @@ type AssistantMessageRequest struct {
 // stable prefix length of the tape the caller holds. IfNoneMatch is the last
 // validator; a supplied validator from another tape revision resets After.
 type AssistantActivityQuery struct {
+	BadgeOnly   bool
 	ID          string
 	After       int
 	IfNoneMatch string
@@ -584,6 +585,8 @@ const MaxLogTailBytes = 1 << 20
 // a supplied validator from another tape revision resets After. LogTailBytes
 // limits plaintext suffixes; zero returns the full content.
 type ActivityQuery struct {
+	Limit        int `json:",omitempty"`
+	Before       int `json:",omitempty"`
 	LogTailBytes int
 	ID           string
 	Stage        string
@@ -607,6 +610,7 @@ type ActivityInfo struct {
 	Live             bool         `json:"live,omitempty"`
 	Offset           int          `json:"offset,omitempty"` // index of the first event in Tape.Events
 	PriorReads       int          `json:"prior_reads,omitempty"`
+	DeferredResults  []int        `json:"deferred_results,omitempty"`
 	StepStart        int          `json:"step_start,omitempty"`
 	ContentStart     int64        `json:"content_start,omitempty"`
 	ContentSize      int64        `json:"content_size,omitempty"`

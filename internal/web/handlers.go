@@ -809,6 +809,8 @@ func (s *Server) handleGetActivity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	activity, err := s.svc.GetActivity(ActivityQuery{
+		Limit:        limit,
+		Before:       before,
 		LogTailBytes: tail,
 		ID:           id,
 		Stage:        stage,
@@ -831,10 +833,26 @@ func (s *Server) handleGetActivity(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	if limit > 0 && activity.Tape != nil {
-		activity.trimEvents(limit, before)
+	if activity.Tape != nil && activity.ETag != "" && r.URL.Query().Get("results") == "defer" {
+		activity.deferToolResults()
 	}
 	writeJSON(w, http.StatusOK, activity)
+}
+
+func (a *ActivityInfo) deferToolResults() {
+	// Keep small results inline. A second request costs more than a short answer.
+	for i, event := range a.Tape.Events {
+		if event.Kind != "tool" || len(event.Result) <= 256 || event.Result == event.Summary {
+			continue
+		}
+		if len(a.DeferredResults) == 0 {
+			tape := *a.Tape
+			tape.Events = slices.Clone(tape.Events)
+			a.Tape = &tape
+		}
+		a.DeferredResults = append(a.DeferredResults, a.Offset+i)
+		a.Tape.Events[i].Result = ""
+	}
 }
 
 func activityWindow(q url.Values, tag string) (limit, before int, err error) {
@@ -854,13 +872,17 @@ func activityWindow(q url.Values, tag string) (limit, before int, err error) {
 	return limit, before, nil
 }
 
-func (a *ActivityInfo) trimEvents(limit, before int) {
+// TrimEvents applies the requested window when the reader returned the full tape.
+func (a *ActivityInfo) TrimEvents(q ActivityQuery) {
+	if q.Limit <= 0 || a.Tape == nil || a.Offset != 0 {
+		return
+	}
 	tape := *a.Tape
 	end := len(tape.Events)
-	if before > 0 {
-		end = min(end, before)
+	if q.Before > 0 {
+		end = min(end, q.Before)
 	}
-	start := max(0, end-limit)
+	start := max(0, end-q.Limit)
 	// Keep the first command's step and read group identifiable across pages.
 	if start > 0 && tape.Events[start].Kind == "tool" {
 		a.StepStart = start

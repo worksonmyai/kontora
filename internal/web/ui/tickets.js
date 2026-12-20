@@ -104,6 +104,7 @@ export function kontoraTickets() {
   // event, a restored route or a saved chat does not send a second one.
   const backgroundReads = new Map();
   let backgroundShared = false;
+  let backgroundWait = null;
   let refreshListeners;
   const reads = new Set();
   const plannotatorStarts = new Map();
@@ -499,14 +500,18 @@ export function kontoraTickets() {
       const initialRoute = this.parseHash(location.hash);
       const boardRoute = !this.createLink?.() && initialRoute.view === 'board';
       const opensBoard = boardRoute && !initialRoute.ticketId && !initialRoute.epicId;
-      const opensTicket = boardRoute && !!initialRoute.ticketId;
       this.mobileColumnKey = opensBoard ? initialRoute.columnKey || '' : '';
       if (initialRoute.columnKey) await config;
       this._deriveColumns();
       if (opensBoard) this._boardScopeStarting = false;
-      await Promise.all([opensBoard ? this.refreshTickets() : null, config, opensTicket ? null : activity]);
-      // A successful config read confirms access. Otherwise keep the activity check before the ticket lookup.
-      if (opensTicket && !this.configCache) await activity;
+      await Promise.all([opensBoard ? this.refreshTickets() : null, config]);
+      // Only a ticket can load alongside the counters, and only if config confirmed access.
+      // The user can change the hash during either read.
+      let target = this.parseHash(location.hash);
+      if (!this.configCache || target.view !== 'board' || !target.ticketId) {
+        await activity;
+        target = this.parseHash(location.hash);
+      }
       if (this._appDestroyed) return;
       this.loading = false;
       if (this.needsAuth) {
@@ -527,8 +532,16 @@ export function kontoraTickets() {
       const createLink = this.createLink?.();
       if (createLink) history.replaceState(history.state, '', createLink.url);
       const route = this.applyRoute();
-      // Only the ticket needs to load alongside the counters. A late 401 must still stop background reads.
-      if (opensTicket) {
+      // Bots and Automations need the shared reads to finish routing.
+      if (target.ticketId) {
+        // SSE leaves five HTTP/1.1 connections. Let the ticket route dispatch
+        // Activity before the five background reads can occupy them all.
+        // Cap the wait, not the route: an Archive redirect can stall.
+        const controller = new AbortController();
+        backgroundWait = { navigation: this._navigationSeq, controller };
+        await this.ticketRead(() => route, controller).catch(() => {});
+        backgroundWait = null;
+        // A late 401 from the counters must still stop background reads.
         void activity.then(() => {
           if (!this.needsAuth && !this._appDestroyed) this._startBackgroundReads();
         });
@@ -656,6 +669,8 @@ export function kontoraTickets() {
     _backgroundRead(name, { join = false } = {}) {
       const read = backgroundReads.get(name);
       if (!read || read.starting) return null;
+      // A new view can join its first read before it writes the hash and cancels the ticket lookup.
+      if (join && backgroundWait && this._navigationSeq !== backgroundWait.navigation) backgroundWait.controller.abort();
       if (read.state === 'done') return join && backgroundShared ? read.promise : null;
       if (!join && read.state === 'running') read.again = true;
       return read.promise;

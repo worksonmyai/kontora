@@ -103,6 +103,13 @@ func (c *transcriptCache) read(path string, isPi bool) (logfmt.Tape, string, err
 
 // unchanged must include all response state. An accepted stable version returns no tape.
 func (c *transcriptCache) readConditional(path string, isPi bool, unchanged func(string) bool) (logfmt.Tape, string, error) {
+	tape, version, err := c.readShared(path, isPi, unchanged, nil)
+	return cloneTape(tape, false), version, err
+}
+
+// readShared returns an immutable tape. A summary can match the file key
+// before looking up a tape, even if eviction lost the Pi cursor's origin.
+func (c *transcriptCache) readShared(path string, isPi bool, unchanged, reuseSource func(string) bool) (logfmt.Tape, string, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
 		return logfmt.Tape{}, "", err
@@ -137,10 +144,16 @@ func (c *transcriptCache) readConditional(path string, isPi bool, unchanged func
 	}
 	key := fmt.Sprintf("%s|pi=%t|schema=%d|revision=%d|children=%s", session.FileVersion(path, st), isPi, logfmt.TapeVersion, transcriptRevision, subagentVersion)
 	validator := web.ContentETag([]byte(key), "")
+	id, ok := identityOf(st)
+	if ok {
+		key += fmt.Sprintf("|ctime=%d", id.ctime.UnixNano())
+	}
+	if reuseSource != nil && reuseSource(key) && stableSnapshot() {
+		return logfmt.Tape{}, validator, nil
+	}
 	var pi *piCheckpoint
 	var prev *cachedTranscript
-	if id, ok := identityOf(st); isPi && c.parse == nil && ok && st.Mode().IsRegular() {
-		key += fmt.Sprintf("|ctime=%d", id.ctime.UnixNano())
+	if isPi && c.parse == nil && ok && st.Mode().IsRegular() {
 		pi = &piCheckpoint{path: path, file: id, origin: web.ContentETag([]byte(key), "")}
 		prev = c.previousPi(path)
 	}
@@ -172,7 +185,7 @@ func (c *transcriptCache) readCached(key, validator string, unchanged func(strin
 		} else if matched {
 			return logfmt.Tape{}, version, nil
 		}
-		return cloneTape(tape, false), version, nil
+		return tape, version, nil
 	}
 	c.mu.Lock()
 	if c.entries == nil {
@@ -230,7 +243,7 @@ func (c *transcriptCache) readCached(key, validator string, unchanged func(strin
 	if matched && stable {
 		return logfmt.Tape{}, validator, nil
 	}
-	return cloneTape(entry.tape, false), validator, nil
+	return entry.tape, validator, nil
 }
 
 func (c *transcriptCache) parseFull(f *os.File, isPi bool, subagents []string) (logfmt.Tape, error) {
@@ -343,6 +356,9 @@ func transcriptSubagents(path string) ([]string, string, error) {
 			return nil, "", err
 		}
 		fmt.Fprintf(&version, "%q", session.FileVersion(child, info))
+		if id, ok := identityOf(info); ok {
+			fmt.Fprintf(&version, "|ctime=%d", id.ctime.UnixNano())
+		}
 	}
 	return files, version.String(), nil
 }

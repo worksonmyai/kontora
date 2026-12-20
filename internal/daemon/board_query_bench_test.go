@@ -52,6 +52,23 @@ func boardQueryFixture(visible, archived int) *Daemon {
 	return d
 }
 
+func BenchmarkQueryArchive(b *testing.B) {
+	d := boardQueryFixture(450, 1900)
+	cfg := &config.Config{Projects: make(map[string]config.Project)}
+	for i := range 16 {
+		name := fmt.Sprintf("project-%d", i)
+		cfg.Projects[name] = config.Project{Path: "/repos/" + name}
+	}
+	d.cfg.Store(cfg)
+	b.ReportAllocs()
+	for b.Loop() {
+		page, err := d.QueryArchive(b.Context(), web.ArchiveQueryRequest{Limit: 50})
+		if err != nil || len(page.Tickets) != 50 {
+			b.Fatalf("got %d tickets, error: %v", len(page.Tickets), err)
+		}
+	}
+}
+
 func BenchmarkQueryBoard(b *testing.B) {
 	windows := func(limit int) []web.BoardWindow {
 		var out []web.BoardWindow

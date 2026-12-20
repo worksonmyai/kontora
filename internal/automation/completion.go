@@ -20,10 +20,14 @@ type pendingCompletion struct {
 	Chain  []string `json:"chain,omitempty"`
 }
 
-func storeRun(st *snapshot, run Run, prepare CompletionFunc) {
+func storeRun(st *snapshotUpdate, run Run, prepare CompletionFunc) {
 	key := runKey(run.AutomationID, run.N)
 	wasTerminal := st.Runs[key].Phase == "terminal"
 	st.Runs[key] = run
+	if st.changed == nil {
+		st.changed = make(map[string]Run)
+	}
+	st.changed[key] = run
 	if prepare == nil || wasTerminal || run.Phase != "terminal" {
 		return
 	}
@@ -71,7 +75,7 @@ func (s *Store) FlushCompletions(record func([]event.Delivery) error) error {
 		return err
 	}
 	var err error
-	st := s.state
+	st := s.beginUpdate()
 	for _, pending := range s.state.Pending {
 		e := pending.Event
 		e.Plugin, e.TriggerChain = pending.Writer, slices.Clone(pending.Chain)
@@ -87,5 +91,5 @@ func (s *Store) FlushCompletions(record func([]event.Delivery) error) error {
 	if len(st.Pending) == len(s.state.Pending) {
 		return err
 	}
-	return errors.Join(err, s.save(st))
+	return errors.Join(err, s.commit(st))
 }

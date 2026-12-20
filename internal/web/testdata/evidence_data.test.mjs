@@ -53,7 +53,7 @@ for (const [name, history, expected] of [
     assert.equal(state.activityHistoryRecord(), history[row.historyIndex]);
   }
   assert.equal(calls.length, history.filter(h => !h.imported).length);
-  assert.ok(calls.includes('/api/tickets/one/activity?stage=code&run=' + rows.at(-1).run + '&log_tail_bytes=262144&limit=200'));
+  assert.ok(calls.includes('/api/tickets/one/activity?stage=code&run=' + rows.at(-1).run + '&log_tail_bytes=262144&results=defer&limit=200'));
   state.selectedTicket.execution_active = true;
   state.selectedTicket.stage = 'code';
   assert.equal(state.runningRun().run, history.filter(h => h.stage === 'code').length);

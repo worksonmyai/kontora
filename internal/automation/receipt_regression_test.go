@@ -63,6 +63,11 @@ func TestLegacySnapshotWithExpandedInput(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, replayed)
 	require.Equal(t, run, retry)
+	// The first write after opening a legacy file must use the restored input,
+	// even though the historical run itself has not changed.
+	_, _, err = s.Allocate(id, "manual", "next", time.Time{}, time.Time{}, now)
+	require.NoError(t, err)
+	requireFullSnapshot(t, s)
 }
 
 func TestInputReplaySemantics(t *testing.T) {

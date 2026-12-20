@@ -15,7 +15,6 @@ import (
 	"github.com/worksonmyai/kontora/internal/assistant"
 	"github.com/worksonmyai/kontora/internal/automation"
 	"github.com/worksonmyai/kontora/internal/bot"
-	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/logfmt"
 	"github.com/worksonmyai/kontora/internal/web"
 )
@@ -148,32 +147,42 @@ func (d *Daemon) enrichChatActivity(store *assistant.Store, thread assistant.Thr
 	info.ReadThrough = d.chatReadThrough(thread.ID, receipts)
 }
 
-func (d *Daemon) chatUnreadSummary(cfg *config.Config, thread assistant.Thread, cards []web.BotChatRun) int {
-	read, err := d.assistantThreadStore(cfg, thread.ID).LoadReadReceipts(thread.ID)
-	if err != nil {
-		return 0
+type chatReplies struct {
+	buf  []byte
+	seen map[[16]byte]int
+}
+
+func (r *chatReplies) hash(event logfmt.Event) ([16]byte, bool) {
+	if event.Kind != "text" || event.Subagent || strings.TrimSpace(event.Text) == "" {
+		return [16]byte{}, false
 	}
-	var tape logfmt.Tape
-	if thread.SessionID != "" || len(thread.BotSessions) > 0 {
-		stamp, _ := d.assistant.sampleActivity(thread.ID)
-		var version string
-		tape, _, version, err = d.readCurrentChatTape(cfg, thread, stamp)
-		if err == nil {
-			_, err = d.prependBotHistory(cfg, thread, &tape, version)
-		}
-		if err != nil {
-			tape = logfmt.Tape{}
-		}
+	r.buf = r.buf[:0]
+	if event.Time != nil {
+		r.buf = event.Time.UTC().AppendFormat(r.buf, time.RFC3339Nano)
 	}
-	unread, _, _ := chatUnread(tape.Events, cards, read, false)
-	return unread
+	r.buf = append(append(r.buf, 0), event.Text...)
+	digest := sha256.Sum256(r.buf)
+	return [16]byte(digest[:16]), true
+}
+
+func (r *chatReplies) key(hash [16]byte) string {
+	if r.seen == nil {
+		r.seen = make(map[[16]byte]int)
+	}
+	ordinal := r.seen[hash]
+	r.seen[hash]++
+	key := "e" + base64.RawURLEncoding.EncodeToString(hash[:])
+	if ordinal > 0 {
+		key += ":" + strconv.Itoa(ordinal)
+	}
+	return key
 }
 
 // Count only recorded replies. The displayed tape index can move when Claude
 // appends a main-session event before subagent rows, and tool results can change
 // existing rows. Neither change should mark a different reply as read.
 func chatUnread(events []logfmt.Event, runs []web.BotChatRun, read map[string]bool, snapshot bool) (n int, first string, receipts []string) {
-	seen := make(map[[16]byte]int)
+	var replies chatReplies
 	var at, firstAt time.Time
 	var hasTime bool
 	for i, event := range events {
@@ -183,26 +192,11 @@ func chatUnread(events []logfmt.Event, runs []web.BotChatRun, read map[string]bo
 				at = *event.Time
 			}
 		}
-		if event.Kind != "text" || event.Subagent || strings.TrimSpace(event.Text) == "" {
+		hash, ok := replies.hash(event)
+		if !ok {
 			continue
 		}
-		if !snapshot && len(read) == 0 {
-			n++
-			continue
-		}
-		var keyData []byte
-		if event.Time != nil {
-			keyData = event.Time.UTC().AppendFormat(keyData, time.RFC3339Nano)
-		}
-		keyData = append(append(keyData, 0), event.Text...)
-		digest := sha256.Sum256(keyData)
-		hash := [16]byte(digest[:16])
-		ordinal := seen[hash]
-		seen[hash]++
-		key := "e" + base64.RawURLEncoding.EncodeToString(hash[:])
-		if ordinal > 0 {
-			key += ":" + strconv.Itoa(ordinal)
-		}
+		key := replies.key(hash)
 		if read[key] {
 			continue
 		}

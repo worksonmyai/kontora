@@ -6119,7 +6119,8 @@ for (const width of [390, 1280]) {
           await observationHidden(page);
           if (delayed) {
             assert.equal(await page.evaluate(() => Alpine.$data(document.body).companionSnapshot), null);
-            assert.ok(fixture.requests.includes(`GET /api/assistant/threads/${companionThreadID}`));
+            assert.ok(fixture.requests.includes('GET /api/assistant/threads'));
+            if (width >= 768) assert.ok(fixture.requests.includes(`GET /api/assistant/threads/${companionThreadID}`));
             await tabs.getByRole('button', { name: 'Chat', exact: true }).click();
             await visible(surface.getByLabel('Message the assistant', { exact: true }));
             await tabs.getByRole('button', { name: 'History', exact: true }).click();
@@ -7096,6 +7097,29 @@ for (const width of [320, 1280]) for (const epic of [false, true]) {
     }, { artifacts: { [`${epic ? supervisorID + '/code/0' : 'kon-done/code/1'}`]: mixedActivityEvents() } });
   });
 }
+
+for (const width of [390, 1280]) test(`Activity fetches a large result only when its capture opens / ${width}px`, async t => {
+  const result = 'Recorded output. '.repeat(100);
+  const events = [{ kind: 'text', text: 'Check the file' },
+    { kind: 'tool', id: 'check', tool: 'read', input: 'main.go', result, result_state: 'ok' }];
+  await withPage(t, width, 'dark', async (page, fixture) => {
+    await openTicket(page, 'kon-done');
+    if (width < 768) await phoneOutputView(page, 'Activity');
+    else await page.getByRole('button', { name: 'Activity', exact: true }).click();
+    const pane = page.locator('#activity-scroll');
+    await pane.locator('.activity-step-toggle').click();
+    const read = activityCommand(pane, /main\.go/);
+    await read.chain.click();
+    assert.equal(fixture.artifactReads.length, 1);
+    assert.equal(await page.evaluate(() => Alpine.$data(document.body).tapeEvents()[1].result), undefined);
+    await read.capture.click();
+    await expect(read.row.locator('pre').last()).toHaveText(result);
+    await read.capture.click();
+    await read.capture.click();
+    await expect(read.row.locator('pre').last()).toHaveText(result);
+    assert.equal(fixture.artifactReads.length, 2);
+  }, { artifacts: { 'kon-done/code/1': events } });
+});
 
 for (const width of [390, 1280]) test(`long Activity keeps the visible page and releases distant rows / ${width}px`, async t => {
   const events = Array.from({ length: 5000 }, (_, i) => i % 3 === 0
@@ -15606,8 +15630,12 @@ for (const width of [390, 1280]) test(`long Assistant chat restores offscreen to
     const earlier = chat.getByRole('button', { name: 'Load earlier messages and events' });
     const last = chat.getByText('file-1199.go', { exact: true });
     await last.click();
+    assert.equal(await page.evaluate(() => Alpine.$data(document.body).assistantEvents.length), 200);
     await expect(chat.getByText('output 1199', { exact: true })).toBeVisible();
-    for (let i = 0; i < 5; i++) await earlier.click();
+    for (let i = 0; i < 5; i++) {
+      await earlier.click();
+      await expect.poll(() => page.evaluate(() => Alpine.$data(document.body).assistantEvents.length)).toBe(400 + i * 200);
+    }
     await chat.evaluate(el => { el.scrollTop = 0; });
     const first = chat.getByText('file-0.go', { exact: true });
     await expect(first).toBeInViewport();

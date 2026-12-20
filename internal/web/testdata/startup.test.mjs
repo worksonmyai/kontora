@@ -174,6 +174,9 @@ function harness({ status = 200, preference = 'system', dark = true, width = 120
       case DETAIL:
         assert.equal(options?.method ?? 'GET', 'GET');
         return json(detail);
+      case `${DETAIL}/cost`: return json({ id: detail.id });
+      case `${DETAIL}/chain`: return json({});
+      case `${DETAIL}/changes`: return json({ files: [] });
       default: throw new Error(`Unexpected startup fetch: ${options?.method ?? 'GET'} ${url}`);
       }
     },
@@ -196,7 +199,6 @@ function harness({ status = 200, preference = 'system', dark = true, width = 120
     $nextTick(cb) { cb?.(); return Promise.resolve(); },
     $refs: {},
     initMobile() {}, _bindGlobalEvents() {}, setupAgentPicker() {}, _mountBoard() {},
-    fetchTicketCost() {}, fetchChain() {},
     ...!background && { initAssistant() {}, companionInit() {}, companionRefresh() {}, automationsRefresh() {} },
   });
   const active = timer => !timer.fired && !timer.cleared;
@@ -730,15 +732,15 @@ test('a phone column deep link starts with a grouped query instead of Home', asy
   assert.deepEqual(ids(h.state.tickets), ['kon-1']);
 });
 
-for (const [name, hash, endpoint, verify] of [
-  ['Archive', '#/archive', '/api/archive/query', h => assert.deepEqual(ids(h.state.archiveRows), ['archived'])],
-  ['ticket detail', '#/t/kon-detail', DETAIL, h => assert.equal(h.state.selectedTicket?.body, h.detail.body)],
+for (const [name, hash, endpoints, verify] of [
+  ['Archive', '#/archive', ['/api/archive/query'], h => assert.deepEqual(ids(h.state.archiveRows), ['archived'])],
+  ['ticket detail', '#/t/kon-detail', [DETAIL, `${DETAIL}/cost`, `${DETAIL}/chain`], h => assert.equal(h.state.selectedTicket?.body, h.detail.body)],
 ]) {
   test(`${name} startup reads its own data and global activity, not board windows`, async () => {
     const h = harness({ hash });
     await openStartup(h);
     await h.flushWork();
-    assert.deepEqual(h.requests, ['/api/config', ACTIVITY, endpoint, '/api/bots', '/api/assistant/threads', '/api/whats-new?since=', CATALOG]);
+    assert.deepEqual(h.requests, ['/api/config', ACTIVITY, ...endpoints, '/api/bots', '/api/assistant/threads', '/api/whats-new?since=', CATALOG]);
     assert.equal(h.state.scopedBoard, null);
     verify(h);
   });
@@ -875,6 +877,123 @@ test('a direct ticket waits for subscription and config, then renders while acti
   assert.deepEqual(background(h), once);
   assert.equal(h.count(BOARD), 0);
   assert.equal(h.count(DETAIL), 1);
+});
+
+test('a direct ticket starts its default Activity before background reads without waiting for the transcript', async () => {
+  const transcript = `${DETAIL}/activity`;
+  const critical = [`${DETAIL}/cost`, `${DETAIL}/chain`, `${DETAIL}/changes`, transcript];
+  const gate = gates(DETAIL, ...critical, ...BACKGROUND);
+  const h = harness({ hash: '#/t/kon-detail', background: true, wait: url => gate.wait(url.split('?')[0]), read(url) {
+    if (url.startsWith(`${transcript}?`)) return { ...json({ content: 'Finished' }), headers: new Headers() };
+  } });
+  Object.assign(h.detail, { history: [{ stage: 'test' }], path: '/repo', branch: 'work' });
+  const init = openStartup(h);
+  await settle();
+  assert.equal(gate.pending(DETAIL), 1);
+  const joined = h.state.automationsRefresh({ join: true });
+  h.streams[0].emit('automations_updated');
+  await settle();
+  assert.deepEqual(background(h), none);
+  gate.release(DETAIL);
+  await init;
+  await settle();
+  assert.equal(h.state.activeTab, 'activity');
+  assert.equal(h.state.activityLoading, true);
+  assert.deepEqual(background(h), once);
+  const firstBackground = h.requests.findIndex(url => BACKGROUND.includes(url));
+  const dispatched = h.requests.slice(0, firstBackground).map(url => url.split('?')[0]);
+  for (const path of critical) {
+    assert.equal(gate.pending(path), 1, path);
+    assert.ok(dispatched.includes(path), path);
+  }
+  for (const url of [...critical, ...BACKGROUND]) gate.release(url);
+  await joined;
+  await h.flushWork();
+  assert.equal(h.state.activity.content, 'Finished');
+  assert.deepEqual(background(h), once);
+});
+
+test('changing a direct ticket link to Bots during config lets the route join its first read', async () => {
+  const gate = gates('/api/config', BOTS);
+  const h = harness({ hash: '#/t/kon-detail', background: true, wait: gate.wait });
+  const init = openStartup(h);
+  await settle();
+  h.location.hash = '#/bots';
+  h.dispatch('hashchange', { type: 'hashchange' });
+  gate.release('/api/config');
+  await settle();
+  assert.equal(gate.pending(BOTS), 1);
+  assert.equal(h.count(DETAIL), 0);
+  gate.release(BOTS);
+  await init;
+  assert.equal(h.state.currentView, 'bots');
+  assert.deepEqual(background(h), once);
+});
+
+test('a late activity 401 cannot strand a replacement route waiting for held background reads', async () => {
+  const gate = gates('/api/config', ACTIVITY);
+  const h = harness({ hash: '#/t/kon-detail', background: true, wait: gate.wait, read(url) {
+    if (url === ACTIVITY) return { ok: false, status: 401 };
+  } });
+  const init = openStartup(h);
+  await settle();
+  h.location.hash = '#/automations';
+  gate.release('/api/config');
+  await settle();
+  gate.release(ACTIVITY);
+  await init;
+  assert.equal(h.state.needsAuth, true);
+  assert.deepEqual(background(h), none);
+});
+
+test('opening Automations during a ticket lookup releases the shared read without waiting for the ticket', async () => {
+  const gate = gates(DETAIL, AUTOMATIONS);
+  const h = harness({ hash: '#/t/kon-detail', background: true, wait: gate.wait });
+  const init = openStartup(h);
+  await settle();
+  assert.equal(gate.pending(DETAIL), 1);
+  const navigation = h.state.gotoView('automations');
+  await settle();
+  assert.equal(gate.pending(AUTOMATIONS), 1);
+  gate.release(AUTOMATIONS);
+  await navigation;
+  gate.release(DETAIL);
+  await init;
+  assert.equal(h.state.currentView, 'automations');
+  assert.equal(h.state.selectedTicket, null);
+  assert.deepEqual(background(h), once);
+});
+
+test('a stalled archive redirect cannot hold background reads indefinitely', async () => {
+  const gate = gates(DETAIL);
+  const h = harness({ hash: '#/t/kon-detail', background: true, wait: url => h.count(DETAIL) > 1 && gate.wait(url) });
+  h.detail.status = 'archived';
+  const init = openStartup(h);
+  await settle();
+  assert.equal(gate.pending(DETAIL), 1);
+  assert.deepEqual(background(h), none);
+  h.fireTimer(10000);
+  await settle();
+  assert.deepEqual(background(h), once);
+  gate.release(DETAIL);
+  await init;
+  assert.equal(h.state.currentView, 'archive');
+  assert.deepEqual(background(h), once);
+});
+
+test('a direct ticket 401 stops the stream before any background reads', async () => {
+  const gate = gates(DETAIL);
+  const h = harness({ hash: '#/t/kon-detail', background: true, wait: gate.wait, read(url) {
+    if (url === DETAIL) return { ok: false, status: 401 };
+  } });
+  const init = openStartup(h);
+  await settle();
+  gate.release(DETAIL);
+  await init;
+  await h.flushWork();
+  assert.equal(h.state.needsAuth, true);
+  assert.equal(h.streams[0].closed, true);
+  assert.deepEqual(background(h), none);
 });
 
 test('an activity 401 cancels an in-flight direct ticket and keeps the sign-in dialog open', async () => {

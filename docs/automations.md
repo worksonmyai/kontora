@@ -317,6 +317,10 @@ Run artifacts are under `<logs_dir>/automations/<key>/<n>/`.
 The composed log is `<logs_dir>/automations/<key>/<n>.log`.
 History is retained without automatic pruning. Pagination does not reduce state size.
 
+Before each write, the daemon compares `state.json` with the last snapshot it read or saved.
+If the contents differ, the daemon stops using the store to avoid overwriting external changes.
+The daemon can reuse the JSON for unchanged runs and receipts in memory. Each save still replaces the complete `state.json` file.
+
 Before backup, finish or stop active agents, then stop the daemon.
 Copy the configuration, automation state, logs, and retained worktrees together. Preserve their private permissions.
 Restoring YAML alone does not restore run numbers, receipts, or recovery evidence.

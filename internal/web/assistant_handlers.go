@@ -69,8 +69,9 @@ func (s *Server) handleDeleteAssistantThread(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) handleAssistantActivity(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
 	after := 0
-	if raw := r.URL.Query().Get("after"); raw != "" {
+	if raw := q.Get("after"); raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < 0 {
 			writeJSONError(w, http.StatusBadRequest, "after must be a non-negative integer")
@@ -78,7 +79,17 @@ func (s *Server) handleAssistantActivity(w http.ResponseWriter, r *http.Request)
 		}
 		after = n
 	}
+	limit := -1
+	if q.Has("limit") {
+		n, err := strconv.Atoi(q.Get("limit"))
+		if err != nil || n < 0 || after != 0 {
+			writeJSONError(w, http.StatusBadRequest, "limit must be a non-negative integer and requires after=0 or no after")
+			return
+		}
+		limit = n
+	}
 	info, err := s.svc.AssistantActivity(AssistantActivityQuery{
+		BadgeOnly:   limit == 0,
 		ID:          r.PathValue("id"),
 		After:       after,
 		IfNoneMatch: r.Header.Get("If-None-Match"),
@@ -92,6 +103,31 @@ func (s *Server) handleAssistantActivity(w http.ResponseWriter, r *http.Request)
 	}
 	if info.NotModified {
 		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	if limit == 0 {
+		// The closed launcher needs only the running and approval badges.
+		writeJSON(w, http.StatusOK, AssistantActivityInfo{Running: info.Running, Gate: info.Gate})
+		return
+	}
+	if limit > 0 && info.Tape != nil && len(info.Tape.Events) > limit {
+		tape := *info.Tape
+		start := len(tape.Events) - limit
+		// Messages and run cards through this time precede the window, even
+		// when its first events have no timestamp of their own.
+		var prior *time.Time
+		for i := range start {
+			if at := tape.Events[i].Time; at != nil && (prior == nil || at.After(*prior)) {
+				prior = at
+			}
+		}
+		tape.Events = tape.Events[start:]
+		info.Tape = &tape
+		info.Offset += start
+		writeJSON(w, http.StatusOK, struct {
+			AssistantActivityInfo
+			PriorTime *time.Time `json:"prior_time,omitempty"`
+		}{info, prior})
 		return
 	}
 	writeJSON(w, http.StatusOK, info)

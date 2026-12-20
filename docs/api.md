@@ -34,7 +34,7 @@ When the web server is enabled, the following endpoints are exposed:
 | `GET /api/board/activity` | Read primary activity counts without card pages. |
 | `POST /api/tickets/lookup` | Search for tickets, resolve source-qualified references, or read epic and Settings counts. See [Ticket lookup](#ticket-lookup). |
 | `GET /api/tickets/{id}/cost` | Estimate the cost of finished tracked runs from their activity sidecars and the bundled model-price catalog. |
-| `GET /api/tickets/{id}/activity` | Get a run's structured activity, with a plaintext log fallback. Accepts `stage`, `run`, `limit`, `before`, `log_tail_bytes`, and `after` (for live activity); supports `ETag`/`If-None-Match` revalidation. |
+| `GET /api/tickets/{id}/activity` | Get a run's structured activity, with a plaintext log fallback. Accepts `stage`, `run`, `limit`, `before`, `results`, `log_tail_bytes`, and `after` (for live activity); supports `ETag`/`If-None-Match` revalidation. |
 | `DELETE /api/tickets/{id}` | Delete the ticket markdown file without worktree cleanup. Requires `X-Kontora-Confirm: delete-ticket-file`. Only deletes files inside `tickets_dir`. |
 | `POST /api/tickets/{id}/run` | Queue a ticket. For an `open` graph ticket moved during a run, confirm the prior invocation stopped and clear it before queueing. Refuse if the stop is unconfirmed. On a passive epic, explicitly activate a supervisor. See [Epics](#epics). |
 | `POST /api/tickets/{id}/pause` | Pause a running ticket. On an agent epic, stop only its supervisor; running children continue. |
@@ -71,7 +71,7 @@ When the web server is enabled, the following endpoints are exposed:
 | `POST /api/plugins/redeliver` | Requeue one [failed delivery](#plugin-deliveries). Requires authentication. |
 | `POST /api/plugins/{name}/reload` | Reload the config and scripts for the running daemon. See [Plugins](#plugins). |
 | `GET /api/tickets/{id}/logs` | Get uncapped raw logs, optionally by `stage` or by exact `stage` and `run`. |
-| `GET /api/tickets/{id}/activity` | Get structured stage activity or plaintext fallback. Supports `stage`, `run`, `limit`, `before`, `after`, and `log_tail_bytes`. |
+| `GET /api/tickets/{id}/activity` | Get structured stage activity or plaintext fallback. Supports `stage`, `run`, `limit`, `before`, `results`, `after`, and `log_tail_bytes`. |
 | `POST /api/tickets/{id}/summary` | Set the ticket's `summary` field (`{"text": "..."}` body). |
 | `GET /api/tickets/{id}/changes` | Commits and changed files on the ticket's branch relative to its `base_branch`, or the repo's default branch when unset. Empty payload when the ticket has no branch or the branch was deleted. |
 | `GET /api/tickets/{id}/chain` | The dependency chain through the ticket: everything it transitively waits on, itself, and everything that transitively waits on it. |
@@ -98,7 +98,7 @@ When the web server is enabled, the following endpoints are exposed:
 | `POST /api/assistant/threads` | Open a chat (optional `{"autonomy": "read"\|"ask"\|"auto"}`; the configured default otherwise). Answers 201 with the chat. |
 | `GET /api/assistant/threads/{id}` | One chat and the messages posted to it. |
 | `DELETE /api/assistant/threads/{id}` | Drop a chat and its transcript. |
-| `GET /api/assistant/threads/{id}/activity` | One poll of a chat: the transcript as a `logfmt` tape sliced at `?after=N`, the messages, whether a turn is running, the message being written right now, and any change waiting on the user. Supports `ETag`/`If-None-Match`; unavailable or replaced samples return retryable 503. |
+| `GET /api/assistant/threads/{id}/activity` | Read a chat's messages, transcript, live reply, and pending approvals. Use `limit=N` for the latest events, `after=N` for updates, or `limit=0` for status only. Supports `ETag`/`If-None-Match`; retry on 503. |
 | `GET /api/assistant/threads/{id}/stream` | Server-Sent Events stream of the message being written, pushed as it grows. Answers 204 when nothing is running and nothing was typed. |
 | `POST /api/assistant/threads/{id}/messages` | Post an ordinary chat message (`{"text": "...", "autonomy": "..."}`). Answers 202: the reply arrives through the activity poll. Companion-purpose threads reject this route. |
 | `POST /api/assistant/threads/{id}/stop` | Cancel the turn the chat is running. |
@@ -1134,6 +1134,14 @@ If no validator is available, increase `limit` to request a larger snapshot.
 For live polls, add the first loaded page's `offset` to the stable prefix length
 of the events you hold. Omit `limit` and `before` for the poll.
 
+Add `results=defer` to a ticket activity request to omit large tool results.
+`deferred_results` lists their absolute event indexes. The server keeps small
+results inline and returns all results if the snapshot has no validator.
+For event `i`, repeat the request with `limit=1`, `before=i+1` and `If-Match`
+set to the snapshot's `ETag`. Omit `results` and `after`. For example, use
+`limit=1&before=43` for event 42. A 412 means the snapshot has changed.
+Refresh the transcript before requesting the result again.
+
 Plaintext responses include these metadata fields when their values are nonzero:
 
 - `content_start`: byte offset of `content` within the full log.
@@ -1145,7 +1153,9 @@ bytes than requested when the byte boundary splits a UTF-8 character.
 
 Activity responses carry an `ETag` when the selected artifact can be validated.
 An unchanged `If-None-Match` request returns 304. Validators distinguish runs,
-representations, preview limits, live/stale state, and file replacements.
+sources, plaintext preview limits, live/stale state, and file replacements.
+Structured pages and deferred results share the snapshot validator. Do not send
+`If-None-Match` when requesting a different page or switching result formats.
 Unchanged plaintext previews validate without reading the full log.
 Full plaintext reads also fingerprint content for evidence capture.
 
@@ -1156,7 +1166,8 @@ Imported runs have no local activity and return 404.
 For live ticket tapes and Assistant activity, including idle threads, set
 `after` to the stable prefix length of the tape you already hold. Stop before
 the first tool event where `result_state`, `summary`, and `result` are all
-absent or empty. The server can reduce `after` to its own stable prefix length.
+absent or empty, unless its index appears in `deferred_results`. Add the page's
+`offset` when starting from a partial tape. The server can reduce `after` to its own stable prefix length.
 Send the last `ETag` for that tape as `If-None-Match`. If the supplied validator
 does not identify the current tape revision, the server sends the full tape.
 A changed `ETag` within the same revision can still return a suffix. For live
@@ -1556,9 +1567,22 @@ The command fetches the OpenRouter Models API, validates and sorts the retained
 records, then replaces `internal/pricing/catalog.json` atomically. Builds and
 tests never fetch the catalog.
 
+### Chat history
+
+For Assistant and bot chat activity, `limit=200` requests the last 200 transcript
+events. Messages and bot run cards remain available separately in the response.
+`offset` identifies the first returned event. If any earlier event has a timestamp,
+`prior_time` gives the latest such timestamp for ordering messages and run cards.
+Increase `limit` without `If-None-Match` to replace the window with more history.
+`limit` requires `after=0` or no `after`. Without either parameter, the server
+returns the full transcript.
+
+Use `limit=0` for `running` and the pending approval, if any. Keep the validator
+for this status request separate from the transcript validator.
+
 ### The message being written
 
-`GET /api/assistant/threads/{id}/activity` carries three fields for the message
+`GET /api/assistant/threads/{id}/activity` normally includes three fields for the message
 the agent is writing before its session file records it: `partial`, the text so
 far; `partial_gen`, bumped when a new block starts, so a reader replaces rather
 than appends; and `partial_tool`, the tool call whose arguments are still being

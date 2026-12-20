@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -619,8 +618,10 @@ type Daemon struct {
 	// ticket id. Guarded by mu.
 	scheduleRetry map[string]scheduleBackoff
 
-	transcripts transcriptCache
-	lastChanges atomic.Pointer[cachedChanges]
+	transcripts     transcriptCache
+	unread          chatUnreadCache
+	lastChanges     atomic.Pointer[cachedChanges]
+	activityIndexes activityIndexCache
 
 	// assistant holds the dashboard assistant's in-flight turns and the tool
 	// calls parked on a person. It keeps its own lock: a parked write blocks
@@ -3983,7 +3984,7 @@ func (d *Daemon) materializeAgentLogs(log *slog.Logger, params RunnerParams, eve
 	if eventsFile == "" {
 		return logfmt.Usage{}, false
 	}
-	tape, err := materializeSessionEvents(path, isPi, eventsFile, scope.prior, scope.priorModels)
+	tape, err := d.materializeSessionEvents(path, isPi, eventsFile, scope.prior, scope.priorModels)
 	if err != nil {
 		log.Warn("session events materialization failed", "session_file", path, "events_file", eventsFile, "err", err)
 		return logfmt.Usage{}, false
@@ -4121,7 +4122,7 @@ func formatClaudeSessionLog(path string, src io.Reader, dst io.Writer) error {
 // row, so a resumed session written whole would count the earlier run twice.
 // The events stay whole: the transcript is the conversation, and half of one
 // would read as a run that started mid-sentence.
-func materializeSessionEvents(path string, isPi bool, eventsFile string, prior logfmt.Usage, priorModels ...map[string]logfmt.Usage) (logfmt.Tape, error) {
+func (d *Daemon) materializeSessionEvents(path string, isPi bool, eventsFile string, prior logfmt.Usage, priorModels ...map[string]logfmt.Usage) (logfmt.Tape, error) {
 	tape, err := sessionTape(path, isPi)
 	if err != nil {
 		return logfmt.Tape{}, err
@@ -4147,7 +4148,8 @@ func materializeSessionEvents(path string, isPi bool, eventsFile string, prior l
 		tape.ModelUsage = nil
 	}
 
-	data, err := json.Marshal(tape)
+	index := &activityIndex{}
+	data, err := index.marshal(tape)
 	if err != nil {
 		return logfmt.Tape{}, fmt.Errorf("encode tape: %w", err)
 	}
@@ -4166,6 +4168,7 @@ func materializeSessionEvents(path string, isPi bool, eventsFile string, prior l
 		os.Remove(tmpName)
 		return logfmt.Tape{}, fmt.Errorf("write tape: %w", err)
 	}
+	written, _ := tmp.Stat()
 	if err := tmp.Close(); err != nil {
 		os.Remove(tmpName)
 		return logfmt.Tape{}, fmt.Errorf("close temp file: %w", err)
@@ -4174,6 +4177,7 @@ func materializeSessionEvents(path string, isPi bool, eventsFile string, prior l
 		os.Remove(tmpName)
 		return logfmt.Tape{}, fmt.Errorf("rename tape: %w", err)
 	}
+	d.activityIndexes.published(eventsFile, written, index, tape)
 	return tape, nil
 }
 

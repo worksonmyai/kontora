@@ -17,6 +17,13 @@ export const TAPE_WINDOW_SIZE = 200;
 // slow enough that a poll costs one stat on the daemon when nothing changed.
 const ACTIVITY_POLL_MS = 2000;
 
+function activityPageData(data) {
+  for (const index of data.deferred_results || []) {
+    data.tape.events[index - (data.offset || 0)].resultDeferred = true;
+  }
+  return data;
+}
+
 // The activity tab: the transcript tape, its poller, and the stage ribbon.
 export function kontoraActivity() {
   const runsByHistory = new WeakMap();
@@ -102,7 +109,7 @@ export function kontoraActivity() {
       var id = this.outputSubject().id;
       var seq = ++this._activityLoadSeq;
       this.activityEarlierLoading = false;
-      var url = this._activityURL(id, stage, run);
+      var url = this._activityURL(id, stage, run) + '&results=defer';
       var headers = {};
       const running = this._activityIsRunning(stage, run);
       const retryLive = running || !!this.activity?.live;
@@ -134,7 +141,7 @@ export function kontoraActivity() {
           this._armActivityPoll(stage, run, retryLive);
           return;
         }
-        data = await res.json();
+        data = activityPageData(await res.json());
       } catch (e) {
         if (!this._activityCurrent(id, stage, run, seq)) return;
         this._activityFailed(merge, 'Failed to load activity');
@@ -535,7 +542,7 @@ export function kontoraActivity() {
       this._activityPoll = null;
       this.activityEarlierLoading = true;
       this.activityEarlierError = false;
-      const url = this._activityURL(id, stage, run);
+      const url = this._activityURL(id, stage, run) + '&results=defer';
       try {
         let res;
         if (this._activityETag) {
@@ -547,7 +554,7 @@ export function kontoraActivity() {
         if (refresh) res = await fetch(url + '&limit=' + size, { cache: 'no-store' });
         if (!current()) return;
         if (!res.ok) throw new Error();
-        const page = await res.json();
+        const page = activityPageData(await res.json());
         if (!current()) return;
         const offset = page.offset || 0;
         if (!page.tape || (!refresh && offset + page.tape.events.length !== before)) throw new Error();
@@ -670,7 +677,34 @@ export function kontoraActivity() {
       return ev.input || (ev.arg || '').trimStart();
     },
 
+    async loadActivityResult(ev, idx, retry = false) {
+      if (!ev.resultDeferred || ev.resultLoading || (ev.resultError && !retry)) return;
+      // A stage switch or cursor rewind replaces the event. A verified append keeps it.
+      const current = () => this.tapeEvents()[idx - (this.activity?.offset || 0)] === (globalThis.Alpine?.raw ? Alpine.raw(ev) : ev);
+      if (!current()) return;
+      ev.resultLoading = true;
+      ev.resultError = '';
+      const url = this._activityURL(this.outputSubject().id, this.activityStage, this.activityRun);
+      try {
+        const tag = this._activityETag;
+        if (!tag) throw new Error();
+        const res = await fetch(url + '&limit=1&before=' + (idx + 1), { headers: { 'If-Match': tag }, cache: 'no-store' });
+        if (!res.ok) throw new Error();
+        const page = await res.json();
+        const full = page.tape?.events?.[0];
+        if ((page.offset || 0) !== idx || full?.kind !== 'tool' || full.id !== ev.id || !full.result) throw new Error();
+        if (!current()) return;
+        ev.result = full.result;
+        ev.resultDeferred = false;
+      } catch {
+        if (current()) ev.resultError = 'Could not load the recorded result.';
+      } finally {
+        ev.resultLoading = false;
+      }
+    },
+
     activityToolResult(ev) {
+      if (ev.resultDeferred) return ev.resultError || 'Loading result…';
       if (ev.result || ev.summary) return ev.result || ev.summary;
       return toolResultRecorded(ev) || this.toolFailed(ev) ? 'No text in the recorded result.' : 'No result recorded.';
     },

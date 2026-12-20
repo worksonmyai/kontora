@@ -1,6 +1,7 @@
 package automation
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -326,6 +327,10 @@ func TestStoreFailedAllocationIsAtomic(t *testing.T) {
 			require.NoError(t, err)
 			d := defs[0]
 			next := d.Next.Add(24 * time.Hour)
+			first, _, err := s.AllocateWithOptions(d.ID, "plugin", "first", time.Time{}, time.Time{}, now,
+				AllocationOptions{Plugin: "source", Input: json.RawMessage(`{"x":"<&>"}`)})
+			require.NoError(t, err)
+			before := bytes.Clone(s.data)
 			s.fault = func(current string) error {
 				if current == stage {
 					return errors.New("disk fault")
@@ -336,6 +341,8 @@ func TestStoreFailedAllocationIsAtomic(t *testing.T) {
 			require.ErrorIs(t, err, ErrUnavailable)
 			_, err = s.List()
 			require.ErrorIs(t, err, ErrUnavailable)
+			require.Equal(t, before, s.data)
+			require.Len(t, s.state.Runs, 1)
 			require.NoError(t, s.Close())
 			s, err = Open(root, "scope")
 			require.NoError(t, err)
@@ -344,16 +351,19 @@ func TestStoreFailedAllocationIsAtomic(t *testing.T) {
 			require.NoError(t, err)
 			runs, err := s.Runs(d.ID)
 			require.NoError(t, err)
+			require.Contains(t, runs, first)
 			if stage == "sync_dir" {
-				require.Len(t, runs, 1)
+				require.Len(t, runs, 2)
 				require.Equal(t, next, persisted.Next)
 			} else {
-				require.Empty(t, runs)
+				require.Equal(t, before, s.data)
+				require.Len(t, runs, 1)
 				require.Equal(t, d.Next, persisted.Next)
 			}
 			_, found, err := s.Allocate(d.ID, "schedule", "slot", d.Next, next, now)
 			require.NoError(t, err)
 			require.Equal(t, stage == "sync_dir", found)
+			requireFullSnapshot(t, s)
 		})
 	}
 }

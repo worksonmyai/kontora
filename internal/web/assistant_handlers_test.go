@@ -353,6 +353,94 @@ func TestAssistantActivityCursorAndETag(t *testing.T) {
 	assert.Empty(t, res.body)
 }
 
+type assistantWindowService struct{ botMockService }
+
+func (s *assistantWindowService) AssistantActivity(q AssistantActivityQuery) (AssistantActivityInfo, error) {
+	return s.assistantActFn(q)
+}
+
+func TestAssistantActivityWindow(t *testing.T) {
+	const path = "/api/assistant/threads/t1/activity"
+	events := make([]logfmt.Event, 5000)
+	for i := range events {
+		events[i] = logfmt.Event{Kind: "text", Text: fmt.Sprintf("%04d %s", i, strings.Repeat("x", 280))}
+	}
+	at := time.Date(2026, 8, 22, 10, 0, 0, 0, time.UTC)
+	events[4700].Time = &at
+	events[4799].Time = new(at.Add(-time.Hour))
+	tape := logfmt.Tape{Version: 1, Agent: "claude", Events: events}
+	gate := &assistant.Pending{ID: "gate"}
+	svc := &assistantWindowService{}
+	svc.assistantActFn = func(q AssistantActivityQuery) (AssistantActivityInfo, error) {
+		tag := `"snapshot"`
+		if q.BadgeOnly {
+			tag = `"badge"`
+		}
+		if q.IfNoneMatch == tag {
+			return AssistantActivityInfo{NotModified: true, ETag: tag}, nil
+		}
+		return AssistantActivityInfo{
+			Running: true, Gate: gate, Tape: &tape, ETag: tag,
+			Unread: new(1), FirstUnread: "e100", ReadThrough: "snapshot", Partial: "draft",
+			Messages: []AssistantMessage{{N: 1, Text: "hello", At: at}},
+			Runs:     &[]BotChatRun{{AutomationID: "daily", N: 2, At: at}},
+		}, nil
+	}
+	srv := startHandlerTestServer(t, svc)
+	for _, tc := range []struct {
+		path  string
+		count int
+	}{
+		{path + "?limit=200&after=0", 200},
+		{"/api/bots/scout/chat/activity?limit=200", 200},
+		{path + "?limit=400", 400},
+		{path + "?limit=6000", 5000},
+		{path, 5000},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			res := get(t, srv, tc.path)
+			require.Equal(t, http.StatusOK, res.statusCode)
+			require.Equal(t, `"snapshot"`, res.etag)
+			var got struct {
+				AssistantActivityInfo
+				PriorTime *time.Time `json:"prior_time"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(res.body), &got))
+			require.NotNil(t, got.Tape)
+			require.Len(t, got.Tape.Events, tc.count)
+			require.Equal(t, len(events)-tc.count, got.Offset)
+			assert.Equal(t, events[got.Offset].Text, got.Tape.Events[0].Text)
+			assert.Equal(t, events[4999].Text, got.Tape.Events[tc.count-1].Text)
+			assert.Equal(t, "e100", got.FirstUnread)
+			assert.Equal(t, "snapshot", got.ReadThrough)
+			assert.Len(t, got.Messages, 1)
+			require.NotNil(t, got.Runs)
+			assert.Len(t, *got.Runs, 1)
+			if tc.count == 200 {
+				assert.Equal(t, &at, got.PriorTime)
+			} else {
+				assert.Nil(t, got.PriorTime)
+			}
+			t.Logf("%d events: %d bytes", tc.count, len(res.body))
+		})
+	}
+	res := get(t, srv, path+"?limit=0&after=0")
+	require.Equal(t, http.StatusOK, res.statusCode)
+	assert.Equal(t, `"badge"`, res.etag)
+	want, err := json.Marshal(AssistantActivityInfo{Running: true, Gate: gate})
+	require.NoError(t, err)
+	assert.JSONEq(t, string(want), res.body)
+	t.Logf("badge: %d bytes", len(res.body))
+	for limit, tag := range map[string]string{"0": `"badge"`, "200": `"snapshot"`} {
+		res = getWithHeaders(t, srv, path+"?limit="+limit, map[string]string{"If-None-Match": tag})
+		assert.Equal(t, http.StatusNotModified, res.statusCode)
+		assert.Empty(t, res.body)
+	}
+	for _, query := range []string{"limit=", "limit=-1", "limit=abc", "limit=200&after=2"} {
+		assert.Equal(t, http.StatusBadRequest, get(t, srv, path+"?"+query).statusCode, query)
+	}
+}
+
 func TestAssistantRoutesRequireToken(t *testing.T) {
 	srv := startTestServer(t, &mockService{}, NewSSEBroker(), "secret", tmux.DefaultSessionName)
 	for _, tc := range []struct{ method, path string }{

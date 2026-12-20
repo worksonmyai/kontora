@@ -42,6 +42,73 @@ function harness(fetcher = () => response(), { storageFails = false, stored = {}
   return h;
 }
 
+for (const running of [false, true]) {
+  test(`saved closed chat defers history and separates the badge validator (running=${running})`, async () => {
+    const stored = { 'kontora-assistant-thread': 'saved' };
+    const h = harness(url => {
+      if (url === '/api/assistant') return response({ enabled: true });
+      if (url === '/api/assistant/threads') return response({ threads: [{ id: 'saved', turns: 2, running }] });
+      if (url.endsWith('limit=0&after=0')) return response({ running, gate: { id: 'approval' } }, 200, 'same');
+      return response({ running: false, messages: [{ n: 1, text: 'first' }], offset: 4800,
+        tape: { events: Array.from({ length: 200 }, () => ({ kind: 'text' })) } }, 200, 'same');
+    }, { stored });
+    Object.assign(h.state, { assistantOpen: false, assistantThread: null });
+    await h.state.initAssistant();
+    assert.deepEqual(h.requests.map(r => r.url), ['/api/assistant', '/api/assistant/threads',
+      ...(running ? ['/api/assistant/threads/saved/activity?limit=0&after=0'] : [])]);
+    assert.equal(h.state.assistantLaunchLabel(), running ? 'Approval' : '');
+    assert.equal(h.state.assistantMessages.length, 0);
+    assert.equal(h.state.assistantEvents.length, 0);
+    assert.equal(h.state._assistantActivityLoaded, false);
+    assert.equal(h.streams.length, 0);
+    assert.equal(h.timers.size, Number(running));
+    h.state.assistantOpenWindow(); await flush();
+    const request = h.requests.at(-1);
+    assert.equal(request.url, '/api/assistant/threads/saved/activity?limit=200&after=0');
+    assert.equal(request.options.headers['If-None-Match'], undefined);
+    assert.equal(h.state.assistantEvents.length, 200);
+    assert.equal(h.state.assistantMessages[0].text, 'first');
+    assert.equal(h.state.assistantThreadRows().at(-1).key, 'e4999');
+    assert.equal(h.state._assistantCursor, 5000);
+    assert.equal(h.state.assistantGate, null);
+    h.state.assistantDestroy();
+  });
+}
+
+test('a turn started elsewhere wakes the closed badge; reopening retires its pending read', async () => {
+  const badge = deferred();
+  const h = harness(url => url.endsWith('/threads') ? response({ threads: [{ id: 'a', running: true }] }) :
+    url.includes('limit=0') ? badge.promise : response({ running: false, tape: { events: [{ kind: 'text', text: 'done' }] } }, 200, 'full'));
+  h.state.closeAssistant();
+  await h.state.assistantLoadThreads();
+  const status = h.requests[1];
+  assert.equal(h.state.assistantLaunchLabel(), 'Working');
+  assert.match(status.url, /activity\?limit=0&after=0$/);
+  h.state.assistantOpenWindow(); await flush();
+  assert.equal(status.options.signal.aborted, true);
+  badge.resolve(response({ running: true, gate: { id: 'stale' } }, 200, 'old'));
+  await flush();
+  assert.equal(h.state._assistantETag, 'full');
+  assert.equal(h.state.assistantEvents[0].text, 'done');
+  assert.equal(h.state.assistantLaunchLabel(), '');
+  assert.equal(h.timers.size, 0);
+  h.state.assistantDestroy();
+});
+
+test('sending before a restored chat loads keeps the optimistic message after the recorded turns', async () => {
+  const first = deferred();
+  const h = harness(url => url.includes('limit=200') ? first.promise : response({ running: true }));
+  h.state.assistantThread.turns = 2;
+  const opening = h.state._loadAssistantActivity();
+  h.edit('new turn');
+  const send = h.state.sendAssistantMessage();
+  assert.equal(h.state.assistantMessages[0].n, 3);
+  first.resolve(response({ messages: [{ n: 1 }, { n: 2 }], running: true }));
+  await Promise.all([opening, send]);
+  assert.equal(h.state.assistantMessages[2].text, 'new turn');
+  h.state.assistantDestroy();
+});
+
 for (const edit of ['newer', 'identical', 'suggestion']) {
   test(`audit32-ownership first send captures text and preserves ${edit} draft revision`, async () => {
     const create = deferred();

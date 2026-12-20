@@ -21,13 +21,17 @@ func (d *Daemon) ArchiveCount(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	defer d.mu.Unlock()
+	return d.archiveCountLocked(), ctx.Err()
+}
+
+func (d *Daemon) archiveCountLocked() int {
 	count := 0
 	for _, ts := range d.tickets {
 		if ts.ticket.ID != "" && ts.ticket.Status == ticket.StatusArchived {
 			count++
 		}
 	}
-	return count, ctx.Err()
+	return count
 }
 
 func (d *Daemon) QueryArchive(ctx context.Context, req web.ArchiveQueryRequest) (web.ArchiveQueryResponse, error) {
@@ -73,13 +77,14 @@ func queryArchive(ctx context.Context, rows []web.ArchivedTicketInfo, req web.Ar
 	}
 	text := archiveLower(req.Text)
 	type archiveMatch struct {
-		row    web.ArchivedTicketInfo
-		id     string
-		label  string
-		number int64
+		index   int
+		project string
+		id      string
+		label   string
+		number  int64
 	}
 	matches := make([]archiveMatch, 0, len(rows))
-	for _, row := range rows {
+	for i, row := range rows {
 		if err := ctx.Err(); err != nil {
 			return web.ArchiveQueryResponse{}, err
 		}
@@ -110,7 +115,7 @@ func queryArchive(ctx context.Context, rows []web.ArchivedTicketInfo, req web.Ar
 		}
 		id := archiveLower(row.ID)
 		label, number := archiveSortValue(row, fields, id, req.SortKey, archived)
-		matches = append(matches, archiveMatch{row: row, id: id, label: label, number: number})
+		matches = append(matches, archiveMatch{index: i, project: row.Project, id: id, label: label, number: number})
 	}
 	result.Shown = len(matches)
 	result.Facets = web.ArchiveFacets{
@@ -132,7 +137,7 @@ func queryArchive(ctx context.Context, rows []web.ArchivedTicketInfo, req web.Ar
 			if order = archiveCompare(a.id, b.id); order != 0 {
 				return order
 			}
-			return strings.Compare(a.row.ID, b.row.ID)
+			return strings.Compare(rows[a.index].ID, rows[b.index].ID)
 		}
 		if req.SortDir != "asc" {
 			return -order
@@ -146,7 +151,8 @@ func queryArchive(ctx context.Context, rows []web.ArchivedTicketInfo, req web.Ar
 	size := min(limit, web.ArchivePageMax, len(matches)-offset)
 	result.Tickets = make([]web.ArchivedTicketInfo, size)
 	for i, m := range matches[offset : offset+size] {
-		result.Tickets[i] = m.row
+		result.Tickets[i] = rows[m.index]
+		result.Tickets[i].Project = m.project
 	}
 	return result, ctx.Err()
 }

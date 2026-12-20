@@ -2007,13 +2007,15 @@ func TestHandleGetActivityTailBytes(t *testing.T) {
 }
 
 func TestHandleGetActivity(t *testing.T) {
-	page := func(ActivityQuery) (ActivityInfo, error) {
-		read := logfmt.Event{Kind: "tool", Tool: "Read", ResultState: logfmt.ResultOK}
-		return ActivityInfo{Source: "events", ETag: `"snapshot"`, Tape: &logfmt.Tape{
+	page := func(q ActivityQuery) (ActivityInfo, error) {
+		read := logfmt.Event{Kind: "tool", Tool: "Read", ResultState: logfmt.ResultOK, Result: strings.Repeat("sample", 100)}
+		info := ActivityInfo{Source: "events", ETag: `"snapshot"`, Tape: &logfmt.Tape{
 			Totals: logfmt.Usage{Input: 42}, Events: []logfmt.Event{
 				{Kind: "model"}, {Kind: "text", Text: "note"}, read, read, read, {Kind: "text", Text: "last"},
 			},
-		}}, nil
+		}}
+		info.TrimEvents(q)
+		return info, nil
 	}
 	cases := []struct {
 		name       string
@@ -2024,6 +2026,28 @@ func TestHandleGetActivity(t *testing.T) {
 		wantETag   string
 		assert     func(t *testing.T, body string)
 	}{
+		{
+			name: "defer large captures by absolute position", query: "?limit=2&results=defer", activityFn: page,
+			wantStatus: http.StatusOK, wantETag: `"snapshot"`,
+			assert: func(t *testing.T, body string) {
+				var got ActivityInfo
+				require.NoError(t, json.Unmarshal([]byte(body), &got))
+				assert.Equal(t, []int{4}, got.DeferredResults)
+				assert.Empty(t, got.Tape.Events[0].Result)
+				assert.Equal(t, logfmt.ResultOK, got.Tape.Events[0].ResultState)
+			},
+		},
+		{
+			name: "retrieve one capture", query: "?limit=1&before=5", activityFn: page,
+			headers: map[string]string{"If-Match": `"snapshot"`}, wantStatus: http.StatusOK, wantETag: `"snapshot"`,
+			assert: func(t *testing.T, body string) {
+				var got ActivityInfo
+				require.NoError(t, json.Unmarshal([]byte(body), &got))
+				require.Len(t, got.Tape.Events, 1)
+				assert.Equal(t, 4, got.Offset)
+				assert.Equal(t, strings.Repeat("sample", 100), got.Tape.Events[0].Result)
+			},
+		},
 		{
 			name: "last events retain absolute positions and totals", query: "?limit=2", activityFn: page,
 			wantStatus: http.StatusOK, wantETag: `"snapshot"`,

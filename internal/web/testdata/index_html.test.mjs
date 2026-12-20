@@ -14848,6 +14848,41 @@ function activityHarness(responses, ticket = RUNNING_TICKET) {
   };
 }
 
+test('a deferred result uses its absolute position, survives an append and retries a changed snapshot', async () => {
+  const tool = { kind: 'tool', id: 'tool', tool: 'read' };
+  const page = { ...livePayload([tool], { offset: 201 }), deferred_results: [201] };
+  const h = activityHarness([[200, page, 'a'], [200, livePayload([tapeEvent(202)], { offset: 202 }), 'b'],
+    [412], [200, livePayload([{ ...tool, result: 'contents' }], { offset: 201 }), 'b', true]]);
+  await h.state.fetchActivity('commit', 0);
+  assert.equal(h.calls.length, 1);
+  await h.tick();
+  assert.match(h.calls[1].url, /&after=202$/);
+  await h.state.loadActivityResult(tool, 201);
+  assert.equal(h.calls[2].ifMatch, 'b');
+  assert.match(h.calls[2].url, /&limit=1&before=202$/);
+  assert.ok(tool.resultError);
+  const retry = h.state.loadActivityResult(tool, 201, true);
+  await h.state.loadActivityResult(tool, 201);
+  await h.release();
+  await retry;
+  assert.equal(h.state.activityToolResult(tool), 'contents');
+  await h.state.loadActivityResult(tool, 201);
+  assert.equal(h.calls.length, 4);
+});
+
+test('a delayed result cannot replace a rewound tool with the same ID', async () => {
+  const tool = { kind: 'tool', id: 'repeat', tool: 'bash' };
+  const h = activityHarness([[200, { ...livePayload([tool]), deferred_results: [0] }, 'a'],
+    [200, livePayload([{ ...tool, result: 'old' }]), 'a', true]]);
+  await h.state.fetchActivity('commit', 0);
+  const loading = h.state.loadActivityResult(tool, 0);
+  h.state._mergeActivity(livePayload([{ ...tool, result: 'new', resultDeferred: false }]));
+  await h.release();
+  await loading;
+  assert.equal(h.state.tapeEvents()[0].result, 'new');
+  assert.equal(tool.result, undefined);
+});
+
 test('earlier Activity pages keep absolute event positions and resume the live cursor', async () => {
   const page = offset => livePayload(Array.from({ length: 200 }, (_, i) => tapeEvent(offset + i)), { offset });
   const h = activityHarness([[200, page(400), 'a'], [200, page(200), 'a'],
@@ -14905,7 +14940,7 @@ test("phone activity fetches its target, polls, and re-arms the cached live tran
   assert.equal(closed, 1);
   assert.equal(h.state.activeTab, 'activity');
   assert.equal(h.state.outputContainerID('activity'), 'activity-scroll');
-  assert.match(h.calls[0].url, /\/api\/tickets\/kon-1\/activity\?stage=commit&run=0&log_tail_bytes=262144&limit=200$/);
+  assert.match(h.calls[0].url, /\/api\/tickets\/kon-1\/activity\?stage=commit&run=0&log_tail_bytes=262144&results=defer&limit=200$/);
   assert.equal(h.pending(), 1);
   assert.equal(h.delay(), 2000);
   await h.tick();
@@ -14948,7 +14983,7 @@ for (const hiddenTab of ['ticket', 'terminal']) for (const live of [false, true]
         assert.equal(h.pending(), live ? 1 : 0);
       } else {
         assert.equal(h.calls.length, 2, 'automatic selection refreshes a stale cached transcript');
-        assert.match(h.calls[1].url, advance === 'stage' ? /activity\?stage=code&run=0&log_tail_bytes=262144&limit=200$/ : /activity\?stage=plan&run=1&log_tail_bytes=262144&limit=200$/);
+        assert.match(h.calls[1].url, advance === 'stage' ? /activity\?stage=code&run=0&log_tail_bytes=262144&results=defer&limit=200$/ : /activity\?stage=plan&run=1&log_tail_bytes=262144&results=defer&limit=200$/);
         assert.deepEqual(h.state.tapeEvents().map(e => e.text), ['line 1']);
         assert.equal(h.pending(), 1);
       }
@@ -14990,7 +15025,7 @@ test("phone activity on a finished ticket opens the last completed run without p
   Object.assign(h.state, { isMobile: true, activeTab: 'summary' });
   h.state.mobileSwitchTab('activity');
   await flushMicrotasks();
-  assert.match(h.calls[0].url, /activity\?stage=review&run=1&log_tail_bytes=262144&limit=200$/);
+  assert.match(h.calls[0].url, /activity\?stage=review&run=1&log_tail_bytes=262144&results=defer&limit=200$/);
   assert.equal(h.state.activity.content, 'finished');
   assert.equal(h.state.activeTab, 'activity');
   assert.equal(h.pending(), 0);

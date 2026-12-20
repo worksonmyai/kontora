@@ -530,7 +530,7 @@ for (const gateFirst of [false, true]) {
     assert.notEqual(state._assistantPoll, null, 'a closed running thread still has a status poll');
     t.mock.timers.tick(1500);
     assert.equal(requests.length, 1);
-    assert.match(requests[0].path, /\/thread-1\/activity\?after=0$/);
+    assert.match(requests[0].path, /\/thread-1\/activity\?limit=0&after=0$/);
     assert.equal(requests[0].options.method, undefined, 'status updates cannot stop or approve a turn');
     if (gateFirst) {
       reply(requests[0], { running: true, gate: { id: 'gate-1', tool: 'bash' } });
@@ -548,7 +548,9 @@ for (const gateFirst of [false, true]) {
     assert.equal(state.assistantStreaming, false);
     assert.equal(state.assistantThread.running, false);
     assert.equal(state.assistantGate, null);
-    assert.equal(state.assistantMessages[0].text, 'Finished');
+    assert.equal(state.assistantMessages.length, 0, 'a status-only poll must not update the transcript');
+    assert.equal(state._assistantActivityLoaded, false);
+    assert.equal(state._assistantETag, '');
     assert.equal(state.assistantOpen, false);
     assert.equal(state.assistantDraft, 'Keep this draft');
     assert.equal(state._assistantPoll, null, 'settled threads do not poll forever');
@@ -731,7 +733,7 @@ for (const view of ['Chat', 'History']) {
       if (view === 'Chat') state.assistantShowChat();
       else state.assistantShowHistory();
       assert.equal(requests.length, 2, 'presentation immediately refreshes without waiting for the canceled selection');
-      assert.match(requests[1].path, /\/thread-1\/activity\?after=0$/);
+      assert.match(requests[1].path, /\/thread-1\/activity\?limit=200&after=0$/);
       reply(requests[1], { running: true, partial: 'Current reply', partial_gen: 1, gate: { id: 'approval-1' } });
       await flush();
       const poll = state._assistantPoll;

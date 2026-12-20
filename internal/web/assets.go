@@ -5,12 +5,14 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io/fs"
 	"maps"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,10 +43,10 @@ const (
 	// actually changes, and the reply carries no body either way.
 	cacheRevalidate = "no-cache"
 
-	// uiBundleAsset is the name the compiled UI modules are served under.
-	// It and its sourcemap are the only assets with no file behind them.
+	// These assets have no file of their own under static/.
 	uiBundleAsset    = "app.js"
 	uiSourceMapAsset = "app.js.map"
+	uiStylesAsset    = "bundle/app.css"
 
 	documentTheme = `data-theme-preference="system"`
 )
@@ -82,6 +84,7 @@ var loadAssets = sync.OnceValues(buildAssets)
 
 func buildAssets() (map[string]*staticAsset, error) {
 	assets := make(map[string]*staticAsset)
+	var html []byte
 	err := fs.WalkDir(staticFS, "static", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -91,6 +94,11 @@ func buildAssets() (map[string]*staticAsset, error) {
 			return err
 		}
 		name := strings.TrimPrefix(p, "static/")
+		if name == "index.html" {
+			// Wait to compress the document until its asset URLs are final.
+			html = body
+			return nil
+		}
 		assets[name] = newAsset(name, body)
 		return nil
 	})
@@ -109,15 +117,19 @@ func buildAssets() (map[string]*staticAsset, error) {
 			return nil, err
 		}
 		maps.Copy(assets, ui)
+		html, err = bundleStylesheets(assets, html)
+		if err != nil {
+			return nil, err
+		}
 		// Only here: under KONTORA_WEB_DIR any asset can change on the next
 		// request, so no URL may promise fixed bytes.
-		versionAssetURLs(assets)
+		html = versionAssetURLs(assets, html)
 	}
-	if index := assets["index.html"]; index != nil {
-		index.themeVariants = make(map[string]*staticAsset, 2)
-		for _, mode := range []string{"light", "dark"} {
-			index.themeVariants[mode] = newAsset("index.html", themedDocument(index.body, mode))
-		}
+	index := newAsset("index.html", html)
+	assets["index.html"] = index
+	index.themeVariants = make(map[string]*staticAsset, 2)
+	for _, mode := range []string{"light", "dark"} {
+		index.themeVariants[mode] = newAsset("index.html", themedDocument(html, mode))
 	}
 
 	return assets, nil
@@ -130,6 +142,44 @@ func themedDocument(body []byte, mode string) []byte {
 	return bytes.Replace(body, []byte(documentTheme), []byte(`data-theme-preference="`+mode+`"`), 1)
 }
 
+// bundleStylesheets uses the link order in index.html for the cascade. Stop at
+// the first inline style so no rule moves ahead of a rule it should override.
+func bundleStylesheets(assets map[string]*staticAsset, html []byte) ([]byte, error) {
+	head, _, _ := bytes.Cut(html, []byte("<style>"))
+	link := regexp.MustCompile(`<link rel="stylesheet" href="/([^"]+\.css)">`)
+	links := link.FindAllSubmatch(head, -1)
+	if len(links) < 2 {
+		return html, nil
+	}
+
+	sheets := make([][]byte, len(links))
+	var page bytes.Buffer
+	page.Grow(len(html))
+	for i, match := range links {
+		name := string(match[1])
+		sheet := assets[name]
+		if sheet == nil {
+			return nil, fmt.Errorf("index.html links to missing stylesheet %q", name)
+		}
+		sheets[i] = sheet.body
+		if name == "vendor/fonts/fonts.css" {
+			// hack/build_fonts.py writes filenames relative to fonts.css.
+			// The bundle must use the same URLs as the document's preloads.
+			sheets[i] = bytes.ReplaceAll(sheet.body, []byte("url("), []byte("url(/vendor/fonts/"))
+		}
+
+		before, after, _ := bytes.Cut(html, match[0])
+		page.Write(before)
+		if i == 0 {
+			page.WriteString(`<link rel="stylesheet" href="/` + uiStylesAsset + `">`)
+		}
+		html = after
+	}
+	page.Write(html)
+	assets[uiStylesAsset] = newAsset(uiStylesAsset, bytes.Join(sheets, []byte("\n")))
+	return page.Bytes(), nil
+}
+
 // versionAssetURLs points index.html at /<name>?v=<content hash> for each
 // script and stylesheet it loads that would otherwise revalidate. A page load
 // then waits for one revalidation round trip, the document's, instead of the
@@ -138,12 +188,7 @@ func themedDocument(body []byte, mode string) []byte {
 //
 // Fonts keep their plain URLs: fonts.css names them without a version, and a
 // preload under a different URL would download each font twice.
-func versionAssetURLs(assets map[string]*staticAsset) {
-	index := assets["index.html"]
-	if index == nil {
-		return
-	}
-	html := index.body
+func versionAssetURLs(assets map[string]*staticAsset, html []byte) []byte {
 	for name, a := range assets {
 		ext := path.Ext(name)
 		if a.cacheControl != cacheRevalidate || (ext != ".js" && ext != ".css") {
@@ -156,7 +201,7 @@ func versionAssetURLs(assets map[string]*staticAsset) {
 		a.version = strings.Trim(a.etag, `"`)[:12]
 		html = bytes.ReplaceAll(html, ref, []byte(`"`+a.versionedURL(name)+`"`))
 	}
-	assets["index.html"] = newAsset("index.html", html)
+	return html
 }
 
 func (a *staticAsset) versionedURL(name string) string {

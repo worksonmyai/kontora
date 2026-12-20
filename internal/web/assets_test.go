@@ -148,6 +148,49 @@ func TestServer_UISourceMapIsLinked(t *testing.T) {
 	assert.Equal(t, string(source), sourceMap.SourcesContent[i])
 }
 
+func TestServer_StartupStylesheet(t *testing.T) {
+	srv := newTestServer(t)
+	html := string(rawGet(t, srv, "/", nil).body)
+	require.Equal(t, 1, strings.Count(html, `rel="stylesheet"`))
+	link := regexp.MustCompile(`<link rel="stylesheet" href="([^"]+)">`).FindStringSubmatch(html)
+	require.NotNil(t, link)
+	assert.Less(t, strings.Index(html, link[0]), strings.Index(html, "<style>"))
+
+	bundle := rawGet(t, srv, link[1], gzipHeader())
+	require.Equal(t, http.StatusOK, bundle.status)
+	assert.Equal(t, "text/css; charset=utf-8", bundle.get("Content-Type"))
+	require.Equal(t, "gzip", bundle.get("Content-Encoding"))
+	body := gunzip(t, bundle.body)
+	assert.Equal(t, "/bundle/app.css?v="+strings.Trim(ContentETag(body, ""), `"`)[:12], link[1])
+	css := string(body)
+	assert.Contains(t, css, "url(/kotik.png)")
+	for _, family := range []string{"dm-sans", "jetbrains-mono"} {
+		font := "/vendor/fonts/" + family + "-latin"
+		assert.Contains(t, html, `href="`+font+`.woff2" crossorigin`)
+		assert.Contains(t, css, "url("+font+".woff2)")
+		assert.Contains(t, css, "url("+font+"-ext.woff2)")
+	}
+
+	// Apart from the font paths, the bundle must contain the original files
+	// in cascade order. Old documents can still request each file separately.
+	css = strings.ReplaceAll(css, "url(/vendor/fonts/", "url(")
+	separateBytes := 0
+	for _, path := range []string{"/app.css", "/automations.css", "/bots.css", "/bot-chat.css", "/vendor/fonts/fonts.css"} {
+		source, err := staticFS.ReadFile("static" + path)
+		require.NoError(t, err)
+		resp := rawGet(t, srv, path, gzipHeader())
+		require.Equal(t, http.StatusOK, resp.status, path)
+		assert.True(t, bytes.Equal(source, gunzip(t, resp.body)), "standalone %s changed", path)
+		separateBytes += len(resp.body)
+		var ok bool
+		css, ok = strings.CutPrefix(strings.TrimSpace(css), strings.TrimSpace(string(source)))
+		require.True(t, ok, "missing or out of order: %s", path)
+	}
+	assert.Empty(t, strings.TrimSpace(css))
+	t.Logf("gzipped CSS: %d bytes in five requests, %d bytes in one", separateBytes, len(bundle.body))
+	assert.Less(t, len(bundle.body), separateBytes)
+}
+
 // TestServer_VersionedAssetURLs covers the reload path: index.html is the one
 // response that revalidates, and every script and stylesheet it names carries
 // a content hash that makes its bytes cacheable without asking again.
@@ -161,10 +204,9 @@ func TestServer_VersionedAssetURLs(t *testing.T) {
 		wantVersioned bool
 	}{
 		{"/app.js", true},
-		{"/app.css", true},
+		{"/bundle/app.css", true},
 		{"/theme.js", true},
 		{"/tips.js", true},
-		{"/vendor/fonts/fonts.css", true},
 		// fonts.css names the fonts without a version, so the preloads must too.
 		{"/vendor/fonts/dm-sans-latin.woff2", false},
 		{"/vendor/alpinejs@3.17.6/cdn.min.js", false},
@@ -312,6 +354,15 @@ func TestServer_DevStaticOverlay(t *testing.T) {
 
 	assert.Contains(t, get("/"), "devStaticMarker_4e21")
 	assert.Contains(t, get("/app.css"), "--", "app.css is not in the working copy, so the embedded one serves")
+
+	source, err := staticFS.ReadFile("static/index.html")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(static, "index.html"), source, 0o600))
+	assert.True(t, get("/") == string(source), "dev must keep the original stylesheet links")
+	for _, edit := range []string{".first {}", ".second {}"} {
+		require.NoError(t, os.WriteFile(filepath.Join(static, "automations.css"), []byte(edit), 0o600))
+		assert.Equal(t, edit, get("/automations.css"))
+	}
 }
 
 // TestServer_DevBundleRebuilds covers the KONTORA_WEB_DIR path. The asset

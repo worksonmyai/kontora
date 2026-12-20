@@ -518,6 +518,15 @@ export function fixtures({ base, assets, engine }, options = {}) {
   const active = record => record.execution_active ?? (record.status === 'in_progress');
   const json = (route, value, status = 200) => route.fulfill({ status, headers: authHeaders, contentType: 'application/json', body: JSON.stringify(value) });
   const heldReads = [], readQueues = new Map();
+  function chatEventPage(events, offset, limit) {
+    const page = { offset, tape: { events: events.slice(offset) } };
+    if (limit && offset) {
+      for (const event of events.slice(0, offset)) {
+        if (event.time && (!page.prior_time || Date.parse(event.time) > Date.parse(page.prior_time))) page.prior_time = event.time;
+      }
+    }
+    return page;
+  }
   function holdRead(path, { delayBody = false, method = 'GET' } = {}) {
     const started = deferred(), response = deferred(), done = deferred(), body = deferred(), decoding = deferred();
     const held = { path, method, started: started.promise, done: done.promise, decoding: decoding.promise, claimed: false,
@@ -575,10 +584,10 @@ export function fixtures({ base, assets, engine }, options = {}) {
       : path === '/api/plugins/catalog' ? ['ticket']
       : /\/runs$/.test(path) ? ['offset', 'limit']
       : /\/runs\/\d+\/log$/.test(path) ? ['raw']
-      : /^\/api\/(?:assistant\/threads\/[^/]+|bots\/[^/]+\/chat)\/activity$/.test(path) ? ['after']
+      : /^\/api\/(?:assistant\/threads\/[^/]+|bots\/[^/]+\/chat)\/activity$/.test(path) ? ['after', 'limit']
       : /\/logs$/.test(path) ? ['stage', 'run', 'stage_only']
       : path === '/api/attachments' ? ['name', 'size', 'sha256', 'media_type']
-      : /\/activity$/.test(path) ? ['stage', 'run', 'offset', 'limit', 'before', 'after', 'log_tail_bytes'] : [];
+      : /\/activity$/.test(path) ? ['stage', 'run', 'offset', 'limit', 'before', 'after', 'log_tail_bytes', 'results'] : [];
     assert.ok([...url.searchParams.keys()].every(k => allowedQuery.includes(k)), `Unexpected query: ${url}`);
     if (method === 'GET') {
       assert.ok(!['/api/tickets', '/api/tickets/archived'].includes(path) &&
@@ -694,9 +703,11 @@ export function fixtures({ base, assets, engine }, options = {}) {
         if (action === 'activity' && method === 'GET') {
           const after = url.searchParams.get('after');
           assert.ok(after !== null && /^\d+$/.test(after), 'Bot chat activity requires a numeric cursor');
-          const offset = Math.min(Number(after), events?.length ?? 0);
+          const limit = url.searchParams.get('limit');
+          if (limit === '0') return readResponse(route, path, { running: chat.running, gate: chat.gate });
+          const offset = limit ? Math.max(0, (events?.length || 0) - Number(limit)) : Math.min(Number(after), events?.length ?? 0);
           return readResponse(route, path, { messages: chat.messages, running: chat.running, autonomy: chat.autonomy,
-            offset, tape: { events: events?.slice(offset) || [] }, submissions: submissions || {}, runs, ...chatReadState(chat) });
+            ...chatEventPage(events || [], offset, limit), submissions: submissions || {}, runs, ...chatReadState(chat) });
         }
         if (action === 'read' && method === 'PATCH') return markChatRead(route, path, chat);
         if (action === 'stream' && method === 'GET') return route.fulfill({ contentType: 'text/event-stream', body: chat.running
@@ -881,7 +892,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
           return json(route, since ? update : { version: update.version });
         }
         case '/api/assistant': return readResponse(route, path, behavior.assistantConfig);
-        case '/api/assistant/threads': return json(route, { threads: [...assistantThreads.values()].map(({ messages, first_unread, read_through, unread = 0, ...thread }) => ({ ...thread, unread })) });
+        case '/api/assistant/threads': return json(route, { threads: [...assistantThreads.values()].map(({ messages, events, gate, first_unread, read_through, unread = 0, ...thread }) => ({ ...thread, unread })) });
         case '/api/assistant/companion':
           if (behavior.companionWait) await behavior.companionWait;
           if (behavior.companionFailure) {
@@ -1123,7 +1134,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
       }
       assert.ok(thread, `Unknown assistant thread: ${id}`);
       if (method === 'GET' && !action) {
-        const { unread, first_unread, read_through, ...info } = thread;
+        const { events, gate, unread, first_unread, read_through, ...info } = thread;
         return readResponse(route, path, info);
       }
       if (method === 'DELETE' && !action) {
@@ -1149,9 +1160,12 @@ export function fixtures({ base, assets, engine }, options = {}) {
       if (method === 'GET' && action === 'activity') {
         const after = url.searchParams.get('after');
         assert.ok(after !== null && /^\d+$/.test(after), 'Assistant activity requires a numeric cursor');
+        const limit = url.searchParams.get('limit');
+        if (limit === '0') return readResponse(route, path, { running: thread.running, gate: thread.gate });
+        const events = thread.events || [{ kind: 'text', text: `Recorded reply for ${thread.title}.` }];
+        const offset = limit ? Math.max(0, events.length - Number(limit)) : 0;
         return readResponse(route, path, { running: thread.running, autonomy: thread.autonomy, messages: thread.messages,
-          evidence: thread.evidence, gate: thread.gate, offset: 0,
-          tape: { events: thread.events || [{ kind: 'text', text: `Recorded reply for ${thread.title}.` }] },
+          evidence: thread.evidence, gate: thread.gate, ...chatEventPage(events, offset, limit),
           partial: thread.running ? 'An explanation is still running.' : '', partial_gen: thread.running ? 1 : 0,
           ...chatReadState(thread) });
       }
@@ -1406,7 +1420,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
             const events = options.artifacts?.[`${id}/${stage}/${run}`] || behavior.activityEvents || [{ kind: 'text', text: `Fixture activity revision ${behavior.outputRevision}` }];
             const limit = Number(url.searchParams.get('limit'));
             const before = Number(url.searchParams.get('before')) || events.length;
-            if (limit && events.length > 200 && !readQueues.get(path)?.length) {
+            if (limit && (events.length > 200 || events.some(e => e.result?.length > 256)) && !readQueues.get(path)?.length) {
               const offset = Math.max(0, before - limit);
               const read = e => e?.tool?.toLowerCase() === 'read' && e.result_state === 'ok';
               let prior_reads = 0;
@@ -1414,8 +1428,14 @@ export function fixtures({ base, assets, engine }, options = {}) {
               let step_start = offset;
               while (step_start && events[step_start].kind === 'tool' && events[step_start - 1].kind !== 'model') step_start--;
               if (url.searchParams.has('before')) assert.equal(request.headers()['if-match'], '"fixture-tape"');
-              return route.fulfill({ json: { live: active(record), source: 'events', offset, prior_reads, step_start,
-                tape: { events: events.slice(offset, before), model: events.findLast(event => event.kind === 'model')?.model } },
+              const deferred_results = [];
+              const page = events.slice(offset, before).map((event, i) => {
+                if (url.searchParams.get('results') !== 'defer' || !(event.result?.length > 256)) return event;
+                deferred_results.push(offset + i);
+                return { ...event, result: undefined };
+              });
+              return route.fulfill({ json: { live: active(record), source: 'events', offset, prior_reads, step_start, deferred_results,
+                tape: { events: page, model: events.findLast(event => event.kind === 'model')?.model } },
                 headers: { ...authHeaders, ETag: '"fixture-tape"' } });
             }
             return readResponse(route, path, { live: active(record), source: 'events',

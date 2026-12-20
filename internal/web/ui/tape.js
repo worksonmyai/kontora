@@ -1,5 +1,5 @@
 export function toolResultRecorded(event) {
-  return !!(event.result_state || event.summary || event.result);
+  return !!(event.result_state || event.summary || event.result || event.resultDeferred);
 }
 
 export function stableTapeCount(events) {

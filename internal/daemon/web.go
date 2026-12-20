@@ -1473,7 +1473,8 @@ func (d *Daemon) listArchivedTickets(ctx context.Context) ([]web.ArchivedTicketI
 	defer d.mu.Unlock()
 
 	cfg := d.config()
-	rows := make([]web.ArchivedTicketInfo, 0)
+	projects := make(map[string]string)
+	rows := make([]web.ArchivedTicketInfo, 0, d.archiveCountLocked())
 	for _, ts := range d.tickets {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -1482,7 +1483,11 @@ func (d *Daemon) listArchivedTickets(ctx context.Context) ([]web.ArchivedTicketI
 		if t.ID == "" || t.Status != ticket.StatusArchived {
 			continue
 		}
-		project, _, _ := cfg.ProjectFor(t.Path)
+		project, ok := projects[t.Path]
+		if !ok {
+			project, _, _ = cfg.ProjectFor(t.Path)
+			projects[t.Path] = project
+		}
 		row := web.ArchivedTicketInfo{
 			ID:       t.ID,
 			Title:    t.Title(),
@@ -2196,6 +2201,7 @@ func (d *Daemon) GetActivity(q web.ActivityQuery) (web.ActivityInfo, error) {
 	live := q.Stage != "" && (snapshot.liveMatch || (!snapshot.registered && snapshot.stageRunning && q.Run == snapshot.nextRun))
 	if snapshot.liveMatch {
 		if info, ok := d.liveActivity(q, snapshot.liveRun); ok {
+			info.TrimEvents(q)
 			return info, nil
 		}
 	}
@@ -2256,7 +2262,7 @@ func (d *Daemon) recordedActivity(q web.ActivityQuery, live, fallbackStale bool,
 		return web.ActivityInfo{NotModified: true, ETag: info.ETag}, nil
 	}
 	if a.Source == "events" {
-		info.Tape, err = a.Tape()
+		err = d.activityIndexes.read(a, q, &info)
 	} else {
 		info.Content, info.ContentStart, info.ContentSize, err = a.Content(q.LogTailBytes)
 		info.ContentTruncated = info.ContentStart > 0

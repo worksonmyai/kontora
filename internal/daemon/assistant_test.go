@@ -767,7 +767,15 @@ func TestAssistantActivityCacheAndCursor(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "s.jsonl"), []byte(piSessionJSONL), 0o644))
 			calls := 0
 			d.transcripts.parse = func(r io.Reader, pi bool) (logfmt.Tape, error) { calls++; return parseTranscript(r, pi) }
-			first, err := d.AssistantActivity(web.AssistantActivityQuery{ID: thread.ID})
+			badge, err := d.AssistantActivity(web.AssistantActivityQuery{ID: thread.ID, BadgeOnly: true})
+			require.NoError(t, err)
+			require.Nil(t, badge.Tape)
+			require.NotEmpty(t, badge.ETag)
+			unchanged, err := d.AssistantActivity(web.AssistantActivityQuery{ID: thread.ID, BadgeOnly: true, IfNoneMatch: badge.ETag})
+			require.NoError(t, err)
+			require.True(t, unchanged.NotModified)
+			require.Zero(t, calls)
+			first, err := d.AssistantActivity(web.AssistantActivityQuery{ID: thread.ID, IfNoneMatch: badge.ETag})
 			require.NoError(t, err)
 			expected := cloneTape(*first.Tape, true)
 			for _, change := range []string{"partial", "partial grows", "approval", "message"} {

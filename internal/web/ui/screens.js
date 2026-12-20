@@ -1,0 +1,25 @@
+const screens = new Map();
+const retries = new Map();
+
+// Keep the template itself in the page so Alpine owns its lifetime and refs.
+// A development page already contains all four screens.
+export function loadScreen(view) {
+  if (!['settings', 'stats', 'automations', 'bots'].includes(view)) return;
+  const template = globalThis.document?.querySelector?.(`template[data-screen="${view}"]`);
+  if (!template?.dataset?.module) return;
+  const path = template.dataset.module;
+  if (!/^\/bundle\/(settings|stats|automations|bots)-[0-9a-f]{16}\.js$/.test(path)) return Promise.reject(new Error('Invalid screen URL'));
+  if (!screens.has(view)) {
+    const retry = retries.get(view) || 0;
+    const url = retry ? path + '?v=' + retry : path;
+    screens.set(view, import(url).then(module => {
+      template.innerHTML = module.default;
+      delete template.dataset.module;
+    }).catch(error => {
+      screens.delete(view);
+      retries.set(view, retry + 1);
+      throw error;
+    }));
+  }
+  return screens.get(view);
+}

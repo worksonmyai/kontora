@@ -120,6 +120,10 @@ func buildAssets() (map[string]*staticAsset, error) {
 		if err != nil {
 			return nil, err
 		}
+		html, err = optimizeStartupAssets(assets, html)
+		if err != nil {
+			return nil, err
+		}
 		// Only here: under KONTORA_WEB_DIR any asset can change on the next
 		// request, so no URL may promise fixed bytes.
 		html = versionAssetURLs(assets, html)
@@ -163,7 +167,7 @@ func bundleStylesheets(assets map[string]*staticAsset, html []byte) ([]byte, err
 		sheets[i] = sheet.body
 		if name == "vendor/fonts/fonts.css" {
 			// hack/build_fonts.py writes filenames relative to fonts.css.
-			// The bundle must use the same URLs as the document's preloads.
+			// The bundle lives in a different directory.
 			sheets[i] = bytes.ReplaceAll(sheet.body, []byte("url("), []byte("url(/vendor/fonts/"))
 		}
 
@@ -184,9 +188,6 @@ func bundleStylesheets(assets map[string]*staticAsset, html []byte) ([]byte, err
 // then waits for one revalidation round trip, the document's, instead of the
 // document's and then its subresources'. On a phone talking to a remote daemon
 // that round trip is the slowest part of a reload.
-//
-// Fonts keep their plain URLs: fonts.css names them without a version, and a
-// preload under a different URL would download each font twice.
 func versionAssetURLs(assets map[string]*staticAsset, html []byte) []byte {
 	for name, a := range assets {
 		ext := path.Ext(name)

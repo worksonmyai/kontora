@@ -166,7 +166,7 @@ func TestServer_StartupStylesheet(t *testing.T) {
 	assert.Contains(t, css, "url(/kotik.png)")
 	for _, family := range []string{"dm-sans", "jetbrains-mono"} {
 		font := "/vendor/fonts/" + family + "-latin"
-		assert.Contains(t, html, `href="`+font+`.woff2" crossorigin`)
+		assert.NotContains(t, html, `href="`+font+`.woff2" crossorigin`)
 		assert.Contains(t, css, "url("+font+".woff2)")
 		assert.Contains(t, css, "url("+font+"-ext.woff2)")
 	}
@@ -191,6 +191,30 @@ func TestServer_StartupStylesheet(t *testing.T) {
 	assert.Less(t, len(bundle.body), separateBytes)
 }
 
+func TestServer_StartupScreens(t *testing.T) {
+	srv := newTestServer(t)
+	html := string(rawGet(t, srv, "/", nil).body)
+	require.NotContains(t, html, `src="/vendor/`)
+	require.NotContains(t, html, `src="/tips.js`)
+	require.NotContains(t, html, `rel="preload" as="font"`)
+	for _, view := range []string{"automations", "settings", "stats", "bots"} {
+		t.Run(view, func(t *testing.T) {
+			match := regexp.MustCompile(`data-screen="` + view + `" data-module="(/bundle/` + view + `-[0-9a-f]{16}\.js)"`).FindStringSubmatch(html)
+			require.NotNil(t, match)
+			module := rawGet(t, srv, match[1], nil)
+			require.Equal(t, http.StatusOK, module.status)
+			assert.Equal(t, cacheImmutable, module.get("Cache-Control"))
+			var content string
+			require.NoError(t, json.Unmarshal(bytes.TrimPrefix(module.body, []byte("export default ")), &content))
+			assert.NotContains(t, html, content)
+			original, err := staticFS.ReadFile("static/index.html")
+			require.NoError(t, err)
+			assert.Contains(t, string(original), content)
+			assert.Greater(t, len(content), 10000)
+		})
+	}
+}
+
 // TestServer_VersionedAssetURLs covers the reload path: index.html is the one
 // response that revalidates, and every script and stylesheet it names carries
 // a content hash that makes its bytes cacheable without asking again.
@@ -206,10 +230,7 @@ func TestServer_VersionedAssetURLs(t *testing.T) {
 		{"/app.js", true},
 		{"/bundle/app.css", true},
 		{"/theme.js", true},
-		{"/tips.js", true},
-		// fonts.css names the fonts without a version, so the preloads must too.
-		{"/vendor/fonts/dm-sans-latin.woff2", false},
-		{"/vendor/alpinejs@3.17.6/cdn.min.js", false},
+		{"/bundle/runtime.js", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.path, func(t *testing.T) {

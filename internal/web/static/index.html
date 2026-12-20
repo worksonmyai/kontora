@@ -2686,7 +2686,7 @@
 
   <!-- This host survives every route and breakpoint. Only board/detail layers
        are exclusive; routed New, Stats, Archive and Settings are shared. -->
-  <main id="main-content" class="app-main" data-mobile-sheet-background>
+  <main id="main-content" class="app-main" data-mobile-sheet-background :aria-busy="screenLoading === _navigationSeq || null">
 
     <!-- Palette command confirmation. Neutral, unlike the red error alert. -->
     <div x-show="toast" x-transition.opacity x-cloak role="status"

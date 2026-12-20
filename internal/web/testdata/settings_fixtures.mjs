@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { loadScreen } from '../ui/screens.js';
 import { buildWorkflowGraph, conditionLabel } from '../ui/workflow_graph.js';
 import * as yaml from '../static/vendor/yaml@2.9.1/yaml.mjs';
 
@@ -90,7 +91,7 @@ export async function settingsState(text = settingsFixture, globals = {}) {
     .replace(/^import .*;\n/gm, '').replace('export function kontoraSettings', 'function kontoraSettings');
   const context = vm.createContext({ console, URL, URLSearchParams, setTimeout, clearTimeout,
     requestAnimationFrame: fn => setTimeout(fn, 0), cancelAnimationFrame: clearTimeout,
-    clockHM: () => '12:00', buildWorkflowGraph, conditionLabel, ...globals });
+    clockHM: () => '12:00', loadScreen, buildWorkflowGraph, conditionLabel, ...globals });
   const notifySource = fs.readFileSync(new URL('../ui/notify.js', import.meta.url), 'utf8')
     .replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   const ticketsSource = fs.readFileSync(new URL('../ui/tickets.js', import.meta.url), 'utf8')

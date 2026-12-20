@@ -1,4 +1,5 @@
 import { clockHM } from './format.js';
+import { loadScreen } from './screens.js';
 import { NOTIFY_MODES, notifyModeFor } from './notify.js';
 
 // Settings view. Merged into the kontora() component by index.js, so `this` here
@@ -306,6 +307,7 @@ export function kontoraSettings() {
     settingsBaseline: null,
     settingsOpenStage: null,
     settingsErrors: [],
+    screenLoading: null,
     settingsLoading: false,
     settingsSaving: false,
     settingsThemeBaselinePending: false,
@@ -2462,6 +2464,19 @@ export function kontoraSettings() {
     // dirty Settings opens the guard instead of navigating.
     async gotoView(view, navigation = ++this._navigationSeq, destination = view) {
       if (view === 'bots' && typeof destination === 'string') return this.botsOpen();
+      const screen = loadScreen(view);
+      if (screen) {
+        this.screenLoading = navigation;
+        try {
+          await screen;
+        } catch {
+          if (navigation === this._navigationSeq && !this._appDestroyed) this.error = 'Could not load this view. Reload the page and try again.';
+          return false;
+        } finally {
+          if (this.screenLoading === navigation) this.screenLoading = null;
+        }
+        if (navigation !== this._navigationSeq || this._appDestroyed || this.needsAuth) return false;
+      }
       if (view !== 'settings' && !this.settingsConfirmLeave(destination)) return false;
       if (this.currentView === 'settings' && view !== 'settings') {
         ++this._settingsRevealSeq;

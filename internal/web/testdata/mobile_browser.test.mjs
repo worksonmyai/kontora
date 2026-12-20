@@ -13787,6 +13787,24 @@ test('phone sign-in remains hittable in the visual viewport', async t => {
 });
 
 const startupBackground = ['GET /api/assistant/companion', 'GET /api/automations', 'GET /api/bots', 'GET /api/assistant/threads', 'GET /api/assistant'];
+test('startup defers secondary screens and reuses their templates on return', async t => {
+  await withPage(t, 1280, 'dark', async page => {
+    const modules = [];
+    page.on('request', request => {
+      const match = new URL(request.url()).pathname.match(/^\/bundle\/(settings|bots|automations|stats)-[0-9a-f]+\.js$/);
+      if (match) modules.push(match[1]);
+    });
+    await page.goto(base, { waitUntil: 'domcontentloaded' });
+    await ready(page);
+    assert.deepEqual(modules, []);
+    for (const view of ['stats', 'settings', 'stats']) {
+      await routeTo(page, '#/' + view);
+      await visible(page.locator('#' + view + '-view'));
+    }
+    assert.deepEqual(modules, ['stats', 'settings']);
+  });
+});
+
 for (const width of [390, 1280]) test(`startup reads the board first and each background resource once / ${width}px`, async t => {
   await withPage(t, width, 'dark', async (page, fixture) => {
     const board = fixture.holdSnapshot();

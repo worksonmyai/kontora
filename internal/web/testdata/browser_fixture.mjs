@@ -1895,7 +1895,7 @@ export async function ready(page) {
   await page.waitForFunction(() => {
     if (!window.Alpine) return false;
     const app = Alpine.$data(document.body);
-    return !app.loading && app._applyingRoute === null && !app.detailLoading && !app.settingsLoading && !app.automationsLoading && !app.archiveDetailLoading;
+    return !app.loading && app.screenLoading !== app._navigationSeq && app._applyingRoute === null && !app.detailLoading && !app.settingsLoading && !app.automationsLoading && !app.archiveDetailLoading;
   });
   await page.evaluate(() => document.fonts.ready);
 }

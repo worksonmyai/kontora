@@ -394,10 +394,9 @@ export function kontoraBoardQuery() {
         }
       }
       for (const col of this.columns) {
-        // SSE can change a loaded card's wait before the next page refresh.
-        const waitingFirst = col.key === 'in_progress';
-        if (board[col.key] && (waitingFirst || affected.has(col.key))) {
-          this._sortColumn(board[col.key], col.statuses, waitingFirst);
+        // SSE can move a loaded card between sections before the next page refresh.
+        if (board[col.key] && (col.key === 'in_progress' || col.key === 'done' || affected.has(col.key))) {
+          this._sortColumn(board[col.key], col.statuses, true);
         }
       }
       this._board = board;

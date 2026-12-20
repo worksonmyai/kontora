@@ -50,6 +50,7 @@ async function withCapturePage(context, testInfo, name, theme, options, run) {
   const session = fixtureSession(context, { base, assets: new Set(JSON.parse(manifest)), engine }, {
     ...options,
     themePreference: theme,
+    boardNow: +fixedTime,
     beforeNavigation: async page => {
       await prepareCapture(page, base);
       stopSetup.signal.throwIfAborted();
@@ -130,8 +131,8 @@ async function withCapturePage(context, testInfo, name, theme, options, run) {
 }
 
 async function populatedBoard(page) {
-  await expect(page.getByRole('listitem', { name: /^Ticket kon-scheduled:/ })).toBeInViewport();
-  await expect(page.getByRole('listitem', { name: /^Ticket kon-done:/ })).toBeInViewport();
+  await expect(page.getByRole('listitem', { name: /^Ticket kon-scheduled, Scheduled,/ })).toBeInViewport();
+  await expect(page.getByRole('listitem', { name: /^Ticket kon-done, Done:/ })).toBeInViewport();
   await expect(page.getByRole('button', { name: 'Filter by machine studio', exact: true }).first()).toBeInViewport();
 }
 
@@ -633,10 +634,8 @@ async function terminalCompose(page, fixture) {
   const draft = 'Check the notes.\nKeep the patch small.';
   await composer.click();
   await composer.fill(draft);
-  await page.waitForFunction(() => {
-    const { ws } = window.termState;
-    return ws?.readyState === WebSocket.OPEN && new URL(ws.url).searchParams.get('rw') === '1';
-  });
+  await expect.poll(() => fixture.messages.findLast(message => message.type === 'mode')?.rw).toBe(true);
+  await page.waitForFunction(() => window.termState.ws?.readyState === WebSocket.OPEN);
   await page.waitForFunction(terminalGrid, { minRows: 2 });
   const { url, rows } = await page.evaluate(() => ({ url: window.termState.ws.url, rows: window.termState.term.rows }));
   const index = fixture.sockets.findLastIndex(socket => socket.href === url);

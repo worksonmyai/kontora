@@ -91,6 +91,8 @@ type BoardCount struct {
 	Unfiltered int        `json:"unfiltered"`
 	Unmerged   int        `json:"unmerged,omitempty"`
 	Oldest     *time.Time `json:"oldest,omitempty"`
+	// States counts all matching cards in the desktop column, including later pages.
+	States map[string]int `json:"states,omitempty"`
 }
 
 type BoardGroup struct {

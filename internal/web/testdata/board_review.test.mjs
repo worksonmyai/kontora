@@ -98,7 +98,7 @@ test('secondary cards escape the machine name and keep the folder in the tooltip
   const primary = { id: 'same-id', status: 'open', kontora: true, title: 'Same title' };
   const col = { key: 'open' };
   const html = app._cardHTML({ ...primary, source: 'team', can_edit: true }, col);
-  assert.match(html, /class="machine-tag"[^>]*data-machine="Studio &quot;A&quot; &lt;remote&gt;" title="From \/mnt\/teams\/&lt;infra&gt;\.[^"]*"[^>]*>.*<span class="truncate">Studio &quot;A&quot; &lt;remote&gt;<\/span>/);
+  assert.match(html, /class="kt-foot-machine machine-tag"[^>]*data-machine="Studio &quot;A&quot; &lt;remote&gt;" title="From \/mnt\/teams\/&lt;infra&gt;\.[^"]*"[^>]*>.*<span class="truncate">Studio &quot;A&quot; &lt;remote&gt;<\/span>/);
   assert.doesNotMatch(html, /card-source/);
   assert.match(html, /aria-description="From \/mnt\/teams\/&lt;infra&gt;\. This daemon can’t run it or change its status\."/);
   assert.doesNotMatch(html, /Read-only/i);
@@ -130,14 +130,14 @@ test('only active runs with a known foreign owner get a remote card marker', () 
     assert.equal(app.remoteRunOwner(ticket), remote, name);
     const html = app._cardHTML(ticket, { key: status });
     assert.equal(/\sdata-remote\b/.test(html), !!remote, name);
-    assert.equal(html.includes('remote-owner-tag'), !!remote, name);
+    if (remote) assert.ok(html.includes(`<span class="truncate">${remote}</span>`), name);
   }
   app.configCache = null;
   assert.equal(app.localMachineName(), 'this machine');
   assert.equal(app.localMachineName(''), '');
 });
 
-test('remote chips escape the owner and only source buttons filter', () => {
+test('the footer escapes the owner and only source buttons filter', () => {
   const app = globalThis.kontora();
   app.configCache = { instance_name: 'laptop' };
   const owner = 'Studio "A" <remote>';
@@ -152,14 +152,14 @@ test('remote chips escape the owner and only source buttons filter', () => {
     const html = app._cardHTML({ ...ticket, source }, col);
     assert.doesNotMatch(html, /Studio "A" <remote>/);
     assert.ok(html.includes(`<span class="truncate">${escaped}</span>`));
-    assert.equal((html.match(/remote-owner-tag/g) || []).length, 1);
+    assert.equal((html.match(/kt-foot-machine/g) || []).length, 1);
     if (source === 'owner') {
-      assert.ok(html.includes(`class="machine-tag remote-owner-tag"`));
+      assert.ok(html.includes(`class="kt-foot-machine machine-tag"`));
       assert.ok(html.includes(`data-machine="${escaped}" title="From /mnt/owner.`));
     } else {
-      assert.ok(html.includes(`<span class="remote-owner-tag" title="${escaped}">`));
-      if (source === 'shared') assert.ok(html.includes('data-machine="Shared folder" title="From /mnt/shared.'));
-      else assert.doesNotMatch(html, /data-machine=/);
+      const title = source === 'shared' ? `Last reported run owner: ${escaped} · Source folder: /mnt/shared` : escaped;
+      assert.ok(html.includes(`<span class="kt-foot-machine" title="${title}">`));
+      assert.doesNotMatch(html, /data-machine=/);
     }
   }
 });
@@ -180,7 +180,7 @@ test('machine colors match by full name and honor folder overrides without stale
   app.configCache = { instance_name: 'laptop' };
   source.instance_color = 'amber';
   assert.notEqual(app._cardSig(ticket, col), original);
-  assert.match(app._cardHTML(ticket, col), /class="machine-tag"[^>]+data-pipe-color="amber"/);
+  assert.match(app._cardHTML(ticket, col), /class="kt-foot-machine machine-tag"[^>]+data-pipe-color="amber"/);
   assert.equal(app.machineRows().find(row => !row.local)?.hue, 'amber');
 });
 

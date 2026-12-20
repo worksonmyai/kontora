@@ -3154,7 +3154,11 @@ for (const [width, layout] of [[320, 'phone'], [951, 'duo-split'], [1280, 'deskt
     ...remoteBoardOptions,
     hasTouch: layout === 'duo-split',
     config: { ...remoteBoardOptions.config, custom_statuses: [longRemoteStatus] },
-    records: [...remoteBoardOptions.records.map(row => row === remoteBoardSecondary ? { ...row, pipeline: longRemotePipeline } : row),
+    // A long project can truncate even a short machine name in the desktop footer.
+    records: [...remoteBoardOptions.records.map(row => ({
+      ...row, path: phone ? row.path : '/fixtures/api',
+      pipeline: row === remoteBoardSecondary ? longRemotePipeline : row.pipeline,
+    })),
       ...(phone ? [customRemote] : [])],
   };
   test(`remote board cards / ${width}px / ${theme}`, async t => {
@@ -3163,14 +3167,15 @@ for (const [width, layout] of [[320, 'phone'], [951, 'duo-split'], [1280, 'deskt
       await expect(page.locator('body')).toHaveAttribute('data-mobile-layout', layout);
       const card = key => remoteBoardCard(page, key, phone);
       const title = phone ? '.mobile-card-title' : '.card-title';
-      const stage = phone ? '.mobile-ios-stage-name' : '.card-stage';
+      const stage = phone ? '.mobile-ios-stage-name' : '.kt-state-detail';
       const currentSegment = phone ? '.mobile-ios-segments .is-current' : '.card-seg[data-state="current"]';
       const local = card(remoteBoardLocal.id);
       const remote = card(remoteBoardKey);
       const sameSource = card(`${source}/kon-shared`);
       const parked = card(`${source}/kon-parked`);
-      const chipSelector = phone ? '.mobile-ios-machine' : '.remote-owner-tag';
+      const chipSelector = phone ? '.mobile-ios-machine' : '.kt-foot-machine';
       const chip = remote.locator(chipSelector);
+      const ownerLabel = chip.locator(phone ? '.truncate' : ':scope > span');
       const expectUnmarked = async card => {
         await expect(card).toBeVisible();
         await expect(card).not.toHaveAttribute('data-remote', /.*/);
@@ -3184,7 +3189,7 @@ for (const [width, layout] of [[320, 'phone'], [951, 'duo-split'], [1280, 'deskt
       await expect(sameSource.locator(chipSelector)).toHaveText(sourceName);
       await expect(chip).toHaveText(remoteBoardSecondary.claimed_by);
       const fits = label => label.evaluate(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth);
-      assert.ok(await fits(chip.locator('.truncate')), 'A short run owner must fit in the card');
+      assert.ok(await fits(ownerLabel), 'A short run owner must fit in the card');
       if (phone) {
         const custom = card(customRemote.id);
         const customChip = custom.locator(chipSelector);
@@ -3194,8 +3199,10 @@ for (const [width, layout] of [[320, 'phone'], [951, 'duo-split'], [1280, 'deskt
         await expect(customChip).toHaveAttribute('title', customRemote.claimed_by);
         assert.ok(await fits(customChip.locator('.truncate')), 'A short run owner must fit beside a long custom status');
       } else {
-        await expect(remote.locator('.card-pipe')).toHaveText(longRemotePipeline);
-        assert.ok(await fits(remote.locator('.machine-tag .truncate')), 'A short source name must fit beside a long pipeline');
+        await expect(remote.getByRole('img', { name: `${longRemotePipeline} workflow`, exact: true })).toBeVisible();
+        await expect(chip).toHaveAttribute('title', new RegExp(sourcePath));
+        await expect(remote.locator('.machine-tag')).toHaveCount(0);
+        assert.ok(await fits(sameSource.locator('.machine-tag > span')), 'A short source name must fit in the footer');
       }
       const hatch = await remote.evaluate(el => getComputedStyle(el).backgroundImage);
       assert.match(hatch, /^repeating-linear-gradient\(135deg,.*0\.04.*6px\)$/);
@@ -3203,9 +3210,11 @@ for (const [width, layout] of [[320, 'phone'], [951, 'duo-split'], [1280, 'deskt
         const channels = getComputedStyle(document.documentElement).getPropertyValue(token).trim().split(/,\s*/);
         return `rgb(${channels.join(', ')})`;
       }, token);
-      await expect(chip).toHaveCSS('color', await tokenColor('--tx-3'));
-      await expect(chip).toHaveCSS('background-color', await tokenColor('--surface-850'));
-      await expect(chip).toHaveCSS('border-top-color', await tokenColor('--edge-card'));
+      if (phone) {
+        await expect(chip).toHaveCSS('color', await tokenColor('--tx-3'));
+        await expect(chip).toHaveCSS('background-color', await tokenColor('--surface-850'));
+        await expect(chip).toHaveCSS('border-top-color', await tokenColor('--edge-card'));
+      } else await expect(chip).toHaveCSS('color', await tokenColor('--tx-log'));
       const colors = await Promise.all([[title, 'color'], [stage, 'color'], [currentSegment, 'background-color']]
         .map(async ([selector, prop]) => [remote.locator(selector), prop,
           await local.locator(selector).evaluate((el, prop) => getComputedStyle(el).getPropertyValue(prop), prop)]));
@@ -3229,14 +3238,14 @@ for (const [width, layout] of [[320, 'phone'], [951, 'duo-split'], [1280, 'deskt
       const longOwner = 'macbook-pro-' + 'release-builder-'.repeat(12);
       await updateOwner(longOwner);
       await expect(chip).toHaveText(longOwner);
-      if (phone) await expect(chip).toHaveAttribute('title', `Last reported run owner: ${longOwner} · Source folder: ${sourcePath}`);
+      await expect(chip).toHaveAttribute('title', `Last reported run owner: ${longOwner} · Source folder: ${sourcePath}`);
       await expect(remote).toHaveAttribute('data-remote', '');
-      assert.ok(await chip.locator('.truncate').evaluate(label => {
+      assert.ok(await ownerLabel.evaluate(label => {
         const chip = label.parentElement.getBoundingClientRect();
         const card = label.closest('[data-remote]').getBoundingClientRect();
         return label.clientWidth > 0 && label.scrollWidth > label.clientWidth && chip.right <= card.right;
       }), 'Long owner labels must truncate inside the card');
-      if (!phone) assert.ok(await fits(remote.locator('.machine-tag .truncate')), 'A long owner must leave room for a short source name');
+      if (!phone) assert.ok(await fits(remote.locator('.kt-foot-id')), 'A long owner must leave room for the ticket ID');
       await noPageOverflow(page);
       for (const owner of [remoteBoardLocal.claimed_by, undefined]) {
         await updateOwner(owner);
@@ -3244,7 +3253,10 @@ for (const [width, layout] of [[320, 'phone'], [951, 'duo-split'], [1280, 'deskt
         if (phone) {
           await expect(chip).toHaveText(sourceName);
           await expect(chip).toHaveAttribute('title', sourcePath);
-        } else await expect(chip).toHaveCount(0);
+        } else {
+          await expect(chip).toHaveAccessibleName(`Filter by machine ${sourceName}`);
+          await expect(chip).toHaveText(sourceName);
+        }
         await updateOwner(remoteBoardSecondary.claimed_by);
         await expect(chip).toHaveText(remoteBoardSecondary.claimed_by);
         await expect(remote).toHaveAttribute('data-remote', '');
@@ -3261,10 +3273,9 @@ for (const [width, layout] of [[320, 'phone'], [951, 'duo-split'], [1280, 'deskt
           await expectRemoteStyles();
         }
       } else {
-        const recoloredButton = sameSource.getByRole('button', { name: `Filter by machine ${sourceName}`, exact: true });
-        await recoloredButton.hover();
-        await expect(recoloredButton).toHaveCSS('background-color', await tokenColor('--surface-800'));
-        const sourceChip = remote.getByRole('button', { name: `Filter by machine ${sourceName}`, exact: true });
+        const sourceChip = sameSource.getByRole('button', { name: `Filter by machine ${sourceName}`, exact: true });
+        await sourceChip.hover();
+        await expect(sourceChip).toHaveCSS('color', await tokenColor('--tx-2'));
         await expect(sourceChip).toHaveAttribute('title', new RegExp(sourcePath));
         await sourceChip.click();
         assert.equal(new URL(page.url()).searchParams.get('filters'), `machine:=${sourceName}`);
@@ -4318,6 +4329,11 @@ describe('graph execution evidence', () => {
   }
 });
 
+function columnRows(column) {
+  return column.locator(':scope > *').evaluateAll(nodes => nodes.map(node =>
+    node.dataset.ticketId || [...node.children].map(span => span.textContent).join(' ')));
+}
+
 test('Done merge updates keep focus on the same ticket', async t => {
   await withPage(t, 1920, 'dark', async (page, fixture) => {
     const done = page.locator('#col-done');
@@ -4329,19 +4345,21 @@ test('Done merge updates keep focus on the same ticket', async t => {
       Object.assign(record, patch);
       await page.evaluate(record => window.__fixtureSSE.filter(s => !s.closed && s.url === '/api/events')
         .forEach(s => s.emit('ticket_updated', record)), record);
-      await expect(done.locator(`[data-ticket-id="${id}"] .merged-mark`)).toHaveText(`merged → ${record.merge_target}`);
+      const updated = done.locator(`[data-ticket-id="${id}"]`);
+      await expect(updated.locator('.kt-state')).toHaveText('Merged');
+      await expect(updated.locator('.kt-state-detail')).toHaveText(`→ ${record.merge_target}`);
     };
 
     await card.focus();
     await expect(card).toBeFocused();
     await card.evaluate(el => el.addEventListener('blur', () => { el.dataset.focusLost = 'true'; }, { once: true }));
     await update('kon-unmerged-new', { merge_state: 'merged' });
-    await expect(done.locator(':scope > :first-child')).toHaveAttribute('data-ticket-id', id);
+    await expect(done.locator('.kt-card').first()).toHaveAttribute('data-ticket-id', id);
     await expect(card).toBeFocused();
     await expect(card).not.toHaveAttribute('data-focus-lost');
 
     await update(id, { merge_state: 'merged' });
-    await expect(done.locator('.col-divider')).toHaveText('merged · 4');
+    await expect(done.locator('.kt-section')).toHaveText([/^Done\s*1$/, /^Merged\s*4$/]);
     await expect(card).toBeFocused();
 
     await menu.focus();
@@ -4353,14 +4371,15 @@ test('Done merge updates keep focus on the same ticket', async t => {
 for (const theme of themes) test(`Done merged text meets 4.5:1 contrast in ${theme}`, async t => {
   await withPage(t, 1920, theme, async page => {
     const card = page.locator('#col-done [data-ticket-id="kon-merged-new"]');
-    await expect(card.locator('.merged-mark')).toBeVisible();
+    await expect(card.locator('.kt-state')).toHaveText('Merged');
+    await expect(card.locator('.kt-state')).toBeVisible();
     await expect(card).toHaveCSS('opacity', '1');
     const ratios = await card.evaluate(card => {
       const rgba = text => [...text.matchAll(/[\d.]+/g)].map(m => Number(m[0]));
       const over = (top, bottom) => bottom.map((value, i) => top[i] * (top[3] ?? 1) + value * (1 - (top[3] ?? 1)));
       const lum = color => color.map(c => c / 255).map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
         .reduce((n, c, i) => n + c * [0.2126, 0.7152, 0.0722][i], 0);
-      const labels = card.querySelectorAll('.merged-mark, .card-title, .card-pipe, .card-row1 .truncate, .break-all, [data-finished], [data-ago]');
+      const labels = card.querySelectorAll('.kt-state, .kt-state-detail, .kt-state-time, .card-title, .kt-foot-project, .kt-foot-id > *, .kt-foot-agent');
       return [...labels].map(label => {
         const stack = [];
         for (let node = label; node; node = node.parentElement) stack.unshift(rgba(getComputedStyle(node).backgroundColor));
@@ -4377,15 +4396,15 @@ for (const theme of themes) test(`Done merged text meets 4.5:1 contrast in ${the
 test('Done merge state groups cards and restores their order after drag', async t => {
   await withPage(t, 1920, 'dark', async (page, fixture) => {
     const done = page.locator('#col-done');
-    const divider = done.locator('.col-divider');
+    const divider = done.locator('.kt-section').filter({ hasText: /^Merged/ });
     const open = page.locator('#col-open');
     const openCard = open.locator('[data-ticket-id="kon-existing-open"]');
     const merged = done.locator('[data-ticket-id="kon-merged-new"]');
     const first = done.locator('[data-ticket-id="kon-unmerged-new"]');
-    const order = ['kon-unmerged-new', 'kon-unmerged-old', 'kon-merge-plain', 'merged · 2', 'kon-merged-new', 'kon-merged-old'];
-    const rows = () => done.locator(':scope > *').evaluateAll(nodes => nodes.map(n => n.dataset.ticketId || n.textContent));
-    await expect(divider).toHaveText('merged · 2');
-    await expect(page.locator('.col-head-note[data-kind="unmerged"]')).toHaveText('2 unmerged');
+    const order = ['Unmerged 2', 'kon-unmerged-new', 'kon-unmerged-old', 'Done 1', 'kon-merge-plain', 'Merged 2', 'kon-merged-new', 'kon-merged-old'];
+    const rows = () => columnRows(done);
+    await expect(divider).toHaveAttribute('aria-hidden', 'true');
+    await expect(page.getByRole('group', { name: 'Done by state' }).getByRole('button', { name: '2 unmerged' })).toBeVisible();
     assert.deepEqual(await rows(), order);
 
     const bounds = async locator => {
@@ -4419,7 +4438,7 @@ test('Done merge state groups cards and restores their order after drag', async 
     await moveTo(first, -30);
     await expect.poll(async () => {
       const current = await rows();
-      return current.indexOf('merged · 2') - current.indexOf('kon-merged-new');
+      return current.indexOf('Merged 2') - current.indexOf('kon-merged-new');
     }).toBeGreaterThan(0);
     await page.mouse.up();
     await dragging(false);
@@ -4439,8 +4458,9 @@ test('Done merge state groups cards and restores their order after drag', async 
     await page.mouse.up();
     await dragging(false);
     await expect(moved).toBeVisible();
-    await expect(divider).toHaveText('merged · 1');
-    await expect(open.locator('.merged-mark, .merge-chip')).toHaveCount(0);
+    await expect(divider.locator('.kt-section-count')).toHaveText('1');
+    await expect(moved.locator('.kt-state')).toHaveText('Open');
+    await expect(open.locator('[data-state="merged"], [data-state="unmerged"]')).toHaveCount(0);
     await expect.poll(() => fixture.mutations.map(({ path, body }) => [path, body])).toEqual([
       ['/api/tickets/kon-merged-new/move', { status: 'open' }],
     ]);
@@ -4661,7 +4681,7 @@ for (const width of [390, 1280]) test(`graph board-card progress / ${width}px`, 
     const phone = width < 768;
     if (phone) await selectPhoneStatus(page, 'in_progress');
     const card = id => phone ? phoneRow(page, id) : page.locator(`#col-in_progress [data-ticket-id="${id}"]`);
-    const stage = row => row.locator(phone ? '.mobile-ios-stage-name' : '.card-stage .truncate');
+    const stage = row => row.locator(phone ? '.mobile-ios-stage-name' : '.kt-state-detail');
     const track = row => row.locator(phone ? '.mobile-ios-segments' : '.card-stage-track');
     const segmentStates = row => track(row).locator(':scope > span').evaluateAll(nodes => nodes.map(node =>
       node.dataset.state || (node.classList.contains('is-complete') ? 'done' : node.classList.contains('is-current') ? 'current' : 'next')));
@@ -4675,7 +4695,7 @@ for (const width of [390, 1280]) test(`graph board-card progress / ${width}px`, 
     };
     const flatCard = card(flat.id);
     await assertProgress(flatCard, 'Stage 2 of 3: verify', ['done', 'current', 'next']);
-    if (!phone) await expect(flatCard.getByText('2/3', { exact: true })).toBeVisible();
+    if (!phone) await expect(stage(flatCard)).toHaveText('verify · 2/3');
     await assertProgress(card(branching.id), `Stage 3 of 3: ${finish}`, ['done', 'next', 'current']);
     await expect(stage(card(unprojected.id))).toHaveText('verify');
     await expect(track(card(unprojected.id))).toBeHidden();
@@ -4692,7 +4712,7 @@ for (const width of [390, 1280]) test(`graph board-card progress / ${width}px`, 
     await assertProgress(flatCard, `Stage 3 of 3: ${finish}`, ['done', 'done', 'current']);
     const menuButton = flatCard.getByRole('button', { name: 'More actions' });
     if (!phone) {
-      await expect(flatCard.getByText('3/3', { exact: true })).toBeVisible();
+      await expect(stage(flatCard)).toHaveText(`${finish} · 3/3`);
       await expect(flatCard).toBeFocused();
       await menuButton.focus();
     }
@@ -4709,7 +4729,7 @@ for (const width of [390, 1280]) test(`graph board-card progress / ${width}px`, 
     await expect(track(flatCard)).toBeHidden();
     await expect(stage(flatCard)).toHaveText(finish);
     if (!phone) {
-      await expect(flatCard.getByText('3/3', { exact: true })).toHaveCount(0);
+      await expect(flatCard).not.toContainText('3/3');
       await expect(menuButton).toBeFocused();
     }
   }, { records: [flat, branching, unprojected, legacy] });
@@ -4811,8 +4831,7 @@ describe('mobile desktop parity', () => {
           } else {
             const desktop = page.locator('[data-ticket-id="kon-live"]');
             await visible(desktop);
-            await expect(desktop.locator('.card-pipe')).toHaveCount(0);
-            await expect(desktop.getByText(liveAgent, { exact: true })).toHaveCount(0);
+            await expect(desktop.locator('.kt-foot-flow, .kt-foot-agent')).toHaveCount(0);
             const track = desktop.getByRole('img', { name: 'Stage 2 of 3: code', exact: true });
             await visible(track);
             assert.deepEqual(await track.locator('.card-seg').evaluateAll(segments => segments.map(seg => seg.dataset.state)),
@@ -4904,14 +4923,14 @@ describe('mobile desktop parity', () => {
               await expect(card.locator('.mobile-ios-dot')).toBeHidden();
               await expect(card.locator('.mobile-card-title')).toHaveText('Independent title');
             } else {
-              const pipeline = card.locator('.card-pipe');
+              const pipeline = card.locator('.kt-foot-flow');
               if (names[i]) {
-                await expect(pipeline).toHaveText(names[i]);
-                await fixedColor(pipeline, 'color', `hsl(${pipePalettes[theme][i]})`);
+                await expect(pipeline).toHaveAccessibleName(`${names[i]} workflow`);
+                await expect(pipeline).toHaveAttribute('title', `${names[i]} workflow`);
+                await fixedColor(pipeline, 'color', 'rgb(var(--tx-log))');
               } else await expect(pipeline).toHaveCount(0);
-              const project = card.locator('.card-row1 > span:first-child');
-              await expect(project).toHaveText('a');
-              await fixedColor(project.locator('[data-pipe-color]'), 'backgroundColor', `hsl(${pipePalettes[theme][1]})`);
+              await expect(card.locator('.kt-foot-project')).toHaveText('a');
+              await fixedColor(card.locator('.kt-foot-dot'), 'backgroundColor', `hsl(${pipePalettes[theme][1]})`);
               await expect(card.locator('.card-title')).toHaveText('Independent title');
               const epic = card.getByRole('button', { name: 'Open epic: Palette epic, 0 of 7 done' });
               await fixedColor(epic.getByText('Palette epic', { exact: true }), 'color', 'rgb(var(--tx-3))');
@@ -5088,8 +5107,8 @@ describe('mobile polish presentation', { concurrency: 2 }, () => {
           await page.setViewportSize({ width: 1280, height: 900 });
           const desktop = page.locator('[data-ticket-id="kon-live"]');
           await expect(desktop).toBeVisible();
-          await expect(desktop.locator('.card-pipe:visible')).toHaveCount(enabled ? 1 : 0);
-          await expect(desktop.getByText(liveAgent, { exact: true })).toHaveCount(enabled ? 1 : 0);
+          await expect(desktop.locator('.kt-foot-flow:visible')).toHaveCount(enabled ? 1 : 0);
+          await expect(desktop.locator('.kt-foot-agent').filter({ hasText: liveAgent })).toHaveCount(enabled ? 1 : 0);
           await page.setViewportSize({ width, height: 900 });
           await selectPhoneStatus(page, ':all');
           const running = card('kon-live');
@@ -11679,7 +11698,7 @@ for (const [width, entry] of [[390, 'Changes tab'], [1280, 'header commits']]) {
     ];
     await withPage(t, width, 'light', async (page, fixture) => {
       if (entry === 'header commits') {
-        await page.getByRole('listitem', { name: `Ticket kon-export: ${title}`, exact: true }).click();
+        await page.getByRole('listitem', { name: /^Ticket kon-export, (In review|Stale review):/ }).getByText(title, { exact: true }).click();
         // The header names the newest commit and links the rest to Changes.
         const header = page.locator('[data-ticket-meta]');
         await expect(header.getByRole('button', { name: `Copy commit ${commits[0].sha}`, exact: true })).toBeVisible();
@@ -11886,7 +11905,7 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
     ];
     const prices = ['0.28', '1.12', '0.44'];
     const options = {
-      onlyRecords: true, records, sidebar: false,
+      onlyRecords: true, records, sidebar: false, boardNow: +now,
       beforeNavigation: page => page.clock.setFixedTime(now),
       config: { agents: [agent], agent_infos: [{ name: agent, binary: 'pi' }], pipeline_infos: [{ name: 'standard', stages }],
         projects: [{ name: 'Catalog API', path: catalog, agent, pipeline: 'standard' },
@@ -11915,7 +11934,7 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
       for (const { id: ticketID, status, path } of records) {
         const column = status === 'todo' ? 'in_progress' : status;
         const card = board.locator(`#col-${column} [data-ticket-id="${ticketID}"]`);
-        await expect(card.locator('.card-row1')).toContainText(path.split('/').at(-1));
+        await expect(card.locator('.kt-foot-project')).toHaveText(path.split('/').at(-1));
         await inViewport(card);
         await expect(card).toBeInViewport({ ratio: 0.99 });
       }
@@ -12212,7 +12231,7 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
         await page.keyboard.press('Escape');
       }
       const card = phone ? phoneRow(page, 'kon-question') : page.locator('[data-ticket-id="kon-question"]');
-      await card.click();
+      await (phone ? card : card.locator('.card-title')).click();
       await page.waitForURL(url => url.hash === '#/t/kon-question');
       if (phone) await detailPanel(page, 'Output');
       const detail = phone ? mobileDetail(page) : page.locator('#session-full-header');
@@ -16475,6 +16494,29 @@ test('desktop board never accepts a waiting card over Done', async t => {
   }, { ticket: { status: 'paused', graph_execution: { wait_authority: true, wait: { id: 'wait', kind: 'timer', phase: 'pending' } } } });
 });
 
+test('desktop In progress counts the whole queue across pages and keeps sections in order', async t => {
+  const queued = Array.from({ length: 50 }, (_, i) => ticket(`queue-${i}`, `Queued ${i}`, { status: 'todo' }));
+  const records = [
+    ticket('idle', 'No live agent', { status: 'in_progress', execution_active: false }),
+    ticket('paused', 'Paused work', { status: 'paused' }),
+    ...queued,
+    ticket('running', 'Live agent', { status: 'in_progress', execution_active: true, started_at: stamp }),
+  ];
+  await withPage(t, 1280, 'dark', async page => {
+    const column = page.locator('#col-in_progress');
+    const legend = page.getByRole('group', { name: 'In progress by state' });
+    await expect(column.locator('.kt-card[data-state="queued"]')).toHaveCount(49);
+    await expect(column.locator('.kt-section-count')).toHaveText(['1', '50']);
+    await expect(legend.locator('.kt-legend')).toHaveText(['1 running', '50 queued', '1 paused', '1 not running']);
+    await page.getByRole('button', { name: 'Show more In progress tickets' }).click();
+    await expect(column.locator('.kt-card')).toHaveCount(records.length);
+    assert.deepEqual(await columnRows(column), ['Running 1', 'running', 'Queued 50', ...queued.map(t => t.id).sort(),
+      'Paused 1', 'paused', 'Not running 1', 'idle']);
+    await expect(column.locator('[data-ticket-id="idle"] .kt-state')).toHaveText('Not running');
+    await expect(column.locator('[data-ticket-id="paused"] .kt-track, [data-ticket-id="paused"] .pulse-dot')).toHaveCount(0);
+  }, { onlyRecords: true, records });
+});
+
 test('desktop needs-input cards lead the column, filter, and open a read-only Session', async t => {
   const active = { status: 'in_progress', execution_active: true };
   const oldest = ticket('kon-wait-old', 'Oldest question', { ...active, started_at: stamp,
@@ -16492,7 +16534,8 @@ test('desktop needs-input cards lead the column, filter, and open a read-only Se
     await expect(titles).toHaveText(unfiltered);
     await expect(column.locator('.kt-card.is-waiting')).toHaveCount(2);
     await expect(question).toHaveText(oldest.waiting_question);
-    await expect(card.locator(`[data-since="${oldest.waiting_since}"]`)).toBeVisible();
+    await expect(card.locator('.kt-state')).toHaveText('Needs input');
+    await expect(card.locator(`.kt-state-time[data-since="${oldest.waiting_since}"]`)).toBeVisible();
     await expect(reply).toHaveAccessibleName(`Reply to ${oldest.id}`);
 
     // The top card's 2px outer halo must fit inside the column's overflow clip, even with no motion.
@@ -16511,15 +16554,16 @@ test('desktop needs-input cards lead the column, filter, and open a read-only Se
     assert.ok(Object.values(clearance).every(gap => gap >= 2), `Halo clearance: ${JSON.stringify(clearance)}`);
     assert.deepEqual(animations, [], 'The waiting card is still with reduced motion');
 
-    const pill = page.locator('.col-head[data-status="in_progress"] .col-head-attn');
+    const legend = page.getByRole('group', { name: 'In progress by state' });
+    const needsInput = legend.getByRole('button', { name: '2 need input', exact: true });
     const filters = () => new URL(page.url()).searchParams.get('filters');
-    await expect(pill).toHaveAttribute('aria-pressed', 'false');
-    await pill.click();
-    await expect(pill).toHaveAttribute('aria-pressed', 'true');
+    await expect(needsInput).toHaveAttribute('aria-pressed', 'false');
+    await needsInput.click();
+    await expect(needsInput).toHaveAttribute('aria-pressed', 'true');
     await expect.poll(filters).toBe('is:needs-input');
     await expect(titles).toHaveText([oldest.title, newer.title]);
-    await pill.click();
-    await expect(pill).toHaveAttribute('aria-pressed', 'false');
+    await needsInput.click();
+    await expect(needsInput).toHaveAttribute('aria-pressed', 'false');
     await expect.poll(filters).toBe(null);
     await expect(titles).toHaveText(unfiltered);
 

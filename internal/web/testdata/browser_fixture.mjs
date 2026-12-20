@@ -619,7 +619,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
       const { config_revision, board } = request.postDataJSON();
       assert.equal(config_revision, config.revision);
       boardQueries.push(board);
-      return readResponse(route, path, { config_revision, board: { ...scoped.board(board), ...boardActivityFixture(records, config) } });
+      return readResponse(route, path, { config_revision, board: { ...scoped.board(board, options.boardNow), ...boardActivityFixture(records, config) } });
     }
     if (method === 'POST' && path === boardQueryPath) {
       if (pocketID) assert.equal(await request.headerValue('origin'), base);
@@ -629,7 +629,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
         expectedHTTPFailures.push(base + path);
         return json(route, { error: behavior.boardFailure }, 503);
       }
-      const result = scoped.board(query);
+      const result = scoped.board(query, options.boardNow);
       if (result.review_ids?.length) {
         const first = records.get(key('primary', result.review_ids[0]));
         if (first) result.first_outcome = reviewOutcome(first);

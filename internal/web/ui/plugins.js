@@ -9,6 +9,7 @@ export function kontoraPlugins() {
   const cache = new Map();
   let discovery;
   let catalogTimer;
+  let catalogFrame;
   let active = new Map();
   let timer;
   let lastKey;
@@ -69,10 +70,20 @@ export function kontoraPlugins() {
       this.$watch('pluginViewKey()', () => this.pluginSync());
       this.$watch('_navigationSeq', () => this.pluginCloseCommand());
       this.$watch('needsAuth', () => { if (this.needsAuth) this.pluginDispose(); });
-      void this.pluginLoadCatalog();
+      if (['board', 'plugin', 'settings'].includes(this.currentView)) {
+        void this.pluginLoadCatalog();
+        return;
+      }
+      // Other destinations need their own data before the plugin navigation.
+      catalogFrame = requestAnimationFrame(() => {
+        catalogFrame = null;
+        catalogTimer = setTimeout(() => this.pluginLoadCatalog(), 0);
+      });
     },
 
     pluginDispose() {
+      if (catalogFrame != null) cancelAnimationFrame(catalogFrame);
+      catalogFrame = null;
       clearTimeout(catalogTimer);
       discovery?.abort();
       discovery = null;
@@ -94,6 +105,8 @@ export function kontoraPlugins() {
     // A state write and a package replacement both send plugins_updated.
     // Keep an open command when its own write triggered the notification.
     pluginUpdated() {
+      if (catalogFrame != null) cancelAnimationFrame(catalogFrame);
+      catalogFrame = null;
       clearTimeout(catalogTimer);
       cancelViews();
       cache.clear();

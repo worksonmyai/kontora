@@ -433,7 +433,7 @@ const compact = { id: overview.id, description: '\n# Description\r\n', descripti
   notes: [{ id: 'a', text: 'Text' }, { id: 'b', parent_id: 'a', text: 'Reply' }] };
 const turn = () => new Promise(resolve => setImmediate(resolve));
 
-function documentApp({ evidence = false } = {}) {
+function documentApp({ evidence = false, cost = false } = {}) {
   app();
   globalThis.window = { innerWidth: 1200 };
   globalThis.localStorage = { getItem: () => null };
@@ -442,13 +442,14 @@ function documentApp({ evidence = false } = {}) {
     currentView: 'board', configCache: {}, selectedTicket: { ...overview }, activeTab: 'summary',
     $nextTick(cb) { cb?.(); return Promise.resolve(); },
     writeHash() {}, syncDetailCoverage() {}, _pushRecentTicket() {}, closeTerminal() {}, _destroyTerminal() {},
-    fetchTicketCost() {}, scheduleBoardFlush() {},
+    scheduleBoardFlush() {},
     mobileBreakpointChanged() {}, _mountBoard() {}, closeAgentPicker() {},
   });
+  if (!cost) state.fetchTicketCost = () => {};
   if (!evidence) state.fetchChain = state.fetchChanges = () => {};
   const reads = [];
-  globalThis.fetch = (url, { signal, priority } = {}) => new Promise(resolve => {
-    reads.push({ url, signal, priority, reply: (data, status = 200) => resolve({ ok: status === 200, status, json: async () => structuredClone(data) }) });
+  globalThis.fetch = (url, { signal, priority } = {}) => new Promise((resolve, reject) => {
+    reads.push({ url, signal, priority, reject, reply: (data, status = 200) => resolve({ ok: status === 200, status, json: async () => structuredClone(data) }) });
   });
   return { state, reads };
 }
@@ -457,8 +458,8 @@ const review = { id: 'kon-review', status: 'human_review', summary: 'Ready', his
   path: '/repo', branch: 'feature', base_branch: 'main', body: 'Review' };
 const reviewURL = '/api/tickets/' + review.id;
 
-function reviewApp({ mobile = false, saved } = {}) {
-  const { state, reads } = documentApp({ evidence: true });
+function reviewApp({ mobile = false, saved, cost = false } = {}) {
+  const { state, reads } = documentApp({ evidence: true, cost });
   Object.assign(state, { selectedTicket: null, isMobile: mobile, mobileAcceptDetail() {} });
   if (saved) {
     state.selectedTicket = { ...review };
@@ -468,6 +469,190 @@ function reviewApp({ mobile = false, saved } = {}) {
   const requests = suffix => reads.filter(read => read.url === reviewURL + suffix);
   return { state, reads, requests };
 }
+
+function routeApp(mobile = false) {
+  const fixture = reviewApp({ mobile, cost: true });
+  const { state } = fixture;
+  Object.assign(state, { boardScoped: true, loading: false, mobileCaptureList() {}, mobileRestoreList() {} });
+  return { ...fixture, open: (source = 'primary') => state.navigateDestination({ view: 'board', ticketId: review.id, source }) };
+}
+
+const openingChanges = '/changes?view=opening';
+const relatedURLs = ['/cost', '/chain', openingChanges].map(suffix => reviewURL + suffix);
+
+for (const mobile of [false, true]) test(`off-page ${mobile ? 'phone' : 'desktop'} detail starts all related reads together`, async () => {
+  const { state, reads, requests, open } = routeApp(mobile);
+  const opening = open();
+  assert.deepEqual(reads.map(read => read.url), [reviewURL + (mobile ? '?view=compact' : '?view=overview'), ...relatedURLs]);
+  const finish = () => {
+    requests('/cost')[0].reply({ id: review.id, cost_usd: '1' });
+    requests('/chain')[0].reply({ id: review.id, verdict: 'ready' });
+  };
+  if (!mobile) finish();
+  await turn();
+  assert.equal(state.selectedTicket, null);
+  assert.equal(state.ticketCost, null);
+  assert.equal(state.chain, null);
+  reads[0].reply(review);
+  assert.equal(await opening, true);
+  assert.equal(state.selectedTicket.body, review.body);
+  assert.equal(state.ticketChangesLoading, true);
+  assert.equal(reads.length, 4);
+  if (mobile) finish();
+  await turn();
+  assert.equal(state.ticketCost.cost_usd, '1');
+  assert.equal(state.chain.verdict, 'ready');
+  state.applyTicketUpdate({ ...review, base_branch: 'release' });
+  requests(openingChanges)[0].reply({}, 401);
+  requests('/changes')[0].reply({ files: [{ path: 'current' }] });
+  await turn();
+  assert.equal(state.needsAuth, false);
+  assert.equal(state.ticketChanges.files[0].path, 'current');
+});
+
+for (const [label, refs] of [
+  ['matching refs', {}], ['different ticket', { id: 'other' }], ['different source', { source: 'other' }],
+  ['different repository', { path: '/other' }], ['different branch', { branch: 'old' }],
+  ['different base', { base_branch: '' }],
+]) test(`an early comparison waits for the exact ticket: ${label}`, async () => {
+  const { state, reads, requests, open } = routeApp();
+  const opening = open();
+  requests(openingChanges)[0].reply({ id: review.id, branch: review.branch, path: review.path,
+    base_branch: review.base_branch, ...refs, files: [{ path: 'file.txt' }] });
+  await turn();
+  assert.equal(state.ticketChanges, null);
+  reads[0].reply(review);
+  await opening;
+  await turn();
+  assert.equal(state.selectedTicket.body, review.body);
+  assert.equal(state.ticketChangesLoading, false);
+  if (label === 'matching refs') {
+    assert.equal(state.ticketChanges.files[0].path, 'file.txt');
+    assert.equal(state.ticketChangesError, null);
+  } else {
+    assert.equal(state.ticketChanges, null);
+    assert.match(state.ticketChangesError, /ticket changed/);
+  }
+  assert.equal(reads.length, 4);
+});
+
+for (const write of ['edit', 'note']) test(`off-page reads wait for a pending ${write}`, async () => {
+  const { state, reads, open } = routeApp();
+  state.selectedTicket = { ...review, status: 'open' };
+  let saving;
+  if (write === 'edit') {
+    await state.startEditing();
+    state.editForm.branch = 'updated';
+    saving = state.saveEdit();
+  } else {
+    state.noteDraft = 'Pending note';
+    saving = state.submitNote();
+  }
+  state.closeDetail(false);
+  const opening = open();
+  await turn();
+  assert.equal(reads.length, 1);
+  reads[0].reply({ error: 'Write failed' }, 503);
+  await saving;
+  await turn();
+  assert.deepEqual(reads.slice(1).map(read => read.url), [reviewURL + '?view=compact', ...relatedURLs]);
+  reads[1].reply({ ...review, branch: '' });
+  await opening;
+  assert.equal(reads.length, 5);
+  assert.equal(state.ticketChangesOwner, null, 'the current ticket has no branch to compare');
+});
+
+test('an event during the off-page lookup replaces all four reads before selection', async () => {
+  const { state, reads, open } = routeApp();
+  const opening = open();
+  state.applyTicketUpdate({ ...review, branch: '' });
+  reads[1].reply({ id: review.id, cost_usd: 'old' });
+  reads[2].reply({}, 401);
+  reads[0].reply(review);
+  await turn();
+  assert.equal(state.selectedTicket, null);
+  assert.ok(reads.slice(1, 4).every(r => r.signal.aborted));
+  assert.equal(reads.length, 8);
+  reads[4].reply({ ...review, branch: '' });
+  reads[5].reply({ id: review.id, cost_usd: 'new' });
+  reads[6].reply({ id: review.id, verdict: 'blocked' });
+  await opening;
+  assert.equal(state.needsAuth, false);
+  assert.equal(state.ticketCost.cost_usd, 'new');
+  assert.equal(state.chain.verdict, 'blocked');
+  assert.equal(reads.length, 8);
+});
+
+for (const outcome of ['secondary', 'archive', 'missing', 'wrong source', 'auth']) test(`discard off-page board evidence on ${outcome}`, async () => {
+  const { state, reads, open } = routeApp();
+  const opening = open();
+  if (outcome === 'secondary') {
+    const switched = open('other');
+    assert.equal(reads[4].url, '/api/sources/other/tickets/kon-review');
+    reads[4].reply({ ...review, source: 'other' });
+    await switched;
+    assert.equal(state.selectedTicket.source, 'other');
+    assert.equal(reads.length, 5);
+  } else if (outcome === 'archive') {
+    state.gotoView = view => { state.currentView = view; };
+    state.archiveOpenRow = row => { assert.equal(row.status, 'archived'); };
+    reads[0].reply({ ...review, status: 'archived' });
+  } else if (outcome === 'wrong source') reads[0].reply({ ...review, source: 'other' });
+  else reads[0].reply({}, outcome === 'auth' ? 401 : 404);
+  await opening;
+  assert.ok(reads.slice(1, 4).every(r => r.signal.aborted));
+  reads[3].reply({}, 401);
+  reads[1].reply({ id: review.id, cost_usd: 'old' });
+  reads[2].reply({}, 401);
+  await turn();
+  assert.equal(state.needsAuth, outcome === 'auth');
+  assert.equal(state.ticketCost, null);
+  assert.equal(state.chainError, null);
+  assert.equal(state.chain, null);
+  assert.equal(state.ticketChanges, null);
+});
+
+test('reopening an off-page ticket cancels outstanding reads from the accepted first lookup', async () => {
+  const { state, reads, open } = routeApp();
+  const first = open();
+  reads[0].reply(review);
+  await first;
+  state.closeDetail(false);
+  assert.ok(reads.slice(1, 4).every(r => r.signal.aborted));
+  const second = open();
+  reads[4].reply(review);
+  await second;
+  reads[3].reply({}, 401);
+  reads[1].reply({ id: review.id, cost_usd: 'old' });
+  reads[2].reply({}, 401);
+  await turn();
+  assert.equal(state.needsAuth, false);
+  assert.equal(state.ticketCost, null);
+  assert.equal(state.chain, null);
+  assert.equal(state.ticketChangesLoading, true);
+  assert.equal(reads.length, 8);
+});
+
+for (const [status, suffix] of [
+  [401, '/cost'], [401, '/chain'], [503, '/chain'], ['offline', '/chain'],
+  [401, openingChanges], [503, openingChanges], ['offline', openingChanges],
+]) test(`off-page ${suffix} handles ${status} only after selection`, async () => {
+  const { state, reads, requests, open } = routeApp();
+  const opening = open();
+  const read = requests(suffix)[0];
+  if (status === 'offline') read.reject(new Error('Offline'));
+  else read.reply({}, status);
+  await turn();
+  assert.equal(state.needsAuth, false);
+  assert.equal(state.chainError, null);
+  reads[0].reply(review);
+  await opening;
+  assert.equal(state.needsAuth, status === 401);
+  assert.equal(state.ticketCost, null);
+  if (status !== 401 && suffix === openingChanges) assert.equal(state.ticketChangesError, 'Failed to load changes');
+  else assert.equal(state.chainError, status === 401 ? null : 'Failed to load the chain');
+  assert.equal(reads.length, 4);
+});
 
 for (const [saved, mobile, result] of [
   [undefined, false, 'pending'], ['diff', false, 'ready'], ['summary', false, 'failed'], ['diff', true, 'pending'],

@@ -147,6 +147,7 @@ func TestAuthorityOperatorTransport(t *testing.T) {
 func TestAuthorityOperatorRoutesRejectWorkers(t *testing.T) {
 	// Workers must not bypass authority by moving or editing the backing ticket.
 	routes := []string{
+		"POST /api/bootstrap", "POST /api/board/query", "GET /api/board/activity",
 		"GET /api/tickets", "POST /api/tickets", "POST /api/tickets/upload",
 		"GET /api/stats", "GET /api/config", "GET /api/config/raw", "PUT /api/config/raw", "PUT /api/config/theme",
 		"GET /api/tickets/t", "GET /api/tickets/archived", "DELETE /api/tickets/t", "PUT /api/tickets/t",

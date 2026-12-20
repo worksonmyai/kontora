@@ -46,6 +46,8 @@ func TestUIBundleSize(t *testing.T) {
 	require.NoError(t, err)
 	dev, err := buildUIBundle(sources, false)
 	require.NoError(t, err)
+	// Development pages have no separate Settings module.
+	checkUISourceMap(t, dev.sourceMap, settingsEntry)
 	devGzip := gzipBytes(dev.js)
 
 	t.Logf("app.js: %d to %d bytes, %d to %d gzipped", len(dev.js), len(app.body), len(devGzip), len(appGzip))

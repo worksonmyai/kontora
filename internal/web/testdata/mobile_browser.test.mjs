@@ -8516,6 +8516,28 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
     };
   });
 
+  test('desktop background browser tab releases an idle viewer and resumes Session once', async t => {
+    await withPage(t, 1280, 'dark', async (page, fixture) => {
+      await openTerminalSubject(page, 'kon-live');
+      await terminalGridFits(page, fixture);
+      const opened = fixture.sockets.length;
+      await page.evaluate(() => {
+        window.__term = termState.term;
+        Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.__expireSuspend();
+      });
+      assert.equal(await page.evaluate(() => termState.ws), null);
+      await page.evaluate(() => {
+        delete document.hidden;
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await terminalGridFits(page, fixture, 1, 'Foreground Session');
+      assert.equal(fixture.sockets.length, opened + 1);
+      assert.equal(await page.evaluate(() => termState.term === window.__term), true);
+    }, { beforeNavigation: holdSuspendTimers });
+  });
+
   test('desktop hidden Session keeps a brief switch and reopens one stream after the grace period', { timeout: 60000 }, async t => {
     await withPage(t, 1280, 'dark', async (page, fixture) => {
       await openTerminalSubject(page, 'kon-live');
@@ -12130,6 +12152,29 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
     }, { records: [ticket('kon-empty', 'Empty Changes fixture')] });
   });
 
+  for (const width of [390, 1280]) test(`off-page ticket renders while Changes is pending / ${width}px`, async t => {
+    await withPage(t, width, 'dark', async (page, fixture) => {
+      const id = 'kon-outside';
+      const path = `/api/tickets/${id}`;
+      fixture.records.set('primary/' + id, ticket(id, 'Outside the loaded board', { branch: 'feature' }));
+      const detail = fixture.holdDetail('primary', id);
+      const changes = fixture.holdRead(path + '/changes');
+      try {
+        await page.evaluate(id => { location.hash = '#/t/' + id; }, id);
+        await expect.poll(() => detail.claimed && changes.claimed).toBe(true);
+        detail.release();
+        await visible(page.getByText('Outside the loaded board', { exact: true }).filter({ visible: true }).first());
+        await expect.poll(() => page.evaluate(() => Alpine.$data(document.body).ticketChangesLoading)).toBe(true);
+        changes.release();
+        await expect.poll(() => page.evaluate(() => Alpine.$data(document.body).ticketChanges?.branch)).toBe('feature');
+        assert.deepEqual(fixture.requests.filter(r => r.startsWith(`GET ${path}/changes`)), [`GET ${path}/changes?view=opening`]);
+      } finally {
+        detail.release();
+        changes.release();
+      }
+    });
+  });
+
   for (const [width, theme] of [[320, 'dark'], [1440, 'light']]) test(`worktree handoff with empty or missing evidence / ${width}px`, async t => {
     const branch = 'fixture/no-commits';
     await withPage(t, width, theme, async (page, fixture) => {
@@ -12146,8 +12191,11 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
         await expect(panel.getByText('git diff HEAD', { exact: true })).toHaveCount(id === 'kon-empty-review' ? 1 : 0);
         await noPageOverflow(page);
       }
-      assert.ok(fixture.requests.includes('GET /api/tickets/kon-empty-review/changes'));
-      assert.ok(!fixture.requests.includes('GET /api/tickets/kon-no-branch/changes'));
+      assert.ok(fixture.requests.some(r => r.startsWith('GET /api/tickets/kon-empty-review/changes')));
+      for (const id of ['kon-no-branch', 'kon-no-path']) {
+        const path = `GET /api/tickets/${id}/changes`;
+        assert.deepEqual(fixture.requests.filter(r => r.startsWith(path)), width === 320 ? [path + '?view=opening'] : []);
+      }
       assert.deepEqual(fixture.mutations, []);
     }, { records: [
       ticket('kon-empty-review', 'Review without commits', { status: 'human_review', branch }),
@@ -13570,6 +13618,25 @@ test('direct Overview retries a failed document read after switching to phone', 
   }, { hash: '#/t/kon-done' });
 });
 
+test('hover warms only static screen and terminal assets before navigation', async t => {
+  await withPage(t, 1280, 'dark', async (page, fixture) => {
+    const stats = page.locator('nav button[data-warm="stats"]:visible');
+    const template = page.locator('template[data-screen="stats"]');
+    await expect(template).toHaveAttribute('data-module', /stats-.*\.js/);
+    await stats.hover();
+    await expect(template).not.toHaveAttribute('data-module', /.+/);
+    await page.locator('[data-ticket-id="kon-live"] .card-title').hover();
+    await page.waitForFunction(() => !!window.termState.Terminal);
+    assert.equal(fixture.requests.includes('GET /api/stats'), false);
+    assert.equal(fixture.detailReads.length, 0);
+    assert.equal(fixture.sockets.length, 0);
+    assert.equal(fixture.stylesheetRequests.length, 1);
+    await stats.click();
+    await expect(page.locator('#stats-view')).toBeVisible();
+    await expect.poll(() => fixture.requests.filter(r => r === 'GET /api/stats').length).toBe(1);
+  }, { sidebar: true });
+});
+
 test('a live card preloads terminal assets before hydration without opening a socket', async t => {
   await withPage(t, 1280, 'dark', async (page, fixture) => {
     const held = fixture.holdDetail('primary', 'kon-live');
@@ -13853,6 +13920,27 @@ test('startup defers secondary screens and reuses their templates on return', as
     }
     assert.deepEqual(modules, ['stats', 'settings']);
   });
+});
+
+for (const changed of [false, true]) test(`board bootstrap waits for replay (changed: ${changed})`, async t => {
+  const item = ticket('kon-boot', 'At subscription');
+  await withPage(t, 1280, 'dark', async (page, fixture) => {
+    await expect(page.locator('[data-ticket-id="kon-boot"]')).toContainText(changed ? 'After edit' : 'At subscription');
+    assert.equal(fixture.requests.filter(r => r === 'POST /api/bootstrap').length, 1);
+    assert.equal(fixture.requests.filter(r => r === `POST ${boardQueryPath}`).length, changed ? 1 : 0);
+    if (!changed) assert.ok(!fixture.requests.includes('GET /api/board/activity'));
+  }, { bootstrap: true, records: [item], onlyRecords: true, beforeReady: async (page, fixture) => {
+    await page.waitForFunction(() => window.__fixtureSSE.some(s => s.opened && s.url === '/api/events?startup=1&after=fixture.42'));
+    await expect.poll(() => fixture.requests.includes('POST /api/bootstrap')).toBe(true);
+    assert.equal(await page.evaluate(() => Alpine.$data(document.body).scopedBoard), null);
+    const next = { ...item, title: 'After edit' };
+    if (changed) fixture.records.set('primary/kon-boot', next);
+    await page.evaluate(update => {
+      const stream = window.__fixtureSSE.at(-1);
+      if (update) stream.emit('ticket_updated', update);
+      stream.emit('caught_up');
+    }, changed ? next : null);
+  } });
 });
 
 for (const width of [390, 1280]) test(`startup reads the board first and each background resource once / ${width}px`, async t => {

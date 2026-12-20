@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 import * as yaml from '../static/vendor/yaml@2.9.1/yaml.mjs';
+import { createSettingsCodec } from '../ui/settings_codec.js';
 
 // Like index_html.test.mjs, exercise the compiled IIFE, not a parallel picker.
 const bundlePath = process.env.KONTORA_BUNDLE;
@@ -239,6 +240,7 @@ for (const scenario of [
 ]) {
   test(`${scenario.host} binds and clears ${scenario.name} diagnostics in both renderers`, async () => {
     const { state } = harness();
+    state._settingsCodec(createSettingsCodec);
     state._settingsYAML = yaml;
     await state._settingsParse('agents:\n  pi: { binary: pi }\ndefault_agent: pi\nassistant: { agent: pi }\n');
     state.settingsSection = scenario.host === 'settings-default' ? 'general' : 'assistant';

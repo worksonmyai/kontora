@@ -137,9 +137,9 @@ export function registerWhatsNewTests(test, withPage) {
     test(`What's new respects ${authRequired ? 'sign-in' : 'a non-board route'}`, async t => {
       await withPage(t, 1280, 'light', async (page, fixture) => {
         await expect(popup(page)).toBeHidden();
+        assert.ok(!fixture.requests.includes('GET /api/whats-new'));
         if (authRequired) {
           await expect(page.locator('[data-dialog-layer="auth"]')).toBeVisible();
-          assert.ok(!fixture.requests.includes('GET /api/whats-new'));
         } else {
           await routeTo(page, '#/');
           await expect(popup(page)).toBeVisible();

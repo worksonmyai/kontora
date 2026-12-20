@@ -13,8 +13,11 @@ import (
 	"github.com/evanw/esbuild/pkg/api"
 )
 
-// uiEntry is the module esbuild starts from, relative to the source root.
-const uiEntry = "index.js"
+// Entry points are relative to the UI source root.
+const (
+	uiEntry       = "index.js"
+	settingsEntry = "settings_codec.js"
+)
 
 // uiNamespace keeps the UI sources out of esbuild's own file namespace: the
 // plugin reads them through an fs.FS (the embed, or the dev directory), never
@@ -63,50 +66,67 @@ var embeddedUIBundle = sync.OnceValues(func() (uiBuild, error) {
 	return buildUIBundle(sources, true)
 })
 
-// buildUIBundle compiles the UI sources in sources into a single script.
+// index.html loads /app.js before Alpine. A module would defer execution until
+// after Alpine starts, so the main bundle must stay a classic script.
+func buildUIBundle(sources fs.FS, production bool) (uiBuild, error) {
+	return compileUI(sources, uiEntry, uiBundleAsset, production)
+}
+
+func buildSettingsCodec() (uiBuild, error) {
+	sources, err := fs.Sub(uiFS, "ui")
+	if err != nil {
+		return uiBuild{}, err
+	}
+	return compileUI(sources, settingsEntry, "settings.js", true)
+}
+
 // Errors carry esbuild's own messages, which name the file and line.
 //
 // A warning fails the build too. esbuild reports a duplicate object key as a
 // warning, and that is the defect a component split across a dozen mixin
 // literals invites: the later definition silently wins and the method it
 // replaced is simply gone.
-func buildUIBundle(sources fs.FS, minify bool) (uiBuild, error) {
-	result := api.Build(api.BuildOptions{
-		EntryPoints: []string{uiEntry},
-		// Names the outputs, so the script links its map as uiSourceMapAsset.
-		Outfile: uiBundleAsset,
-		Bundle:  true,
-		// index.html loads /app.js as a plain non-deferred tag while Alpine is
-		// defer, so the bundle has to run first. A module is implicitly
-		// deferred and would run after Alpine started.
-		Format: api.FormatIIFE,
-		Target: api.ES2022,
+func compileUI(sources fs.FS, entry, outfile string, production bool) (uiBuild, error) {
+	options := api.BuildOptions{
+		EntryPoints: []string{entry},
+		Outfile:     outfile,
+		Bundle:      true,
+		Format:      api.FormatIIFE,
+		Target:      api.ES2022,
 		// Alpine expressions in the markup refer to component properties by
 		// name. Minify local identifiers, but leave MangleProps unset.
-		MinifyIdentifiers: minify,
-		MinifySyntax:      minify,
-		MinifyWhitespace:  minify,
+		MinifyIdentifiers: production,
+		MinifySyntax:      production,
+		MinifyWhitespace:  production,
 		// Link the original sources so only DevTools downloads the map.
 		Sourcemap: api.SourceMapLinked,
-		Plugins:   []api.Plugin{uiPlugin(sources)},
+		Plugins:   []api.Plugin{uiPlugin(sources, entry)},
 		Write:     false,
 		LogLevel:  api.LogLevelSilent,
-	})
+	}
+	if entry == settingsEntry {
+		options.Format = api.FormatESModule
+		// Link the hashed map after appending the template to the module.
+		options.Sourcemap = api.SourceMapExternal
+	} else if production {
+		options.Define = map[string]string{"KONTORA_LAZY_SETTINGS": "true"}
+	}
+	result := api.Build(options)
 	if msgs := buildMessages(result); msgs != "" {
 		return uiBuild{}, errors.New(msgs)
 	}
 	var out uiBuild
 	for _, f := range result.OutputFiles {
 		switch path.Base(filepath.ToSlash(f.Path)) {
-		case uiBundleAsset:
+		case outfile:
 			out.js = f.Contents
-		case uiSourceMapAsset:
+		case outfile + ".map":
 			out.sourceMap = f.Contents
 		}
 	}
 	if len(result.OutputFiles) != 2 || out.js == nil || out.sourceMap == nil {
 		return uiBuild{}, fmt.Errorf("web UI bundle: esbuild produced %d output files, want %s and %s",
-			len(result.OutputFiles), uiBundleAsset, uiSourceMapAsset)
+			len(result.OutputFiles), outfile, outfile+".map")
 	}
 	return out, nil
 }
@@ -121,16 +141,16 @@ func buildMessages(result api.BuildResult) string {
 }
 
 // uiPlugin teaches esbuild to read from sources instead of the filesystem.
-func uiPlugin(sources fs.FS) api.Plugin {
+func uiPlugin(sources fs.FS, entry string) api.Plugin {
 	return api.Plugin{
 		Name: "kontora-ui",
 		Setup: func(build api.PluginBuild) {
 			build.OnResolve(api.OnResolveOptions{Filter: `.*`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 				if args.Kind == api.ResolveEntryPoint {
 					// Not args.Path: esbuild rewrites the entry to
-					// "./index.js" when the daemon's working directory holds a
+					// "./name.js" when the daemon's working directory holds a
 					// file of that name, and fs.FS rejects that spelling.
-					return api.OnResolveResult{Path: uiEntry, Namespace: uiNamespace}, nil
+					return api.OnResolveResult{Path: entry, Namespace: uiNamespace}, nil
 				}
 				if strings.HasPrefix(args.Path, "/") {
 					return externalVendorImport(args)

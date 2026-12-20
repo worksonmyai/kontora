@@ -17,9 +17,11 @@ const viewChoice = (chooser, label) => chooser.getByRole('button').filter({ hasT
 const reviewHeader = (page, phone) => phone ? page.locator('.mobile-ios-column-header')
   : page.getByRole('group', { name: 'Human review column', exact: true });
 const primaryPath = id => detailPath('primary', id);
+const outcomePath = id => `/api/tickets/${encodeURIComponent(id)}/review-outcome`;
 const completionPath = id => primaryPath(id) + '/review-complete';
 const completion = t => ({ path: completionPath(t.id), body: { review_revision: t.review_revision } });
 const exactReads = (fixture, t) => fixture.requests.filter(req => req === `GET ${primaryPath(t.id)}`).length;
+const outcomeReads = (fixture, t) => fixture.requests.filter(req => req === `GET ${outcomePath(t.id)}`).length;
 const outcome = (dialog, t) => dialog.getByText(t.final_summary, { exact: true });
 const markDone = dialog => button(dialog, 'Mark done');
 const refreshOutcome = dialog => button(dialog, 'Refresh outcome');
@@ -87,18 +89,15 @@ export function registerReviewQueueTests(test, withPage) {
         await expect(row(matching.at(-1).id)).toHaveCount(0);
 
         const start = fixture.boardQueries.length;
-        const read = fixture.holdDetail('primary', first.id);
         const queue = await open(page);
-        try {
-          await expect.poll(() => exactReads(fixture, first)).toBe(1);
-          await expect(markDone(queue)).toBeHidden();
-          await expect(outcome(queue, first)).toBeHidden();
-        } finally { read.release(); }
         await expect(queue.getByRole('heading', { name: 'Final Outcome', exact: true })).toBeVisible();
         await expect(outcome(queue, first)).toBeVisible();
         await expect(markDone(queue)).toBeEnabled();
         await expect(queue.getByRole('status').filter({ hasText: 'Ticket 1 of 103' })).toBeVisible();
         await expect(queue).toBeInViewport({ ratio: 1 });
+        assert.equal(exactReads(fixture, first), 0);
+        assert.equal(outcomeReads(fixture, first), 0);
+        assert.equal(outcomeReads(fixture, second), 0);
 
         const queueQueries = () => fixture.boardQueries.slice(start).filter(q => q.projection ||
           (q.windows.length === 1 && q.windows[0].column === column && !q.windows[0].group));
@@ -121,9 +120,21 @@ export function registerReviewQueueTests(test, withPage) {
         fixture.records.set(`primary/${arrival.id}`, arrival);
         await emit(page, 'ticket_updated', arrival);
         await expect(row(arrival.id)).toBeVisible();
-        await button(queue, 'Skip').click();
-        await expect(outcome(queue, second)).toBeVisible();
+        // An edit on disk can precede the event. Skip must read the new outcome before showing it.
+        const revised = { ...second, final_summary: 'Updated before Skip.', review_revision: 'after-edit' };
+        fixture.records.set(`primary/${second.id}`, revised);
+        const read = fixture.holdRead(outcomePath(second.id));
+        try {
+          await button(queue, 'Skip').click();
+          await expect.poll(() => outcomeReads(fixture, second)).toBe(1);
+          await expect(outcome(queue, first)).toBeHidden();
+          await expect(outcome(queue, second)).toBeHidden();
+          await expect(outcome(queue, revised)).toBeHidden();
+          await expect(markDone(queue)).toBeHidden();
+        } finally { read.release(); }
+        await expect(outcome(queue, revised)).toBeVisible();
         assert.equal(exactReads(fixture, arrival), 0);
+        assert.equal(outcomeReads(fixture, arrival), 0);
         assert.deepEqual(fixture.mutations, []);
         assert.deepEqual(fixture.reviewCompletions, []);
         assert.equal(fixture.records.get(`primary/${first.id}`).status, column);
@@ -134,10 +145,15 @@ export function registerReviewQueueTests(test, withPage) {
           await expect.poll(() => fixture.mutations.length).toBe(1);
           await expect(markDone(queue)).toBeHidden();
           await expect(outcome(queue, third)).toBeHidden();
+          assert.equal(outcomeReads(fixture, third), 0);
         } finally { ack.resolve(); }
         await expect(outcome(queue, third)).toBeVisible();
         await expect(queue.getByRole('status').filter({ hasText: 'Ticket 3 of 103' })).toBeVisible();
-        assert.deepEqual(fixture.reviewCompletions, [completion(second)]);
+        assert.equal(outcomeReads(fixture, second), 1);
+        assert.equal(outcomeReads(fixture, third), 1);
+        assert.equal(exactReads(fixture, second), 0);
+        assert.equal(exactReads(fixture, third), 0);
+        assert.deepEqual(fixture.reviewCompletions, [completion(revised)]);
         assert.deepEqual(fixture.mutations.map(({ path, ticket }) => [path, ticket.status]), [[completionPath(second.id), 'done']]);
         assert.equal(fixture.records.get(`${source}/${first.id}`).status, column);
         assert.equal(fixture.requests.some(req => req === `GET ${detailPath(source, first.id)}`), false);
@@ -182,14 +198,18 @@ export function registerReviewQueueTests(test, withPage) {
       await expect(queue.getByText('This ticket has no Final Outcome.', { exact: true })).toBeVisible();
       await expect(queue.getByText(missing.summary, { exact: true })).toBeHidden();
       await expect(markDone(queue)).toBeHidden();
-      assert.equal(exactReads(fixture, missing), 1);
+      assert.equal(exactReads(fixture, missing), 0);
+      assert.equal(outcomeReads(fixture, missing), 0);
       await button(queue, 'Skip').click();
       await expect(outcome(queue, noRevision)).toBeVisible();
       await expect(markDone(queue)).toBeHidden();
-      assert.equal(exactReads(fixture, noRevision), 1);
+      assert.equal(exactReads(fixture, noRevision), 0);
+      assert.equal(outcomeReads(fixture, noRevision), 1);
       await button(queue, 'Open ticket').click();
       await expect(page).toHaveURL(url => url.hash === `#/t/${noRevision.id}`);
       await expect(queue).toBeHidden();
+      await expect.poll(() => page.evaluate(() => Alpine.$data(document.body).selectedTicket?.body)).toBe(noRevision.body);
+      assert.equal(exactReads(fixture, noRevision), 1);
       assert.deepEqual(fixture.reviewCompletions, []);
       assert.deepEqual(fixture.mutations, []);
     }, options([missing, noRevision]));
@@ -211,13 +231,14 @@ export function registerReviewQueueTests(test, withPage) {
       await expect(markDone(queue)).toBeHidden();
       await expect(outcome(queue, fresh)).toBeHidden();
       await expect(outcome(queue, next)).toBeHidden();
-      assert.equal(exactReads(fixture, stale), 1, '409 is not a request to silently re-read or replay');
+      assert.equal(exactReads(fixture, stale), 0);
+      assert.equal(outcomeReads(fixture, stale), 0, '409 is not a request to silently re-read or replay');
       assert.deepEqual(fixture.reviewCompletions, [completion(stale)]);
       assert.deepEqual(fixture.mutations, []);
       await refreshOutcome(queue).click();
       await expect(outcome(queue, fresh)).toBeVisible();
       await expect(markDone(queue)).toBeEnabled();
-      assert.equal(exactReads(fixture, stale), 2);
+      assert.equal(outcomeReads(fixture, stale), 1);
       assert.deepEqual(fixture.reviewCompletions, [completion(stale)], 'Refresh alone must never complete the ticket');
       await markDone(queue).click();
       await expect(outcome(queue, next)).toBeVisible();
@@ -241,19 +262,18 @@ export function registerReviewQueueTests(test, withPage) {
       await expect(refreshOutcome(queue)).toBeEnabled();
       await expect(markDone(queue)).toBeHidden();
       await expect(outcome(queue, changed)).toBeHidden();
-      assert.equal(exactReads(fixture, unresolved), 2, 'The failed POST must reconcile with an exact primary GET');
+      assert.equal(exactReads(fixture, unresolved), 1, 'The failed POST must reconcile with an exact primary GET');
       assert.deepEqual(fixture.reviewCompletions, [completion(unresolved)]);
       assert.deepEqual(fixture.mutations, []);
       await refreshOutcome(queue).click();
       await expect(outcome(queue, unresolved)).toBeVisible();
       await expect(markDone(queue)).toBeEnabled();
-      assert.ok(exactReads(fixture, unresolved) > 2);
+      assert.equal(exactReads(fixture, unresolved), 1);
+      assert.equal(outcomeReads(fixture, unresolved), 1);
       assert.deepEqual(fixture.reviewCompletions, [completion(unresolved)], 'Refreshing must not retry the lost POST');
       await button(queue, 'Skip').click();
       await expect(outcome(queue, changed)).toBeVisible();
 
-      // A prefetched outcome also needs a verification GET before the POST.
-      // Hold only the reconciliation read that follows the lost response.
       async function loseAndReconcile(item, check) {
         const ack = deferred();
         fixture.behavior.lifecycleAckWait = ack.promise;
@@ -261,10 +281,10 @@ export function registerReviewQueueTests(test, withPage) {
         try {
           await markDone(queue).click();
           await expect.poll(() => fixture.reviewCompletions.at(-1)?.path).toBe(completionPath(item.id));
-          const before = exactReads(fixture, item);
+          assert.equal(exactReads(fixture, item), 0);
           read = fixture.holdDetail('primary', item.id);
           ack.resolve();
-          await expect.poll(() => exactReads(fixture, item)).toBe(before + 1);
+          await expect.poll(() => exactReads(fixture, item)).toBe(1);
           await check(read);
         } finally {
           ack.resolve();
@@ -312,11 +332,11 @@ export function registerReviewQueueTests(test, withPage) {
         await expect(outcome(queue, item)).toBeVisible();
         await expect(markDone(queue)).toBeHidden();
         await expect(refreshOutcome(queue)).toBeHidden();
-        assert.equal(exactReads(fixture, item), 2);
+        assert.equal(exactReads(fixture, item), 0);
 
         verification = fixture.holdDetail('primary', item.id);
         ack.resolve();
-        await expect.poll(() => exactReads(fixture, item)).toBe(3);
+        await expect.poll(() => exactReads(fixture, item)).toBe(1);
         verification.release({ failure: 'http' });
         await expect(refreshOutcome(queue)).toBeEnabled();
         await expect(markDone(queue)).toBeHidden();
@@ -327,7 +347,8 @@ export function registerReviewQueueTests(test, withPage) {
         await expect(outcome(queue, fresh)).toBeVisible();
         await expect(markDone(queue)).toBeEnabled();
         await expect(refreshOutcome(queue)).toBeHidden();
-        assert.equal(exactReads(fixture, item), 5, 'Refresh must verify the request and reload the outcome');
+        assert.equal(exactReads(fixture, item), 2, 'Refresh must verify the request');
+        assert.equal(outcomeReads(fixture, item), 1, 'Refresh must reload the outcome');
         assert.deepEqual(fixture.reviewCompletions, [completion(item)], 'Refresh must not replay Mark done');
         assert.deepEqual(fixture.mutations, []);
       } finally {

@@ -1036,6 +1036,43 @@ func TestHandleGetChanges_Success(t *testing.T) {
 	assert.Equal(t, FileChangeInfo{Path: "a.go", Added: 10, Deleted: 2}, changes.Files[0])
 }
 
+type openingChangesMock struct{ mockService }
+
+func (m *openingChangesMock) GetOpeningChanges(id string) (OpeningChanges, error) {
+	switch id {
+	case "t-404":
+		return OpeningChanges{}, ErrTicketNotFound
+	case "t-arch":
+		return OpeningChanges{}, nil
+	}
+	return OpeningChanges{ID: id, Path: "~/repo", Base: "main", Branch: "feature"}, nil
+}
+
+func TestHandleGetOpeningChanges(t *testing.T) {
+	srv := startAuthTestServer(t, &openingChangesMock{}, "board-secret")
+	for _, tc := range []struct {
+		id     string
+		noAuth bool
+		status int
+	}{
+		{"t-001", true, http.StatusUnauthorized},
+		{"t-001", false, http.StatusOK},
+		{"t-404", false, http.StatusNotFound},
+		{"t-arch", false, http.StatusNoContent},
+	} {
+		headers := map[string]string{}
+		if !tc.noAuth {
+			headers["Authorization"] = "Bearer board-secret"
+		}
+		res := getWithHeaders(t, srv, "/api/tickets/"+tc.id+"/changes?view=opening", headers)
+		require.Equal(t, tc.status, res.statusCode)
+		if tc.status == http.StatusOK {
+			assert.Equal(t, "private, no-store", res.headers.Get("Cache-Control"))
+			assert.JSONEq(t, `{"id":"t-001","path":"~/repo","base_branch":"","base":"main","branch":"feature","files":null,"commits":null}`, res.body)
+		}
+	}
+}
+
 func TestHandleGetChanges_NotFound(t *testing.T) {
 	svc := &mockService{changesFn: func(_ string) (ChangesInfo, error) {
 		return ChangesInfo{}, ErrTicketNotFound

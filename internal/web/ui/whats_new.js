@@ -6,9 +6,11 @@ const releaseDate = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'num
 export function kontoraWhatsNew() {
   let checking = false;
   let recheck = false;
+  let pending = true;
+  let frame;
 
   async function read(app) {
-    const current = () => !recheck && !app._appDestroyed && !app.needsAuth;
+    const current = () => !pending && !recheck && !app._appDestroyed && !app.needsAuth;
     try {
       if (!current() || localStorage.getItem(optOutKey) === 'true') return;
       const since = localStorage.getItem(seenKey) || '';
@@ -31,12 +33,38 @@ export function kontoraWhatsNew() {
     whatsNewUpdate: null,
     whatsNewOptOut: false,
 
+    get whatsNewHome() {
+      return !this.needsAuth && !this.loading && !this._applyingRoute && this.currentView === 'board' &&
+        !this.selectedTicket && !this.selectedEpic && !this.mobileColumnKey;
+    },
+
     get whatsNewOpen() {
-      return !!this.whatsNewUpdate && !this.needsAuth && !this.loading && !this._applyingRoute && !this.sheet &&
-        this.currentView === 'board' && !this.selectedTicket && !this.selectedEpic && !this.mobileColumnKey;
+      return !!this.whatsNewUpdate && this.whatsNewHome && !this.sheet;
+    },
+
+    whatsNewInit() {
+      const schedule = () => {
+        if (!pending || !this.whatsNewHome || frame != null) return;
+        frame = requestAnimationFrame(() => {
+          frame = null;
+          if (pending && this.whatsNewHome && !this._appDestroyed) void this.whatsNewLoad();
+        });
+      };
+      this.$watch('whatsNewHome', schedule);
+      schedule();
+    },
+
+    whatsNewDispose() {
+      if (frame != null) cancelAnimationFrame(frame);
+      frame = null;
     },
 
     async whatsNewLoad() {
+      if (!this.whatsNewHome) {
+        pending = true;
+        return;
+      }
+      pending = false;
       if (checking) {
         recheck = true;
         return;

@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { kontoraDetail } from '../ui/detail.js';
 import { kontoraTickets } from '../ui/tickets.js';
 import { kontoraReviewQueue } from '../ui/review_queue.js';
 import { kontoraSources } from '../ui/sources.js';
 import { scopedQueries } from './browser_queries.mjs';
 
 const view = { plugin: 'reviews', id: 'outcomes', kind: 'human_review_queue', label: 'Review outcomes' };
-const row = (id, fields = {}) => ({ id, status: 'human_review', ...fields });
+const row = (id, fields = {}) => ({ id, status: 'human_review', can_control: true, ...fields });
+const outcomeID = url => {
+  const match = /^\/api\/tickets\/([^/]+)\/review-outcome$/.exec(url);
+  assert.ok(match, `Expected a primary outcome request, got ${url}`);
+  return decodeURIComponent(match[1]);
+};
 const page = (tickets, cursor, ticketGroups = tickets.map(() => 'today'), groups = [{ key: 'today', order: 1 }]) => ({
   windows: [{ column: 'human_review', tickets, ticket_groups: ticketGroups, continue: cursor }], groups,
 });
@@ -33,9 +37,9 @@ const outcome = (id, fields) => row(id, { final_summary: `Outcome ${id}`, review
 
 function connected(ids, overrides = {}) {
   return state({
-    ...kontoraTickets(), ...kontoraDetail(), daemonConnected: true, _eventSource: { close() {} },
+    ...kontoraTickets(), daemonConnected: true, _eventSource: { close() {} },
     isMobile: false, scopedBoardPlan: () => ({ query: { view: 'desktop' } }),
-    readBoardQuery: async () => ({ review_ids: ids }),
+    readBoardQuery: async () => ({ review_ids: ids, first_outcome: ids.length ? outcome(ids[0]) : undefined }),
     dispatchLifecycle() { assert.fail('Unexpected write'); },
     ...overrides,
   });
@@ -55,8 +59,12 @@ test('review queue reads all IDs once and completes only the outcome inspected o
   const requests = [], reads = [], writes = [];
   const app = state({
     isMobile: false, scopedBoardPlan: () => ({ query }),
-    async readBoardQuery(request) { requests.push(request); return queries.board(request); },
-    async readExactTicket(id, signal, message, active, options) {
+    async readBoardQuery(request) {
+      requests.push(request);
+      return { ...queries.board(request), first_outcome: outcome('review-0', { final_summary: 'First outcome' }) };
+    },
+    async readTicketJSON(url, signal, message, active, options) {
+      const id = outcomeID(url);
       reads.push({ id, options });
       return row(id, { final_summary: `Current outcome ${id}`, review_revision: `fresh-${id}` });
     },
@@ -66,23 +74,24 @@ test('review queue reads all IDs once and completes only the outcome inspected o
   await app.openReviewQueue();
   assert.deepEqual(requests, [{ ...query, projection: 'review_ids', windows: [] }]);
   assert.equal(app.reviewQueueCount, 103);
-  assert.equal(app.reviewQueueOutcome(), 'Current outcome review-0');
+  assert.equal(app.reviewQueueOutcome(), 'First outcome');
+  assert.deepEqual(reads, []);
   records.clear();
   await app.reviewQueueComplete();
-  assert.deepEqual(writes, [{ id: 'review-0', action: { id: 'review-complete', body: { review_revision: 'fresh-review-0' } } }]);
+  assert.deepEqual(writes, [{ id: 'review-0', action: { id: 'review-complete', body: { review_revision: 'revision-review-0' } } }]);
   assert.equal(app.reviewQueueOutcome(), 'Current outcome review-1');
-  assert.deepEqual(reads, ['review-0', 'review-1'].map(id => ({ id, options: { cache: 'no-store' } })));
+  assert.deepEqual(reads, [{ id: 'review-1', options: { cache: 'no-store' } }]);
   assert.equal(requests.length, 1);
 });
 
-test('only the next exact primary detail loads after the current read and a warm Skip displays it synchronously', async t => {
-  const first = Promise.withResolvers();
+test('Skip waits for one fresh outcome and Mark done posts that revision without another GET', async t => {
+  const held = Promise.withResolvers();
   const reads = [], writes = [];
-  t.mock.method(globalThis, 'fetch', async (url, { cache, priority }) => {
-    reads.push({ url, cache, priority });
-    const id = url.split('/').at(-1);
-    if (id === 'one') await first.promise;
-    return Response.json(outcome(id, { title: priority ? 'Preview' : 'Verified' }));
+  t.mock.method(globalThis, 'fetch', async (url, { cache }) => {
+    const id = outcomeID(url);
+    reads.push({ id, cache });
+    if (id === 'archived') await held.promise;
+    return Response.json(outcome(id));
   });
   const app = connected(['one', 'archived', 'three', 'four'], {
     async dispatchLifecycle(ticket, action, { reviewedTicket }) {
@@ -91,133 +100,83 @@ test('only the next exact primary detail loads after the current read and a warm
       return { outcome: 'success' };
     },
   });
-  const open = app.openReviewQueue();
-  await setImmediate();
-  assert.deepEqual(reads, [{ url: '/api/tickets/one', cache: 'no-store', priority: undefined }]);
-  first.resolve();
-  await open;
+  await app.openReviewQueue();
   await setImmediate();
   assert.equal(app.reviewQueueOutcome(), 'Outcome one');
-  assert.deepEqual(reads.slice(1), [{ url: '/api/ticket/archived', cache: 'no-store', priority: 'low' }]);
+  assert.deepEqual(reads, []);
+  const skip = app.reviewQueueSkip();
+  assert.equal(app.reviewQueuePhase, 'loading-ticket');
+  assert.equal(app.reviewQueueOutcome(), '');
+  assert.equal(app.reviewQueueCanComplete(), false);
+  assert.deepEqual(reads, [{ id: 'archived', cache: 'no-store' }]);
   app._touchTicket({ id: 'archived', source: 'other' });
   app._touchTicket({ id: 'unrelated' });
-  const skip = app.reviewQueueSkip();
-  assert.equal(app.reviewQueuePhase, 'ready');
-  assert.equal(app.reviewQueueOutcome(), 'Outcome archived');
+  held.resolve();
   await skip;
-  await setImmediate();
+  assert.equal(app.reviewQueueOutcome(), 'Outcome archived');
   assert.deepEqual(writes, []);
-  assert.deepEqual(reads.slice(2), [{ url: '/api/tickets/three', cache: 'no-store', priority: 'low' }]);
   await app.reviewQueueComplete();
-  assert.deepEqual(reads.slice(3), [
-    { url: '/api/ticket/archived', cache: 'no-store', priority: undefined },
-    { url: '/api/tickets/four', cache: 'no-store', priority: 'low' },
-  ]);
-  assert.deepEqual(writes, [{ ticket: outcome('archived', { title: 'Verified' }),
+  assert.deepEqual(reads, ['archived', 'three'].map(id => ({ id, cache: 'no-store' })));
+  assert.deepEqual(writes, [{ ticket: outcome('archived'),
     action: { id: 'review-complete', body: { review_revision: 'revision-archived' } } }]);
   assert.equal(app.reviewQueueOutcome(), 'Outcome three');
-  app.closeReviewQueue();
 });
 
-for (const [reason, change] of Object.entries({
-  'a primary update or deletion'(app) { app._touchTicket({ id: 'two' }); },
-  'a stream replacement'(app) { app._eventSource = { close() {} }; },
-  'a disconnect'(app) { app.daemonConnected = false; },
-  'a configuration reload'(app) { app.configCache.revision = 2; },
-  'an unconfirmed mutation'(app) { app.lifecycleNeedsReconciliation = () => true; },
-  'a pending mutation'(app) { app.lifecycleBusy = () => true; },
-})) {
-  test(`Skip reads the ticket again after ${reason}`, async () => {
-    const app = connected(['one', 'two'], {
-      async readExactTicket(id, signal, message, active, { priority }) {
-        return outcome(id, { title: priority ? 'Stale' : 'Current' });
+for (const [reason, first, change] of [
+  ['no embedded outcome', undefined],
+  ['a secondary namesake', outcome('one', { source: 'other' })],
+  ['a different primary', outcome('two')],
+  ['missing permissions', outcome('one', { can_control: undefined })],
+  ['an intervening update', outcome('one'), app => app._touchTicket({ id: 'one' })],
+  ['a replaced stream', outcome('one'), app => { app._eventSource = { close() {} }; }],
+  ['a disconnect', outcome('one'), app => { app.daemonConnected = false; }],
+  ['a configuration reload', outcome('one'), app => { app.configCache.revision = 2; }],
+]) {
+  test(`the first ticket needs a separate outcome read after ${reason}`, async () => {
+    const app = connected([], {
+      async readBoardQuery() {
+        change?.(this);
+        return { review_ids: ['one', 'two'], first_outcome: first };
       },
+      async readTicketJSON(url) { return outcome(outcomeID(url), { final_summary: 'Fresh' }); },
     });
     await app.openReviewQueue();
-    await setImmediate();
-    change(app);
-    await app.reviewQueueSkip();
-    assert.equal(app.reviewQueueTicket.id, 'two');
-    assert.equal(app.reviewQueueTicket.title, 'Current');
+    assert.equal(app.reviewQueueTicket.id, 'one');
+    assert.equal(app.reviewQueueOutcome(), 'Fresh');
   });
 }
 
-test('Skip cancels a slow prefetch without waiting and ignores its late response', async () => {
-  const pending = Promise.withResolvers();
-  let signal;
-  const app = connected(['one', 'two'], {
-    async readExactTicket(id, request, message, active, { priority }) {
-      if (!priority) return outcome(id);
-      signal = request;
-      return pending.promise;
-    },
-  });
-  await app.openReviewQueue();
-  assert.equal(signal.aborted, false);
-  await app.reviewQueueSkip();
-  assert.equal(signal.aborted, true);
-  assert.equal(app.reviewQueueOutcome(), 'Outcome two');
-  pending.resolve(outcome('two', { final_summary: 'Late prefetch' }));
-  await setImmediate();
-  assert.equal(app.reviewQueueOutcome(), 'Outcome two');
-});
-
-test('opening a ticket cancels the next read and a late response cannot enter a reopened queue', async () => {
-  const held = Promise.withResolvers();
-  let signal, opened;
-  const app = connected(['one', 'two'], {
-    selectTicket(ticket) { opened = ticket; },
-    async readExactTicket(id, request) {
-      if (id === 'one' || signal) return outcome(id);
-      signal = request;
-      return held.promise;
-    },
-  });
+test('Open ticket routes by ID and never supplies a partial outcome as ticket detail', async () => {
+  const opened = [];
+  const app = connected(['one'], { navigateDestination(route) { opened.push(route); } });
   await app.openReviewQueue();
   app.reviewQueueOpenTicket();
-  assert.equal(opened.id, 'one');
-  assert.equal(signal.aborted, true);
-  await app.openReviewQueue();
-  held.resolve(outcome('two', { final_summary: 'Old session' }));
-  await setImmediate();
-  await app.reviewQueueSkip();
-  assert.equal(app.reviewQueueOutcome(), 'Outcome two');
+  assert.equal(app.reviewQueueOpen, false);
+  assert.deepEqual(opened, [{ view: 'board', ticketId: 'one' }]);
 });
 
 for (const [reason, failure] of [
-  ['a 401', () => new Response(null, { status: 401 })],
-  ['a 404', () => new Response(null, { status: 404 })],
-  ['a server error', () => new Response(null, { status: 503 })],
   ['a network error', () => { throw new Error('offline'); }],
   ['a secondary namesake', () => Response.json(outcome('two', { source: 'other' }))],
   ['another primary ticket', () => Response.json(outcome('one'))],
 ]) {
-  test(`a prefetch that returns ${reason} has no foreground effects and Skip retries`, async t => {
+  test(`Skip never displays an outcome after ${reason}`, async t => {
     const app = connected(['one', 'two']);
-    const calls = [];
-    t.mock.method(globalThis, 'fetch', async (url, { priority }) => {
-      calls.push(url);
-      if (priority) return failure();
-      return Response.json(outcome(url.split('/').at(-1)));
-    });
+    t.mock.method(globalThis, 'fetch', async () => failure());
     await app.openReviewQueue();
-    await setImmediate();
-    assert.equal(app.reviewQueueOutcome(), 'Outcome one');
-    assert.equal(app.reviewQueueError, '');
-    assert.equal(app.reviewQueueCanComplete(), true);
-    assert.ok(!app.needsAuth);
     await app.reviewQueueSkip();
-    assert.deepEqual(calls, ['/api/tickets/one', '/api/tickets/two', '/api/tickets/two']);
-    assert.equal(app.reviewQueueOutcome(), 'Outcome two');
+    assert.equal(app.reviewQueueTicket, null);
+    assert.equal(app.reviewQueueCanComplete(), false);
+    assert.equal(app.reviewQueueCanRefresh(), true);
   });
 }
 
 for (const status of [401, 404, 503]) {
-  test(`a foreground ${status} after a failed prefetch keeps the usual recovery`, async t => {
+  test(`the outcome read after Skip handles HTTP ${status}`, async t => {
     const app = connected(['one', 'two']);
     let failed = true;
     t.mock.method(globalThis, 'fetch', async url => {
-      const id = url.split('/').at(-1);
+      const id = outcomeID(url);
       return id === 'two' && failed ? new Response(null, { status }) : Response.json(outcome(id));
     });
     await app.openReviewQueue();
@@ -243,72 +202,59 @@ for (const status of [401, 404, 503]) {
 }
 
 for (const [reason, fields] of [
-  ['revision', { review_revision: 'new' }], ['outcome', { final_summary: 'Changed' }],
+  ['revision', { review_revision: undefined }], ['outcome', { final_summary: '' }],
   ['permissions', { can_control: false }], ['status', { status: 'done' }],
 ]) {
-  test(`Mark done requires a fresh inspection when the prefetched ticket changes ${reason}`, async () => {
-    const writes = [];
-    let changed = true;
-    const app = connected(['one', 'two'], {
-      async readExactTicket(id, signal, message, active, { priority }) {
-        return outcome(id, id === 'two' && !priority ? (changed ? fields : { review_revision: 'refreshed' }) : {});
-      },
-      async dispatchLifecycle(ticket) { writes.push(ticket.review_revision); return { outcome: 'success' }; },
+  test(`Mark done checks ${reason} for both embedded and separate outcomes`, async () => {
+    const app = connected([], {
+      async readBoardQuery() { return { review_ids: ['one', 'two'], first_outcome: outcome('one', fields) }; },
+      async readTicketJSON(url) { return outcome(outcomeID(url), fields); },
     });
     await app.openReviewQueue();
-    await setImmediate();
-    await app.reviewQueueSkip();
-    await app.reviewQueueComplete();
-    assert.deepEqual(writes, []);
-    assert.equal(app.reviewQueueCanComplete(), false);
-    assert.equal(app.reviewQueueCanRefresh(), true);
-    assert.equal(app.reviewQueueOutcome(), 'Outcome two');
-    changed = false;
-    await app.reviewQueueRefresh();
-    assert.deepEqual(writes, []);
-    await app.reviewQueueComplete();
-    assert.deepEqual(writes, ['refreshed']);
-    assert.equal(app.reviewQueuePhase, 'finished');
+    for (const id of ['one', 'two']) {
+      assert.equal(app.reviewQueueTicket.id, id);
+      assert.equal(app.reviewQueueCanComplete(), false);
+      await app.reviewQueueComplete();
+      await app.reviewQueueSkip();
+    }
   });
 }
 
-test('a ticket update during the foreground check prevents Mark done even if the response still matches', async () => {
+test('a rejected revision requires an explicit refresh and a new Mark done', async () => {
+  const writes = [];
+  const app = connected(['one'], {
+    async readTicketJSON(url) { return outcome(outcomeID(url), { review_revision: 'new', final_summary: 'Updated' }); },
+    async dispatchLifecycle(ticket) {
+      writes.push(ticket.review_revision);
+      return { outcome: writes.length === 1 ? 'conflict' : 'success' };
+    },
+  });
+  await app.openReviewQueue();
+  await app.reviewQueueComplete();
+  assert.equal(app.reviewQueueCanRefresh(), true);
+  assert.equal(app.reviewQueueCanComplete(), false);
+  assert.equal(app.reviewQueueOutcome(), 'Outcome one');
+  await app.reviewQueueRefresh();
+  assert.equal(app.reviewQueueOutcome(), 'Updated');
+  assert.deepEqual(writes, ['revision-one']);
+  await app.reviewQueueComplete();
+  assert.deepEqual(writes, ['revision-one', 'new']);
+  assert.equal(app.reviewQueuePhase, 'finished');
+});
+
+test('a primary update during Skip prevents display and completion until the outcome is refreshed', async () => {
   const app = connected(['one', 'two'], {
-    async readExactTicket(id, signal, message, active, { priority }) {
-      if (id === 'two' && !priority) this._touchTicket({ id });
+    async readTicketJSON(url) {
+      const id = outcomeID(url);
+      this._touchTicket({ id });
       return outcome(id);
     },
   });
   await app.openReviewQueue();
-  await setImmediate();
   await app.reviewQueueSkip();
-  await app.reviewQueueComplete();
+  assert.equal(app.reviewQueueTicket, null);
   assert.equal(app.reviewQueueCanRefresh(), true);
   assert.equal(app.reviewQueueCanComplete(), false);
-});
-
-test('navigating away cancels the foreground check before Mark done and never writes', async () => {
-  const pending = Promise.withResolvers();
-  let signal;
-  const app = connected(['one', 'two'], {
-    async readExactTicket(id, request, message, active, { priority }) {
-      if (id === 'one' || priority) return outcome(id);
-      signal = request;
-      return pending.promise;
-    },
-  });
-  await app.openReviewQueue();
-  await setImmediate();
-  await app.reviewQueueSkip();
-  const complete = app.reviewQueueComplete();
-  assert.equal(app.reviewQueuePhase, 'writing');
-  app._navigationSeq++;
-  app.reviewQueueSync();
-  assert.equal(signal.aborted, true);
-  pending.resolve(outcome('two'));
-  await complete;
-  assert.equal(app.reviewQueueOpen, false);
-  assert.equal(app.reviewQueueTicket, null);
 });
 
 test('phone review queue applies the board locale to contiguous ID groups and keeps their row order', async () => {
@@ -318,11 +264,11 @@ test('phone review queue applies the board locale to contiguous ID groups and ke
     scopedBoardPlan: () => ({ query }),
     async readBoardQuery(request) {
       requests.push(request);
-      return { review_ids: ['infra-2', 'infra-1', 'no-project'], groups: [
+      return { review_ids: ['infra-2', 'infra-1', 'no-project'], first_outcome: outcome('infra-2'), groups: [
         { key: 'project:Infra', order: 0, count: 2 }, { key: 'project:', order: 0, count: 1 },
       ] };
     },
-    async readExactTicket(id) { reads.push(id); return row(id); },
+    async readTicketJSON(url) { const id = outcomeID(url); reads.push(id); return row(id); },
   });
   await app.openReviewQueue();
   for (let i = 0; i < 3; i++) await app.reviewQueueSkip();
@@ -358,17 +304,17 @@ test('closing the review queue ignores a late fallback response', async () => {
   assert.equal(app.reviewQueuePhase, '');
 });
 
-test('the paged fallback cannot turn a source-qualified ID into a secondary prefetch', async () => {
+test('the paged fallback cannot turn a source-qualified ID into a secondary read', async () => {
   const app = connected([], {
     readBoardQuery: async ({ projection }) => projection ? { paged: true } : page([row('one'), row('other/two')]),
-    readExactTicket() { assert.fail('Invalid queue must not read any detail'); },
+    readTicketJSON() { assert.fail('Invalid queue must not read any outcome'); },
   });
   await app.openReviewQueue();
   assert.equal(app.reviewQueuePhase, 'list-error');
   assert.equal(app.reviewQueueCount, 0);
 });
 
-test('oversized review queue restarts stale paging, then reads exact detail in a fixed primary-only order', async () => {
+test('oversized review queue restarts stale paging, then reads exact outcomes in a fixed primary-only order', async () => {
   const requests = [], reads = [];
   const snapshots = [{ paged: true }, page([row('discard')], 'stale'), stale(),
     page([row('first', { final_summary: 'Card summary' }), row('secondary', { source: 'team' })], 'next'),
@@ -380,7 +326,8 @@ test('oversized review queue restarts stale paging, then reads exact detail in a
       if (snapshot instanceof Error) throw snapshot;
       return snapshot;
     },
-    async readExactTicket(id) {
+    async readTicketJSON(url) {
+      const id = outcomeID(url);
       reads.push(id);
       if (id === 'first') return row(id, { final_summary: 'Exact outcome', review_revision: 'r1' });
       return id === 'second' ? row(id, { status: 'done' }) : row(id, { summary: 'Stage summary only' });
@@ -431,7 +378,7 @@ for (const [mode, first, second] of [
         if (snapshot instanceof Error) throw snapshot;
         return snapshot;
       },
-      async readExactTicket(id) { reads.push(id); return row(id); },
+      async readTicketJSON(url) { const id = outcomeID(url); reads.push(id); return row(id); },
     });
     await app.openReviewQueue();
     assert.equal(app.reviewQueueCount, 4);
@@ -451,7 +398,7 @@ test('secondary source remains selected and its tickets are excluded', async () 
       assert.equal(request.projection, 'review_ids');
       return { review_ids: [] };
     },
-    readExactTicket() { assert.fail('Review queue must not open a secondary ticket'); },
+    readTicketJSON() { assert.fail('Review queue must not open a secondary ticket'); },
   });
   await app.openReviewQueue();
   assert.equal(app.reviewQueuePhase, 'finished');
@@ -477,12 +424,12 @@ for (const [reason, change] of Object.entries({
   'auth loss'(app) { app.needsAuth = true; },
   'view removal'(app) { app.configCache = { web_views: [{ ...view, id: 'different' }] }; },
 })) {
-  test(`review queue ignores late exact detail after ${reason}`, async () => {
+  test(`review queue ignores a late outcome after ${reason}`, async () => {
     const { promise: reading, resolve: started } = Promise.withResolvers();
     const { promise: detail, resolve: receive } = Promise.withResolvers();
     const app = state({
       readBoardQuery: async () => ({ review_ids: ['late'], groups: [{ key: 'today', order: 1, count: 1 }] }),
-      readExactTicket(id, signal) { started(signal); return detail; },
+      readTicketJSON(url, signal) { started(signal); return detail; },
     });
     const open = app.openReviewQueue();
     const signal = await reading;

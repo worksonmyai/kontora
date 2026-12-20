@@ -30,6 +30,7 @@ When the web server is enabled, the following endpoints are exposed:
 | `POST /api/tickets` | Create a new ticket (JSON body: `title`, `path`, optional `pipeline`, `agent`, `status`, `body`, `branch`, `base_branch`, `scheduled_at`, `kind`, `parent`, `notify`, `notify_channels`). The notify fields are arrays; an absent `notify` inherits project then global status defaults for ordinary tickets, while `[]` stores persistent Off. Unknown statuses or channels return 400. A `scheduled_at` creates the ticket `open` and cannot be combined with another status; one that is malformed or already past answers 400. |
 | `GET /api/tickets/{id}` | Get [ticket details](#ticket-detail-views) as JSON. The reserved `archived` path lists Archive rows. |
 | `GET /api/ticket/{id}` | Get one primary ticket, including a ticket with the ID `archived`. |
+| `POST /api/bootstrap` | Read the first board windows and global activity counts for the applied config revision. See [Board startup](#board-startup). |
 | `POST /api/board/query` | Read card pages and counts. See [Board query](#board-query). |
 | `GET /api/board/activity` | Read primary activity counts without card pages. |
 | `POST /api/tickets/lookup` | Search for tickets, resolve source-qualified references, or read epic and Settings counts. See [Ticket lookup](#ticket-lookup). |
@@ -48,6 +49,7 @@ When the web server is enabled, the following endpoints are exposed:
 | `POST /api/tickets/{id}/set-stage` | Select a stage or executable graph node (`{"stage": "..."}` body). |
 | `POST /api/tickets/{id}/schedule` | Set or clear the ticket's future pickup time (`{"scheduled_at": "<RFC 3339>"}` or `{"clear": true}` body). A `scheduled_at` that is malformed or already past answers 400. Clearing is refused only while the ticket is running. Answers the updated ticket. See [scheduled pickup](tickets.md#scheduled-pickup). |
 | `POST /api/tickets/{id}/move` | Set ticket status (`{"status": "..."}` body). |
+| `GET /api/tickets/{id}/review-outcome` | Read the current primary ticket's status, title, control permission and review outcome. See [Review completion](#review-completion). |
 | `POST /api/tickets/{id}/review-complete` | Move an inspected ticket to Done if its review revision still matches. See [Review completion](#review-completion). |
 | `GET /api/tickets/archived` | List every primary Archive row. The response is unchanged for existing clients. |
 | `GET /api/archive/count` | Count primary archived tickets. Returns `{"count": 123}` without rows. |
@@ -73,7 +75,7 @@ When the web server is enabled, the following endpoints are exposed:
 | `GET /api/tickets/{id}/logs` | Get uncapped raw logs, optionally by `stage` or by exact `stage` and `run`. |
 | `GET /api/tickets/{id}/activity` | Get structured stage activity or plaintext fallback. Supports `stage`, `run`, `limit`, `before`, `results`, `after`, and `log_tail_bytes`. |
 | `POST /api/tickets/{id}/summary` | Set the ticket's `summary` field (`{"text": "..."}` body). |
-| `GET /api/tickets/{id}/changes` | Commits and changed files on the ticket's branch relative to its `base_branch`, or the repo's default branch when unset. Empty payload when the ticket has no branch or the branch was deleted. |
+| `GET /api/tickets/{id}/changes` | Commits and changed files on the ticket's branch relative to its `base_branch`, or the repo's default branch when unset. Empty payload when the ticket has no branch or the branch was deleted. With `?view=opening`, the response also includes `id`, `path` and the original `base_branch`. The board checks these fields and `branch` against the ticket it opens in parallel. Archived tickets return 204 for this view. |
 | `GET /api/tickets/{id}/chain` | The dependency chain through the ticket: everything it transitively waits on, itself, and everything that transitively waits on it. |
 | `POST /api/tickets/{id}/init` | Initialize a ticket or save run settings on an initialized `open` ticket (`path`, optional `pipeline`, `agent`, `branch`, `status`, `notify`, `notify_channels`). `status` is `todo` by default; `open` leaves the ticket a draft and keeps its `scheduled_at` if set. For an `open` graph ticket moved during a run, confirm the prior invocation stopped and clear it before saving. Refuse if the stop is unconfirmed. Omitted `notify` preserves a saved choice or resolves project then global defaults when unset; `[]` stores Off. Defaults use the final requested path. See [notifications](tickets.md#notifications). |
 | `POST /api/tickets/{id}/dep` | Make the ticket wait on another one (`{"related": ["<id>"]}` body, exactly one id). |
@@ -690,8 +692,9 @@ distance from the bottom when possible. Reconnecting or opening another subject
 starts at the latest output.
 Scrollback is not durable history and does not bound the browser's total memory.
 
-On desktop, leaving a ticket or supervisor Session tab for another detail tab keeps
-the stream open for 60 seconds. If you return within that time, the same socket and
+On desktop, switching to another detail tab or putting the browser tab in the
+background keeps a ticket or supervisor Session stream open for 60 seconds.
+If you return within that time, the same socket and
 terminal show the output that arrived while the tab was hidden. After 60 seconds,
 the browser closes a read-only stream that is connected and idle. The browser keeps
 xterm.js, and the daemon removes the tmux viewer. When you return to Session, the
@@ -700,8 +703,8 @@ position. Its size request can resize the shared pane for other viewers. The bro
 keeps the stream open for writable sessions, history review, input that is still
 being sent and live questions. It checks these conditions again when the 60 seconds
 end. A disconnect, a new stream or another subject cancels the timer. After a real
-disconnect, Retry is still necessary. Phone layouts, automation terminals and
-background browser tabs do not use this timer.
+disconnect, Retry is still necessary. Phone layouts and automation terminals do
+not use this timer.
 
 Appearance settings include a Terminal renderer choice for the browser. The
 browser stores it in `localStorage` under `kontora-terminal-renderer`. It never
@@ -1764,11 +1767,14 @@ A link is written to both tickets, one file at a time, because two markdown file
 
 ## Review completion
 
-Read `GET /api/ticket/{id}` with the full primary ticket ID. Eligible ticket
-details include an opaque `review_revision` from the same fresh file read as the
-Final Outcome (`final_summary`). The revision covers the frontmatter and body.
-Even an unrelated edit can invalidate it.
-Use the revision from the detail you inspected, not a board card or an event.
+Read `GET /api/tickets/{id}/review-outcome` with the full primary ticket ID.
+The response contains `id`, `title`, `status` and `can_control`. For a ticket in
+`human_review`, it includes the Final Outcome (`final_summary`) if present.
+Eligible tickets also include an opaque `review_revision` from the same fresh
+file read. Full ticket details from `GET /api/ticket/{id}` include the same
+revision. It covers the frontmatter and body, so even an unrelated edit can
+invalidate it. Use the revision from the outcome you inspected, not a board
+card or an event.
 
 To move the reviewed ticket to Done, send `POST /api/tickets/{id}/review-complete`:
 
@@ -2086,6 +2092,18 @@ GitHub lookups run during background refresh, not during board or ticket reads. 
 
 If the checked commit and base share history and no check finds a match, the state is `unmerged`. Without enough evidence to decide, the API omits all merge fields. Uncommitted changes do not affect the result.
 
+## Board startup
+
+After `GET /api/config`, send its `revision` and the visible [board query](#board-query) to `POST /api/bootstrap`:
+
+```json
+{"config_revision":123,"board":{"view":"desktop","windows":[{"column":"open","limit":50}]}}
+```
+
+The response contains `config_revision` and `board`. The board includes the first card pages and the same global counters as `GET /api/board/activity`. Filters do not narrow those counters. Use ordinary board queries for later pages, source retries and review projections. A 409 means the configuration or board changed. Reload the config and rebuild the query.
+
+The browser starts this read alongside [event replay](#ticket-event-stream) from the config cursor. It waits for `caught_up` before using the response. If the route, filters, config or tickets changed during replay, it reads the current data again. Do not reuse the response on a later navigation.
+
 ## Board query
 
 `POST /api/board/query` reads the current board without changing tickets. For example:
@@ -2101,7 +2119,9 @@ If the checked commit and base share history and no check finds a match, the sta
 
 The API applies the filters before sorting and paging. The `machine` filter does not restrict `open` tickets. Other filters still apply. Omit `activity` for Any time. Each range needs at least one inclusive Unix millisecond bound. An omitted edge stays open. Repeated ranges match if any range contains the latest valid update, finish, start, or creation time. The client resolves local dates before sending ranges.
 
-For the Human review queue, send `projection: "review_ids"` and `windows: []` with the desktop filters or the phone's `human_review` column filters. Omit `retry`, `excluded` and `activity_facets`. The response lists matching primary `review_ids` in one snapshot. On the phone, each entry in `groups` describes the next `count` IDs. Reorder groups using the board's locale. If the list exceeds 10,000 IDs or 1 MiB of IDs and group keys, the server returns `{"paged":true}` instead. Use ordinary board pages in that case. Read the current ticket and its review revision before completing a review.
+For the Human review queue, send `projection: "review_ids"` and `windows: []` with the desktop filters or the phone's `human_review` column filters. Omit `retry`, `excluded` and `activity_facets`. The response lists matching primary `review_ids` in one snapshot. On the phone, each entry in `groups` describes the next `count` IDs. Reorder groups using the board's locale. If the list exceeds 10,000 IDs or 1 MiB of IDs and group keys, the server returns `{"paged":true}` instead. Use ordinary board pages in that case.
+
+The response can include `first_outcome` for `review_ids[0]`, with the same fields as [the review outcome endpoint](#review-completion). Use it only if the ID still comes first after sorting and no update or reconnect interrupted the read. Otherwise fetch that outcome separately. Read each subsequent outcome when the reviewer advances.
 
 Each window accepts a limit from 1 to 100. Send its `continue` value with the same window column and group. Keep the query fields unchanged, including `day`, `time_zone`, and `group_by`. `retry` and `excluded` can change. The API returns 409 if the window's ordered ticket identities changed. Start over at the first page. The API does not keep a fixed snapshot across requests.
 

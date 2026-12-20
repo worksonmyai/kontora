@@ -527,6 +527,8 @@ export function fixtures({ base, assets, engine }, options = {}) {
     }
     return page;
   }
+  const reviewOutcome = ({ id, title, status, can_control, final_summary, review_revision }) =>
+    ({ id, title, status, can_control, final_summary, review_revision });
   function holdRead(path, { delayBody = false, method = 'GET' } = {}) {
     const started = deferred(), response = deferred(), done = deferred(), body = deferred(), decoding = deferred();
     const held = { path, method, started: started.promise, done: done.promise, decoding: decoding.promise, claimed: false,
@@ -576,9 +578,12 @@ export function fixtures({ base, assets, engine }, options = {}) {
 
   async function api(route, url) {
     const request = route.request(), method = request.method(), path = url.pathname;
-    requests.push(`${method} ${path}`);
-    const allowedQuery = /\/reactions(?:\/[^/]+)?$/.test(path) ? ['actor']
+    const openingChanges = method === 'GET' && /^\/api\/tickets\/[^/]+\/changes$/.test(path) && url.searchParams.get('view') === 'opening';
+    requests.push(`${method} ${path}${openingChanges ? url.search : ''}`);
+    const allowedQuery = options.bootstrap && path === '/api/events' ? ['after', 'startup']
+      : /\/reactions(?:\/[^/]+)?$/.test(path) ? ['actor']
       : method === 'GET' && /^\/api\/tickets?\/[^/]+$/.test(path) ? ['view']
+      : openingChanges ? ['view']
       : path === '/api/stats' ? ['range', 'project', 'pipeline']
       : ['/api/today', '/api/today/briefing'].includes(path) ? ['project']
       : path === '/api/whats-new' ? ['since']
@@ -594,7 +599,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
       assert.ok(!['/api/tickets', '/api/tickets/archived'].includes(path) &&
         !/^\/api\/sources\/[^/]+\/tickets$/.test(path), `Unexpected legacy scope read: ${path}`);
     }
-    if (pocketID ? !pocketID.signedIn : behavior.authRequired && ['/api/config', '/api/assistant', '/api/whats-new', boardQueryPath, boardActivityPath, archiveQueryPath, archiveCountPath, ticketLookupPath].includes(path)) {
+    if (pocketID ? !pocketID.signedIn : behavior.authRequired && ['/api/config', '/api/assistant', '/api/whats-new', '/api/bootstrap', boardQueryPath, boardActivityPath, archiveQueryPath, archiveCountPath, ticketLookupPath].includes(path)) {
       pocketID?.rejectedAPI.push(`${method} ${path}`);
       expectedHTTPFailures.push(url.href);
       return json(route, { error: 'Fixture authentication required' }, 401);
@@ -610,6 +615,12 @@ export function fixtures({ base, assets, engine }, options = {}) {
     if (method === 'POST' && path === '/api/plugins/run' && options.pluginRun) {
       return json(route, await options.pluginRun(request.postDataJSON()));
     }
+    if (options.bootstrap && method === 'POST' && path === '/api/bootstrap') {
+      const { config_revision, board } = request.postDataJSON();
+      assert.equal(config_revision, config.revision);
+      boardQueries.push(board);
+      return readResponse(route, path, { config_revision, board: { ...scoped.board(board, options.boardNow), ...boardActivityFixture(records, config) } });
+    }
     if (method === 'POST' && path === boardQueryPath) {
       if (pocketID) assert.equal(await request.headerValue('origin'), base);
       const query = request.postDataJSON();
@@ -619,6 +630,10 @@ export function fixtures({ base, assets, engine }, options = {}) {
         return json(route, { error: behavior.boardFailure }, 503);
       }
       const result = scoped.board(query, options.boardNow);
+      if (result.review_ids?.length) {
+        const first = records.get(key('primary', result.review_ids[0]));
+        if (first) result.first_outcome = reviewOutcome(first);
+      }
       if (result.stale) {
         expectedHTTPFailures.push(base + path);
         return json(route, { error: 'Board results changed; restart from the first page' }, 409);
@@ -886,6 +901,8 @@ export function fixtures({ base, assets, engine }, options = {}) {
           }
           if (configWait) await configWait;
           if (behavior.configRefreshWait) await behavior.configRefreshWait;
+          if (options.bootstrap) return route.fulfill({ contentType: 'application/json', body: JSON.stringify(config),
+            headers: { ...authHeaders, 'X-Kontora-Event-Cursor': 'fixture.42' } });
           return readResponse(route, path, config);
         // Selected secondary details still refresh folder health independently;
         // board views receive the same catalog as part of the scoped reply.
@@ -1304,12 +1321,16 @@ export function fixtures({ base, assets, engine }, options = {}) {
     }
     const exactPrimary = method === 'GET' && path.match(/^\/api\/ticket\/([^/]+)$/);
     const match = exactPrimary ? [path, undefined, exactPrimary[1]] :
-      path.match(/^\/api(?:\/sources\/([^/]+))?\/tickets\/([^/]+)(?:\/(cost|chain|changes|logs|activity|claim|move|pause|retry|init|run|schedule|set-stage|review-complete))?$/);
+      path.match(/^\/api(?:\/sources\/([^/]+))?\/tickets\/([^/]+)(?:\/(cost|chain|changes|logs|activity|claim|move|pause|retry|init|run|schedule|set-stage|review-outcome|review-complete))?$/);
     if (match) {
       const folder = match[1] ? decodeURIComponent(match[1]) : 'primary';
       const id = decodeURIComponent(match[2]), action = match[3];
       const record = records.get(key(folder, id));
-      if (folder === 'primary' && !record && !action && method === 'GET' && (exactPrimary || id === 'kon-deleted')) {
+      if (folder === 'primary' && method === 'GET' && action === 'review-outcome' && record) {
+        return readResponse(route, path, reviewOutcome(record));
+      }
+      const missingRoute = id === 'kon-deleted' && (!action || action === 'cost' || action === 'chain' || openingChanges);
+      if (folder === 'primary' && !record && method === 'GET' && (action === 'review-outcome' || exactPrimary || missingRoute)) {
         expectedHTTPFailures.push(url.href);
         return json(route, { error: 'Ticket not found' }, 404);
       }
@@ -1403,13 +1424,16 @@ export function fixtures({ base, assets, engine }, options = {}) {
             priced_runs: record.history.length || (active(record) ? 1 : 0), stages: [], runs: [] });
           case 'chain': return json(route, options.chains?.[id] || { id, nodes: [], verdict: 'ready', total: 0, done: 0, position: 0, path_length: 0, goal: '', cycle: [] });
           case 'changes': {
+            if (openingChanges && isArchived(record)) return route.fulfill({ status: 204 });
+            const refs = openingChanges ? { id, path: record.path || '', base_branch: record.base_branch || '' } : {};
             const failure = behavior.changesFailure;
             if (behavior.changesWait) await behavior.changesWait;
             if (failure) {
-              expectedHTTPFailures.push(base + path);
+              expectedHTTPFailures.push(url.href);
               return json(route, { error: failure }, 503);
             }
-            return readResponse(route, path, options.changes?.[id] || { base: 'main', branch: record.branch || '', files: [], commits: [] });
+            const changes = options.changes?.[id] || { base: 'main', branch: record.branch || '', files: [], commits: [] };
+            return readResponse(route, path, { ...changes, ...refs });
           }
           case 'logs': {
             if (!options.distinctRaw) return readResponse(route, path, { content: `${id} ${url.searchParams.get('stage') || 'code'} fixture log revision ${behavior.outputRevision}\n` });
@@ -1593,7 +1617,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
       held.signalDecoding(); await held.body.promise;
     });
     const startupMethods = {
-      [boardQueryPath]: 'POST', [ticketLookupPath]: 'POST', '/api/automations': 'GET',
+      [boardQueryPath]: 'POST', '/api/bootstrap': 'POST', [ticketLookupPath]: 'POST', '/api/automations': 'GET',
       '/api/assistant': 'GET', '/api/assistant/companion': 'GET', '/api/whats-new': 'GET',
     };
     await context.addInitScript(({ base, materializeBodies, startupMethods, testName }) => {
@@ -1835,7 +1859,7 @@ export function fixtureSession(context, environment, options = {}, fixture = fix
           fetch(url).then(response => {
             if (this.closed) return;
             if (pocketID && !response.ok) this.onerror?.();
-            else this.emit('open');
+            else { this.emit('open'); this.opened = true; }
           });
         }
         emit(type, data = {}) { if (!this.closed) this.dispatchEvent(new MessageEvent(type, { data: JSON.stringify(data) })); }

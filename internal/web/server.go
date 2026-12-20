@@ -149,6 +149,7 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	s.registerSecondaryRoutes(mux)
 	s.registerAutomationRoutes(mux)
 	s.registerBotRoutes(mux)
+	mux.HandleFunc("POST /api/bootstrap", s.handleBootstrap)
 	mux.HandleFunc("POST /api/board/query", s.handleBoardQuery)
 	mux.HandleFunc("GET /api/board/activity", s.handleBoardActivity)
 	mux.HandleFunc("POST /api/archive/query", s.handleArchiveQuery)
@@ -195,6 +196,7 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	mux.HandleFunc("POST /api/tickets/{id}/set-stage", s.handleSetStage)
 	mux.HandleFunc("POST /api/tickets/{id}/schedule", s.handleSchedule)
 	mux.HandleFunc("POST /api/tickets/{id}/move", s.handleMove)
+	mux.HandleFunc("GET /api/tickets/{id}/review-outcome", s.handleBoardReviewOutcome)
 	mux.HandleFunc("POST /api/tickets/{id}/review-complete", s.handleReviewComplete)
 	// This pattern is more specific than GET /api/tickets/{id}, so the mux
 	// prefers it: a ticket whose id is literally "archived" is unreachable by

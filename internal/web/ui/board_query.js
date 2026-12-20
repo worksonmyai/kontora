@@ -80,7 +80,7 @@ export function kontoraBoardQuery() {
       this.boardPageLoading = false;
     },
 
-    scopedBoardQueryChanged() {
+    scopedBoardQueryChanged({ navigation = false } = {}) {
       const key = this.scopedBoardSignature();
       if (!key) {
         if (pending || firstRead) this.boardQueryDirty = true;
@@ -93,10 +93,10 @@ export function kontoraBoardQuery() {
         return;
       }
       if (firstRead?.key === key && !firstRead.controller.signal.aborted) return;
-      if (this.boardQueryDirty || key !== accepted?.key) this.invalidateBoardQuery();
+      if (this.boardQueryDirty || key !== accepted?.key) this.invalidateBoardQuery({ navigation });
     },
 
-    invalidateBoardQuery() {
+    invalidateBoardQuery({ navigation = false } = {}) {
       revision++;
       this.boardQueryDirty = true;
       const plan = this.scopedBoardPlan();
@@ -107,6 +107,11 @@ export function kontoraBoardQuery() {
         refreshDelay = search.delay(text);
         clearTimeout(refreshTimer);
         refreshTimer = null;
+      }
+      if (navigation) {
+        clearTimeout(refreshTimer);
+        refreshTimer = null;
+        refreshDelay = 0;
       }
       if (plan && accepted?.scope !== plan.scope) {
         let changed = false;
@@ -137,7 +142,7 @@ export function kontoraBoardQuery() {
       else run();
     },
 
-    refreshScopedBoard({ retry = false } = {}) {
+    refreshScopedBoard({ retry = false, bootstrap } = {}) {
       clearTimeout(refreshTimer);
       refreshTimer = null;
       refreshDelay = BOARD_REFRESH_DELAY;
@@ -159,12 +164,22 @@ export function kontoraBoardQuery() {
       retryPending = false;
       const current = () => firstRead === request && !controller.signal.aborted && !this._appDestroyed && !this.needsAuth && plan.key === this.scopedBoardSignature();
       const recordTime = search.begin();
-      request.promise = this.readBoardQuery(this.boardSnapshotQuery(plan, refreshSources), controller, current)
+      const opening = !refreshSources && bootstrap?.current();
+      const page = opening ? Promise.resolve(bootstrap.board)
+        : this.readBoardQuery(this.boardSnapshotQuery(plan, refreshSources), controller, current);
+      request.promise = page
         .then(async data => {
           if (!current()) return;
           const assembled = await this._restorePhoneBoardDepth(plan, data, controller, current);
           if (!current()) return;
           recordTime();
+          if (opening) {
+            if (!bootstrap.current() || request.revision !== revision) {
+              pending = true;
+              return;
+            }
+            bootstrap.accepted = true;
+          }
           const snapshot = this._applyBoardProgressEvents(assembled, request.progressEvents);
           this._acceptScopedBoard(plan, snapshot);
           if (request.revision === revision && !pending) this.boardQueryDirty = false;

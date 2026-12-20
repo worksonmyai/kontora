@@ -649,6 +649,7 @@ export function kontoraMobile() {
       this._mobileListRestore = position ? 'position' : 'start';
       // An SSE update can invalidate the opener before the pending board render.
       if (this._boardDirty) this.flushTicketUpdates();
+      if (focus && this.boardScoped && !this.loading) this.scopedBoardQueryChanged?.({ navigation: true });
       this.$nextTick(() => {
         if (sequence !== listRestoreSequence) return;
         this._mobileListRestore = '';

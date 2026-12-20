@@ -414,15 +414,16 @@ func (d *Daemon) BoardActivity() web.BoardActivity {
 	result := newBoardActivity(len(d.running))
 	for _, ts := range d.tickets {
 		t := ts.ticket
-		if !t.Kontora || t.IsPassiveEpic() || (!cfg.IsBoardStatus(string(t.Status)) && !t.IsRunning()) {
+		if !t.Kontora || !primaryBoardVisible(cfg, t) {
 			continue
 		}
 		_, waiting := d.waiting[t.ID]
+		active := t.IsRunning()
 		var agent string
-		if t.IsRunning() {
+		if active {
 			agent = app.ResolveViewAgent(cfg, t)
 		}
-		countBoardActivity(&result, string(t.Status), agent, t.IsRunning(), waiting)
+		countBoardActivity(&result, string(t.Status), agent, active, waiting)
 	}
 	return result
 }
@@ -437,6 +438,11 @@ func (d *Daemon) boardMachineName() string {
 func (d *Daemon) fillPrimaryBoardCandidate(c *boardCandidate, cfg *config.Config, ts *ticketState, name string) {
 	_, running := d.running[ts.ticket.ID]
 	*c = boardCandidate{info: d.primaryBoardInfo(cfg, ts), source: "primary", machine: name, state: ts, running: running}
+}
+
+// ConfigRevision lets the web server check for a reload without building the full configuration.
+func (d *Daemon) ConfigRevision() int64 {
+	return d.configRevision(d.config())
 }
 
 func (d *Daemon) QueryBoard(ctx context.Context, q web.BoardQueryRequest) web.BoardQueryResponse {
@@ -573,7 +579,7 @@ func countBoardInventory(res *web.BoardQueryResponse, row *boardCandidate, statu
 		res.Statuses = append(res.Statuses, t.Status)
 	}
 	res.SourceCounts[row.source]++
-	if t.Source == "" && t.Kontora {
+	if row.state != nil && t.Kontora {
 		countBoardActivity(&res.BoardActivity, t.Status, t.Agent, t.ExecutionActive, t.WaitingForInput)
 	}
 	count := res.Columns[row.column]

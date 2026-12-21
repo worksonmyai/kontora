@@ -74,7 +74,7 @@ func (d *Daemon) invokePluginHook(ctx context.Context, r *registry.Registry, id,
 	if err != nil {
 		// The failure becomes ticket markdown. Never copy a Lua traceback or
 		// a raised credential there, but preserve recovery and timeout signals.
-		for _, cause := range []error{process.ErrTerminationUncertain, errExecutionChanged, registry.ErrUnavailable, context.DeadlineExceeded, context.Canceled} {
+		for _, cause := range []error{process.ErrTerminationUncertain, errExecutionChanged, registry.ErrUnavailable, context.DeadlineExceeded, context.Canceled, pluginwire.ErrHookDecision} {
 			if errors.Is(err, cause) {
 				return cause
 			}
@@ -89,6 +89,6 @@ func (d *Daemon) invokePluginHook(ctx context.Context, r *registry.Registry, id,
 	case "false":
 		return errors.New("plugin refused")
 	default:
-		return errors.New("plugin hook must return nil or a boolean")
+		return pluginwire.ErrHookDecision
 	}
 }

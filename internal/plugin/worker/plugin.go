@@ -179,6 +179,12 @@ func (p *Plugin) call(ctx context.Context, timeout time.Duration, req request, o
 	if err != nil {
 		return &pluginwire.CallError{Err: fmt.Errorf("plugin %q %s worker: %w", p.opts.Name, req.Method, err)}
 	}
+	if m.Refusal != "" {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return &pluginwire.CommandRefusal{ID: m.Refusal}
+	}
 	if err := m.result(out); err != nil {
 		return &pluginwire.CallError{Permanent: m.Permanent, RetryAfter: m.RetryAfter, Err: err}
 	}

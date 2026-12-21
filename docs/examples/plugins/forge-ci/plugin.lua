@@ -33,6 +33,7 @@ return k.plugin {
     {
       id = "refresh", label = "Refresh checks", scope = "ticket",
       effects = { "state.write" }, timeout = "10s",
+      refusals = { no_report = "This ticket has no reported CI commit" },
       result = { { name = "summary", type = "string", required = true } },
       run = checks.refresh,
     },

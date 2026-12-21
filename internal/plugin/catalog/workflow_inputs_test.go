@@ -121,7 +121,13 @@ func TestWorkflowInputDeclarations(t *testing.T) {
 		change     func(*pluginwire.Descriptor)
 	}{
 		{"legacy", "inputs require API 2", func(d *pluginwire.Descriptor) { d.APIVersion = 1 }},
-		{"legacy needs", "instead of needs", func(d *pluginwire.Descriptor) { d.WaitModes[0].Needs = []string{"commit"} }},
+		{"legacy needs", "declare inputs and bind them on the node", func(d *pluginwire.Descriptor) { d.WaitModes[0].Needs = []string{"commit"} }},
+		{"unknown legacy need", `unknown need "branch"`, func(d *pluginwire.Descriptor) {
+			d.APIVersion = 1
+			d.Actions = nil
+			d.WaitModes[0].Inputs = nil
+			d.WaitModes[0].Needs = []string{"branch"}
+		}},
 		{"duplicate", "duplicate value", func(d *pluginwire.Descriptor) { d.WaitModes[0].Inputs = []string{"commit", "commit"} }},
 		{"unknown", "unsupported value", func(d *pluginwire.Descriptor) { d.Actions[0].Inputs = []string{"latest"} }},
 		{"removed binding", "does not declare input", func(d *pluginwire.Descriptor) { d.WaitModes[0].Inputs = []string{"previous.outputs"} }},

@@ -531,7 +531,7 @@ func TestSystemPrompt(t *testing.T) {
 		{
 			name:    "auto mode",
 			data:    func(d PromptData) PromptData { d.Autonomy = config.AutonomyAuto; return d },
-			want:    []string{"AUTO mode", "Known reads and writes", "Deletions and unclassified commands or tools", "held for approval", "kontora note TICKET_ID <"},
+			want:    []string{"AUTO mode", "Known reads and writes", "Deletions and unclassified commands or tools", "held for approval", "`kontora plugin resolve-delivery` requires human approval even with `--confirm`", "kontora note TICKET_ID <"},
 			notWant: []string{"READ-ONLY"},
 		},
 		{

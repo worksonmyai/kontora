@@ -29,6 +29,17 @@ type CommandRequest struct {
 	Args           json.RawMessage `json:"args,omitempty"`
 }
 
+type CommandRefusal struct{ ID string }
+
+func (r *CommandRefusal) Error() string { return "command refused: " + r.ID }
+
+func (r *CommandRefusal) Public(c CommandDescriptor) *ResourceError {
+	if message := c.Refusals[r.ID]; message != "" {
+		return &ResourceError{Code: "refused", Message: message}
+	}
+	return &ResourceError{Code: "uncertain", Message: "command returned an undeclared refusal"}
+}
+
 type CommandResponse struct {
 	RequestID string          `json:"request_id"`
 	Status    string          `json:"status"`
@@ -46,6 +57,12 @@ type ViewRequest struct {
 
 type ViewModel struct {
 	Components []Component `json:"components"`
+}
+
+// ViewResponse keeps host revisions out of the model Lua can return.
+type ViewResponse struct {
+	Components      []Component       `json:"components"`
+	TargetRevisions map[string]string `json:"target_revisions,omitempty"`
 }
 
 type Component struct {

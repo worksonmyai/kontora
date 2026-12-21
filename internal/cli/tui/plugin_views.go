@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -98,7 +97,7 @@ func (m *model) pluginEvent(ev taskUpdatedMsg) {
 			m.clearProjection()
 		}
 		for ; s != nil; s = s.prev {
-			if s.ticket == ev.Ticket.ID || s.view.ID != "" && s.ticket == "" {
+			if s.ticket == ev.Ticket.ID || s.view.ID != "" && !ticketView(s.view.Kind) {
 				m.stalePlugin("The ticket data changed.")
 				break
 			}
@@ -291,10 +290,10 @@ func ticketView(kind string) bool {
 	return false
 }
 
-func fetchPluginView(client *remote.Client, catalog pluginwire.PluginCatalog, view pluginwire.ViewDescriptor, ids, snapshot []string) (pluginwire.ViewModel, error) {
-	model, err := client.PluginView(pluginwire.ViewRequest{Board: catalog.Board, Revision: catalog.Revision, Source: "primary", View: view.ID, Tickets: ids})
+func fetchPluginView(client *remote.Client, catalog pluginwire.PluginCatalog, view pluginwire.ViewDescriptor, ids, snapshot []string) (pluginwire.ViewResponse, error) {
+	response, err := client.PluginView(pluginwire.ViewRequest{Board: catalog.Board, Revision: catalog.Revision, Source: "primary", View: view.ID, Tickets: ids})
 	if err != nil {
-		return pluginwire.ViewModel{}, err
+		return pluginwire.ViewResponse{}, err
 	}
 	allowed := make(map[string]bool, len(snapshot))
 	for _, id := range snapshot {
@@ -302,13 +301,13 @@ func fetchPluginView(client *remote.Client, catalog pluginwire.PluginCatalog, vi
 			allowed[id] = true
 		}
 	}
-	raw, err := json.Marshal(model)
-	if err != nil {
-		return pluginwire.ViewModel{}, err
+	var detail string
+	if len(ids) == 1 && view.Kind != "card_badge" {
+		detail = ids[0]
 	}
-	validated, err := pluginwire.DecodeView(raw, view, allowed)
+	validated, err := pluginwire.RevalidateView(response, view, catalog.Commands, detail, allowed)
 	if err != nil {
-		return pluginwire.ViewModel{}, errors.New("unsafe or invalid plugin view")
+		return pluginwire.ViewResponse{}, errors.New("unsafe or invalid plugin view")
 	}
 	return validated, nil
 }
@@ -338,10 +337,10 @@ func componentRows(components []pluginwire.Component) []pluginRow {
 			text = "[" + c.Tone + "] " + text
 		}
 		if c.Command != "" {
-			text = "[" + joinPluginText(text, c.Command) + "]"
-		}
-		if text != "" {
+			text = "[" + joinPluginText(text, c.Command, c.Ticket) + "]"
 			rows = append(rows, pluginRow{text: text, command: c.Command, ticket: c.Ticket})
+		} else if text != "" {
+			rows = append(rows, pluginRow{text: text})
 		}
 		switch c.Type {
 		case "table":

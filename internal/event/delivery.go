@@ -2,8 +2,12 @@ package event
 
 import (
 	"errors"
+	"regexp"
 	"slices"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 func (j *Journal) Wake() <-chan struct{} { return j.wake }
@@ -21,7 +25,7 @@ func (j *Journal) Snapshot() ([]Delivery, error) {
 	var out []Delivery
 	for _, r := range j.records {
 		for _, d := range r.Deliveries {
-			if d.State != "cancelled" {
+			if d.State != "cancelled" || !d.ResolvedAt.IsZero() {
 				out = append(out, d)
 			}
 		}
@@ -108,7 +112,7 @@ func (j *Journal) Finish(d Delivery, now time.Time, result Outcome) error {
 	}
 	for i, r := range j.records {
 		for k, saved := range r.Deliveries {
-			if saved.Route != d.Route || saved.Event.ID != d.Event.ID || saved.Attempts != d.Attempts {
+			if saved.State != "pending" || saved.Route != d.Route || saved.Event.ID != d.Event.ID || saved.Attempts != d.Attempts {
 				continue
 			}
 			delete(j.active, d.Subscription)
@@ -136,10 +140,16 @@ func (j *Journal) Finish(d Delivery, now time.Time, result Outcome) error {
 func (j *Journal) Redeliver(route Route, id string) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if j.failure != nil {
+		return j.failure
+	}
 	for i, r := range j.records {
 		for k, d := range r.Deliveries {
 			if d.Route != route || d.Event.ID != id || d.State != "failed" {
 				continue
+			}
+			if err := j.checkCapacity(1, 0); err != nil {
+				return err
 			}
 			d.State, d.Reason, d.Attempts, d.Next = "pending", "", 0, time.Time{}
 			if err := j.update(i, k, d, "redeliver"); err != nil {
@@ -150,4 +160,79 @@ func (j *Journal) Redeliver(route Route, id string) error {
 		}
 	}
 	return ErrNotRedeliverable
+}
+
+var (
+	resolutionID   = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
+	subscriptionID = regexp.MustCompile(`^[a-z][a-z0-9]*([-_][a-z0-9]+)*$`)
+)
+
+func validResolutionTarget(route Route, id string) bool {
+	name, sub, _ := strings.Cut(route.Subscription, "/")
+	if name == "" || name == "." || name == ".." || strings.Contains(name, `\`) || !utf8.ValidString(name) ||
+		strings.TrimSpace(name) != name || strings.ContainsFunc(name, unicode.IsControl) {
+		return false
+	}
+	return len(sub) <= 64 && subscriptionID.MatchString(sub) && resolutionID.MatchString(route.Identity) && resolutionID.MatchString(id)
+}
+
+// Resolve cancels one quarantine without retrying the callback. The automation
+// store must clear its copy first so recovery cannot publish the event again.
+func (j *Journal) Resolve(route Route, id string, now time.Time, automationCleared bool) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.failure != nil {
+		return j.failure
+	}
+	now = now.UTC()
+	if now.IsZero() || now.Year() < 0 || now.Year() > 9999 {
+		return ErrNotResolvable
+	}
+	row, col, ok := j.quarantine(route, id)
+	if !ok {
+		return ErrNotResolvable
+	}
+	d := j.records[row].Deliveries[col]
+	if d.Event.Kind == AutomationCompleted && !automationCleared {
+		return ErrNotResolvable
+	}
+	d.State, d.Next = "cancelled", time.Time{}
+	d.ResolvedAt, d.Resolution = now, "operator reconciled"
+	return j.update(row, col, d, "resolve")
+}
+
+// Release the journal lock before checking the automation store. Resolve
+// checks for a unique inactive quarantine again under the write lock.
+func (j *Journal) QuarantinedEvent(route Route, id string) (Event, bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	row, col, ok := j.quarantine(route, id)
+	if !ok || j.failure != nil {
+		return Event{}, false
+	}
+	return j.records[row].Deliveries[col].Event, true
+}
+
+func (j *Journal) quarantine(route Route, id string) (int, int, bool) {
+	if !validResolutionTarget(route, id) || j.active[route.Subscription] == id {
+		return 0, 0, false
+	}
+	row, col := -1, -1
+	for i, r := range j.records {
+		for k := range r.Deliveries {
+			d := &r.Deliveries[k]
+			if d.Route != route || d.Event.ID != id {
+				continue
+			}
+			if row != -1 {
+				return 0, 0, false
+			}
+			row, col = i, k
+		}
+	}
+	if row == -1 {
+		return 0, 0, false
+	}
+	d := j.records[row].Deliveries[col]
+	return row, col, d.State == "quarantined" && d.Resolution == "" && d.ResolvedAt.IsZero() && d.Attempts >= 0 && d.Event.Kind != ""
 }

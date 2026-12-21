@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/worksonmyai/kontora/internal/configload"
 )
 
 const pluginTestAgent = "agents: {claude: {binary: 'true'}}\n"
@@ -62,6 +63,73 @@ return k.plugin {
 			for _, text := range tc.want {
 				require.Contains(t, out, text)
 			}
+		})
+	}
+}
+
+func TestPluginWaitDeclarationLoaders(t *testing.T) {
+	const script = `return require('kontora').plugin{name='ci', api_version=%d,
+  waits={{mode='checks', default_poll='1m', ports={'pass'}, %s,
+    probe=function() return {port='pass'} end}}}`
+	const guidance = `wait mode "checks": API 2 does not support needs; declare inputs and bind them on the node`
+	fixture := filepath.Join(t.TempDir(), "steps.json")
+	require.NoError(t, os.WriteFile(fixture, []byte(`{"version":2,"steps":[{"method":"probe","result":{"port":"pass"}}]}`), 0o600))
+	for _, tc := range []struct {
+		name, declaration, wantErr string
+		api                        int
+	}{
+		{"supported inputs", `inputs={'commit','delivery.commit'}`, "", 2},
+		{"legacy needs in package", `needs={'commit'}`, guidance, 2},
+		{"mixed declarations", `inputs={'commit'}, needs={'worktree'}`, guidance, 2},
+		{"legacy script", `needs={'commit','worktree'}`, "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "plugin.lua")
+			require.NoError(t, os.WriteFile(path, fmt.Appendf(nil, script, tc.api, tc.declaration), 0o600))
+			target, source := path, "path"
+			commands := []string{"check", "describe"}
+			if tc.api == 2 {
+				target, source = dir, "package"
+				commands = append(commands, "schema", "test")
+			}
+			for _, command := range commands {
+				t.Run(command, func(t *testing.T) {
+					args := []string{"plugin", command, target}
+					if command == "test" {
+						args = append(args, fixture)
+					}
+					out, stderr, err := runCLISeparated(t, nil, nil, args...)
+					if tc.wantErr != "" {
+						requirePluginExit1(t, err, stderr)
+						require.Contains(t, stderr, tc.wantErr)
+						require.Empty(t, out)
+						return
+					}
+					require.NoError(t, err, stderr)
+					if command == "describe" || command == "schema" {
+						require.Contains(t, out, `"mode": "checks"`)
+					} else {
+						require.Contains(t, out, "OK:")
+					}
+				})
+			}
+			t.Run("config", func(t *testing.T) {
+				text := fmt.Sprintf(pluginTestAgent+"plugins: {ci: {%s: %q}}\n", source, target)
+				cfg, err := configload.LoadReader(strings.NewReader(text))
+				if tc.wantErr != "" {
+					require.ErrorContains(t, err, tc.wantErr)
+					return
+				}
+				require.NoError(t, err)
+				wait, err := cfg.PluginCatalog().WaitMode("ci/checks")
+				require.NoError(t, err)
+				if tc.api == 2 {
+					require.Equal(t, []string{"commit", "delivery.commit"}, wait.Inputs)
+				} else {
+					require.Equal(t, []string{"commit", "worktree"}, wait.Needs)
+				}
+			})
 		})
 	}
 }

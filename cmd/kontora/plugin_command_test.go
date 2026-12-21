@@ -210,8 +210,11 @@ func TestPluginCommandRejectsUnsafeResult(t *testing.T) {
 }
 
 func TestPluginDeliveriesCLI(t *testing.T) {
-	const deliveries = `[{"subscription":"ci/index","event_id":"evt-1","kind":"ticket_created","state":"failed","reason":"callback failed","attempts":5,"created":"2026-12-01T00:00:00Z"}]`
-	var reads, posts atomic.Int32
+	const deliveries = `[
+		{"subscription":"ci/index","identity":"current","event_id":"evt-1","kind":"ticket_created","state":"failed","reason":"callback failed","attempts":5,"created":"2026-12-01T00:00:00Z"},
+		{"subscription":"ci/index","identity":"old-v1","event_id":"evt-2","kind":"ticket_created","state":"cancelled","attempts":0,"created":"2026-12-01T00:00:00Z","resolved_at":"2026-12-01T01:00:00Z","resolution":"operator reconciled"}
+	]`
+	var reads, posts, resolutions atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "Bearer credential", r.Header.Get("Authorization"))
 		switch r.Method + " " + r.URL.RequestURI() {
@@ -229,6 +232,17 @@ func TestPluginDeliveriesCLI(t *testing.T) {
 			}
 			w.WriteHeader(http.StatusConflict)
 			fmt.Fprint(w, `{"error":"delivery is no longer exhausted"}`)
+		case "POST /api/plugins/resolve-delivery":
+			assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
+			var req map[string]any
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			assert.Equal(t, map[string]any{"subscription": "ci/index", "event_id": "evt-3", "identity": "old-v1", "confirmed": true}, req)
+			if resolutions.Add(1) == 1 {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			w.WriteHeader(http.StatusConflict)
+			fmt.Fprint(w, `{"error":"delivery already resolved"}`)
 		default:
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
 			http.NotFound(w, r)
@@ -246,6 +260,13 @@ func TestPluginDeliveriesCLI(t *testing.T) {
 	out, err = runCLI(t, nil, "plugin", "redeliver", "ci/index", "--url", srv.URL, "evt-1", "--token", "credential")
 	require.Error(t, err)
 	assert.Contains(t, out, "no longer exhausted")
+	out, err = runCLI(t, env, "plugin", "resolve-delivery", "ci/index", "evt-3", "--identity", "old-v1", "--confirm")
+	require.NoError(t, err, out)
+	assert.Empty(t, out)
+	out, err = runCLI(t, nil, "plugin", "resolve-delivery", "--confirm", "ci/index", "--identity=old-v1", "evt-3", "--url", srv.URL, "--token", "credential")
+	require.Error(t, err)
+	assert.Contains(t, out, "delivery already resolved")
+	assert.EqualValues(t, 2, resolutions.Load())
 	assert.EqualValues(t, 1, reads.Load())
 	assert.EqualValues(t, 2, posts.Load())
 }
@@ -275,7 +296,7 @@ func TestPluginAuthorCLI(t *testing.T) {
 	path := "../../docs/examples/plugins/forge-ci"
 	out, err := runCLI(t, nil, "plugin", "test", path, filepath.Join(path, "tests/checks.json"))
 	require.NoError(t, err, out)
-	require.Equal(t, "OK: forge-ci (4 steps)", strings.TrimSpace(out))
+	require.Equal(t, "OK: forge-ci (5 steps)", strings.TrimSpace(out))
 	out, err = runCLI(t, nil, "plugin", "schema", "--lua", path)
 	require.NoError(t, err, out)
 	require.Contains(t, out, "---@meta")
@@ -300,6 +321,16 @@ func TestPluginCommandGuards(t *testing.T) {
 		{assistant, []string{"plugin", "redeliver", "index", "evt-1"}, "PLUGIN/SUBSCRIPTION"},
 		{assistant, []string{"plugin", "redeliver", "ci/index", ""}, "event_id"},
 		{assistant, []string{"plugin", "redeliver", "ci/index"}, "EVENT_ID"},
+		{assistant, []string{"plugin", "resolve-delivery", "ci/index", "evt-1", "--identity=old", "--confirm", "--url="}, "cannot override"},
+		{assistant, []string{"plugin", "resolve-delivery", "ci/index", "evt-1", "--confirm"}, "--identity"},
+		{assistant, []string{"plugin", "resolve-delivery", "ci/index", "evt-1", "--identity", "old"}, "--confirm"},
+		{assistant, []string{"plugin", "resolve-delivery", "ci/index", "evt-1", "--identity=old", "--confirm=false"}, "--confirm"},
+		{assistant, []string{"plugin", "resolve-delivery", "ci/index", "evt-1", "--identity=old", "--identity=new", "--confirm"}, "--identity"},
+		{assistant, []string{"plugin", "resolve-delivery", "ci/index", "evt-1", "--identity= old", "--confirm"}, "identity"},
+		{assistant, []string{"plugin", "resolve-delivery", "index", "evt-1", "--identity=old", "--confirm"}, "PLUGIN/SUBSCRIPTION"},
+		{assistant, []string{"plugin", "resolve-delivery", "ci/index", "../id", "--identity=old", "--confirm"}, "event_id"},
+		{assistant, []string{"plugin", "resolve-delivery", "ci/index", "--identity=old", "--confirm"}, "EVENT_ID"},
+		{stage, []string{"plugin", "resolve-delivery", "ci/index", "evt-1", "--identity=old", "--confirm"}, "stage agent"},
 		{assistant, []string{"plugin", "deliveries", "ci/index"}, "unexpected argument"},
 		{stage, []string{"plugin", "redeliver", "ci/index", "evt-1"}, "stage agent"},
 		{assistant, []string{"plugin", "run", "ci/sync", "--token=other"}, "cannot override"},
@@ -316,6 +347,10 @@ func TestPluginCommandGuards(t *testing.T) {
 		assert.Contains(t, out, tc.want)
 		assert.NotContains(t, out, "private")
 	}
+	out, err := runCLI(t, stage, "plugin", "resolve-delivery", "--help")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "PLUGIN/SUBSCRIPTION EVENT_ID --identity ID --confirm")
+	assert.Contains(t, out, "not available to stage agents")
 	assert.Zero(t, calls.Load())
 }
 
@@ -332,6 +367,9 @@ func TestPluginCommandLocalRouting(t *testing.T) {
 		case "POST /api/plugins/run":
 			posts.Add(1)
 			fmt.Fprint(w, `{"request_id":"req-1","status":"complete","result":{}}`)
+		case "POST /api/plugins/resolve-delivery":
+			posts.Add(1)
+			w.WriteHeader(http.StatusNoContent)
 		default:
 			http.NotFound(w, r)
 		}
@@ -340,9 +378,18 @@ func TestPluginCommandLocalRouting(t *testing.T) {
 	_, port, _ := strings.Cut(strings.TrimPrefix(srv.URL, "http://"), ":")
 	path := filepath.Join(dir, "draft.yaml")
 	draft := fmt.Sprintf("tickets_dir: %q\nweb: {port: %s, token: local}\nplugins: {ci: {package: missing}}\n", dir, port)
+	resolve := []string{"plugin", "resolve-delivery", "ci/index", "evt-1", "--identity", "old", "--confirm", "--config", path}
+	wrongBoard := strings.Replace(draft, dir, t.TempDir(), 1)
+	require.NoError(t, os.WriteFile(path, []byte(wrongBoard), 0o600))
+	out, err := runCLI(t, nil, resolve...)
+	require.Error(t, err, out)
+	assert.Contains(t, out, "does not match requested board")
+	assert.Zero(t, posts.Load())
 	require.NoError(t, os.WriteFile(path, []byte(draft), 0o600))
+	out, err = runCLI(t, nil, resolve...)
+	require.NoError(t, err, out)
 	args := []string{"plugin", "run", "ci/sync", "--config", path, "--request-id", "req-1"}
-	out, err := runCLI(t, nil, args...)
+	out, err = runCLI(t, nil, args...)
 	require.NoError(t, err, out)
 	unlock, err := ticket.LockTransferSource(dir)
 	require.NoError(t, err)
@@ -353,5 +400,8 @@ func TestPluginCommandLocalRouting(t *testing.T) {
 	out, err = runCLI(t, nil, "plugin", "redeliver", "ci/index", "evt-1", "--config", path)
 	require.Error(t, err, out)
 	assert.Contains(t, out, "board authority is active")
-	assert.EqualValues(t, 1, posts.Load())
+	out, err = runCLI(t, nil, resolve...)
+	require.Error(t, err, out)
+	assert.Contains(t, out, "board authority is active")
+	assert.EqualValues(t, 2, posts.Load())
 }

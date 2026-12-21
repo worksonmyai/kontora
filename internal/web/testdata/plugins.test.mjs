@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { kontoraBoard } from '../ui/board.js';
 import { kontoraPluginCommands } from '../ui/plugin_commands.js';
@@ -99,18 +100,97 @@ for (const reason of ['navigation', 'removal', 'destroy']) {
 test('queue selection follows provider order and only offers the declared command for the selected ticket', async t => {
   const queue = view('queue');
   const app = state(['queue'], { currentView: 'plugin', pluginPage: queue.id, ticketLookupRefs: refs => refs.reverse(), $nextTick() {} });
-  t.mock.method(globalThis, 'fetch', async () => ok(model({ type: 'ticket_list', tickets: ['z', 'a', 'b'] })));
+  t.mock.method(globalThis, 'fetch', async () => ok({ components: [{ type: 'ticket_list', tickets: ['z', 'a', 'b'] }],
+    target_revisions: { z: 'hash-z', a: 'hash-a' } }));
   await app.pluginSync();
   assert.equal(app.pluginQueueID, 'z');
   assert.match(app.pluginMarkup('page'), /pick="z"[\s\S]*pick="a"[\s\S]*pick="b"[\s\S]*data-target="z"/);
-  const click = dataset => app.pluginViewClick({ target: { closest: () => ({ dataset, closest: () => ({ dataset: { pluginView: queue.id } }) }) } });
+  const click = dataset => clickView(app, queue.id, dataset);
   click({ pluginPick: 'a' });
   assert.match(app.pluginMarkup('page'), /data-target="a"/);
   app.pluginOpenCommand = () => assert.fail('Unexpected command');
   click({ pluginCommand: boardCommand.id });
   click({ pluginCommand: command.id, target: 'z' });
-  app.pluginOpenCommand = (id, target) => assert.deepEqual([id, target.id], [command.id, 'a']);
+  const opened = [];
+  app.pluginOpenCommand = (id, target, trigger, binding) => opened.push([id, target.id, binding.targetRevision]);
   click({ pluginCommand: command.id, target: 'a' });
+  click({ pluginPick: 'b' });
+  assert.doesNotMatch(app.pluginMarkup('page'), /data-plugin-command/);
+  click({ pluginCommand: command.id, target: 'b' });
+  assert.deepEqual(opened, [[command.id, 'a', 'hash-a']]);
+});
+
+function clickView(app, pluginView, dataset, snapshot = app.pluginModels[pluginView].snapshot) {
+  const section = { dataset: { pluginView, pluginSnapshot: String(snapshot) } };
+  const button = { dataset, closest: () => section };
+  return app.pluginViewClick({ target: { closest: () => button } });
+}
+
+const targets = JSON.parse(readFileSync(new URL('../../pluginwire/testdata/view_targets.json', import.meta.url), 'utf8'));
+for (const row of targets) {
+  test('view command target: ' + row.name, async t => {
+    const commands = [{ id: 'ci/refresh', scope: 'ticket', label: 'Refresh' }, { id: 'ci/board', scope: 'board', label: 'Board' }];
+    const control = components => components.flatMap(c => c.command ? [c.command] : control(c.children || []));
+    const view = { id: 'ci/checks', kind: row.kind, label: 'Checks', commands: control(row.components) };
+    const app = state([], { currentView: row.detail ? 'board' : 'plugin', pluginPage: view.id,
+      selectedTicket: { id: row.detail || 'one' }, ticketLookupRefs: refs => refs,
+      pluginCatalog: { ...catalog, commands, views: [view] } });
+    const revisions = { one: 'hash-one', two: 'hash-two' };
+    const lookups = [], runs = [];
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+      if (url === '/api/plugins/view') return ok({ components: row.components, target_revisions: row.missing ? undefined : revisions });
+      if (url.startsWith('/api/plugins/catalog?ticket=')) {
+        lookups.push(url);
+        return ok({ ...app.pluginCatalog, target_revision: revisions[row.target] });
+      }
+      const body = JSON.parse(init.body);
+      runs.push(body);
+      return ok({ request_id: body.request_id, status: 'complete' });
+    });
+    await app.pluginSync();
+    if (row.selection) app.pluginQueueID = row.selection;
+    const html = app.pluginMarkup(row.detail ? 'ticket' : 'page');
+    const [id] = view.commands;
+    const action = html.match(/data-plugin-command="([^"]+)" data-target="([^"]*)"/);
+    if (!row.target && id === 'ci/refresh') {
+      assert.equal(action, null, html);
+      await clickView(app, view.id, { pluginCommand: id, target: row.selection || 'two' });
+      assert.equal(app.pluginDialog, null);
+      assert.deepEqual(lookups, []);
+      assert.deepEqual(runs, []);
+      return;
+    }
+    assert.deepEqual(action?.slice(1), [id, row.target], html);
+    await clickView(app, view.id, { pluginCommand: id, target: action[2] });
+    await app.pluginRunCommand();
+    assert.deepEqual(lookups, row.target ? ['/api/plugins/catalog?ticket=' + row.target] : []);
+    assert.equal(runs.length, 1);
+    assert.equal(runs[0].command, id);
+    assert.equal(runs[0].ticket, row.target || undefined);
+    assert.equal(runs[0].target_revision, revisions[row.target]);
+  });
+}
+
+test('a single ticket in a board snapshot does not make it the command target', () => {
+  const menu = view('command_menu');
+  const projection = pluginProjection(menu, { target_revisions: { [ticket.id]: 'rev' },
+    components: [{ type: 'ticket_list', tickets: [ticket.id] }, { type: 'button', command: command.id }] }, [ticket.id]);
+  assert.doesNotMatch(projectionMarkup(state(), menu, projection), /data-plugin-command/);
+});
+
+test('a fixed queue action only applies to its listed, selected ticket', async t => {
+  const queue = view('queue');
+  const app = state(['queue'], { currentView: 'plugin', pluginPage: queue.id, ticketLookupRefs: refs => refs, $nextTick() {} });
+  t.mock.method(globalThis, 'fetch', async () => ok({ target_revisions: { a: 'rev-a', b: 'rev-b' }, components: [
+    { type: 'ticket_list', tickets: ['a', 'b'] },
+    { type: 'text', text: 'Checks', ticket: 'b', children: [{ type: 'form', command: command.id }] },
+  ] }));
+  await app.pluginSync();
+  assert.doesNotMatch(app.pluginMarkup('page'), /data-plugin-command/);
+  await clickView(app, queue.id, { pluginCommand: command.id, target: 'a' });
+  assert.equal(app.pluginDialog, null);
+  clickView(app, queue.id, { pluginPick: 'b' });
+  assert.match(app.pluginMarkup('page'), /data-target="b"/);
 });
 
 test('a board filter groups the full selection, including tickets outside the visible windows', async t => {
@@ -146,14 +226,14 @@ test('menus separate board navigation and ticket actions, even for a secondary n
 
 test('host rendering escapes provider text and offers a form through the declared command', () => {
   const page = view('page');
-  const projection = pluginProjection(page, model(
+  const projection = pluginProjection(page, { target_revisions: { [ticket.id]: 'rev' }, components: [
     { type: 'stat', label: 'Check total', value: '12' },
     { type: 'table', columns: ['Name'], rows: [['" x-init="run()']] },
     { type: 'key_value', label: 'Revision', value: 'a&b' },
     { type: 'progress', value: '42' },
     { type: 'link', url: 'https://example.test/report', children: [text('details')] },
     { type: 'form', command: command.id, ticket: ticket.id },
-  ));
+  ] });
   const html = projectionMarkup(state(), page, projection);
   for (const str of ['Check total', 'a&amp;b', 'value="42"', 'rel="noopener noreferrer"', 'details', 'data-plugin-command="sample/refresh"']) {
     assert.ok(html.includes(str), html);
@@ -170,8 +250,72 @@ for (const component of [text('<img onerror=run()>'), text('\x1b[31mred'), text(
   });
 }
 
-test('ticket confirmation freezes the discovered revision and sends a single typed request', async t => {
+for (const revision of ['', ' ', '\n', 1, {}, null]) {
+  test('a malformed revision cannot authorize a view command: ' + JSON.stringify(revision), () => {
+    const panel = view('ticket_panel');
+    const projection = pluginProjection(panel, { target_revisions: { [ticket.id]: revision },
+      components: [{ type: 'button', command: command.id }] }, [ticket.id]);
+    assert.doesNotMatch(projectionMarkup(state(), panel, projection), /data-plugin-command/);
+  });
+}
+
+for (const conflict of ['catalog', 'missing catalog revision', 'refresh during confirmation', 'admission', 'execution']) {
+  test(`a stale view requires a new inspection and confirmation: ${conflict}`, async t => {
+    const panel = view('ticket_panel');
+    const app = state(['ticket_panel'], { selectedTicket: ticket });
+    let revision = 'old';
+    const beforeOpen = conflict === 'catalog' || conflict === 'missing catalog revision';
+    let missing = conflict === 'missing catalog revision';
+    const runs = [];
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+      if (url === '/api/plugins/view') return ok({ components: [text(revision), { type: 'button', command: command.id }],
+        target_revisions: { [ticket.id]: revision } });
+      if (url === '/api/plugins/catalog?ticket=' + ticket.id) return ok({ ...catalog, target_revision: missing ? undefined : revision });
+      const body = JSON.parse(init.body);
+      runs.push(body);
+      if (body.target_revision !== revision) {
+        if (conflict === 'execution') return ok({ request_id: body.request_id, status: 'failed', error: { code: 'conflict' } });
+        return Response.json({ error: 'Ticket changed' }, { status: 409 });
+      }
+      return ok({ request_id: body.request_id, status: 'complete' });
+    });
+    await app.pluginSync();
+    const open = snapshot => clickView(app, panel.id, { pluginCommand: command.id, target: ticket.id }, snapshot);
+    const old = app.pluginModels[panel.id].snapshot;
+    if (beforeOpen) revision = 'new';
+    await open();
+    missing = false;
+    if (!beforeOpen) {
+      assert.equal(app.pluginDialog.status, 'ready');
+      app.pluginDialog.confirmed = true;
+      revision = 'new';
+      if (conflict === 'refresh during confirmation') await app.pluginInvalidate();
+      await app.pluginRunCommand();
+    }
+    assert.equal(app.pluginDialog.status, 'failed');
+    assert.match(app.pluginDialog.error, /changed/);
+    await app.pluginRunCommand();
+    const rejected = ['admission', 'execution'].includes(conflict) ? ['old'] : [];
+    assert.deepEqual(runs.map(r => r.target_revision), rejected);
+    app.pluginCloseCommand();
+    assert.match(app.pluginMarkup('ticket'), /new/);
+    await open(old);
+    assert.equal(app.pluginDialog, null);
+    await open();
+    assert.equal(app.pluginDialog.status, 'ready');
+    await app.pluginRunCommand();
+    assert.equal(runs.length, rejected.length);
+    app.pluginDialog.confirmed = true;
+    await app.pluginRunCommand();
+    assert.equal(app.pluginDialog.status, 'complete');
+    assert.deepEqual(runs.map(r => r.target_revision), [...rejected, 'new']);
+    assert.equal(new Set(runs.map(r => r.request_id)).size, runs.length);
+  });
+}
+
+test('a direct ticket command freezes the discovered revision and sends a single typed request', async t => {
   const app = state();
+  delete app.pluginCatalog.target_revision;
   const posts = [];
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     if (url === '/api/plugins/catalog?ticket=check-1') return ok(catalog);

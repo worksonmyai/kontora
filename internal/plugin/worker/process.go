@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"time"
 
+	"github.com/worksonmyai/kontora/internal/plugin/lua"
 	"github.com/worksonmyai/kontora/internal/process"
 )
 
@@ -91,17 +92,33 @@ func (p *Plugin) exchange(ctx context.Context, req request, in io.Writer, out io
 	if req.Method == "load" {
 		return loaded, nil
 	}
-	for n := 0; ; n++ {
+	var entered, possibleEffect bool
+	calls := 0
+	for {
 		var m message
 		if err := receive(out, maxFrame, &m); err != nil {
 			return message{}, fmt.Errorf("read plugin worker result: %w", err)
 		}
-		if m.Type == "result" {
-			return m, nil
+		switch m.Type {
+		case "result":
+			return m.callbackResult(req, entered, possibleEffect)
+		case "entered":
+			if entered {
+				return message{}, errors.New("duplicate worker handler entry")
+			}
+			entered = true
+			lua.MarkCallbackAttempt(ctx)
+			continue
+		case "host":
+			if !entered || calls >= maxHostCalls {
+				return message{}, errors.New("unexpected or excessive worker host calls")
+			}
+		default:
+			return message{}, errors.New("unexpected worker message")
 		}
-		if m.Type != "host" || n >= maxHostCalls {
-			return message{}, errors.New("unexpected or excessive worker host calls")
-		}
+		calls++
+		// A handler can catch a host error even if the operation took effect.
+		possibleEffect = possibleEffect || hostMayHaveEffect(m.Op)
 		if err := p.serve(ctx, req, m, in); err != nil {
 			return message{}, err
 		}

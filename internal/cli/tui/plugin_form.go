@@ -13,20 +13,22 @@ import (
 )
 
 type pluginForm struct {
-	command pluginwire.CommandDescriptor
-	host    string
-	inputs  []textinput.Model
-	focus   int
-	args    json.RawMessage
-	err     error
+	command  pluginwire.CommandDescriptor
+	revision string
+	host     string
+	inputs   []textinput.Model
+	focus    int
+	args     json.RawMessage
+	err      error
 }
 
-func newPluginForm(prev *pluginScreen, c pluginwire.CommandDescriptor, host string, width int) *pluginScreen {
+func newPluginForm(prev *pluginScreen, c pluginwire.CommandDescriptor, target, host string, width int) *pluginScreen {
 	c.Fields = pluginwire.PublicFields(c.Fields)
 	f := &pluginForm{command: c, host: host, inputs: make([]textinput.Model, len(c.Fields))}
 	s := &pluginScreen{prev: prev, title: c.Label, catalog: prev.catalog, form: f}
 	if c.Scope == "ticket" {
-		s.ticket = prev.ticket
+		s.ticket = target
+		f.revision = prev.revisions[target]
 	}
 	for i, field := range c.Fields {
 		input := textinput.New()
@@ -122,7 +124,7 @@ func (s *pluginScreen) reviewArguments() {
 		s.rows = append(s.rows, pluginRow{text: c.Confirmation})
 	}
 	if s.ticket != "" {
-		s.rows = append(s.rows, pluginRow{text: "Ticket revision: " + s.catalog.TargetRevision})
+		s.rows = append(s.rows, pluginRow{text: "Ticket revision: " + f.revision})
 	}
 	for _, effect := range c.Effects {
 		s.rows = append(s.rows, pluginRow{text: "Effect: " + effect})

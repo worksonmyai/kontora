@@ -147,6 +147,22 @@ return k.plugin{name='ci', api_version=2,
 	require.Equal(t, "OK: ci (6 steps)\n", out)
 }
 
+func TestPluginSequenceHookDecision(t *testing.T) {
+	for _, policy := range []string{"pause", "warn"} {
+		t.Run(policy, func(t *testing.T) {
+			const script = `return k.plugin{name='ci',api_version=2,hooks={{id='policy',event='stage_start',on_failure='%s',
+ run=function(i) return k.json.decode(i.stage).allowed end}}}`
+			const data = `{"version":2,"steps":[
+ {"method":"hook","input":{"stage":"{\"allowed\":null}"},"error":{"contains":"plugin hook must return nil or a boolean"}},
+ {"method":"hook","input":{"stage":"{}"},"result":null},
+ {"method":"hook","input":{"stage":"{\"allowed\":true}"},"result":true},
+ {"method":"hook","input":{"stage":"{\"allowed\":false}"},"error":{"contains":"plugin refused"}}]}`
+			_, err := runPackageFixture(t, fmt.Sprintf(script, policy), data)
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestPluginSequenceDelivery(t *testing.T) {
 	const script = `return k.plugin{name='ci',api_version=2,permissions={'state.read','state.write'},
   subscriptions={{id='index',event='ticket_created',durable=true,handle=function(i)

@@ -380,6 +380,7 @@ func (v *vm) openLibraries(opts Options) *glua.LTable {
 			return 1
 		}))
 		k.RawSetString("credentials", credentials)
+		k.RawSetString("refuse", v.callOnly("k.refuse", refuse))
 	}
 	v.registerBaseModules(k)
 	v.registerHostModules(k, opts)

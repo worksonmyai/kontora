@@ -39,6 +39,17 @@ func (c *automationCompletions) publish() {
 	}
 }
 
+// Hold automationMu through Resolve so another resolution or reload cannot
+// replace the quarantine while we check the store.
+func (d *Daemon) completionClearedLocked(route event.Route, eventID string) bool {
+	e, ok := d.pluginJournal.QuarantinedEvent(route, eventID)
+	if !ok || e.Kind != event.AutomationCompleted || d.automationAvailableLocked() != nil {
+		return false
+	}
+	cleared, err := d.automationStore.CompletionCleared(e)
+	return err == nil && cleared
+}
+
 func (d *Daemon) recoverAutomationCompletions() error {
 	j := d.pluginJournal
 	if j == nil {

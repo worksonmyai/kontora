@@ -30,16 +30,17 @@ func TestCompletionCommitsWithSupersededRun(t *testing.T) {
 				}
 				return nil
 			}
+			var completion event.Event
 			_, _, err = s.AllocateWithOptions(id, "manual", "replacement", time.Time{}, time.Time{}, now, AllocationOptions{
 				Decide: func(string, []Run) Admission { return Admission{Supersede: []uint64{first.N}} },
 				Completion: func(r Run) []event.Delivery {
-					return []event.Delivery{{
-						Subscription: "audit/run", Identity: "v1",
-						Event: event.Event{ID: "done", Kind: event.AutomationCompleted, At: r.CompletedAt,
-							AutomationID: r.AutomationID, RunID: strconv.FormatUint(r.N, 10), InvocationID: r.InvocationID, RunOutcome: r.Outcome},
-					}}
+					completion = event.Event{ID: "done", Kind: event.AutomationCompleted, At: r.CompletedAt,
+						AutomationID: r.AutomationID, RunID: strconv.FormatUint(r.N, 10), InvocationID: r.InvocationID, RunOutcome: r.Outcome}
+					return []event.Delivery{{Subscription: "audit/run", Identity: "v1", Event: completion}}
 				},
 			})
+			require.ErrorIs(t, err, ErrUnavailable)
+			_, err = s.CompletionCleared(completion)
 			require.ErrorIs(t, err, ErrUnavailable)
 			require.NoError(t, s.Close())
 			reopened, err := Open(filepath.Dir(s.dir), s.state.Scope)
@@ -48,6 +49,9 @@ func TestCompletionCommitsWithSupersededRun(t *testing.T) {
 			saved, err := reopened.GetRun(id, first.N)
 			require.NoError(t, err)
 			require.Equal(t, tc.phase, saved.Phase)
+			cleared, err := reopened.CompletionCleared(completion)
+			require.NoError(t, err)
+			require.False(t, cleared)
 			var got []string
 			require.NoError(t, reopened.FlushCompletions(func(rows []event.Delivery) error {
 				require.Len(t, rows, 1)
@@ -56,6 +60,13 @@ func TestCompletionCommitsWithSupersededRun(t *testing.T) {
 				return nil
 			}))
 			require.Equal(t, tc.want, got)
+			cleared, err = reopened.CompletionCleared(completion)
+			require.NoError(t, err)
+			require.Equal(t, tc.phase == "terminal", cleared)
+			completion.InvocationID = "another-invocation"
+			cleared, err = reopened.CompletionCleared(completion)
+			require.NoError(t, err)
+			require.False(t, cleared)
 		})
 	}
 }

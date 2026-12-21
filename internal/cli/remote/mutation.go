@@ -30,7 +30,11 @@ func (t mutationTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	lookup := req.Method == http.MethodPost && req.URL.Path == "/api/tickets/lookup"
 	ticketWrite := strings.HasPrefix(req.URL.Path, "/api/tickets") && req.Method != http.MethodGet && !lookup
 	creation := req.Method == http.MethodPost && req.URL.Path == "/api/templates/create"
-	pluginWrite := req.Method == http.MethodPost && (req.URL.Path == "/api/plugins/run" || req.URL.Path == "/api/plugins/redeliver")
+	var pluginWrite bool
+	switch req.URL.Path {
+	case "/api/plugins/run", "/api/plugins/redeliver", "/api/plugins/resolve-delivery":
+		pluginWrite = req.Method == http.MethodPost
+	}
 	if !ticketWrite && !creation && !pluginWrite {
 		return t.base.RoundTrip(req)
 	}

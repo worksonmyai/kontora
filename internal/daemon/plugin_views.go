@@ -16,8 +16,8 @@ import (
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
-func (d *Daemon) PluginView(ctx context.Context, req pluginwire.ViewRequest) (pluginwire.ViewModel, error) {
-	var empty pluginwire.ViewModel
+func (d *Daemon) PluginView(ctx context.Context, req pluginwire.ViewRequest) (pluginwire.ViewResponse, error) {
+	var empty pluginwire.ViewResponse
 	if err := ctx.Err(); err != nil {
 		return empty, err
 	}
@@ -57,8 +57,8 @@ func (d *Daemon) PluginView(ctx context.Context, req pluginwire.ViewRequest) (pl
 		tickets:    strings.Join(req.Tickets, "\x00"),
 		readsBoard: len(req.Tickets) == 0 && slices.Contains(p.Grants, "tickets.read"),
 	}
-	model, err := d.pluginViews.load(ctx, key, func() (pluginwire.ViewModel, error) {
-		return d.projectView(ctx, desc, req.Tickets, p)
+	model, err := d.pluginViews.load(ctx, key, func() (pluginwire.ViewResponse, error) {
+		return d.projectView(ctx, desc, req.Tickets, p, catalog.Commands)
 	})
 	if err != nil {
 		return empty, err
@@ -91,10 +91,16 @@ func validateViewTargets(kind string, ids []string) error {
 	return nil
 }
 
-func (d *Daemon) projectView(ctx context.Context, desc pluginwire.ViewDescriptor, ids []string, p registry.InteractivePlugin) (pluginwire.ViewModel, error) {
-	var empty pluginwire.ViewModel
+func (d *Daemon) projectView(ctx context.Context, desc pluginwire.ViewDescriptor, ids []string, p registry.InteractivePlugin, commands []pluginwire.CommandDescriptor) (pluginwire.ViewResponse, error) {
+	var empty pluginwire.ViewResponse
 	r := d.pluginRuntime.Load()
-	rows, err := d.viewTickets(ctx, desc.Kind, ids, p.Grants)
+	var revisions map[string]string
+	if slices.ContainsFunc(commands, func(c pluginwire.CommandDescriptor) bool {
+		return c.Scope == "ticket" && slices.Contains(desc.Commands, c.ID)
+	}) {
+		revisions = make(map[string]string)
+	}
+	rows, err := d.viewTickets(ctx, desc.Kind, ids, p.Grants, revisions)
 	if err != nil {
 		return empty, err
 	}
@@ -124,7 +130,11 @@ func (d *Daemon) projectView(ctx context.Context, desc pluginwire.ViewDescriptor
 		r.RecordViewFailure(p.Name)
 		return empty, invalidPluginRead("plugin returned an invalid view")
 	}
-	return model, nil
+	var detail string
+	if len(ids) == 1 && desc.Kind != "card_badge" {
+		detail = ids[0]
+	}
+	return pluginwire.BindView(model, desc, commands, detail, revisions), nil
 }
 
 type pluginViewTicket struct {
@@ -140,7 +150,7 @@ type pluginViewTicket struct {
 	GraphExecution *web.GraphExecutionInfo `json:"graph_execution,omitempty"`
 }
 
-func (d *Daemon) viewTickets(ctx context.Context, kind string, ids, grants []string) ([]pluginViewTicket, error) {
+func (d *Daemon) viewTickets(ctx context.Context, kind string, ids, grants []string, revisions map[string]string) ([]pluginViewTicket, error) {
 	if !slices.Contains(grants, "tickets.read") {
 		if len(ids) != 0 || kind == "queue" || kind == "board_filter" {
 			return nil, &pluginwire.ResourceError{Code: "denied", Message: "this view requires tickets.read"}
@@ -174,8 +184,15 @@ func (d *Daemon) viewTickets(ctx context.Context, kind string, ids, grants []str
 		t := ts.ticket
 		rows[i] = pluginViewTicket{ID: id, Source: "primary", Title: t.Title(), Status: string(t.Status),
 			Stage: t.Stage, Pipeline: t.Pipeline, Branch: t.Branch}
+		var revision string
+		if detail || revisions != nil {
+			revision = pluginTicketRevision(t)
+		}
+		if revisions != nil {
+			revisions[id] = revision
+		}
 		if detail {
-			rows[i].Revision = pluginTicketRevision(t)
+			rows[i].Revision = revision
 			if slices.Contains(grants, "runs.read") || slices.Contains(grants, "workflows.read") {
 				rows[i].addEvidence(app.BuildView(cfg, t, true), grants)
 			}
@@ -251,8 +268,8 @@ func (c *pluginViewCache) invalidate() {
 	c.mu.Unlock()
 }
 
-func (c *pluginViewCache) load(ctx context.Context, key pluginViewKey, render func() (pluginwire.ViewModel, error)) (pluginwire.ViewModel, error) {
-	var model pluginwire.ViewModel
+func (c *pluginViewCache) load(ctx context.Context, key pluginViewKey, render func() (pluginwire.ViewResponse, error)) (pluginwire.ViewResponse, error) {
+	var model pluginwire.ViewResponse
 	for {
 		if err := ctx.Err(); err != nil {
 			return model, err
@@ -300,7 +317,7 @@ func (c *pluginViewCache) load(ctx context.Context, key pluginViewKey, render fu
 	defer c.mu.Unlock()
 	// A ticket or plugin state write can invalidate the snapshot while Lua runs.
 	if c.entries[key] != e || e.stale {
-		model, err = pluginwire.ViewModel{}, &pluginwire.ResourceError{Code: "conflict", Message: "view data changed; request the view again"}
+		model, err = pluginwire.ViewResponse{}, &pluginwire.ResourceError{Code: "conflict", Message: "view data changed; request the view again"}
 	}
 	if err == nil {
 		e.expires = time.Now().Add(30 * time.Second)

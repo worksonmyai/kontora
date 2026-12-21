@@ -79,6 +79,10 @@ gets a fresh worker, so keep persistent data in `k.state`, not Lua globals.
   `components` array of host controls. Use `k.json.array({})` for an empty list.
   No HTML, escape sequences, live requests, secrets or writes. See the
   [view kinds and targets](https://worksonmyai.github.io/kontora/api/#plugin-views).
+- Commands can declare `refusals = { no_report = "No CI report" }` and
+  `return k.refuse("no_report")` after resource reads. After a possible effect,
+  even a caught write error, the same refusal leaves the outcome uncertain.
+  A permanent error is not a refusal.
 - For workflow actions and waits declare supported `inputs`, not `needs`.
   Bind them on each node. See `kontora skills show pipelines 'Plugin workflow inputs'`.
 
@@ -193,11 +197,13 @@ Use the connected board, not `plugin call`, which runs a local callback.
 The file-only TUI cannot invoke commands. The daemon requires authentication
 for invocation and request lookup even on loopback. Never bypass connection
 guards or use a bot or supervisor credential. Stage agents cannot run
-`plugin run` or `plugin redeliver`, even for another ticket.
+`plugin run`, `plugin redeliver` or `plugin resolve-delivery`, even for another ticket.
 
 1. Inspect `kontora plugin catalog --ticket ID` for the exact primary ticket.
    For board scope, omit `--ticket`. Review the command, arguments, effects
    and confirmation. A view reads a snapshot; opening it does not refresh CI.
+   Web and TUI view commands use the inspected ticket revision. If it changes,
+   refresh the view and confirm again. Queue commands use the selected entry.
 2. With approval, use `kontora plugin run PLUGIN/COMMAND --ticket ID --args '{}'`
    with the actual arguments. Pin `--revision` and, for ticket scope,
    `--target-revision` to the inspected values. Only use `--confirm` after
@@ -205,7 +211,8 @@ guards or use a bot or supervisor credential. Stage agents cannot run
 3. Keep the `request_id` printed before dispatch. After a disconnect, use
    `kontora plugin request -- REQUEST_ID` against the same board. The command
    can still finish. Check `status` (`complete`, `failed` or `uncertain`).
-   Inspect uncertain effects on the board and at the provider. Never generate
+   A `failed` receipt with `error.code: "refused"` gives the command's reason
+   for declining before any possible effect. Inspect uncertain effects on the board and at the provider. Never generate
    another ID just to recover the result or reuse an ID with different input.
 
 ## Develop a plugin
@@ -538,12 +545,18 @@ retries. `on` and non-durable subscriptions do not provide this recovery.
    cause and getting approval, `kontora plugin redeliver PLUGIN/SUBSCRIPTION EVENT_ID`
    requeues that pair with the same ID. Recheck delivery status.
 3. `quarantined` means an ambiguous ticket write or a changed subscription.
-   Reconcile manually. Do not delete the journal or replay against new code.
+   Compare the ticket with the provider and reconcile the effect manually.
+   Only then can an operator use the stored `identity` from `plugin deliveries`:
+   `kontora plugin resolve-delivery PLUGIN/SUBSCRIPTION EVENT_ID --identity ID --confirm`.
+   The daemon records `cancelled` and `resolved_at` without replay, even after removal.
+   For `automation_completed`, use the original config path so the daemon can verify
+   the terminal run, invocation and pending events in the correct automation store.
+   Do not delete the journal or replay against new code.
    Drain outstanding work before changing package contents, settings or grants.
 
 Use `hooks` instead for synchronous `worktree_created`, `stage_start` and
 `stage_end` decisions. Lua hooks run after shell hooks. Return `nil` or `true`
-to allow, `false` to refuse. Set `on_failure` to `pause` or `warn`.
+to allow, `false` to refuse. JSON `null` fails the hook. Set `on_failure` to `pause` or `warn`.
 Use `schedules` for independent callbacks without an agent. The daemon skips
 overlapping slots and slots more than one minute late. It records admission
 before invoking `run` and does not replay the slot after restart.
@@ -574,6 +587,8 @@ inspected `revision` and a distinct, stable `request_id` per operation.
 On `conflict`, inspect the changed resource. On `uncertain`, check whether the
 write took effect. Do not change the revision or request ID to force a retry.
 
+- `k.tickets.note` requires exactly one nonblank `text` or `body`. Use `parent`
+  for a reply. Fixtures check these fields and require the inspected revision.
 - `k.tickets.create` takes no `id` or `revision`. Supply a request ID to make
   a repeat identifiable. An ordinary ticket defaults to an unscheduled `open` draft.
 - `k.workflows.waits { id = id }` returns an object. For `k.workflows.release`,

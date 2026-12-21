@@ -66,9 +66,11 @@ For example, `http:https://ci.example.org` permits requests to that origin, not 
 
 Use the web controls, the connected TUI's **Plugins** menu or `kontora plugin run PLUGIN/COMMAND`. For example, `kontora plugin run flags/set --ticket TICKET_ID --args '{"flag":"watch"}'` saves a flag for the selected ticket in the example plugin's state. Review any confirmation prompt and repeat with the flags it prints. Invocation requires an authenticated daemon and the primary source. The file-only TUI cannot invoke commands. `plugin call` runs a local callback, not a daemon command.
 
+Upgrade the daemon, web client and TUI together. View commands use the ticket revision you inspected. If the ticket changes, refresh the view and confirm again. In a queue, select a listed ticket first. The highlighted board card does not set the queue target.
+
 Views read snapshots. Opening a panel or loading card badges cannot refresh an external service. Run the package's refresh command if it provides one. The web settings forms use the applied field declarations. On a save conflict, reload the latest config before editing again. If a save succeeded but reload failed, fix the saved config; the daemon still uses the previous version.
 
-After a disconnect, use `kontora plugin request REQUEST_ID` with the ID printed before dispatch. A command can finish after the client disconnects. If the result is `uncertain`, inspect the target and any external effect before making a new request.
+After a disconnect, use `kontora plugin request REQUEST_ID` with the ID printed before dispatch. A command can finish after the client disconnects. A `failed` receipt with `error.code: "refused"` means the command declined before any possible effect. For example, Forge CI can refuse a refresh when the ticket has no CI report. If the result is `uncertain`, inspect the target and any external effect before making a new request.
 
 ## Send notifications to Slack
 
@@ -217,7 +219,9 @@ The daemon watches the config, scripts and package contents, including added, ed
 
 If validation fails, the previous runtime, grants, commands, views and subscriptions stay active. On successful replacement, queued calls tied to the old package cannot run against the new one. An external effect already in progress may still have happened. Kontora discards stale probe results. Later probes can use the new code without a graph fingerprint change. An armed wait keeps its saved poll interval, deadline and input requirements. If required evidence is missing, Kontora can disarm the wait.
 
-Pending [best-effort events](plugin-development.md#subscribe-to-lifecycle-events) can be lost when a script is removed or replaced. Durable events have separate delivery records. Only failed deliveries for the same subscription identity are eligible for explicit redelivery, not quarantined ones.
+Pending [best-effort events](plugin-development.md#subscribe-to-lifecycle-events) can be lost when a script is removed or replaced. Durable events have separate delivery records. Only failed deliveries for the same subscription identity are eligible for explicit redelivery.
+
+For a quarantine, check the board and provider for the effect and reconcile any discrepancy. Copy the event ID and stored subscription identity from `kontora plugin deliveries`. An operator can then run `kontora plugin resolve-delivery PLUGIN/SUBSCRIPTION EVENT_ID --identity ID --confirm`. This records cancellation without calling the plugin, even after removal. If the connection drops, inspect deliveries again before retrying.
 
 `kontora plugin list` and [`GET /api/plugins`](api.md#plugins) report the same runtime diagnostics. Compare `active_runtime.install_id` before and after reload to tell whether the runtime changed. `active_runtime` also lists the script's declared name, version, source hash, and API version if declared. If `reload_error` is present, check its message and scope before assuming a new script is running. An installed plugin can show both fields at once when a reload fails.
 
@@ -230,7 +234,7 @@ Each delay shows the last sample Kontora observed for that queue. The two sample
 
 `events` lists the running subscriptions. `events_dropped` counts events rejected by a full queue for that plugin name since the daemon started. Look for `lifecycle events dropped: queue full` or `lifecycle event failed` in the daemon log.
 
-`callback_failures` counts errors after a call enters the Lua handler, including invalid results. The `kontora.plugin.calls` metric still counts registry attempts by outcome, including attempts that fail before Lua starts. The `kontora.plugin.call.duration` metric still measures the whole registry attempt, including the registry wait. It does not include time in the lifecycle worker queue.
+`callback_failures` counts errors after a call enters the Lua handler, including invalid results and timeouts after entry. A verified refusal does not count as a failure. The `kontora.plugin.calls` metric still counts registry attempts by outcome, including attempts that fail before Lua starts. The `kontora.plugin.call.duration` metric still measures the whole registry attempt, including the registry wait. It does not include time in the lifecycle worker queue.
 
 | Symptom | What to check |
 |---------|---------------|

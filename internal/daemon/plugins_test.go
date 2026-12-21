@@ -257,6 +257,7 @@ func TestPluginSubscriptionReload(t *testing.T) {
 		{name: "new source", edit: "source", wantState: "quarantined"},
 		{name: "failed quarantine on replacement", edit: "source", fail: true},
 		{name: "failed quarantine on removal", edit: "remove", fail: true},
+		{name: "operator reconciles after removal", edit: "remove", wantState: "quarantined"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newReloadHarness(t)
@@ -311,6 +312,24 @@ func TestPluginSubscriptionReload(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, rows, 1)
 			require.Equal(t, tc.wantState, rows[0].State)
+			row := rows[0]
+			require.Equal(t, routes.byID["ci/watch"].Identity, row.Identity)
+			if tc.edit == "remove" {
+				require.Empty(t, d.pluginSubscriptions.Load().byID)
+				resolve := func(identity string) error {
+					return d.ResolvePluginDelivery(t.Context(), row.Subscription, row.EventID, identity)
+				}
+				require.ErrorContains(t, resolve("stale"), "conflict")
+				require.NoError(t, resolve(row.Identity))
+				require.ErrorContains(t, resolve(row.Identity), "conflict")
+				rows, err = d.PluginDeliveries(t.Context())
+				require.NoError(t, err)
+				require.Len(t, rows, 1)
+				require.Equal(t, "cancelled", rows[0].State)
+				require.NotZero(t, rows[0].ResolvedAt)
+				require.Equal(t, "operator reconciled", rows[0].Resolution)
+				return
+			}
 			s := d.pluginSubscriptions.Load().byID["ci/watch"]
 			require.Equal(t, d.ListPlugins()[0].ActiveRuntime.InstallID, s.generation)
 			require.Equal(t, tc.wantState == "pending", s.Identity == routes.byID["ci/watch"].Identity)
@@ -326,9 +345,32 @@ func TestRejectedReloadKeepsPendingSubscription(t *testing.T) {
 	d.pluginSubscriptions.Store(routes)
 	require.NoError(t, d.publishPluginObservation(event.Event{Kind: s.kind, TicketID: "tst-reload"}))
 
+	before, err := d.PluginDeliveries(t.Context())
+	require.NoError(t, err)
+	require.Len(t, before, 1)
+	row := before[0]
+	var checked bool
+	d.pluginJournal.Checkpoint = func(point string) error {
+		if point == "after-quarantine" {
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+			defer cancel()
+			result := make(chan error, 1)
+			go func() { result <- d.ResolvePluginDelivery(ctx, row.Subscription, row.EventID, row.Identity) }()
+			select {
+			case err := <-result:
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				checked = true
+			case <-time.After(time.Second):
+				t.Error("resolution did not wait for reload with the caller's context")
+			}
+		}
+		return nil
+	}
 	next := *d.config()
 	next.Automations = map[string]automation.Spec{"invalid": {}}
-	err := d.publishReloadConfig(&next, nil, func() { t.Fatal("installed a rejected candidate") })
+	err = d.publishReloadConfig(&next, nil, func() { t.Fatal("installed a rejected candidate") })
+	require.True(t, checked)
+	require.ErrorContains(t, d.ResolvePluginDelivery(t.Context(), row.Subscription, row.EventID, row.Identity), "conflict")
 	require.ErrorIs(t, err, automation.ErrValidation)
 	require.Same(t, routes, d.pluginSubscriptions.Load())
 	rows, err := d.PluginDeliveries(t.Context())

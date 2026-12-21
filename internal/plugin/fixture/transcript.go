@@ -93,12 +93,19 @@ func parseExpectation(raw json.RawMessage, version, index int) (expectation, err
 		}
 		if _, supplied := object["request_id"]; !wrapped && !supplied {
 			object["request_id"] = ticketRequestID(index)
+			e.Request, err = json.Marshal(object)
+			if err != nil {
+				return expectation{}, err
+			}
 		}
 	}
 	// Single-call fixtures also accept package writes with a top-level request ID.
 	_, hasID := object["request_id"]
 	if !known || mutation && hasID {
 		err = lua.ValidateResourceRequest(e.Op, e.Request)
+		if err == nil && mutation {
+			_, err = pluginwire.DecodeResourceWrite(e.Op, e.Request)
+		}
 		spec.result = resourceResult
 	} else {
 		err = validateFields(req, spec.request...)

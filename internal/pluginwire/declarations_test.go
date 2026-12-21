@@ -2,6 +2,7 @@ package pluginwire
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -20,6 +21,46 @@ func TestLegacyDescriptorJSON(t *testing.T) {
 	  "wait_modes":[{"mode":"checks","ports":["pass"],"needs":[],"default_poll":"1m","min_poll":"0s","fields":[]}],
 	  "actions":[{"name":"post","ports":["done"],"fields":[]}]
 	}`, string(data))
+}
+
+func TestCommandRefusalsJSON(t *testing.T) {
+	for _, refusals := range []string{``, `,"refusals":{"no_report":"No CI report."}`} {
+		data := `{"id":"refresh","label":"Refresh","scope":"ticket","fields":[],"result":[]` + refusals + `}`
+		var command CommandDescriptor
+		require.NoError(t, json.Unmarshal([]byte(data), &command))
+		require.NoError(t, command.Validate())
+		encoded, err := json.Marshal(command)
+		require.NoError(t, err)
+		require.JSONEq(t, data, string(encoded))
+	}
+}
+
+func TestCommandRefusalsValidation(t *testing.T) {
+	for _, tc := range []struct{ id, message, want string }{
+		{"no_report", "No CI report.", ""},
+		{strings.Repeat("a", 64), strings.Repeat("✓", 512), ""},
+		{"", "No report.", "invalid id"},
+		{"Bad", "No report.", "invalid id"},
+		{"no__report", "No report.", "invalid id"},
+		{strings.Repeat("a", 65), "No report.", "invalid id"},
+		{"bad", "", "plain text"},
+		{"bad", "\u00a0", "plain text"},
+		{"bad", " Invalid", "plain text"},
+		{"bad", "\xff", "plain text"},
+		{"bad", "Line\nbreak", "plain text"},
+		{"bad", "\x1b[31mBad", "plain text"},
+		{"bad", "<script>", "plain text"},
+		{"bad", "javascript:alert(1)", "plain text"},
+		{"bad", strings.Repeat("✓", 513), "plain text"},
+	} {
+		command := CommandDescriptor{Label: "Refresh", Scope: "ticket", Refusals: map[string]string{tc.id: tc.message}}
+		err := command.Validate()
+		if tc.want == "" {
+			require.NoError(t, err)
+		} else {
+			require.ErrorContains(t, err, tc.want, "%q: %.32q", tc.id, tc.message)
+		}
+	}
 }
 
 func TestPackagePermissions(t *testing.T) {

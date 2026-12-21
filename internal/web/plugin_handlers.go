@@ -22,7 +22,7 @@ type InteractivePluginService interface {
 	PluginCatalog(context.Context, string) (pluginwire.PluginCatalog, error)
 	RunPlugin(context.Context, pluginwire.CommandRequest) (pluginwire.CommandResponse, error)
 	PluginRequest(context.Context, string) (pluginwire.CommandResponse, error)
-	PluginView(context.Context, pluginwire.ViewRequest) (pluginwire.ViewModel, error)
+	PluginView(context.Context, pluginwire.ViewRequest) (pluginwire.ViewResponse, error)
 }
 
 type PluginDiagnosticService interface {
@@ -32,6 +32,7 @@ type PluginDiagnosticService interface {
 type PluginDeliveryService interface {
 	PluginDeliveries(context.Context) ([]pluginwire.DeliveryStatus, error)
 	RedeliverPlugin(ctx context.Context, subscription, eventID string) error
+	ResolvePluginDelivery(ctx context.Context, subscription, eventID, identity string) error
 }
 
 func (s *Server) registerPluginRoutes(mux *http.ServeMux) {
@@ -45,6 +46,7 @@ func (s *Server) registerPluginRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/plugins/diagnostics", pluginHandler(s, true, handlePluginDiagnostics))
 	mux.HandleFunc("GET /api/plugins/deliveries", pluginHandler(s, true, handlePluginDeliveries))
 	mux.HandleFunc("POST /api/plugins/redeliver", pluginHandler(s, true, handleRedeliverPlugin))
+	mux.HandleFunc("POST /api/plugins/resolve-delivery", pluginHandler(s, true, handleResolvePluginDelivery))
 }
 
 func pluginHandler[T any](s *Server, requireAuth bool, handle func(http.ResponseWriter, *http.Request, T)) http.HandlerFunc {
@@ -130,17 +132,57 @@ func (req PluginRedeliveryRequest) Validate() error {
 	return nil
 }
 
+type PluginResolutionRequest struct {
+	Subscription string `json:"subscription"`
+	EventID      string `json:"event_id"`
+	Identity     string `json:"identity"`
+	Confirmed    bool   `json:"confirmed"`
+}
+
+func (req PluginResolutionRequest) Validate() error {
+	target := PluginRedeliveryRequest{Subscription: req.Subscription, EventID: req.EventID}
+	if err := target.Validate(); err != nil {
+		return err
+	}
+	if !ValidPluginRequestID(req.Identity) {
+		return errors.New("expected the stored subscription identity from plugin deliveries")
+	}
+	if !req.Confirmed {
+		return errors.New("confirmed must be true to resolve a quarantined delivery without replay")
+	}
+	return nil
+}
+
 func handleRedeliverPlugin(w http.ResponseWriter, r *http.Request, svc PluginDeliveryService) {
 	var req PluginRedeliveryRequest
-	if !decodePluginRequest(w, r, &req) {
-		return
-	}
-	if err := req.Validate(); err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+	if !decodeDeliveryRequest(w, r, &req) {
 		return
 	}
 	// The daemon checks exhaustion and subscription identity atomically with requeueing.
-	if err := svc.RedeliverPlugin(r.Context(), req.Subscription, req.EventID); err != nil {
+	writeDeliveryResult(w, svc.RedeliverPlugin(r.Context(), req.Subscription, req.EventID))
+}
+
+func handleResolvePluginDelivery(w http.ResponseWriter, r *http.Request, svc PluginDeliveryService) {
+	var req PluginResolutionRequest
+	if !decodeDeliveryRequest(w, r, &req) {
+		return
+	}
+	writeDeliveryResult(w, svc.ResolvePluginDelivery(r.Context(), req.Subscription, req.EventID, req.Identity))
+}
+
+func decodeDeliveryRequest(w http.ResponseWriter, r *http.Request, req interface{ Validate() error }) bool {
+	if !decodePluginRequest(w, r, req) {
+		return false
+	}
+	if err := req.Validate(); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return false
+	}
+	return true
+}
+
+func writeDeliveryResult(w http.ResponseWriter, err error) {
+	if err != nil {
 		writePluginResponse(w, nil, err)
 		return
 	}

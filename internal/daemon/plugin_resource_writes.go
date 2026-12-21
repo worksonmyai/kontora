@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"strconv"
@@ -15,27 +14,6 @@ import (
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/web"
 )
-
-type pluginWriteRequest struct {
-	ID        string                     `json:"id"`
-	Source    string                     `json:"source"`
-	Revision  string                     `json:"revision"`
-	RequestID string                     `json:"request_id"`
-	Options   map[string]json.RawMessage `json:",embed"`
-}
-
-func (r pluginWriteRequest) decode(options any) error {
-	for name, raw := range r.Options {
-		if string(raw) == "null" {
-			return fmt.Errorf("%s cannot be null", name)
-		}
-	}
-	data, err := jsonv2.Marshal(r.Options)
-	if err != nil {
-		return err
-	}
-	return jsonv2.Unmarshal(data, options, jsonv2.RejectUnknownMembers(true))
-}
 
 type pluginTicketWriteKey struct{}
 
@@ -73,24 +51,9 @@ func (h *pluginHost) writeResource(ctx context.Context, op string, input json.Ra
 	if err != nil {
 		return nil, err
 	}
-	var req pluginWriteRequest
-	if op == "tickets.create" {
-		req.Source = "primary"
-	}
-	if err := jsonv2.Unmarshal(input, &req); err != nil {
+	req, err := pluginwire.DecodeResourceWrite(op, input)
+	if err != nil {
 		return nil, err
-	}
-	if strings.TrimSpace(req.RequestID) == "" {
-		return nil, errors.New("request_id is required")
-	}
-	if req.Source == "" {
-		return nil, errors.New("source is required")
-	}
-	if req.Source != "primary" {
-		return nil, &pluginwire.ResourceError{Code: "denied", Message: "secondary sources are read-only"}
-	}
-	if op != "tickets.create" && (req.ID == "" || strings.TrimSpace(req.Revision) == "") {
-		return nil, errors.New("id and revision are required")
 	}
 	if op == "automations.run" || op == "automations.stop" {
 		return h.writePluginAutomation(ctx, op, req)
@@ -102,9 +65,6 @@ func (h *pluginHost) writeResource(ctx context.Context, op string, input json.Ra
 	ctx = context.WithValue(ctx, pluginTicketWriteKey{}, guard)
 	if op == "tickets.create" {
 		return h.createPluginTicket(ctx, req)
-	}
-	if !ticket.IsSafeID(req.ID) {
-		return nil, errors.New("invalid ticket id")
 	}
 	if strings.EqualFold(guard.self, req.ID) {
 		return nil, &pluginwire.ResourceError{Code: "denied", Message: "a plugin cannot control its own ticket"}
@@ -119,13 +79,10 @@ func (h *pluginHost) writeResource(ctx context.Context, op string, input json.Ra
 	return json.Marshal(pluginTicketChange{ID: req.ID, Source: req.Source, Revision: guard.revisions[req.ID]})
 }
 
-func (h *pluginHost) createPluginTicket(ctx context.Context, r pluginWriteRequest) (json.RawMessage, error) {
+func (h *pluginHost) createPluginTicket(ctx context.Context, r pluginwire.ResourceWrite) (json.RawMessage, error) {
 	var req web.CreateTicketRequest
-	if err := r.decode(&req); err != nil {
+	if err := r.DecodeOptions(&req); err != nil {
 		return nil, err
-	}
-	if r.ID != "" || r.Revision != "" {
-		return nil, errors.New("creation does not accept id or revision")
 	}
 	if req.ScheduledAt != "" {
 		return nil, errors.New("use tickets.schedule to schedule a draft")
@@ -146,28 +103,11 @@ func (h *pluginHost) createPluginTicket(ctx context.Context, r pluginWriteReques
 	return json.Marshal(pluginTicketChange{ID: info.ID, Source: r.Source, Status: info.Status, Revision: info.Revision})
 }
 
-func (h *pluginHost) changePluginTicket(ctx context.Context, op string, r pluginWriteRequest) error {
+func (h *pluginHost) changePluginTicket(ctx context.Context, op string, r pluginwire.ResourceWrite) error {
 	d, id := h.d, r.ID
 	switch op {
 	case "tickets.note":
-		var req struct {
-			Text   string `json:"text"`
-			Body   string `json:"body"`
-			Parent string `json:"parent"`
-		}
-		if err := r.decode(&req); err != nil {
-			return err
-		}
-		if _, present := r.Options["body"]; present {
-			if _, present := r.Options["text"]; present {
-				return errors.New("body and text cannot be combined")
-			}
-			req.Text = req.Body
-		}
-		if strings.TrimSpace(req.Text) == "" {
-			return errors.New("a note body is required")
-		}
-		return d.addNote(ctx, id, web.AddNoteRequest{Text: req.Text, Parent: req.Parent, Author: "plugin:" + h.name})
+		return d.addNote(ctx, id, web.AddNoteRequest{Text: r.Note.Text, Parent: r.Note.Parent, Author: "plugin:" + h.name})
 	case "tickets.update":
 		return d.updatePluginTicket(ctx, r)
 	default:
@@ -175,9 +115,9 @@ func (h *pluginHost) changePluginTicket(ctx context.Context, op string, r plugin
 	}
 }
 
-func (d *Daemon) updatePluginTicket(ctx context.Context, r pluginWriteRequest) error {
+func (d *Daemon) updatePluginTicket(ctx context.Context, r pluginwire.ResourceWrite) error {
 	var req web.UpdateTicketRequest
-	if err := r.decode(&req); err != nil {
+	if err := r.DecodeOptions(&req); err != nil {
 		return err
 	}
 	if len(r.Options) == 0 {
@@ -203,12 +143,12 @@ func (d *Daemon) updatePluginTicket(ctx context.Context, r pluginWriteRequest) e
 	return d.updateTicket(ctx, r.ID, req)
 }
 
-func (d *Daemon) controlPluginTicket(ctx context.Context, op string, r pluginWriteRequest) error {
+func (d *Daemon) controlPluginTicket(ctx context.Context, op string, r pluginwire.ResourceWrite) error {
 	id := r.ID
 	switch op {
 	case "tickets.depend", "tickets.undepend", "tickets.link", "tickets.unlink":
 		var req web.RelationRequest
-		if err := r.decode(&req); err != nil {
+		if err := r.DecodeOptions(&req); err != nil {
 			return err
 		}
 		for _, other := range req.Related {
@@ -225,7 +165,7 @@ func (d *Daemon) controlPluginTicket(ctx context.Context, op string, r pluginWri
 		return d.changeLinks(ctx, id, req.Related, op == "tickets.link")
 	case "tickets.parent":
 		var req web.ParentRequest
-		if err := r.decode(&req); err != nil {
+		if err := r.DecodeOptions(&req); err != nil {
 			return err
 		}
 		if _, present := r.Options["parent"]; !present {
@@ -240,7 +180,7 @@ func (d *Daemon) controlPluginTicket(ctx context.Context, op string, r pluginWri
 		return d.setParent(ctx, id, req.Parent)
 	case "tickets.schedule":
 		var req web.ScheduleTicketRequest
-		if err := r.decode(&req); err != nil {
+		if err := r.DecodeOptions(&req); err != nil {
 			return err
 		}
 		if req.Clear == (req.ScheduledAt != "") {
@@ -248,7 +188,7 @@ func (d *Daemon) controlPluginTicket(ctx context.Context, op string, r pluginWri
 		}
 		return d.scheduleTicket(ctx, id, req)
 	}
-	if err := r.decode(&struct{}{}); err != nil {
+	if err := r.DecodeOptions(&struct{}{}); err != nil {
 		return err
 	}
 	switch op {
@@ -266,14 +206,14 @@ func (d *Daemon) controlPluginTicket(ctx context.Context, op string, r pluginWri
 	}
 }
 
-func (h *pluginHost) releasePluginWorkflow(ctx context.Context, r pluginWriteRequest) (json.RawMessage, error) {
+func (h *pluginHost) releasePluginWorkflow(ctx context.Context, r pluginwire.ResourceWrite) (json.RawMessage, error) {
 	var opts struct {
 		ExecutionID string `json:"execution_id"`
 		WaitID      string `json:"wait_id"`
 		Port        string `json:"port"`
 		Reason      string `json:"reason"`
 	}
-	if err := r.decode(&opts); err != nil {
+	if err := r.DecodeOptions(&opts); err != nil {
 		return nil, err
 	}
 	info, err := h.d.pluginReadTicket(ctx, pluginReadTarget{ID: r.ID, Source: r.Source})
@@ -292,7 +232,7 @@ func (h *pluginHost) releasePluginWorkflow(ctx context.Context, r pluginWriteReq
 	return marshalHostResult(h.d.workflowRelease(ctx, r.ID, req))
 }
 
-func (h *pluginHost) writePluginAutomation(ctx context.Context, op string, r pluginWriteRequest) (json.RawMessage, error) {
+func (h *pluginHost) writePluginAutomation(ctx context.Context, op string, r pluginwire.ResourceWrite) (json.RawMessage, error) {
 	revision, err := strconv.ParseUint(r.Revision, 10, 64)
 	if !automation.IsID(r.ID) || err != nil || revision == 0 || strconv.FormatUint(revision, 10) != r.Revision {
 		return nil, errors.New("invalid automation id or revision")
@@ -304,11 +244,11 @@ func (h *pluginHost) writePluginAutomation(ctx context.Context, op string, r plu
 		N uint64 `json:"n"`
 	}
 	if op == "automations.run" {
-		if err := r.decode(&start); err != nil {
+		if err := r.DecodeOptions(&start); err != nil {
 			return nil, err
 		}
 	} else {
-		if err := r.decode(&stop); err != nil {
+		if err := r.DecodeOptions(&stop); err != nil {
 			return nil, err
 		}
 		if stop.N == 0 {

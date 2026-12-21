@@ -137,10 +137,10 @@ func (v *vm) describeEvents(ctx context.Context, on *glua.LTable) ([]string, err
 
 func describeWait(ctx context.Context, t *glua.LTable, api2 bool) (pluginwire.WaitModeDescriptor, *glua.LFunction, error) {
 	d := declaration{ctx: ctx, table: t}
-	inputs := d.workflowInputs(api2, "mode", "doc", "ports", "needs", "default_poll", "min_poll", "settings", "probe")
 	w := pluginwire.WaitModeDescriptor{
-		Mode: d.text("mode"), Doc: d.text("doc"), Inputs: inputs,
-		Ports: stringList(&d, "ports"), Needs: stringList(&d, "needs"),
+		Mode: d.text("mode"), Doc: d.text("doc"),
+		Inputs: d.workflowInputs(api2, "mode", "doc", "ports", "needs", "default_poll", "min_poll", "settings", "probe"),
+		Ports:  stringList(&d, "ports"), Needs: stringList(&d, "needs"),
 		DefaultPoll: d.text("default_poll"), MinPoll: d.text("min_poll"),
 	}
 	probe := field[*glua.LFunction](&d, "probe")
@@ -149,11 +149,6 @@ func describeWait(ctx context.Context, t *glua.LTable, api2 bool) (pluginwire.Wa
 	}
 	if err := validatePorts(w.Ports); err != nil {
 		return w, nil, err
-	}
-	for _, need := range w.Needs {
-		if need != "worktree" && need != "commit" {
-			return w, nil, fmt.Errorf("unknown need %q: use worktree or commit", need)
-		}
 	}
 	if probe == nil {
 		return w, nil, errors.New("requires a probe function")
@@ -189,8 +184,11 @@ func describeChannel(ctx context.Context, t *glua.LTable) (pluginwire.ChannelTyp
 
 func describeAction(ctx context.Context, t *glua.LTable, api2 bool) (pluginwire.ActionDescriptor, *glua.LFunction, error) {
 	d := declaration{ctx: ctx, table: t}
-	inputs := d.workflowInputs(api2, "name", "doc", "ports", "settings", "run")
-	a := pluginwire.ActionDescriptor{Name: d.text("name"), Doc: d.text("doc"), Ports: stringList(&d, "ports"), Inputs: inputs}
+	a := pluginwire.ActionDescriptor{
+		Name: d.text("name"), Doc: d.text("doc"),
+		Inputs: d.workflowInputs(api2, "name", "doc", "ports", "settings", "run"),
+		Ports:  stringList(&d, "ports"),
+	}
 	run := field[*glua.LFunction](&d, "run")
 	if d.err != nil {
 		return a, nil, d.err

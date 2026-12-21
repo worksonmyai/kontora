@@ -205,9 +205,10 @@ func call[T any](ctx context.Context, r *Registry, name, method string, route *N
 	if e != nil {
 		defer r.finish(slot, e)
 	}
+	var attempted bool
 	if name != "" {
 		defer func() {
-			r.metrics.PluginCall(ctx, name, method, callOutcome(counts, method, err), time.Since(start))
+			r.metrics.PluginCall(ctx, name, method, callOutcome(counts, method, attempted, err), time.Since(start))
 		}()
 	}
 	if err != nil {
@@ -225,13 +226,8 @@ func call[T any](ctx context.Context, r *Registry, name, method string, route *N
 	if err != nil {
 		return result, err
 	}
-	var attempted bool
 	ctx = lua.WithCallbackAttempt(ctx, func() { attempted = true })
-	result, err = invoke(ctx, e, pluginwire.PluginContext{Name: name, Instance: r.instance, KontoraVersion: r.version, APIVersion: e.Descriptor.APIVersion, Settings: settings})
-	if attempted && err != nil {
-		e.counts.callbackFailures.Add(1)
-	}
-	return result, err
+	return invoke(ctx, e, pluginwire.PluginContext{Name: name, Instance: r.instance, KontoraVersion: r.version, APIVersion: e.Descriptor.APIVersion, Settings: settings})
 }
 
 func (r *Registry) dispatch(ctx context.Context, slot callbackSlot, route *NotificationRoute, expected *entry) (*entry, *counters, error) {
@@ -306,14 +302,19 @@ func (r *Registry) finish(slot callbackSlot, e *entry) {
 	delete(r.running, slot)
 }
 
-func callOutcome(counts *counters, method string, err error) string {
+func callOutcome(counts *counters, method string, attempted bool, err error) string {
 	if errors.Is(err, ErrUnavailable) || errors.Is(err, ErrNotificationRouteChanged) {
 		return "unavailable"
 	}
 	counts.calls.Add(1)
 	outcome := "ok"
-	if err != nil {
+	if _, refused := errors.AsType[*pluginwire.CommandRefusal](err); refused {
+		outcome = "refused"
+	} else if err != nil {
 		counts.errors.Add(1)
+		if attempted {
+			counts.callbackFailures.Add(1)
+		}
 		outcome = "error"
 		if errors.Is(err, context.DeadlineExceeded) {
 			counts.timeouts.Add(1)

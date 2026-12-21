@@ -20,6 +20,7 @@ func TestFixturePackageResources(t *testing.T) {
 		{"op":"tickets.create","request":{"title":"Draft","path":"/repo"},"result":{"id":"draft"}},
 		{"op":"tickets.create","request":{"title":"Draft","path":"/repo","request_id":"r1"},"result":{"id":"b","source":"primary","revision":"7"}},
 		{"op":"tickets.note","request":{"id":"b","source":"primary","revision":"7","text":"ready","request_id":"r2"},"result":{"revision":"8"}},
+		{"op":"tickets.note","request":{"id":"b","source":"primary","revision":"7","request_id":"stale","body":"old"},"error":{"code":"conflict","message":"revision changed"}},
 		{"op":"tickets.run","request":{"id":"b","source":"primary","revision":"7","request_id":"r3"},"error":{"code":"conflict","message":"revision changed"}},
 		{"op":"automations.run","request":{"id":"check","source":"primary","revision":"3","request_id":"r4","input":[{},null]},"result":{"n":1}},
 		{"op":"runs.outputs","request":{"id":"a","invocation_id":"run-1"},"error":{"code":"busy","message":"retry later","retry_after":"5s"}},
@@ -34,6 +35,8 @@ func TestFixturePackageResources(t *testing.T) {
 				assert(k.tickets.create{title='Draft',path='/repo'}.id == 'draft')
 				local t = k.tickets.create{title='Draft',path='/repo',request_id='r1'}
 				assert(k.tickets.note{id=t.id,source=t.source,revision=t.revision,text='ready',request_id='r2'}.revision == '8')
+				local noted, failure = pcall(k.tickets.note, {id=t.id,source=t.source,revision=t.revision,request_id='stale',body='old'})
+				assert(not noted and failure.code == 'conflict')
 				local ok, err = pcall(k.tickets.run, {id=t.id,source=t.source,revision=t.revision,request_id='r3'})
 				assert(not ok and err.code == 'conflict' and err.message == 'revision changed')
 				local run = k.automations.run{id='check',source='primary',revision='3',request_id='r4',input={{},k.json.null}}
@@ -112,6 +115,18 @@ func TestFixtureSequenceResourceShapes(t *testing.T) {
 		{"tickets.list", `{"options":{}}`, "unknown field"},
 		{"tickets.run", `{"id":"a"}`, "request_id"},
 		{"tickets.note", `{"id":"a","body":"test"}`, "request_id"},
+		{"tickets.note", `{"id":"a","source":"primary","text":"ok","request_id":"r"}`, "revision"},
+		{"tickets.note", `{"id":"a","source":"primary","revision":"1","request_id":"r"}`, "note body"},
+		{"tickets.note", `{"id":"a","source":"primary","revision":"1","request_id":"r","body":" "}`, "note body"},
+		{"tickets.note", `{"id":"a","source":"primary","revision":"1","request_id":"r","text":"ok","body":""}`, "combined"},
+		{"tickets.note", `{"id":"a","source":"primary","revision":"1","request_id":"r","text":"ok","author":"spoof"}`, "unknown"},
+		{"tickets.note", `{"id":"a","source":"primary","revision":"1","request_id":"r","text":null}`, "null"},
+		{"tickets.update", `{"id":"a","revision":"1","request_id":"r"}`, "source"},
+		{"tickets.update", `{"source":"primary","revision":"1","request_id":"r"}`, "id"},
+		{"tickets.update", `{"id":"../a","source":"primary","revision":"1","request_id":"r"}`, "ticket id"},
+		{"tickets.create", `{"title":"draft","source":"other"}`, "read-only"},
+		{"tickets.create", `{"id":"a","title":"draft"}`, "id or revision"},
+		{"tickets.create", `{"title":"draft","request_id":"bad\nid"}`, "request_id"},
 		{"automations.run", `{"key":"check","options":{}}`, "request_id"},
 		{"tickets.move", `{"id":"a","status":"review"}`, "supported operation"},
 	} {

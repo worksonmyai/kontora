@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/pluginwire"
@@ -46,8 +45,8 @@ func (s Store) Lookup(namespace, id string) (Record, error) {
 }
 
 func (s Store) Begin(namespace, id, operation string, input json.RawMessage) (Record, bool, error) {
-	if len(id) > 128 || strings.TrimSpace(id) == "" || strings.ContainsAny(id, "\r\n\x00") {
-		return Record{}, false, &pluginwire.ResourceError{Code: "invalid", Message: "request_id must contain 1 to 128 bytes"}
+	if err := pluginwire.ValidateRequestID(id); err != nil {
+		return Record{}, false, err
 	}
 	normalized := input.Clone()
 	if err := normalized.Canonicalize(jsontext.CanonicalizeRawInts(false), jsontext.CanonicalizeRawFloats(false)); err != nil {

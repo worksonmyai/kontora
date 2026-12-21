@@ -51,6 +51,32 @@ func TestPluginSchema(t *testing.T) {
 		require.Contains(t, s.Defs[name].Properties["previous_outputs"].Description, "previous.outputs")
 		require.Contains(t, s.Defs[name].Properties["commit"].Description, "delivery.commit")
 	}
+	command := s.Defs["CommandDescriptor"]
+	require.Contains(t, command.Properties, "refusals")
+	require.NotContains(t, command.Required, "refusals")
+	require.Equal(t, false, command.Additional)
+	refusals := command.Properties["refusals"]
+	require.Equal(t, "object", refusals.Type)
+	require.Equal(t, pluginwire.LocalIDPattern, refusals.PropertyNames.Pattern)
+	require.Equal(t, 64, *refusals.PropertyNames.MaxLength)
+	message := refusals.Additional.(map[string]any)
+	require.Equal(t, "string", message["type"])
+	require.Equal(t, float64(1), message["minLength"])
+	require.Equal(t, float64(512), message["maxLength"])
+	graphic := regexp.MustCompile(message["pattern"].(string))
+	markup := regexp.MustCompile(message["not"].(map[string]any)["pattern"].(string))
+	for _, text := range []string{
+		"No report.", "A", "Нет данных", "a\u00a0b", "1 < 2", "", " padded", "trailing\u00a0",
+		"two\twords", "zero\u200bwidth", "<b>bad</b>", "JavaScript :alert()", "data:IMAGE/SVG+xml",
+	} {
+		cmd := pluginwire.CommandDescriptor{Label: "Check", Scope: "board", Refusals: map[string]string{"absent": text}}
+		accepted := graphic.MatchString(text) && !markup.MatchString(text)
+		require.Equal(t, cmd.Validate() == nil, accepted, "refusal %q", text)
+	}
+	require.Contains(t, command.Properties["run"].Lua, "table|userdata")
+	require.Equal(t, "fun(id: string): userdata", s.Host["refuse"].Signature)
+	require.Contains(t, s.Host["refuse"].Description, "API 2 commands only")
+	require.Contains(t, s.Host["refuse"].Description, "opaque refusal")
 	require.Contains(t, s.Defs["Component"].Properties["type"].Enum, "ticket_list")
 	require.Contains(t, s.Defs["ViewDescriptor"].Properties["kind"].Enum, "card_badge")
 	require.Contains(t, s.Defs["LifecycleEvent"].Properties, "revision")
@@ -100,7 +126,8 @@ return k.plugin{name='ci',api_version=2,settings=fields,
   waits={{mode='poll',settings=fields,default_poll='1m',probe=unused}},
   actions={{name='report',ports={'done'},settings=fields,run=unused}},
   channels={{type='post',settings=fields,deliver=unused}},
-  commands={{id='refresh-ci',label='Refresh',scope='ticket',fields=fields,result=fields,run=unused}}}`
+  commands={{id='refresh-ci',label='Refresh',scope='ticket',fields=fields,result=fields,
+    refusals={no_report='No CI report.'},run=unused}}}`
 	require.NoError(t, os.WriteFile(path, []byte(script), 0o600))
 	cfgPath := filepath.Join(dir, "config.yaml")
 	cfg := fmt.Appendf(nil, "agents: {claude: {binary: 'true'}}\nplugins_dir: %q\nplugins: {checks: {package: ci.lua, with: {token: PRIVATE_CONFIG}}}\n", dir)
@@ -115,6 +142,7 @@ return k.plugin{name='ci',api_version=2,settings=fields,
 	require.NoError(t, json.Unmarshal(out.Bytes(), &s))
 	require.Equal(t, "ci", s.Descriptor.Name)
 	require.True(t, s.Descriptor.Commands[0].Result[0].Sensitive)
+	require.Equal(t, map[string]string{"no_report": "No CI report."}, s.Descriptor.Commands[0].Refusals)
 	for _, name := range []string{"Settings", "WaitSettings_poll", "ActionSettings_report", "ChannelSettings_post", "CommandArgs_refresh__ci", "CommandResult_refresh__ci"} {
 		d := s.Defs[name]
 		require.Equal(t, []string{"branch"}, d.Required)
@@ -127,6 +155,9 @@ return k.plugin{name='ci',api_version=2,settings=fields,
 	require.NoError(t, PluginSchema(t.Context(), &out, "", "package:"+path, true))
 	text := out.String()
 	require.NotContains(t, text, "PRIVATE_")
+	require.Contains(t, text, "---@field refusals? table<string,string>")
+	require.Contains(t, text, "---@field refuse fun(id: string): userdata # API 2 commands only")
+	require.Contains(t, text, "---@field run fun(input: Kontora.CommandInput): table|userdata")
 	for _, want := range []string{"---@meta", "---@field plugin fun(declaration: Kontora.Descriptor)", "---@field settings Kontora.Settings", "---@class Kontora.CommandResult_refresh__ci", `---@field ["retry-count"]? integer # Retry limit for checks (default: 3)`, `---@field branch "main"|"next"`, "---@field previous_outputs? Kontora.Outputs", "---@field retry_after? string", "---@field release fun(options: Kontora.ReleaseRequest)", "---@field workflow_inputs boolean", "return k"} {
 		require.Contains(t, text, want)
 	}

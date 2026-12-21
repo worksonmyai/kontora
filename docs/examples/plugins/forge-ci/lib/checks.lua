@@ -79,7 +79,7 @@ end
 
 function checks.refresh(input)
   local sha = refresh_commit(input)
-  if not sha then error(k.permanent("This ticket has no reported CI commit")) end
+  if not sha then return k.refuse("no_report") end
   return { summary = checks.summary(fetch(input, sha)) }
 end
 

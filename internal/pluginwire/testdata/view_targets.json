@@ -1,0 +1,10 @@
+[
+  {"name":"nearest ancestor","kind":"command_menu","components":[{"type":"text","ticket":"one","text":"Outer","children":[{"type":"text","ticket":"two","text":"Inner","children":[{"type":"button","command":"ci/refresh"}]}]}],"target":"two"},
+  {"name":"form override","kind":"command_menu","components":[{"type":"text","ticket":"one","text":"Outer","children":[{"type":"form","command":"ci/refresh","ticket":"two"}]}],"target":"two"},
+  {"name":"detail","kind":"ticket_panel","detail":"one","components":[{"type":"button","command":"ci/refresh"}],"target":"one"},
+  {"name":"no board fallback","kind":"command_menu","components":[{"type":"button","command":"ci/refresh"}],"target":""},
+  {"name":"board scope","kind":"command_menu","components":[{"type":"button","command":"ci/board","ticket":"one"}],"target":""},
+  {"name":"listed selection","kind":"queue","selection":"two","components":[{"type":"ticket_list","tickets":["two"]},{"type":"button","command":"ci/refresh"}],"target":"two"},
+  {"name":"unlisted selection","kind":"queue","selection":"one","components":[{"type":"ticket_list","tickets":["two"]},{"type":"button","command":"ci/refresh"}],"target":""},
+  {"name":"missing revision","kind":"command_menu","missing":true,"components":[{"type":"button","command":"ci/refresh","ticket":"two"}],"target":""}
+]

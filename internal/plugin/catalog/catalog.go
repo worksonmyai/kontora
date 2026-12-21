@@ -143,15 +143,11 @@ func scriptPath(dir, path string) (string, error) {
 	return dir + path, nil
 }
 
-func validateWorkflowInputs(api int, inputs []string) error {
-	if len(inputs) != 0 && api != 2 {
-		return fmt.Errorf("inputs require API 2")
-	}
-	return pluginwire.CheckList("inputs", inputs, pluginwire.ValidWorkflowInput)
-}
-
 func describeEntry(d pluginwire.Descriptor) (entry, error) {
 	if err := d.ValidateFieldSchemas(); err != nil {
+		return entry{}, err
+	}
+	if err := d.ValidateWorkflowDeclarations(); err != nil {
 		return entry{}, err
 	}
 	if err := pluginwire.ValidateWebViews(d.WebViews); err != nil {
@@ -167,12 +163,6 @@ func describeEntry(d pluginwire.Descriptor) (entry, error) {
 		p.channels[ch.Type] = config.PluginChannelType{Fields: Fields(ch.Fields), Secret: ch.Secret}
 	}
 	for _, mode := range d.WaitModes {
-		if err := validateWorkflowInputs(d.APIVersion, mode.Inputs); err != nil {
-			return entry{}, fmt.Errorf("wait mode %q: %w", mode.Mode, err)
-		}
-		if d.APIVersion == 2 && len(mode.Needs) != 0 {
-			return entry{}, fmt.Errorf("wait mode %q: API 2 requires explicit inputs instead of needs", mode.Mode)
-		}
 		minPoll, err := time.ParseDuration(mode.MinPoll)
 		if err != nil || minPoll < 0 {
 			return entry{}, fmt.Errorf("wait mode %q: min_poll must be a nonnegative duration", mode.Mode)
@@ -190,9 +180,6 @@ func describeEntry(d pluginwire.Descriptor) (entry, error) {
 		}
 	}
 	for _, action := range d.Actions {
-		if err := validateWorkflowInputs(d.APIVersion, action.Inputs); err != nil {
-			return entry{}, fmt.Errorf("action %q: %w", action.Name, err)
-		}
 		p.actions[action.Name] = config.PluginActionMode{
 			Fields: Fields(action.Fields), Ports: slices.Clone(action.Ports), Inputs: slices.Clone(action.Inputs),
 		}

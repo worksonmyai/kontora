@@ -103,6 +103,7 @@ func TestForgeCI(t *testing.T) {
 		}))
 		return d, runDaemon(t, d)
 	}
+	h.writeTicket("tst-unreported.md", h.taskMD("tst-unreported", "open", "ci"))
 	path := h.writeTicket(id+".md", h.taskMD(id, "todo", "ci"))
 	_, stop := start()
 	parked := awaitWorkflowWaitTestTicket(t, h, id, func(tkt *ticket.Ticket) bool {
@@ -122,6 +123,12 @@ func TestForgeCI(t *testing.T) {
 	clock.Advance(wait.Poll)
 	d, stop := start()
 	got := h.waitForStatus(id+".md", ticket.StatusHumanReview, 10*time.Second)
+	// Reconciliation invalidates views after removing the journal, under the same lock.
+	require.Eventually(t, func() bool {
+		workflowEventsMu.Lock()
+		defer workflowEventsMu.Unlock()
+		return !workflowControlPending(d.config(), id)
+	}, 5*time.Second, 10*time.Millisecond)
 	requireWorkflowWaitTestIdle(t, d)
 	require.Eventually(t, func() bool {
 		d.mu.Lock()
@@ -183,6 +190,21 @@ func TestForgeCI(t *testing.T) {
 	require.Equal(t, passed, view("badge", id)[0].Text)
 	require.Equal(t, passed, view("panel", id)[0].Text)
 	require.Empty(t, view("failures"))
+	missing, err := d.PluginCatalog(t.Context(), "tst-unreported")
+	require.NoError(t, err)
+	req.Ticket, req.TargetRevision, req.RequestID = "tst-unreported", missing.TargetRevision, "no-report"
+	refused, err := d.RunPlugin(t.Context(), req)
+	require.NoError(t, err)
+	require.Equal(t, "failed", refused.Status)
+	require.Equal(t, &pluginwire.ResourceError{Code: "refused", Message: "This ticket has no reported CI commit"}, refused.Error)
+	require.Empty(t, refused.Result)
+	d.pluginRuntime.Load().Replace(nil)
+	lookup, err := d.PluginRequest(t.Context(), req.RequestID)
+	require.NoError(t, err)
+	require.Equal(t, refused, lookup)
+	replay, err = d.RunPlugin(t.Context(), req)
+	require.NoError(t, err)
+	require.Equal(t, refused, replay)
 	require.EqualValues(t, 3, requests.Load())
 	stop()
 	after, err := os.ReadFile(path)

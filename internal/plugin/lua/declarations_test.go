@@ -22,6 +22,7 @@ return k.plugin {
   commands = {{
     id='refresh', label='Refresh checks', scope='ticket', confirmation='Refresh this ticket?',
     timeout='5s', effects={'state.write'},
+    refusals={no_report='No CI report.', ['not-ready']='Not ready yet.'},
     fields={{name='branch', type='string', required=true}},
     result={{name='summary', type='string'}},
     run=function(input)
@@ -32,7 +33,7 @@ return k.plugin {
   views = {{id='checks-panel', kind='ticket_panel', label='Checks', commands={'refresh'},
     render=function(input) return {text=input.summary, checks=input.checks} end}},
   hooks = {{id='before-start', event='stage_start', on_failure='pause',
-    run=function(input) return {stage=input.stage} end}},
+    run=function(input) return input.stage=='test' end}},
   schedules = {{id='poll', schedule='5m', timezone='UTC', run=function() end}},
   subscriptions = {{id='index', event='ticket_created', durable=true,
     handle=function(input) return {ack=input.id} end}},
@@ -65,8 +66,9 @@ func TestAPI2Declarations(t *testing.T) {
 	require.Equal(t, []pluginwire.CommandDescriptor{{
 		ID: "refresh", Label: "Refresh checks", Scope: "ticket", Confirmation: "Refresh this ticket?",
 		Timeout: "5s", Effects: []string{"state.write"},
-		Fields: []pluginwire.Field{{Name: "branch", Type: "string", Required: true}},
-		Result: []pluginwire.Field{{Name: "summary", Type: "string"}},
+		Refusals: map[string]string{"no_report": "No CI report.", "not-ready": "Not ready yet."},
+		Fields:   []pluginwire.Field{{Name: "branch", Type: "string", Required: true}},
+		Result:   []pluginwire.Field{{Name: "summary", Type: "string"}},
 	}}, d.Commands)
 	require.Equal(t, []pluginwire.ViewDescriptor{{ID: "checks-panel", Kind: "ticket_panel", Label: "Checks", Commands: []string{"refresh"}}}, d.Views)
 	require.Equal(t, []pluginwire.HookDescriptor{{ID: "before-start", Event: "stage_start", OnFailure: "pause"}}, d.Hooks)
@@ -75,7 +77,7 @@ func TestAPI2Declarations(t *testing.T) {
 	for _, tc := range []struct{ kind, id, in, out string }{
 		{"command", "builds/refresh", `{"branch":"main"}`, `{"summary":"Updated main"}`},
 		{"view", "checks-panel", `{"summary":"OK","checks":[]}`, `{"text":"OK","checks":[]}`},
-		{"hook", "before-start", `{"stage":"test"}`, `{"stage":"test"}`},
+		{"hook", "before-start", `{"stage":"test"}`, `true`},
 		{"schedule", "poll", "", `null`},
 		{"subscription", "index", `{"id":"evt1"}`, `{"ack":"evt1"}`},
 	} {
@@ -122,6 +124,15 @@ func TestAPI2InvalidDeclarations(t *testing.T) {
 		{`commands={{id='run',run=f,scope='board',label='Test',extra=true}}`, "unknown key"},
 		{`commands={{id='run',run=f,scope='board',label='Test',timeout='0s'}}`, "timeout"},
 		{`commands={{id='run',run=f,scope='board',label='Test',result={{name='x',type='bad'}}}}`, "result"},
+		{`commands={{id='run',run=f,scope='board',label='Test',refusals='none'}}`, "refusals must be a table"},
+		{`commands={{id='run',run=f,scope='board',label='Test',refusals={'Bad'}}}`, "refusals must have string keys and string values"},
+		{`commands={{id='run',run=f,scope='board',label='Test',refusals={ok='OK', [false]='Bad'}}}`, "refusals must have string keys and string values"},
+		{`commands={{id='run',run=f,scope='board',label='Test',refusals={bad=42}}}`, "refusals must have string keys and string values"},
+		{`commands={{id='run',run=f,scope='board',label='Test',refusals={bad={}}}}`, "refusals must have string keys and string values"},
+		{`commands={{id='run',run=f,scope='board',label='Test',refusals={['other/id']='Bad'}}}`, "invalid id"},
+		{`commands={{id='run',run=f,scope='board',label='Test',refusals={bad='   '}}}`, "plain text"},
+		{`commands={{id='run',run=f,scope='board',label='Test',refusals={bad='<b>Bad</b>'}}}`, "plain text"},
+		{`hooks={{id='start',event='stage_start',run=f,refusals={bad='Bad'}}}`, "unknown key"},
 		{`commands={{id='run',run=f,scope='board',label='Test'}}, hooks={{id='run',run=f,event='stage_end'}}`, "duplicate id"},
 		{`views={{id='panel',render=f,kind='page',label='Test',commands={'missing'}}}`, "missing"},
 		{`views={{id='panel',render=f,kind='unknown',label='Test'}}`, "unknown view kind"},
@@ -133,6 +144,9 @@ func TestAPI2InvalidDeclarations(t *testing.T) {
 		{`subscriptions={{id='evt',event='bad',handle=f}}`, "unknown subscription event"},
 		{`subscriptions={{id='evt',event='ticket_created',handle=f,durable=1}}`, "durable"},
 		{`waits={{mode='build',inputs={'branch'},default_poll='1m',probe=f}}`, "inputs"},
+		{`waits={{mode='build',needs={},default_poll='1m',probe=f}}`, "declare inputs and bind them on the node"},
+		{`waits={{mode='build',needs='commit',default_poll='1m',probe=f}}`, "declare inputs and bind them on the node"},
+		{`actions={{name='build',needs={'commit'},ports={'ok'},run=f}}`, "declare inputs and bind them on the node"},
 		{`actions={{name='build',inputs={'commit','commit'},ports={'ok'},run=f}}`, "duplicate"},
 	} {
 		t.Run(tc.field, func(t *testing.T) {

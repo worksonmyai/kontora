@@ -19,14 +19,18 @@ export function registerPluginTests(test, withPage) {
         { id: 'example/report', kind: 'ticket_tab', label: 'Report' },
       ] };
       const views = [], runs = [];
+      let panelRevision = 'old';
       const check = () => runs.length ? 'lint passed at abc123' : 'lint failed at abc123';
       const pluginView = request => {
         views.push(request);
         assert.equal(request.source, 'primary');
         switch (request.view) {
           case 'example/summary': return { components: [{ type: 'badge', ticket: first.id, tone: 'error', text: check() }] };
-          case 'example/failures': return { components: [{ type: 'text', text: check() }, { type: 'ticket_list', tickets: [second.id, first.id] }] };
-          case 'example/checks': return { components: [{ type: 'text', text: check() }, { type: 'form', command: command.id }] };
+          case 'example/failures': return { target_revisions: { [first.id]: 'ticket-' + first.id, [second.id]: 'ticket-' + second.id },
+            components: [{ type: 'text', text: check() }, { type: 'ticket_list', tickets: [second.id, first.id] }] };
+          case 'example/checks': return { target_revisions: { [first.id]: panelRevision }, components: [
+            { type: 'text', text: panelRevision === 'old' ? 'lint failed at def456' : check(), children: [{ type: 'form', command: command.id }] },
+          ] };
           case 'example/report': return { components: [{ type: 'stat', label: 'Jobs', value: '12' }] };
           default: assert.fail(request.view);
         }
@@ -44,11 +48,17 @@ export function registerPluginTests(test, withPage) {
         await expect(button(queue, command.label)).toHaveAttribute('data-target', first.id);
         await button(queue, 'Open ' + first.id).click();
         const panel = page.locator('[data-plugin-view="example/checks"]');
-        await expect(panel).toContainText(check());
-        assert.deepEqual(runs, []);
+        await expect(panel).toContainText('lint failed at def456');
+        panelRevision = 'ticket-' + first.id;
         await button(panel, command.label).click();
         const dialog = page.getByRole('dialog', { name: command.label });
         const run = button(dialog, 'Run command');
+        await expect(dialog.getByRole('alert')).toContainText('The ticket or command changed');
+        await expect(run).toBeHidden();
+        await button(dialog, 'Close').click();
+        await expect(panel).toContainText(check());
+        assert.deepEqual(runs, []);
+        await button(panel, command.label).click();
         await dialog.getByRole('textbox').fill('main');
         if (!phone) {
           await expect(run).toBeDisabled();
@@ -56,7 +66,7 @@ export function registerPluginTests(test, withPage) {
         }
         await expect(run).toBeEnabled();
         await run.click();
-        await expect(dialog).toContainText('Command complete.');
+        await expect(dialog.getByText('Command complete.')).toBeVisible();
         assert.equal(runs.length, 1);
         assert.ok(runs[0].request_id);
         assert.deepEqual(runs[0], { board: 'fixture', revision: 'generation-1', source: 'primary', command: command.id,

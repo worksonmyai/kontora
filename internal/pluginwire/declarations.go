@@ -1,6 +1,7 @@
 package pluginwire
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -11,14 +12,15 @@ import (
 )
 
 type CommandDescriptor struct {
-	ID           string   `json:"id"`
-	Label        string   `json:"label"`
-	Scope        string   `json:"scope"`
-	Confirmation string   `json:"confirmation,omitempty"`
-	Timeout      string   `json:"timeout,omitempty"`
-	Effects      []string `json:"effects,omitempty"`
-	Fields       []Field  `json:"fields"`
-	Result       []Field  `json:"result"`
+	ID           string            `json:"id"`
+	Label        string            `json:"label"`
+	Scope        string            `json:"scope"`
+	Confirmation string            `json:"confirmation,omitempty"`
+	Timeout      string            `json:"timeout,omitempty"`
+	Effects      []string          `json:"effects,omitempty"`
+	Fields       []Field           `json:"fields"`
+	Result       []Field           `json:"result"`
+	Refusals     map[string]string `json:"refusals,omitempty"`
 }
 
 type ViewDescriptor struct {
@@ -27,6 +29,8 @@ type ViewDescriptor struct {
 	Kind     string   `json:"kind"`
 	Commands []string `json:"commands,omitempty"`
 }
+
+var ErrHookDecision = errors.New("plugin hook must return nil or a boolean")
 
 type HookDescriptor struct {
 	ID        string `json:"id"`
@@ -91,9 +95,50 @@ func CheckList(name string, values []string, valid func(string) bool) error {
 	return nil
 }
 
-var localID = regexp.MustCompile(`^[a-z][a-z0-9]*([-_][a-z0-9]+)*$`)
+const (
+	LocalIDPattern      = `^[a-z][a-z0-9]*([-_][a-z0-9]+)*$`
+	MaxLocalIDLength    = 64
+	MaxCommandTextRunes = 512
+)
 
-func ValidLocalID(id string) bool { return len(id) <= 64 && localID.MatchString(id) }
+var localID = regexp.MustCompile(LocalIDPattern)
+
+func ValidLocalID(id string) bool { return len(id) <= MaxLocalIDLength && localID.MatchString(id) }
+
+var ErrLegacyNeeds = errors.New("API 2 does not support needs; declare inputs and bind them on the node")
+
+// ValidateWorkflowDeclarations checks what a mode supports. Config validates
+// the subset of inputs bound to a particular workflow node.
+func (d Descriptor) ValidateWorkflowDeclarations() error {
+	validate := func(inputs, needs []string) error {
+		if d.APIVersion == 2 {
+			if len(needs) != 0 {
+				return ErrLegacyNeeds
+			}
+			return CheckList("inputs", inputs, ValidWorkflowInput)
+		}
+		if len(inputs) != 0 {
+			return errors.New("inputs require API 2")
+		}
+		for _, need := range needs {
+			if need != "worktree" && need != "commit" {
+				return fmt.Errorf("unknown need %q: use worktree or commit", need)
+			}
+		}
+		return nil
+	}
+	for _, w := range d.WaitModes {
+		if err := validate(w.Inputs, w.Needs); err != nil {
+			return fmt.Errorf("wait mode %q: %w", w.Mode, err)
+		}
+	}
+	for _, a := range d.Actions {
+		if err := validate(a.Inputs, nil); err != nil {
+			return fmt.Errorf("action %q: %w", a.Name, err)
+		}
+	}
+	return nil
+}
 
 func ValidWorkflowInput(s string) bool {
 	switch s {
@@ -111,11 +156,19 @@ func (c CommandDescriptor) Validate() error {
 		return fmt.Errorf("scope must be ticket or board; got %q", c.Scope)
 	}
 	plain := func(s string) bool {
-		return s != "" && strings.TrimSpace(s) == s && utf8.ValidString(s) && utf8.RuneCountInString(s) <= 512 &&
+		return s != "" && strings.TrimSpace(s) == s && utf8.ValidString(s) && utf8.RuneCountInString(s) <= MaxCommandTextRunes &&
 			plainDisplayText(s)
 	}
 	if c.Confirmation != "" && !plain(c.Confirmation) {
-		return fmt.Errorf("confirmation must be plain text of at most 512 characters")
+		return fmt.Errorf("confirmation must be plain text of at most %d characters", MaxCommandTextRunes)
+	}
+	for id, message := range c.Refusals {
+		if !ValidLocalID(id) {
+			return fmt.Errorf("refusals: invalid id %q", id)
+		}
+		if !plain(message) {
+			return fmt.Errorf("refusals[%q] must be nonblank plain text of at most %d characters without surrounding whitespace", id, MaxCommandTextRunes)
+		}
 	}
 	return CheckList("effects", c.Effects, plain)
 }

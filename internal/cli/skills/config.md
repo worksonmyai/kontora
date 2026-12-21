@@ -703,7 +703,7 @@ The daemon's dashboard and HTTP API.
 
 In legacy shared-token mode, the daemon token protects `/api/*` and `/ws/*`.
 Without a token in that mode most routes need no credentials. Plugin command
-invocation, request lookup, diagnostics, delivery inspection and redelivery
+invocation, request lookup, diagnostics, delivery inspection, redelivery and resolution
 still require authentication. With native Pocket ID, the HTTPS board requires
 a browser session even if no token is set.
 

@@ -81,6 +81,7 @@ for topics and ` + "`kontora skills show <topic> [SECTION]`" + ` to read them.
   To check what is active, use ` + "`kontora plugin list` and `kontora plugin catalog`" + `.
   Local descriptors do not prove what the daemon loaded. Never run a callback,
   invoke a plugin command or redeliver an event just to inspect it.
+  Use ` + "`kontora plugin deliveries`" + ` to inspect a quarantine without resolving it.
 - For the running value, read ` + "`kontora skills show cli \"kontora config\"`" + ` first.
   Run ` + "`kontora config get KEY`" + ` only if that section documents it.
   For Worker limit, the command is ` + "`kontora config get max_concurrent_agents`" + `.
@@ -118,7 +119,8 @@ var modeBriefs = map[string]string{
 		"approves it in the pane. Run the command you mean to run and wait for the answer. If it comes back refused, " +
 		"the user skipped it: report that and do not retry.",
 	config.AutonomyAuto: "This thread is in AUTO mode. Known reads and writes run without asking. " +
-		"Deletions and unclassified commands or tools are held for approval. Unsupported shell syntax, dynamic words, " +
+		"Deletions and unclassified commands or tools are held for approval. " +
+		"`kontora plugin resolve-delivery` requires human approval even with `--confirm`. Unsupported shell syntax, dynamic words, " +
 		"wrappers and unknown executables require approval. Make the change the user asked for and nothing beyond it.",
 }
 

@@ -79,8 +79,7 @@ func (v *vm) callResource(state *glua.LState, host pluginwire.Host, op string) (
 	return resources.Resource(ctx, op, input)
 }
 
-// ValidateResourceRequest checks the fields shared by live and scripted resource calls.
-// The daemon validates the options for each operation.
+// Leave write validation to the host so the daemon can record the outcome.
 func ValidateResourceRequest(op string, input json.RawMessage) error {
 	// Reject integers that Lua cannot read back before the daemon saves a request.
 	value, err := unmarshalLuaJSON(input)

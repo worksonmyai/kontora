@@ -1,3 +1,5 @@
+import { validTargetRevision, viewCommand } from './plugin_views.js';
+
 const structured = field => ['object', 'list', 'string_list'].includes(field.type);
 const sensitive = field => field.sensitive || field.fields?.some(sensitive) || (field.items && sensitive(field.items));
 const requestID = () => crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
@@ -116,6 +118,21 @@ const dialogMarkup = `
   </section>
 </template>`;
 
+function viewTargetCurrent(app, session) {
+  const { view, id, target, targetRevision } = session;
+  if (!view || !target) return true;
+  const binding = viewCommand(app, view, app.pluginModels[view.id], id, target);
+  return binding && binding.targetRevision === targetRevision;
+}
+
+function staleView(app) {
+  app.pluginDialog.status = 'failed';
+  app.pluginDialog.confirmed = false;
+  app.pluginDialog.fields = [];
+  app.pluginDialog.error = 'The ticket or command changed. Check the updated view and confirm the command again.';
+  return app.pluginInvalidate();
+}
+
 export function kontoraPluginCommands() {
   const receipts = new Map();
   let owner;
@@ -150,13 +167,14 @@ export function kontoraPluginCommands() {
       this.pluginDialog = null;
     },
 
-    async pluginOpenCommand(id, ticket, trigger) {
+    async pluginOpenCommand(id, ticket, trigger, binding) {
       if (this.pluginDialog || this.needsAuth || this._appDestroyed) return;
       const command = this.pluginCommands(ticket).find(c => c.id === id);
       if (!command || (ticket && !ticket.id)) return;
       const { board, revision } = this.pluginCatalog;
       const target = ticket?.id || '';
-      const session = owner = { board, revision, navigation: this._navigationSeq, lookup: new AbortController(),
+      const session = owner = { board, revision, id, target, view: binding?.view, targetRevision: binding?.targetRevision,
+        navigation: this._navigationSeq, lookup: new AbortController(),
         key: 'kontora-plugin:' + JSON.stringify([board, id, target]) };
       const saved = recall(session.key);
       const pending = saved && /^[a-zA-Z0-9_-]{1,128}$/.test(saved) ? saved : '';
@@ -169,15 +187,18 @@ export function kontoraPluginCommands() {
         if (target) {
           const catalog = await pluginRequest('catalog?ticket=' + encodeURIComponent(target), { signal: session.lookup.signal });
           if (!current(this, session)) return;
-          if (catalog.board !== board || catalog.revision !== revision || !catalog.target_revision ||
+          // Direct commands inspect the ticket here. A view already showed the user a specific revision.
+          if (!session.view) session.targetRevision = catalog.target_revision;
+          if (catalog.board !== board || catalog.revision !== revision || !validTargetRevision(session.targetRevision) ||
               !catalog.commands?.some(c => c.id === id && c.scope === 'ticket')) {
             throw new Error('The ticket or command changed. Refresh the page before trying again.');
           }
-          session.targetRevision = catalog.target_revision;
+          if (session.targetRevision !== catalog.target_revision || !viewTargetCurrent(this, session)) return staleView(this);
         }
         this.pluginDialog.status = 'ready';
       } catch (error) {
         if (!current(this, session)) return;
+        if (session.view && [404, 409].includes(error.status)) return staleView(this);
         this.pluginDialog.status = 'failed';
         this.pluginDialog.error = error.message;
       }
@@ -186,15 +207,16 @@ export function kontoraPluginCommands() {
     pluginRunCommand() {
       const dialog = this.pluginDialog;
       if (dialog?.status !== 'ready' || !current(this, owner) || (dialog.command.confirmation && !dialog.confirmed)) return;
+      if (!viewTargetCurrent(this, owner)) return staleView(this);
       let args;
       try { args = commandArgs(dialog.fields); } catch (error) { dialog.error = error.message; return; }
-      const { board, revision, targetRevision } = owner;
+      const { board, revision, id, target, targetRevision } = owner;
       dialog.request = requestID();
       remember(owner.key, dialog.request);
       dialog.fields = [];
-      return this._pluginSubmit('run', { board, revision, source: 'primary', command: dialog.command.id, args,
+      return this._pluginSubmit('run', { board, revision, source: 'primary', command: id, args,
         request_id: dialog.request, confirmed: dialog.confirmed,
-        ...(dialog.ticket && { ticket: dialog.ticket, target_revision: targetRevision }) });
+        ...(target && { ticket: target, target_revision: targetRevision }) });
     },
 
     pluginCheckCommand() {
@@ -221,12 +243,14 @@ export function kontoraPluginCommands() {
         }
         dialog.status = response.status;
         if (dialog.status !== 'uncertain') remember(session.key, null);
+        if (session.view && dialog.status === 'failed' && response.error?.code === 'conflict') return staleView(this);
         dialog.error = response.error?.message || (dialog.status === 'failed' ? 'Command failed.' : '');
         if (response.result != null) dialog.result = JSON.stringify(response.result, null, 2);
       } catch (error) {
         if (!current(this, session)) return;
         const rejected = body && error.rejected;
         if (rejected) remember(session.key, null);
+        if (rejected && session.view && error.status === 409) return staleView(this);
         dialog.status = rejected ? 'failed' : 'uncertain';
         dialog.error = error.message;
         if (rejected) return;

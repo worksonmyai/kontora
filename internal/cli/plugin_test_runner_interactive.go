@@ -51,13 +51,19 @@ func (r *pluginTestRunner) command(ctx context.Context, step fixture.Step) error
 	if err != nil {
 		return fmt.Errorf("command args: %w", err)
 	}
-	if input.Inspection != nil && !r.matchesControl(ctx, input.Inspection, id, input.TicketID, input.Revision, args) {
-		return r.seq.CheckStep(ctx, step, nil, errors.New("command does not match the inspected view control"))
-	}
-	out, err := r.invoke(ctx, "command", id, map[string]any{
+	callback := map[string]any{
 		"args": args, "request_id": input.RequestID, "ticket_id": input.TicketID, "revision": input.Revision,
 		"source": "primary", "board": input.Board,
-	})
+	}
+	if input.Inspection != nil {
+		if !r.matchesControl(ctx, input.Inspection, id, input.TicketID, input.Revision, args) {
+			return r.seq.CheckStep(ctx, step, nil, errors.New("command does not match the inspected view control"))
+		}
+		if r.inspected.review != nil {
+			callback["review"] = r.inspected.review
+		}
+	}
+	out, err := r.invoke(ctx, "command", id, callback)
 	if err != nil {
 		if refusal, ok := err.(*pluginwire.CommandRefusal); ok {
 			err = refusal.Public(desc)
@@ -106,6 +112,7 @@ type fixtureView struct {
 	snapshot         json.RawMessage
 	allowed          map[string]bool
 	detail, revision string
+	review           *pluginwire.ReviewReport
 	components       []pluginwire.Component
 }
 
@@ -122,7 +129,7 @@ func (r *pluginTestRunner) view(ctx context.Context, step fixture.Step) error {
 	if err := decodeFixtureObject(r.seq.Input, "input", &input); err != nil {
 		return err
 	}
-	allowed, err := r.viewTickets(input.Tickets, desc.Kind)
+	allowed, err := r.viewTickets(input.Tickets, desc)
 	if err != nil {
 		return err
 	}
@@ -137,7 +144,8 @@ func (r *pluginTestRunner) view(ctx context.Context, step fixture.Step) error {
 	view := &fixtureView{desc: desc, snapshot: snapshot, allowed: allowed}
 	switch desc.Kind {
 	case "ticket_panel", "ticket_tab", "workflow_evidence":
-		view.detail, view.revision = input.Tickets[0].ID, input.Tickets[0].Revision
+		row := input.Tickets[0]
+		view.detail, view.revision, view.review = row.ID, row.Revision, row.Review
 	}
 	model, err := r.renderView(ctx, view, nil)
 	if err == nil {
@@ -177,6 +185,13 @@ func (r *pluginTestRunner) matchesControl(ctx context.Context, inspection *plugi
 		pluginwire.ValidateControlArgs(control, args) != nil {
 		return false
 	}
+	if view.review != nil {
+		if inspection.ReportID != view.review.ID || ticketID != view.detail {
+			return false
+		}
+	} else if inspection.ReportID != "" {
+		return false
+	}
 	var targets []string
 	if view.detail != "" {
 		targets = []string{view.detail}
@@ -193,7 +208,25 @@ func (r *pluginTestRunner) matchesControl(ctx context.Context, inspection *plugi
 	return err == nil && current.TargetRevisions[ticketID] == revision && inspection.Matches(current.Components, view.desc.Kind, ticketID)
 }
 
-func (r *pluginTestRunner) viewTickets(rows []pluginwire.ViewTicket, kind string) (map[string]bool, error) {
+func validateFixtureReview(t *pluginwire.ViewTicket, desc pluginwire.ViewDescriptor) error {
+	report := t.Review
+	if !slices.Contains(desc.Features, "review_report") {
+		if report != nil {
+			return errors.New("ticket review requires the review_report view feature")
+		}
+		return nil
+	}
+	if report == nil || report.ID == "" || report.Run < 0 || report.Stage == "" || report.Project == "" || t.Revision == "" {
+		return errors.New("review_report requires a ticket revision and review with id, run, stage and project")
+	}
+	if ref := report.External; ref != nil && (ref.Repository == "" || ref.ReviewID == "") {
+		return errors.New("review.external requires repository and review_id")
+	}
+	return nil
+}
+
+func (r *pluginTestRunner) viewTickets(rows []pluginwire.ViewTicket, desc pluginwire.ViewDescriptor) (map[string]bool, error) {
+	kind := desc.Kind
 	detail := kind == "ticket_panel" || kind == "ticket_tab" || kind == "workflow_evidence"
 	if detail && len(rows) != 1 || kind == "card_badge" && (len(rows) == 0 || len(rows) > 100) {
 		return nil, errors.New("wrong number of tickets for view kind")
@@ -211,6 +244,9 @@ func (r *pluginTestRunner) viewTickets(rows []pluginwire.ViewTicket, kind string
 		if !detail && t.Revision != "" || t.History != nil && (!detail || !slices.Contains(grants, "runs.read")) ||
 			t.GraphExecution != nil && (!detail || !slices.Contains(grants, "workflows.read")) {
 			return nil, errors.New("ticket evidence is outside the view scope or grants")
+		}
+		if err := validateFixtureReview(t, desc); err != nil {
+			return nil, err
 		}
 		t.Source = "primary"
 		allowed[t.ID] = true

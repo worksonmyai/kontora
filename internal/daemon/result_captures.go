@@ -2,7 +2,10 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/worksonmyai/kontora/internal/runoutput"
 	"github.com/worksonmyai/kontora/internal/session"
@@ -26,7 +29,26 @@ func (d *Daemon) OpenTicketCapture(_ context.Context, ticketID, invocationID, ca
 	}
 	t := st.Ticket
 	for i, h := range t.History {
-		if h.InvocationID != invocationID || t.IsImportedHistory(i) || h.RunOutcome != ticket.RunOutcomeComplete {
+		if t.IsImportedHistory(i) {
+			continue
+		}
+		// Only legacy reviews use the report ID in place of an invocation.
+		key := h.InvocationID
+		if key == "" && h.Review != nil {
+			key = h.Review.ID
+		}
+		if key != invocationID {
+			continue
+		}
+		if r := h.Review; r != nil && (captureID == r.Markdown || slices.Contains(r.Images, captureID)) {
+			files, err := verifiedReviewFiles(cfg, t, h)
+			if err != nil {
+				return "", runoutput.Capture{}, web.ErrTicketNotFound
+			}
+			file := files[captureID]
+			return file.path, file.capture, nil
+		}
+		if h.InvocationID == "" || h.RunOutcome != ticket.RunOutcomeComplete {
 			continue
 		}
 		for _, c := range h.Captures {
@@ -39,6 +61,11 @@ func (d *Daemon) OpenTicketCapture(_ context.Context, ticketID, invocationID, ca
 					return "", runoutput.Capture{}, web.ErrTicketNotFound
 				}
 				resultPath = actionPathsFor(cfg, t.ID, h.Action.ID).result
+			}
+			// Stripping or changing review metadata must not turn a protected
+			// graph file back into an ordinary result capture.
+			if _, err := os.Lstat(graphReviewMarker(resultPath, captureID)); !errors.Is(err, os.ErrNotExist) {
+				return "", runoutput.Capture{}, web.ErrTicketNotFound
 			}
 			path, err := session.CapturePath(resultPath, c)
 			if err != nil {

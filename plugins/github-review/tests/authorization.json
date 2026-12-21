@@ -1,0 +1,75 @@
+{
+  "version": 2,
+  "clock": "2026-01-02T03:04:05Z",
+  "grants": ["tickets.read", "config.read", "state.read", "state.write", "provider.http:github"],
+  "steps": [
+    {
+      "method": "command", "id": "refresh",
+      "input": {"request_id": "no-inspection", "ticket_id": "demo-1", "revision": "v1"},
+      "result": {"status": "unavailable"}
+    },
+    {
+      "method": "view", "id": "checks",
+      "input": {"tickets": [{"id": "demo-1", "revision": "v1", "title": "https://github.com/org/demo/pull/42", "branch": "pr-42", "review": {
+        "id": "unbound", "project": "demo", "project_revision": "config-1", "stage": "build", "run": 0
+      }}]},
+      "result": {"components": [
+        {"type": "text", "text": "Checks unavailable: no valid pull request"}
+      ]}
+    },
+    {
+      "method": "view", "id": "checks",
+      "input": {"tickets": [{"id": "demo-1", "revision": "v1", "review": {
+        "id": "bad-pr", "project": "demo", "project_revision": "config-1", "stage": "build", "run": 0,
+        "external": {"repository": "org/demo", "review_id": "42/../43"}
+      }}]},
+      "result": {"components": [
+        {"type": "text", "text": "Checks unavailable: no valid pull request"}
+      ]}
+    },
+    {
+      "method": "view", "id": "checks",
+      "input": {"tickets": [{"id": "demo-1", "revision": "v1", "review": {
+        "id": "report-a", "project": "demo", "project_revision": "f8bec65f3a3fb50a343aed9af51ef781611575c317358062ae1b0ec27d2b1b79", "stage": "build", "run": 0,
+        "external": {"repository": "org/demo", "review_id": "42"}
+      }}]},
+      "result": {"components": [
+        {"type": "text", "text": "Not fetched"},
+        {"type": "button", "ticket": "demo-1", "command": "github-review/refresh", "label": "Refresh checks"}
+      ]}
+    },
+    {
+      "method": "command", "id": "refresh",
+      "input": {"request_id": "mapping-removed", "ticket_id": "demo-1", "revision": "v1", "inspection": {
+        "view": "github-review/checks", "tickets": ["demo-1"], "report_id": "report-a",
+        "control": {"type": "button", "ticket": "demo-1", "command": "github-review/refresh", "label": "Refresh checks"}
+      }},
+      "expect": [
+        {"op": "projects.list", "request": {}, "result": [{"name": "demo", "review_evidence": true}, {"name": "other", "review_evidence": true, "github_repo": "org/demo"}]}
+      ],
+      "result": {"status": "unavailable"}
+    },
+    {
+      "method": "command", "id": "refresh",
+      "input": {"request_id": "mapping-changed", "ticket_id": "demo-1", "revision": "v1", "inspection": {
+        "view": "github-review/checks", "tickets": ["demo-1"], "report_id": "report-a",
+        "control": {"type": "button", "ticket": "demo-1", "command": "github-review/refresh", "label": "Refresh checks"}
+      }},
+      "expect": [
+        {"op": "projects.list", "request": {}, "result": [{"name": "demo", "review_evidence": true, "github_repo": "org/other"}]}
+      ],
+      "result": {"status": "unavailable"}
+    },
+    {
+      "method": "command", "id": "refresh",
+      "input": {"request_id": "opt-out", "ticket_id": "demo-1", "revision": "v1", "inspection": {
+        "view": "github-review/checks", "tickets": ["demo-1"], "report_id": "report-a",
+        "control": {"type": "button", "ticket": "demo-1", "command": "github-review/refresh", "label": "Refresh checks"}
+      }},
+      "expect": [
+        {"op": "projects.list", "request": {}, "result": [{"name": "demo", "review_evidence": false, "github_repo": "org/demo"}]}
+      ],
+      "result": {"status": "unavailable"}
+    }
+  ]
+}

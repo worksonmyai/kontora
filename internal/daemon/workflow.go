@@ -758,6 +758,7 @@ func changedWorkflowExecutionFields(before, after executionIdentity) []string {
 		{"running_status", before.runningStatus != after.runningStatus},
 		{"annotation_return_status", before.annotation != after.annotation},
 		{"attempt", before.attempt != after.attempt},
+		{"created", before.created != after.created},
 		{"started_at", before.started != after.started},
 		{"kontora", before.kontora != after.kontora},
 		{"inputs", before.inputs != after.inputs},
@@ -789,11 +790,13 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 	}
 	capture := freezeWorkflowCheckLog(cfg, log, t, node, run)
 	var hookWarnings []string
+	endHooksSucceeded := false
 	if stageStartCompleted && task.Err() == nil && d.executionCurrent(task, t, path) {
 		var hookErr error
 		hookWarnings, hookErr = d.runHooksWithWarnings(task, cfg, log, hook.Context{Event: config.HookStageEnd,
 			TicketID: t.ID, TicketFile: path, Worktree: p.wtPath, RepoPath: p.repoPath, Branch: t.Branch,
 			Stage: node.ID, Agent: p.agentName, ExitCode: new(run.Result.ExitCode), RunOutcome: run.Outcome})
+		endHooksSucceeded = hookErr == nil
 		applyGraphEndHookError(log, node, &run, hookErr)
 	}
 	if ordinaryReservationRetained(task) {
@@ -827,12 +830,16 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 	} else if result, ok := after.State.PluginResults[node.ID]; ok && result.InvocationID == rec.Invocation.ID {
 		run.AcceptedResult = &result
 	}
+	if err := d.collectGraphReview(task, t, p, node, &run, endHooksSucceeded, after.Rejected); err != nil {
+		d.pauseInterruptedWorkflow(task, cfg, t, path, p, node, run)
+		return
+	}
 	finish := func(saved *ticket.Ticket) {
 		// Recovery invokes this callback after commit, when the task context may already be cancelled.
 		d.recordValidatedRun(context.WithoutCancel(root), node.ID, p.agentName, saved.Pipeline, run)
 		d.finishWorkflowExit(root, saved, p, node, run)
 	}
-	saved, err := d.patchFinalExecution(context.WithoutCancel(task), t, path, rec, func(current *ticket.Ticket) error {
+	saved, err := d.patchAgentExit(context.WithoutCancel(task), cfg, t, path, &run, func(current *ticket.Ticket) error {
 		if h := after.State.Handoff; capture != nil && !after.Rejected && h != nil && h.Check != nil && h.InvocationID == rec.Invocation.ID {
 			h.Check = capture
 		}

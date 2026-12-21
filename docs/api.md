@@ -427,6 +427,8 @@ with changed input returns `409`. Never issue a new ID just to recover a respons
 | `ticket_panel`, `ticket_tab`, `workflow_evidence` | Exactly one primary ticket ID. |
 | `page`, `board_filter`, `queue`, `today_widget`, `settings`, `command_menu` | Omit. |
 
+For a `workflow_evidence` view with the `review_report` feature, also send `"report_id":"<history[].review.id>"`. Omit it for other views. This placement is local only. For a returned control, copy the same ID into `inspection.report_id` alongside the original `view`, `tickets` and `control`. Keep the opaque `control.report_binding` from that response. If the view returns `expires_at` (Unix seconds), mark the snapshot stale at that time, even while the pane stays open. The daemon rechecks the primary ticket, revision, report and project at dispatch. Never supply a repository or URL as the target. Discard responses after switching reports, even on the same ticket.
+
 The response contains `components` and, for ticket commands, a `target_revisions` map keyed by ticket ID.
 Use the revision from that response for `target_revision`. Never replace it with a newer catalog value.
 If the revision is missing or stale, refresh the view and ask for confirmation again.
@@ -1141,7 +1143,7 @@ Kontora removes the worktree.
 | `GET /api/tickets/{id}/runs/{invocation}/files/{capture}` | Download a captured file. Add `?view=1` to show a PNG, JPEG, GIF, WebP, MP4 or WebM file inline. |
 
 The daemon serves a capture only if the ticket is on its primary board, a local
-(not imported) complete history entry with that `invocation_id` lists it, and
+(not imported) successful history entry with the matching run key lists it, and
 the bytes still match its size and SHA-256. Otherwise it returns `404`. The
 bytes, not the reported media type, decide whether `?view=1` is inline; every
 other file is `application/octet-stream` with `Content-Disposition:
@@ -1149,6 +1151,15 @@ attachment`. Responses carry `Content-Security-Policy: default-src 'none';
 sandbox`, `Cache-Control: no-store` and `X-Kontora-SHA256`. The route needs the
 web token. See the [result contract](cli.md#delivery-outputs)
 for validation rules and upgrade and rollback instructions.
+
+**Saved review evidence.** Ticket detail can include `history[].review` with `id`, `project`, `recorded_at`, optional observed `head` and optional `external` (`repository` and a string `review_id`). `markdown` and optional `images[]` are capture IDs, not paths. Use the file route above for each ID from the selected row:
+
+| Run | `{invocation}` | Capture metadata |
+|-----|----------------|------------------|
+| Graph | `history[].invocation_id` | `history[].captures` |
+| Legacy | `history[].review.id` | `history[].review.captures` |
+
+Every review file read requires a local receipt matching the ticket and run. A deleted or replaced ticket, imported history, missing receipt or any missing or corrupt report file yields `404`. Don't substitute another run. Checks use [plugin views](#plugin-views) and commands, not a separate checks endpoint.
 
 Wait-capable `graph_execution` also exposes `wait`, `wake`, `wake_count`, and
 `continuation`. Detail includes `wait_history` and retained evidence from previous executions.

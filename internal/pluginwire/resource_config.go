@@ -45,6 +45,7 @@ type AgentInfo struct {
 }
 
 type ProjectInfo struct {
+	ReviewEvidence    bool     `json:"review_evidence"`
 	GitHubRepo        string   `json:"github_repo,omitempty"`
 	Name              string   `json:"name"`
 	Path              string   `json:"path"`

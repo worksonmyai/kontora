@@ -19,9 +19,9 @@ func TestPluginSchemaViewControls(t *testing.T) {
 	require.NoError(t, json.Unmarshal(out.Bytes(), &s))
 	require.Contains(t, s.Features, "view_controls")
 	view := s.Defs["ViewDescriptor"]
-	require.Equal(t, []string{"view_controls"}, view.Properties["features"].Items.Enum)
+	require.Equal(t, []string{"view_controls", "review_report"}, view.Properties["features"].Items.Enum)
 	require.Equal(t, []string{"pick"}, view.Properties["commands"].Items.Enum)
-	require.Equal(t, view.Properties["features"].Items.Enum, s.Descriptor.Views[0].Features)
+	require.Equal(t, []string{"view_controls"}, s.Descriptor.Views[0].Features)
 	var supported []string
 	for _, kind := range view.Properties["kind"].Enum {
 		d := pluginwire.ViewDescriptor{ID: "test", Kind: kind, Label: "Test", Features: []string{"view_controls"}}
@@ -55,7 +55,7 @@ func TestPluginSchemaViewControls(t *testing.T) {
 	out.Reset()
 	require.NoError(t, PluginSchema(t.Context(), &out, "", path, true))
 	for _, line := range []string{
-		`---@field features? "view_controls"[]`, `---@field actions? Kontora.RowAction_pick[]`,
+		`---@field features? ("view_controls"|"review_report")[]`, `---@field actions? Kontora.RowAction_pick[]`,
 		`---@field row integer`, `---@field command "pick"`, `---@field preset? Kontora.ControlPreset_pick`,
 		`---@field choices? Kontora.ControlChoices_pick`, `---@field disabled_reason? string`,
 		`---@field channel? ("beta"|"stable")[]`, `---@field page_size? integer`,

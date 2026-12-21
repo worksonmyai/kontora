@@ -129,7 +129,9 @@ func sampleDevViews(plugin registry.InteractivePlugin) []fixture.Step {
 	steps := make([]fixture.Step, len(plugin.Descriptor.Views))
 	for i, view := range plugin.Descriptor.Views {
 		steps[i] = fixture.Step{Method: "view", ID: view.ID}
-		if slices.Contains(plugin.Grants, "tickets.read") {
+		if slices.Contains(view.Features, "review_report") {
+			steps[i].Input = json.RawMessage(`{"tickets":[{"id":"demo-1","title":"Check the release","status":"todo","revision":"v1","review":{"id":"review-demo","run":0,"stage":"build","project":"demo"}}]}`)
+		} else if slices.Contains(plugin.Grants, "tickets.read") {
 			steps[i].Input = json.RawMessage(`{"tickets":[{"id":"demo-1","title":"Check the release","status":"todo"}]}`)
 		}
 	}

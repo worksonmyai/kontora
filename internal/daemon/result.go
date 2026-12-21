@@ -159,6 +159,7 @@ type executionTransition struct {
 	Summary      string              `json:"summary"`
 	FinalSummary string              `json:"final_summary,omitempty"`
 	History      ticket.HistoryEntry `json:"history"`
+	ReviewOwner  string              `json:"review_owner,omitempty"`
 	GraphState   *ticket.GraphState  `json:"graph_state,omitempty"`
 	// SupervisorState replays a supervisor turn's saved wait and decisions.
 	SupervisorState *ticket.SupervisorState `json:"supervisor_state,omitempty"`
@@ -726,6 +727,12 @@ func persistTransition(cfg *config.Config, rec *executionRecord, t *ticket.Ticke
 	}
 	rec.Transition = &executionTransition{Status: t.Status, Stage: t.Stage, Attempt: t.Attempt,
 		CompletedAt: t.CompletedAt, LastError: t.LastError, Summary: t.Summary, FinalSummary: t.FinalSummary, History: row, GraphState: t.GraphState.Clone()}
+	if row.Review != nil {
+		rec.Transition.ReviewOwner = reviewOwner(cfg, t)
+		if rec.Transition.ReviewOwner == "" {
+			return errExecutionChanged
+		}
+	}
 	if rec.Invocation.Version == session.SupervisorResultVersion {
 		rec.Transition.SupervisorState = t.SupervisorState.Clone()
 	}
@@ -739,15 +746,34 @@ func retireExecution(cfg *config.Config, rec *executionRecord) {
 	}
 }
 
-func appendRunHistory(t *ticket.Ticket, run agentRun, agent, stage string, index int) {
-	if run.Execution == nil {
-		return
+func (run agentRun) canPublishLegacyReview() bool {
+	return run.ReviewStage != "" && run.Result.ExitCode == 0 && run.Result.Interruption == nil &&
+		!run.ForcePause && (run.Outcome == "" || run.Outcome == "complete")
+}
+
+// Once a standalone stage has local evidence, record later runs even when
+// they submit nothing. Otherwise the previous report still looks current.
+func (run agentRun) recordsHistory(t *ticket.Ticket, stage string) bool {
+	if run.Execution != nil || run.Review != nil {
+		return true
 	}
-	id := run.Execution.Invocation.ID
-	for _, h := range t.History {
-		if h.InvocationID == id {
-			return
+	for i, h := range t.History {
+		if !t.IsImportedHistory(i) && h.Stage == stage && h.Review != nil {
+			return true
 		}
+	}
+	return false
+}
+
+func appendRunHistory(t *ticket.Ticket, run agentRun, agent, stage string, index int) {
+	if run.Execution != nil {
+		for _, h := range t.History {
+			if h.InvocationID == run.Execution.Invocation.ID {
+				return
+			}
+		}
+	} else if !run.recordsHistory(t, stage) {
+		return
 	}
 	_ = t.SetField("history", append(t.History, *newRunHistory(t, run, agent, stage, index)))
 }
@@ -763,7 +789,16 @@ func newRunHistory(t *ticket.Ticket, run agentRun, agent, stage string, index in
 	h := ticket.HistoryEntry{Stage: stage, Agent: agent, Run: index, Model: run.Model, Effort: run.Effort,
 		ExitCode: run.Result.ExitCode, StartedAt: &started, CompletedAt: &ended,
 		Summary: runSummary(t.Summary, run.FinalMessage), SessionKind: run.SessionKind, SessionRef: run.SessionRef, RawLogID: run.RawLogID,
-		RunOutcome: ticket.RunOutcome(run.Outcome), OutcomeReason: run.OutcomeReason, InvocationID: run.Execution.Invocation.ID}
+		Review: run.Review}
+	if run.Execution == nil {
+		// Do not invent a verified completion. A fatal hook still needs to
+		// emit stage.failed even if the runner itself exited successfully.
+		if t.Status == ticket.StatusPaused && h.ExitCode == 0 {
+			h.RunOutcome, h.OutcomeReason = ticket.RunOutcomeFailed, t.LastError
+		}
+		return &h
+	}
+	h.RunOutcome, h.OutcomeReason, h.InvocationID = ticket.RunOutcome(run.Outcome), run.OutcomeReason, run.Execution.Invocation.ID
 	h.Verdict, h.NextStep, h.Wait = run.Verdict, run.NextStep, run.WaitState.Clone()
 	if run.Outcome == "complete" && !run.ForcePause {
 		h.Outputs = run.Outputs.Clone()
@@ -1060,6 +1095,9 @@ func (d *Daemon) finishRecoveredExecutionLocked(t *ticket.Ticket, path string, r
 			return nil
 		}
 	}
+	if rec.reviewOwnerChanged(cfg, t) {
+		return d.pauseGraphRecoveryLocked(t, path, rec, "workflow recovery: review ticket generation changed; inspect before Retry", false)
+	}
 	if rec.GraphBefore != nil && (rec.Phase != "transition" || rec.Transition == nil || rec.Transition.GraphState == nil ||
 		(!executionMatches(t, rec) && !preparingExecutionMatches(t, rec))) {
 		return d.pauseGraphRecoveryLocked(t, path, rec, interruptedWorkflowRecoveryReason(t, rec), false)
@@ -1260,12 +1298,14 @@ func (d *Daemon) reconcileMovedOpenWorkflowLocked(t *ticket.Ticket, path string,
 	*t = *current
 	if rec.Phase != "recovery_required" {
 		// The move superseded the old binding's result, even if a report exists.
+		previous := rec.Transition
 		rec.Phase, rec.Transition = "recovery_required", nil
 		if err := saveExecution(d.config(), rec); err != nil {
 			d.ticketLog(t.ID).Error("workflow recovery: save journal", "err", err)
 			d.reserveRecoveredExecutionLocked(t)
 			return nil
 		}
+		d.releaseSupersededReview(current, rec, previous)
 	}
 	if current.LastError == "" {
 		next := current.Clone()
@@ -1314,12 +1354,14 @@ func (d *Daemon) pauseGraphRecoveryLocked(t *ticket.Ticket, path string, rec *ex
 			rec.RunnerTermination = process.TerminationUnknown
 		}
 	}
+	previous := rec.Transition
 	rec.Phase = "recovery_required"
 	if err := saveExecution(d.config(), rec); err != nil {
 		d.ticketLog(t.ID).Error("workflow recovery: save journal", "err", err)
 		d.reserveRecoveredExecutionLocked(t)
 		return nil
 	}
+	d.releaseSupersededReview(current, rec, previous)
 	*t = *current.Clone()
 	_ = t.SetField("status", string(ticket.StatusPaused))
 	_ = t.SetField("last_error", reason)

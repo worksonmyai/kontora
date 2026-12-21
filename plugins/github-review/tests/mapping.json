@@ -1,0 +1,69 @@
+{
+  "version": 2,
+  "clock": "2026-01-02T03:04:05Z",
+  "grants": ["tickets.read", "config.read", "state.read", "state.write", "provider.http:github"],
+  "steps": [
+    {
+      "method": "view", "id": "checks",
+      "input": {"tickets": [{"id": "demo-1", "revision": "v1", "review": {
+        "id": "report-a", "project": "demo", "project_path": "/work/demo", "project_revision": "mapping-1", "provider_revision": "first",
+        "stage": "build", "run": 0, "external": {"repository": "org/demo", "review_id": "42"}
+      }}]},
+      "result": {"components": [
+        {"type": "text", "text": "Not fetched"},
+        {"type": "button", "ticket": "demo-1", "command": "github-review/refresh", "label": "Refresh checks"}
+      ]}
+    },
+    {
+      "method": "command", "id": "refresh",
+      "input": {"request_id": "primary-limit", "ticket_id": "demo-1", "revision": "v1", "inspection": {
+        "view": "github-review/checks", "tickets": ["demo-1"], "report_id": "report-a",
+        "control": {"type": "button", "ticket": "demo-1", "command": "github-review/refresh", "label": "Refresh checks"}
+      }},
+      "expect": [
+        {"op": "projects.list", "request": {}, "result": [{"name": "demo", "resolved_path": "/work/demo", "review_evidence": true, "github_repo": "org/demo"}]},
+        {"op": "http.request", "request": {"provider": "github", "method": "GET", "path": "/repos/org/demo/pulls/42", "headers": {}, "body": ""},
+          "result": {"status": 403, "headers": {"X-RateLimit-Remaining": ["0"], "X-RateLimit-Reset": ["1767326645"]}, "body": "{}"}},
+        {"op": "projects.list", "request": {}, "result": [{"name": "demo", "resolved_path": "/work/demo", "review_evidence": true, "github_repo": "org/demo"}]}
+      ],
+      "result": {"status": "unavailable"}
+    },
+    {
+      "method": "command", "id": "refresh", "advance": "61s",
+      "input": {"request_id": "still-limited", "ticket_id": "demo-1", "revision": "v1", "inspection": {
+        "view": "github-review/checks", "tickets": ["demo-1"], "report_id": "report-a",
+        "control": {"type": "button", "ticket": "demo-1", "command": "github-review/refresh", "label": "Refresh checks"}
+      }},
+      "expect": [
+        {"op": "projects.list", "request": {}, "result": [{"name": "demo", "resolved_path": "/work/demo", "review_evidence": true, "github_repo": "org/demo"}]}
+      ],
+      "result": {"status": "unavailable"}
+    },
+    {
+      "method": "view", "id": "checks",
+      "input": {"tickets": [{"id": "demo-1", "revision": "v1", "review": {
+        "id": "report-a", "project": "demo", "project_path": "/work/demo", "project_revision": "mapping-1", "provider_revision": "second",
+        "stage": "build", "run": 0, "external": {"repository": "org/demo", "review_id": "42"}
+      }}]},
+      "result": {"components": [
+        {"type": "text", "text": "Not fetched"},
+        {"type": "button", "ticket": "demo-1", "command": "github-review/refresh", "label": "Refresh checks"}
+      ]}
+    },
+    {
+      "method": "command", "id": "refresh",
+      "input": {"request_id": "moved-after-pull", "ticket_id": "demo-1", "revision": "v1", "inspection": {
+        "view": "github-review/checks", "tickets": ["demo-1"], "report_id": "report-a",
+        "control": {"type": "button", "ticket": "demo-1", "command": "github-review/refresh", "label": "Refresh checks"}
+      }},
+      "expect": [
+        {"op": "projects.list", "request": {}, "result": [{"name": "demo", "resolved_path": "/work/demo", "review_evidence": true, "github_repo": "org/demo"}]},
+        {"op": "http.request", "request": {"provider": "github", "method": "GET", "path": "/repos/org/demo/pulls/42", "headers": {}, "body": ""},
+          "result": {"status": 200, "headers": {}, "body": "{\"head\":{\"sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}"}},
+        {"op": "projects.list", "request": {}, "result": [{"name": "demo", "resolved_path": "/elsewhere", "review_evidence": true, "github_repo": "org/demo"}]},
+        {"op": "projects.list", "request": {}, "result": [{"name": "demo", "resolved_path": "/elsewhere", "review_evidence": true, "github_repo": "org/demo"}]}
+      ],
+      "result": {"status": "unavailable"}
+    }
+  ]
+}

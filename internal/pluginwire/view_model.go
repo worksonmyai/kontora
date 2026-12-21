@@ -18,7 +18,26 @@ import (
 	"unicode/utf8"
 )
 
+// ReviewReport identifies the selected accepted report without exposing its contents or files.
+type ReviewReport struct {
+	ProjectRevision  string           `json:"project_revision,omitempty"`
+	ProviderRevision string           `json:"provider_revision,omitempty"`
+	ProjectPath      string           `json:"project_path,omitempty"` // Only for commands with config.read.
+	ID               string           `json:"id"`
+	Run              int              `json:"run"` // Zero-based within the stage.
+	Stage            string           `json:"stage"`
+	Project          string           `json:"project"`
+	Head             string           `json:"head,omitempty"`
+	External         *ReviewReference `json:"external,omitempty"`
+}
+
+type ReviewReference struct {
+	Repository string `json:"repository"`
+	ReviewID   string `json:"review_id"`
+}
+
 type ViewTicket struct {
+	Review         *ReviewReport  `json:"review,omitempty"`
 	ID             string         `json:"id"`
 	Source         string         `json:"source"`
 	Title          string         `json:"title"`
@@ -149,6 +168,9 @@ func decodeView(data json.RawMessage, desc ViewDescriptor, tickets map[string]bo
 	if model.Components == nil {
 		return ViewModel{}, errors.New("view requires a components array")
 	}
+	if model.ExpiresAt < 0 || model.ExpiresAt != 0 && !slices.Contains(desc.Features, "review_report") {
+		return ViewModel{}, errors.New("expires_at requires a review report and a positive Unix timestamp")
+	}
 	plugin, id, _ := strings.Cut(desc.ID, "/")
 	if plugin == "" || !plainDisplayText(plugin) || !ValidLocalID(id) {
 		return ViewModel{}, errors.New("view ID must be qualified")
@@ -177,7 +199,7 @@ func decodeView(data json.RawMessage, desc ViewDescriptor, tickets map[string]bo
 // RevalidateView checks a daemon response against the client's snapshot. Only
 // command qualification and inherited ticket IDs can extend the Lua byte budget.
 func RevalidateView(response ViewResponse, desc ViewDescriptor, commands []CommandDescriptor, detail string, tickets map[string]bool) (ViewResponse, error) {
-	data, err := json.Marshal(ViewModel{Components: response.Components})
+	data, err := json.Marshal(ViewModel{Components: response.Components, ExpiresAt: response.ExpiresAt})
 	if err != nil {
 		return ViewResponse{}, err
 	}
@@ -205,6 +227,15 @@ func RevalidateView(response ViewResponse, desc ViewDescriptor, commands []Comma
 		return ViewResponse{}, err
 	}
 	return BindView(model, desc, commands, detail, response.TargetRevisions), nil
+}
+
+// BindReportControls stamps all controls, including table actions, after Lua validation.
+func (v ViewResponse) BindReportControls(binding string) {
+	walkView(v.Components, "", 1, func(c *Component, _ string) {
+		if c.isControl() {
+			c.ReportBinding = binding
+		}
+	})
 }
 
 func viewTicketCommands(desc ViewDescriptor, commands []CommandDescriptor) map[string]bool {
@@ -235,7 +266,7 @@ func walkView(items []Component, parent string, depth int, visit func(*Component
 // BindView resolves controls in a validated model. A row action always names its
 // own ticket. Other queue controls must match the selected list entry.
 func BindView(model ViewModel, desc ViewDescriptor, commands []CommandDescriptor, detail string, revisions map[string]string) ViewResponse {
-	out := ViewResponse{Components: model.Components}
+	out := ViewResponse{Components: model.Components, ExpiresAt: model.ExpiresAt}
 	ticketCommands := viewTicketCommands(desc, commands)
 	bind := func(id string) {
 		if rev := revisions[id]; id != "" && len(ticketCommands) != 0 && validCallbackText(rev) {
@@ -302,6 +333,9 @@ func (v viewValidator) components(items []Component, depth int) error {
 }
 
 func (v viewValidator) component(c *Component) error {
+	if c.ReportBinding != "" {
+		return errors.New("report binding is assigned by the host")
+	}
 	switch c.Tone {
 	case "", "ok", "warn", "error", "neutral":
 	default:

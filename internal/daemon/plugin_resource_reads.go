@@ -8,12 +8,15 @@ import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/automation"
+	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
@@ -358,10 +361,18 @@ func pluginWorkflowInfo(op string, info web.TicketInfo) any {
 func (d *Daemon) pluginListConfig(op string) (any, error) {
 	switch op {
 	case "projects.list":
-		projects := d.GetConfig().Projects
-		rows := make([]pluginwire.ProjectInfo, len(projects))
-		for i, p := range projects {
-			rows[i] = pluginwire.ProjectInfo(p)
+		// The web config can infer a repository from the project key. Plugins
+		// need the explicit mapping and opt-in from the same config snapshot.
+		projects := d.config().Projects
+		rows := make([]pluginwire.ProjectInfo, 0, len(projects))
+		for _, name := range slices.Sorted(maps.Keys(projects)) {
+			p := projects[name]
+			rows = append(rows, pluginwire.ProjectInfo{
+				Name: name, Path: p.Path, ResolvedPath: config.NormalizeRepoPath(p.Path),
+				GitHubRepo: p.GitHubRepo, ReviewEvidence: p.ReviewEvidence,
+				Pipeline: p.Pipeline, EpicChildPipeline: p.EpicChildPipeline, Agent: p.Agent,
+				BranchPrefix: p.BranchPrefix, NotifyChannels: p.NotifyChannels, Notify: p.Notify,
+			})
 		}
 		return rows, nil
 	case "agents.list":

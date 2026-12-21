@@ -1012,24 +1012,25 @@ const (
 )
 
 type HistoryInfo struct {
-	Verdict               string               `json:"verdict,omitempty"`
-	NextStep              string               `json:"next_step,omitempty"`
-	Wake                  *ticket.WakeContext  `json:"wake,omitempty"`
-	Wait                  *ticket.WorkflowWait `json:"wait,omitempty"`
-	Outputs               *runoutput.Outputs   `json:"outputs,omitempty"`
-	Captures              []runoutput.Capture  `json:"captures,omitempty"`
-	Continuation          bool                 `json:"continuation,omitempty"`
-	WorkflowExecutionID   string               `json:"workflow_execution_id,omitempty"`
-	NodeVisitID           string               `json:"node_visit_id,omitempty"`
-	DefinitionFingerprint string               `json:"definition_fingerprint,omitempty"`
-	Template              string               `json:"template,omitempty"`
-	VisitAttempt          int                  `json:"visit_attempt,omitempty"`
-	Imported              bool                 `json:"imported,omitempty"`
-	RunOutcome            string               `json:"run_outcome,omitempty"`
-	OutcomeReason         string               `json:"outcome_reason,omitempty"`
-	InvocationID          string               `json:"invocation_id,omitempty"`
-	Stage                 string               `json:"stage"`
-	Agent                 string               `json:"agent,omitempty"`
+	Verdict               string                 `json:"verdict,omitempty"`
+	NextStep              string                 `json:"next_step,omitempty"`
+	Wake                  *ticket.WakeContext    `json:"wake,omitempty"`
+	Wait                  *ticket.WorkflowWait   `json:"wait,omitempty"`
+	Outputs               *runoutput.Outputs     `json:"outputs,omitempty"`
+	Captures              []runoutput.Capture    `json:"captures,omitempty"`
+	Review                *ticket.ReviewEvidence `json:"review,omitempty"`
+	Continuation          bool                   `json:"continuation,omitempty"`
+	WorkflowExecutionID   string                 `json:"workflow_execution_id,omitempty"`
+	NodeVisitID           string                 `json:"node_visit_id,omitempty"`
+	DefinitionFingerprint string                 `json:"definition_fingerprint,omitempty"`
+	Template              string                 `json:"template,omitempty"`
+	VisitAttempt          int                    `json:"visit_attempt,omitempty"`
+	Imported              bool                   `json:"imported,omitempty"`
+	RunOutcome            string                 `json:"run_outcome,omitempty"`
+	OutcomeReason         string                 `json:"outcome_reason,omitempty"`
+	InvocationID          string                 `json:"invocation_id,omitempty"`
+	Stage                 string                 `json:"stage"`
+	Agent                 string                 `json:"agent,omitempty"`
 	// Model and Effort are what Kontora passed the agent, not what the agent
 	// reported running as. Absent means Kontora passed no flag.
 	Model       string     `json:"model,omitempty"`
@@ -1286,6 +1287,9 @@ func TicketInfoFromView(v app.View) TicketInfo {
 				Kind:                  h.Kind,
 				SessionReused:         h.SessionReused,
 				Action:                h.Action,
+			}
+			if !h.Imported {
+				info.History[i].Review = h.Review
 			}
 		}
 	}

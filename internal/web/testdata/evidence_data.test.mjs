@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import marked from '../static/vendor/marked@18.4.1/marked.umd.js';
 import { kontoraActivity } from '../ui/activity.js';
 import { kontoraDetail } from '../ui/detail.js';
 import { kontoraDetailView } from '../ui/detail_view.js';
@@ -30,6 +31,138 @@ function fixture(ticket = {}) {
   state.tickets = [structuredClone(state.selectedTicket)];
   return state;
 }
+
+function reviewFixture() {
+  const history = [
+    { stage: 'build', imported: true, review: { id: 'foreign' } },
+    { stage: 'build', review: { id: 'legacy', markdown: 'docs-0', images: ['artifacts-0'] } },
+    { stage: 'build', run: 0, invocation_id: 'invoke', workflow_execution_id: 'graph',
+      review: { id: 'recent', markdown: 'docs-1', images: ['artifacts-1'], external: { repository: 'acme/widget', review_id: '34' } } },
+  ];
+  return Object.assign(fixture({ history, created_at: '2026-10-01', graph_execution: { execution_id: 'graph' } }), {
+    currentView: 'board', activeTab: 'diff', synced: [], syncReviewPlugins() { this.synced.push(this.selectedReviewID); },
+  });
+}
+
+test('review evidence uses the producing occurrence, not attempts or the current branch', () => {
+  const state = reviewFixture();
+  const [current, old] = state.reviewRows();
+  assert.deepEqual(state.reviewRows().map(r => r.report.id), ['recent', 'legacy']);
+  assert.equal(current.run, 2);
+  assert.equal(current.pr.url, 'https://github.com/acme/widget/pull/34');
+  assert.equal(current.markdown, '/api/tickets/one/runs/invoke/files/docs-1?generation=2026-10-01&report_id=recent');
+  assert.deepEqual(current.images, ['/api/tickets/one/runs/invoke/files/artifacts-1?view=1&generation=2026-10-01&report_id=recent']);
+  assert.deepEqual(old.images, ['/api/tickets/one/runs/legacy/files/artifacts-0?view=1&generation=2026-10-01&report_id=legacy']);
+  assert.equal(old.historical, true);
+  assert.equal(current.historical, false);
+  state.selectedTicket.graph_execution.execution_id = 'next';
+  assert.equal(state.reviewSelection().historical, true);
+  state.selectedTicket.graph_execution.execution_id = 'graph';
+  state.selectedTicket.history.push({ stage: 'build' });
+  assert.equal(state.reviewSelection().historical, true, 'a newer run need not have a report');
+});
+
+test('branchless paused tickets expose Changes only for local evidence', () => {
+  const state = Object.assign(reviewFixture(), kontoraTickets());
+  const t = state.selectedTicket;
+  t.status = 'paused';
+  assert.equal(state.showDiffTab(), true);
+  t.source = 'other';
+  assert.equal(state.showDiffTab(), false);
+  delete t.source;
+  t.history = t.history.slice(0, 1);
+  assert.equal(state.showDiffTab(), false);
+});
+
+test('same IDs and file routes cannot reuse a replaced ticket or report DOM or accept its pending read', async t => {
+  const state = reviewFixture();
+  const gate = deferred();
+  t.mock.method(globalThis, 'fetch', () => gate.promise);
+  const pending = state.syncReviewEvidence();
+  const { scope, markdown, images } = state.reviewSelection();
+  const owner = state.reviewOwner();
+  state.selectedTicket = { ...state.selectedTicket, created_at: '2026-12-01T10:00:00Z' };
+  assert.notEqual(state.reviewOwner(), owner);
+  assert.notEqual(state.reviewScope(), scope);
+  assert.notEqual(state.reviewSelection().markdown, markdown);
+  assert.notDeepEqual(state.reviewSelection().images, images);
+  gate.resolve({ ok: false, status: 404 });
+  await pending;
+  assert.equal(state.reviewUnavailable, false);
+  const next = state.reviewScope();
+  const report = state.selectedTicket.history.at(-1).review;
+  report.captures = [{ id: 'docs-1' }];
+  assert.equal(state.reviewScope(), next, 'event trimming is not a new report');
+  report.images = ['artifacts-2'];
+  assert.notEqual(state.reviewScope(), next);
+});
+
+test('review evidence strips HTML and embedded resources before sanitizing Markdown; late reads cannot replace it', async t => {
+  const state = reviewFixture();
+  const gate = deferred();
+  const reads = [];
+  t.mock.method(globalThis, 'fetch', async (url, { signal }) => {
+    reads.push({ url, signal });
+    return { ok: true, text: () => reads.length === 1 ? gate.promise :
+      '**Saved** [label](javascript:bad) ![tracking](https://bad) <img src="https://bad">\n\n<script>bad()</script>' };
+  });
+  let sanitized;
+  globalThis.marked = marked;
+  globalThis.DOMPurify = { sanitize(html, options) { sanitized = { html, options }; return 'clean'; } };
+  t.after(() => { delete globalThis.marked; delete globalThis.DOMPurify; });
+  const pending = state.syncReviewEvidence();
+  await tick();
+  state.reviewChoice = { owner: state.reviewOwner(), id: 'legacy' };
+  await state.syncReviewEvidence();
+  assert.equal(reads[0].signal.aborted, true);
+  assert.equal(reads[1].url, '/api/tickets/one/runs/legacy/files/docs-0?generation=2026-10-01&report_id=legacy');
+  gate.resolve('obsolete');
+  await pending;
+  assert.deepEqual(state.synced, ['recent', 'legacy']);
+  assert.match(sanitized.html, /<strong>Saved<\/strong> label/);
+  assert.doesNotMatch(sanitized.html, /bad|<img|<script|obsolete/);
+  assert.deepEqual(sanitized.options.ALLOWED_ATTR, []);
+  assert.equal(state.reviewHTML, 'clean');
+  assert.equal(state.selectedReviewID, 'legacy');
+  assert.equal(state.reviewLoading, false);
+});
+
+test('a missing selected report never falls back to another run or keeps its plugin binding', async t => {
+  const state = reviewFixture();
+  let reads = 0;
+  t.mock.method(globalThis, 'fetch', async () => { reads++; return { ok: false, status: 404 }; });
+  await state.syncReviewEvidence();
+  assert.equal(state.reviewUnavailable, true);
+  assert.equal(state.selectedReviewID, 'recent');
+  state.selectedTicket.history = state.selectedTicket.history.slice(0, -1);
+  await state.syncReviewEvidence();
+  assert.deepEqual(state.synced, ['recent', '']);
+  assert.equal(state.reviewSelection(), undefined);
+  assert.equal(reads, 1);
+});
+
+for (const boundary of ['ticket', 'source', 'view', 'desktop', 'mobile']) test(`review evidence retires a late read on ${boundary} change`, async t => {
+  const state = reviewFixture();
+  state.isMobile = boundary === 'mobile';
+  state.detailTab = 'diff';
+  const gate = deferred();
+  let signal;
+  t.mock.method(globalThis, 'fetch', async (_, options) => { signal = options.signal; return gate.promise; });
+  const pending = state.syncReviewEvidence();
+  if (boundary === 'ticket') state.selectedTicket = { id: 'two' };
+  if (boundary === 'source') state.selectedTicket.source = 'other';
+  if (boundary === 'view') state.currentView = 'settings';
+  if (boundary === 'desktop') state.activeTab = 'ticket';
+  if (boundary === 'mobile') state.detailTab = 'ticket';
+  assert.equal(state.reviewScope(), '');
+  await state.syncReviewEvidence();
+  gate.resolve({ ok: false, status: 404 });
+  await pending;
+  assert.ok(signal.aborted);
+  assert.deepEqual(state.synced, ['recent', '']);
+  assert.equal(state.reviewHTML, '');
+  assert.equal(state.reviewUnavailable, false);
+});
 
 for (const [name, history, expected] of [
   ['legacy repeats', [{ stage: 'code', run: 0 }, { stage: 'review' }, { stage: 'code', run: 0 }], ['code#0', 'review#0', 'code#1']],

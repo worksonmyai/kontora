@@ -1,0 +1,193 @@
+{
+  "version": 2,
+  "clock": "2026-01-02T03:04:05Z",
+  "grants": [
+    "tickets.read",
+    "config.read",
+    "state.read",
+    "state.write",
+    "provider.http:github"
+  ],
+  "steps": [
+    {
+      "method": "view",
+      "id": "checks",
+      "input": {
+        "tickets": [
+          {
+            "id": "demo-1",
+            "revision": "v1",
+            "review": {
+              "id": "report-a",
+              "project": "demo",
+              "project_revision": "f8bec65f3a3fb50a343aed9af51ef781611575c317358062ae1b0ec27d2b1b79",
+              "stage": "build",
+              "run": 0,
+              "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "external": {
+                "repository": "org/demo",
+                "review_id": "42"
+              }
+            }
+          }
+        ]
+      },
+      "result": {
+        "components": [
+          {
+            "type": "text",
+            "text": "Not fetched"
+          },
+          {
+            "type": "button",
+            "ticket": "demo-1",
+            "command": "github-review/refresh",
+            "label": "Refresh checks"
+          }
+        ]
+      }
+    },
+    {
+      "method": "command",
+      "id": "refresh",
+      "input": {
+        "request_id": "missing-fork-checks",
+        "ticket_id": "demo-1",
+        "revision": "v1",
+        "inspection": {
+          "view": "github-review/checks",
+          "tickets": [
+            "demo-1"
+          ],
+          "report_id": "report-a",
+          "control": {
+            "type": "button",
+            "ticket": "demo-1",
+            "command": "github-review/refresh",
+            "label": "Refresh checks"
+          }
+        }
+      },
+      "expect": [
+        {
+          "op": "projects.list",
+          "request": {},
+          "result": [
+            {
+              "name": "demo",
+              "review_evidence": true,
+              "github_repo": "org/demo"
+            }
+          ]
+        },
+        {
+          "op": "http.request",
+          "request": {
+            "provider": "github",
+            "method": "GET",
+            "path": "/repos/org/demo/pulls/42",
+            "headers": {},
+            "body": ""
+          },
+          "result": {
+            "status": 200,
+            "headers": {},
+            "body": "{\"head\":{\"sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"repo\":{\"full_name\":\"fork/demo\"}}}"
+          }
+        },
+        {
+          "op": "projects.list",
+          "request": {},
+          "result": [
+            {
+              "name": "demo",
+              "review_evidence": true,
+              "github_repo": "org/demo"
+            }
+          ]
+        },
+        {
+          "op": "http.request",
+          "request": {
+            "provider": "github",
+            "method": "GET",
+            "path": "/repos/org/demo/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/check-runs?per_page=100&page=1",
+            "headers": {},
+            "body": ""
+          },
+          "result": {
+            "status": 200,
+            "headers": {},
+            "body": "{\"total_count\":0,\"check_runs\":[]}"
+          }
+        },
+        {
+          "op": "projects.list",
+          "request": {},
+          "result": [
+            {
+              "name": "demo",
+              "review_evidence": true,
+              "github_repo": "org/demo"
+            }
+          ]
+        },
+        {
+          "op": "http.request",
+          "request": {
+            "provider": "github",
+            "method": "GET",
+            "path": "/repos/org/demo/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/statuses?per_page=100&page=1",
+            "headers": {},
+            "body": ""
+          },
+          "result": {
+            "status": 200,
+            "headers": {},
+            "body": "[]"
+          }
+        },
+        {
+          "op": "projects.list",
+          "request": {},
+          "result": [
+            {
+              "name": "demo",
+              "review_evidence": true,
+              "github_repo": "org/demo"
+            }
+          ]
+        },
+        {
+          "op": "http.request",
+          "request": {
+            "provider": "github",
+            "method": "GET",
+            "path": "/repos/org/demo/pulls/42",
+            "headers": {},
+            "body": ""
+          },
+          "result": {
+            "status": 200,
+            "headers": {},
+            "body": "{\"head\":{\"sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"repo\":{\"full_name\":\"fork/demo\"}}}"
+          }
+        },
+        {
+          "op": "projects.list",
+          "request": {},
+          "result": [
+            {
+              "name": "demo",
+              "review_evidence": true,
+              "github_repo": "org/demo"
+            }
+          ]
+        }
+      ],
+      "result": {
+        "status": "incomplete"
+      }
+    }
+  ]
+}

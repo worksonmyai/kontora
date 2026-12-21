@@ -2,6 +2,10 @@ package daemon
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -9,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/plugin/observe"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
@@ -17,50 +22,83 @@ import (
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
-func (d *Daemon) PluginView(ctx context.Context, req pluginwire.ViewRequest) (pluginwire.ViewResponse, error) {
-	return d.pluginView(ctx, req, false)
+// An inspection is local to this daemon lifetime. Identical Lua buttons must
+// not be transferable by replacing the enclosing inspection's report ID.
+var reportBindingKey = []byte(rand.Text())
+
+func reportBinding(req pluginwire.ViewRequest, revision string, review *pluginwire.ReviewReport) string {
+	mac := hmac.New(sha256.New, reportBindingKey)
+	_ = json.NewEncoder(mac).Encode([]any{req, revision, review})
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
-func (d *Daemon) pluginView(ctx context.Context, req pluginwire.ViewRequest, inspect bool) (pluginwire.ViewResponse, error) {
+func (d *Daemon) PluginView(ctx context.Context, req pluginwire.ViewRequest) (pluginwire.ViewResponse, error) {
+	model, _, err := d.pluginView(ctx, req, false)
+	return model, err
+}
+
+func (d *Daemon) pluginView(ctx context.Context, req pluginwire.ViewRequest, inspect bool) (pluginwire.ViewResponse, *pluginwire.ReviewReport, error) {
 	var empty pluginwire.ViewResponse
 	if err := ctx.Err(); err != nil {
-		return empty, err
+		return empty, nil, err
 	}
 	if req.Source != "primary" {
-		return empty, &pluginwire.ResourceError{Code: "denied", Message: "views require the primary source"}
+		return empty, nil, &pluginwire.ResourceError{Code: "denied", Message: "views require the primary source"}
 	}
 	catalog, err := d.PluginCatalog(ctx, "")
 	if err != nil {
-		return empty, err
+		return empty, nil, err
 	}
 	if req.Board != catalog.Board || req.Revision != catalog.Revision {
-		return empty, commandConflict()
+		return empty, nil, commandConflict()
 	}
 	i := slices.IndexFunc(catalog.Views, func(v pluginwire.ViewDescriptor) bool { return v.ID == req.View })
 	if i < 0 {
-		return empty, &pluginwire.ResourceError{Code: "not_found", Message: "unknown plugin view"}
+		return empty, nil, &pluginwire.ResourceError{Code: "not_found", Message: "unknown plugin view"}
 	}
 	desc := catalog.Views[i]
 	if err := validateViewTargets(desc.Kind, req.Tickets); err != nil {
-		return empty, err
+		return empty, nil, err
+	}
+	if slices.Contains(desc.Features, "review_report") != (req.ReportID != "") {
+		return empty, nil, invalidPluginRead("report_id is required for review report views and forbidden for other views")
 	}
 	plugins := d.pluginRuntime.Load().Interactive()
 	if pluginCatalogRevision(req.Board, plugins) != req.Revision {
-		return empty, commandConflict()
+		return empty, nil, commandConflict()
 	}
 	name, _, _ := strings.CutLast(desc.ID, "/")
 	i = slices.IndexFunc(plugins, func(p registry.InteractivePlugin) bool { return p.Name == name })
 	if i < 0 {
-		return empty, commandConflict()
+		return empty, nil, commandConflict()
 	}
 	p := plugins[i]
 	// A config reload can change which statuses appear on the board without replacing a plugin.
+	cfg := d.config()
 	key := pluginViewKey{
-		config:     d.configRevision(d.config()),
+		config:     d.configRevision(cfg),
 		revision:   req.Revision,
 		view:       req.View,
+		reportID:   req.ReportID,
 		tickets:    strings.Join(req.Tickets, "\x00"),
 		readsBoard: len(req.Tickets) == 0 && slices.Contains(p.Grants, "tickets.read"),
+	}
+	var review *pluginwire.ReviewReport
+	if req.ReportID != "" {
+		if desc.Kind != "workflow_evidence" || web.PluginPeer(ctx).Client != "" {
+			return empty, nil, &pluginwire.ResourceError{Code: "denied", Message: "review reports require a local workflow evidence view"}
+		}
+		if !slices.Contains(p.Grants, "tickets.read") {
+			return empty, nil, &pluginwire.ResourceError{Code: "denied", Message: "this view requires tickets.read"}
+		}
+		// Check the receipt even on a cache hit: it can disappear independently
+		// of the ticket, plugin, and config revisions.
+		review, err = d.verifiedReview(req.Tickets[0], req.ReportID)
+		if err != nil {
+			return empty, nil, err
+		}
+		// The durable package identity includes the applied provider policy.
+		review.ProviderRevision = p.Identity
 	}
 	if inspect {
 		// Expiry can change the available choices without a state write.
@@ -72,7 +110,7 @@ func (d *Daemon) pluginView(ctx context.Context, req pluginwire.ViewRequest, ins
 	// can still discard a validated model before it reaches the caller.
 	var c *observe.Collector
 	model, err := d.pluginViews.load(ctx, key, func() (view pluginwire.ViewResponse, err error) {
-		view, c, err = d.projectView(ctx, desc, req.Tickets, p, catalog.Commands)
+		view, c, err = d.projectView(ctx, desc, req.Tickets, p, catalog.Commands, review)
 		return view, err
 	})
 	if err != nil {
@@ -86,14 +124,22 @@ func (d *Daemon) pluginView(ctx context.Context, req pluginwire.ViewRequest, ins
 			}
 		}
 		c.Finish(pluginwire.Resolution{Decision: decision})
-		return empty, err
+		return empty, nil, err
 	}
 	if d.configRevision(d.config()) != key.config || pluginCatalogRevision(req.Board, d.pluginRuntime.Load().Interactive()) != req.Revision {
 		c.Finish(pluginwire.Resolution{Decision: pluginwire.Discarded})
-		return empty, commandConflict()
+		return empty, nil, commandConflict()
+	}
+	if review != nil {
+		model.BindReportControls(reportBinding(req, model.TargetRevisions[req.Tickets[0]], review))
+		// Views never get filesystem paths. A command with config.read can
+		// compare this snapshot with each live projects.list response.
+		if inspect && slices.Contains(p.Grants, "config.read") {
+			review.ProjectPath = config.NormalizeRepoPath(cfg.Projects[review.Project].Path)
+		}
 	}
 	c.Finish(pluginwire.Resolution{Decision: pluginwire.Accepted})
-	return model, nil
+	return model, review, nil
 }
 
 func validateViewTargets(kind string, ids []string) error {
@@ -116,7 +162,7 @@ func validateViewTargets(kind string, ids []string) error {
 	return nil
 }
 
-func (d *Daemon) projectView(ctx context.Context, desc pluginwire.ViewDescriptor, ids []string, p registry.InteractivePlugin, commands []pluginwire.CommandDescriptor) (pluginwire.ViewResponse, *observe.Collector, error) {
+func (d *Daemon) projectView(ctx context.Context, desc pluginwire.ViewDescriptor, ids []string, p registry.InteractivePlugin, commands []pluginwire.CommandDescriptor, review *pluginwire.ReviewReport) (pluginwire.ViewResponse, *observe.Collector, error) {
 	var empty pluginwire.ViewResponse
 	r := d.pluginRuntime.Load()
 	var revisions map[string]string
@@ -128,6 +174,9 @@ func (d *Daemon) projectView(ctx context.Context, desc pluginwire.ViewDescriptor
 	rows, err := d.viewTickets(ctx, desc.Kind, ids, p.Grants, revisions)
 	if err != nil {
 		return empty, nil, err
+	}
+	if review != nil {
+		rows[0].Review = review
 	}
 	input, err := json.Marshal(struct {
 		Tickets []pluginwire.ViewTicket `json:"tickets"`
@@ -237,9 +286,9 @@ func addPluginViewEvidence(row *pluginwire.ViewTicket, v app.View, grants []stri
 const pluginViewCacheSize = 64
 
 type pluginViewKey struct {
-	config                  int64
-	revision, view, tickets string
-	readsBoard              bool
+	config                            int64
+	revision, view, tickets, reportID string
+	readsBoard                        bool
 }
 
 func (k pluginViewKey) includes(id string) bool {
@@ -328,6 +377,10 @@ func (c *pluginViewCache) load(ctx context.Context, key pluginViewKey, render fu
 		}
 		// Clients may modify nested components. Never share their slices with another request.
 		err := json.Unmarshal(e.data, &model)
+		if err == nil && model.ExpiresAt != 0 && model.ExpiresAt <= time.Now().Unix() {
+			model = pluginwire.ViewResponse{}
+			continue
+		}
 		return model, err
 	}
 	if c.entries == nil {
@@ -348,11 +401,14 @@ func (c *pluginViewCache) load(ctx context.Context, key pluginViewKey, render fu
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	// A ticket or plugin state write can invalidate the snapshot while Lua runs.
-	if c.entries[key] != e || e.stale {
+	if c.entries[key] != e || e.stale || model.ExpiresAt != 0 && model.ExpiresAt <= time.Now().Unix() {
 		model, err = pluginwire.ViewResponse{}, &pluginwire.ResourceError{Code: "conflict", Message: "view data changed; request the view again"}
 	}
 	if err == nil {
 		e.expires = time.Now().Add(30 * time.Second)
+		if model.ExpiresAt != 0 && model.ExpiresAt <= e.expires.Unix() {
+			e.expires = time.Unix(model.ExpiresAt, 0)
+		}
 	} else if c.entries[key] == e {
 		delete(c.entries, key)
 	}

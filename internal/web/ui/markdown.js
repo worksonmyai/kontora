@@ -127,6 +127,20 @@ export function highlightMarkdown(src) {
   return out.join('\n');
 }
 
+// A saved report is prose, not a document with its own resources or controls.
+// Suppress raw HTML and images before any browser parser sees a URL. Keep link
+// labels, but only host-rendered captures and provenance can be opened.
+export function renderReviewMarkdown(md) {
+  const renderer = new marked.Renderer();
+  renderer.html = renderer.image = () => '';
+  renderer.link = function ({ tokens }) { return this.parser.parseInline(tokens); };
+  return DOMPurify.sanitize(marked.parse(md, { renderer }), {
+    ALLOWED_TAGS: ['p', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote',
+      'ul', 'ol', 'li', 'pre', 'code', 'strong', 'em', 'del', 'table', 'thead', 'tbody', 'tr', 'th', 'td'],
+    ALLOWED_ATTR: [], ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false,
+  });
+}
+
 // Marked separates trailing whitespace from raw HTML blocks. Keep that
 // whitespace in the preview so adjacent images or inline tags stay separated.
 function keepHTMLBlockSpacing(tokens) {

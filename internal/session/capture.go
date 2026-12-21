@@ -109,6 +109,14 @@ func capturePaths(outputs *runoutput.Outputs) []capturePath {
 // the limit stays a reference only. A file whose bytes contradict a declared
 // sha256 refuses the whole result.
 func CaptureOutputs(inv Invocation, outputs *runoutput.Outputs) (int, error) {
+	return captureOutputs(inv, outputs, MaxInvocationCapture)
+}
+
+func CaptureReview(inv Invocation, outputs *runoutput.Outputs) (int, error) {
+	return captureOutputs(inv, outputs, MaxReviewBytes)
+}
+
+func captureOutputs(inv Invocation, outputs *runoutput.Outputs, limit int64) (int, error) {
 	if inv.Worktree == "" || outputs == nil {
 		return 0, nil
 	}
@@ -143,7 +151,7 @@ func CaptureOutputs(inv Invocation, outputs *runoutput.Outputs) (int, error) {
 	m := captureManifest{Invocation: inv.ID, OutputsSHA256: digest}
 	var total int64
 	for _, p := range paths {
-		c, err := captureOne(root, tmp, p, MaxInvocationCapture-total)
+		c, err := captureOne(root, tmp, p, limit-total)
 		if err != nil {
 			return 0, err
 		}
@@ -192,7 +200,7 @@ func captureOne(root, dir string, p capturePath, budget int64) (*runoutput.Captu
 		return nil, err
 	}
 	h := sha256.New()
-	n, copyErr := io.Copy(io.MultiWriter(dst, h), io.LimitReader(src, MaxCaptureBytes+1))
+	n, copyErr := io.Copy(io.MultiWriter(dst, h), io.LimitReader(src, min(MaxCaptureBytes, budget)+1))
 	syncErr := dst.Sync()
 	closeErr := dst.Close()
 	if err := errors.Join(copyErr, syncErr, closeErr); err != nil {

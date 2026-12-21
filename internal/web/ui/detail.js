@@ -1,5 +1,6 @@
 import { isoToLocalInput, parseScheduleInput, runSeconds, scheduleChipLabel, scheduleMinLocal } from './format.js';
-import { highlightMarkdown } from './markdown.js';
+import { highlightMarkdown, renderReviewMarkdown } from './markdown.js';
+import { parsePRLink } from './pr_field.js';
 import { termState } from './terminal.js';
 import { parseBotsRoute } from './bots.js';
 import { ownCardMenuPlacement } from './board.js';
@@ -59,6 +60,7 @@ export function kontoraDetail() {
   let openingReads = null;
   let restoringDetail = null;
   let documentRead = null;
+  let reviewRead = null;
   let routeLookup = null;
   let unverifiedRoute = null;
   let rawLogPopup = null;
@@ -670,6 +672,104 @@ export function kontoraDetail() {
       var commits = this.ticketChanges?.commits?.length || 0;
       if (commits) parts.push(commits + ' commit' + (commits === 1 ? '' : 's'));
       return parts.join(' · ');
+    },
+
+    selectedReviewID: '',
+    selectedReviewScope: '',
+    reviewChoice: null,
+    reviewHTML: '',
+    reviewLoading: false,
+    reviewUnavailable: false,
+
+    reviewOwner() {
+      const t = this.selectedTicket;
+      if (this.currentView !== 'board' || !t?.id || this.isSecondary(t) || this.detailLoading ||
+          this.needsAuth || this._appDestroyed || (this.isMobile ? this.detailTab : this.activeTab) !== 'diff') return '';
+      return JSON.stringify([t.id, t.created_at, t.path, this._ticketDetailSeq]);
+    },
+
+    reviewRows() {
+      const owner = this.reviewOwner();
+      if (!owner) return [];
+      const t = this.selectedTicket;
+      const stages = new Set([this.runningRun()?.stage]);
+      const runs = this.historyArtifactRuns(t);
+      const rows = [];
+      let execution = t.graph_execution?.execution_id;
+      for (let i = runs.length - 1; i >= 0; i--) {
+        const row = runs[i];
+        if (row.imported) continue;
+        const h = row.history;
+        execution ||= h.workflow_execution_id;
+        const report = h.review;
+        if (report?.id) {
+          const historical = stages.has(row.stage) || !!(execution && h.workflow_execution_id !== execution);
+          const ref = report.external;
+          const pr = ref && parsePRLink('https://github.com/' + ref.repository + '/pull/' + ref.review_id);
+          const base = this.ticketURL(t, '/runs/' + encodeURIComponent(h.invocation_id || report.id) + '/files/');
+          // Event projections omit capture metadata, but retain the report and its file IDs.
+          const scope = JSON.stringify([owner, row.stage, row.run, h.workflow_execution_id, h.node_visit_id,
+            h.invocation_id, report.id, report.recorded_at, report.project, report.head, ref?.repository,
+            ref?.review_id, report.markdown, report.images]);
+          // A new <img> can otherwise share an in-flight load for the old generation.
+          // These query keys separate browser requests; the daemon still verifies ownership.
+          const identity = new URLSearchParams({ generation: t.created_at || '', report_id: report.id });
+          rows.push({ ...row, report, scope, historical, pr, markdown: base + encodeURIComponent(report.markdown) + '?' + identity,
+            images: (report.images || []).map(id => base + encodeURIComponent(id) + '?view=1&' + identity) });
+        }
+        if (h.kind !== 'annotation') stages.add(row.stage);
+      }
+      return rows;
+    },
+
+    // Pin the chosen report to this detail opening. If it disappears during a
+    // history refresh, never silently substitute another run's files or checks.
+    reviewSelection() {
+      const rows = this.reviewRows();
+      return this.reviewChoice?.owner === this.reviewOwner()
+        ? rows.find(row => row.report.id === this.reviewChoice.id) : rows[0];
+    },
+
+    reviewScope() {
+      return this.reviewSelection()?.scope || '';
+    },
+
+    cancelReviewRead() {
+      reviewRead?.abort();
+      reviewRead = null;
+    },
+
+    async syncReviewEvidence() {
+      this.cancelReviewRead();
+      const row = this.reviewSelection();
+      if (row && this.reviewChoice?.owner !== this.reviewOwner()) {
+        this.reviewChoice = { owner: this.reviewOwner(), id: row.report.id };
+      }
+      this.selectedReviewID = row?.report.id || '';
+      this.selectedReviewScope = row?.scope || '';
+      this.reviewHTML = '';
+      this.reviewLoading = !!row;
+      this.reviewUnavailable = false;
+      this.syncReviewPlugins();
+      if (!row) return;
+      const scope = row.scope;
+      const controller = reviewRead = new AbortController();
+      const mine = () => controller === reviewRead && scope === this.reviewScope();
+      try {
+        const res = await fetch(row.markdown, { signal: controller.signal });
+        if (!mine()) return;
+        if (res.status === 401) return this.requireBoardSignIn(res);
+        if (!res.ok) throw new Error('Review unavailable');
+        const md = await res.text();
+        if (mine()) this.reviewHTML = renderReviewMarkdown(md);
+      } catch {
+        if (mine()) this.reviewUnavailable = true;
+      } finally {
+        if (controller === reviewRead) {
+          reviewRead = null;
+          this.reviewLoading = false;
+        }
+      }
     },
 
     ticketChangesLoading: false,

@@ -1,9 +1,9 @@
 import { pluginRequest } from './plugin_commands.js';
-import { badgeMarkup, changeTable, pluginProjection, projectionMarkup, supportedView, ticketKinds, viewCommand } from './plugin_views.js';
+import { badgeMarkup, changeTable, currentReview, pluginProjection, projectionMarkup, reviewReportID, reviewView, supportedView, ticketKinds, viewCommand } from './plugin_views.js';
 
 const pages = ['page', 'queue', 'board_filter', 'command_menu'];
 const ownerOf = ticket => ticket?.source || 'primary';
-const viewKey = job => JSON.stringify([job.owner, job.board, job.revision, job.view.id, job.tickets]);
+const viewKey = job => JSON.stringify([job.owner, job.board, job.revision, job.view.id, job.tickets, job.reportID, job.reviewScope]);
 const state = () => ({
   pluginCatalog: null, pluginCatalogPending: false, pluginCatalogError: '',
   pluginModels: Object.create(null), pluginBadges: Object.create(null), pluginBadgeError: '',
@@ -20,10 +20,33 @@ export function kontoraPlugins() {
     return readers.get(owner);
   }
 
+  function retire(job) {
+    job.controller?.abort();
+    clearTimeout(job.expiry);
+  }
+
+  // Expire the displayed snapshot locally. Never poll a view or run a command.
+  function expireSnapshot(app, read, id, job) {
+    clearTimeout(job.expiry);
+    const model = job.model;
+    if (!model.expiresAt || model.expired) return;
+    const expire = () => {
+      if (read.active.get(id) !== job || job.dirty || job.model !== model || app._appDestroyed) return;
+      const remaining = model.expiresAt - Date.now();
+      if (remaining > 0) {
+        job.expiry = setTimeout(expire, Math.min(remaining, 2147483647));
+        return;
+      }
+      job.model = { ...model, expired: true };
+      app.pluginState(job.owner).pluginModels[job.view.id] = job.model;
+    };
+    expire();
+  }
+
   function cancelViews(read) {
     clearTimeout(read.timer);
     read.timer = null;
-    for (const job of read.active.values()) job.controller?.abort();
+    for (const job of read.active.values()) retire(job);
     read.active = new Map();
     read.lastKey = null;
     read.cache.clear();
@@ -49,6 +72,7 @@ export function kontoraPlugins() {
     for (const [id, job] of read.cache) if (affected(job)) read.cache.delete(id);
     for (const job of read.active.values()) {
       if (!affected(job)) continue;
+      clearTimeout(job.expiry);
       job.dirty = true;
       delete app.pluginState(read.owner).pluginModels[job.view.id];
       // A pending read schedules one refresh when it finishes.
@@ -64,15 +88,15 @@ export function kontoraPlugins() {
   }
 
   async function readView(app, read, id, job) {
-    const { owner, board, revision, view, tickets } = job;
+    const { owner, board, revision, view, tickets, reportID } = job;
     const controller = job.controller = new AbortController();
     const current = () => read.active.get(id) === job && !job.dirty && !app._appDestroyed && !app.needsAuth;
     try {
       const data = await pluginRequest('view', { owner, signal: controller.signal, body: {
-        board, revision, source: 'primary', view: view.id, ...(tickets.length && { tickets }),
+        board, revision, source: 'primary', view: view.id, ...(tickets.length && { tickets }), ...(reportID && { report_id: reportID }),
       } });
       if (!current()) return;
-      const model = pluginProjection(view, data, tickets);
+      const model = pluginProjection(view, data, tickets, reportID, job.reviewScope);
       model.owner = owner;
       for (let i = 0; i < model.tickets.length; i += 64) {
         const refs = await app.ticketLookupRefs(model.tickets.slice(i, i + 64).map(id => ({ id, source: owner })), { current, controller });
@@ -81,10 +105,11 @@ export function kontoraPlugins() {
       }
       model.snapshot = ++snapshot;
       job.model = model;
-      read.cache.set(id, job);
+      // Re-entering Changes must read the package's current snapshot, not an old browser copy.
+      if (!reportID) read.cache.set(id, job);
       if (read.cache.size > 64) read.cache.delete(read.cache.keys().next().value);
     } catch (error) {
-      if (current()) job.model = { error: error.message };
+      if (current()) job.model = { error: error.message, reportID, reviewScope: job.reviewScope, requestTickets: tickets };
     } finally {
       job.pending = job.controller = null;
       if (job.dirty && read.active.get(id) === job) scheduleSync(app, read);
@@ -311,12 +336,16 @@ export function kontoraPlugins() {
       const jobs = [];
       const catalog = this.pluginState(owner)?.pluginCatalog;
       if (this.needsAuth || this._appDestroyed || !catalog?.views?.length) return jobs;
-      const add = (view, tickets = []) => jobs.push({ owner, board: catalog.board, revision: catalog.revision, view, tickets });
+      const add = (view, tickets = [], reportID) => jobs.push({ owner, board: catalog.board, revision: catalog.revision, view, tickets, reportID,
+        reviewScope: reportID && this.selectedReviewScope });
       if (this.currentView === 'board') {
         const ticket = this.selectedTicket;
         if (ticket && ownerOf(ticket) === owner) for (const view of this.pluginViews(...ticketKinds)) {
           if (view.kind === 'ticket_tab' && (this.isMobile ? this.detailTab : this.activeTab) !== 'plugin:' + view.id) continue;
-          add(view, [ticket.id]);
+          if (reviewView(view)) {
+            const reportID = reviewReportID(this);
+            if (reportID) add(view, [ticket.id], reportID);
+          } else add(view, [ticket.id]);
         }
         const badges = catalog.views.filter(view => view.kind === 'card_badge' && supportedView(view));
         if (badges.length) {
@@ -347,6 +376,7 @@ export function kontoraPlugins() {
       if (target.pluginCatalogError) return this.pluginLoadCatalog(false, owner);
       if (!target.pluginCatalog?.views?.length) return;
       const read = reader(owner);
+      for (const job of read.active.values()) if (job.reportID) delete target.pluginModels[job.view.id];
       cancelViews(read);
       if (!delay) return this.pluginSync(owner);
       scheduleSync(this, read, delay);
@@ -358,8 +388,17 @@ export function kontoraPlugins() {
       invalidateViews(this, reader(owner), job => !job.tickets.length || job.tickets.includes(ticketID));
     },
 
+    syncReviewPlugins() {
+      return this.pluginSync('primary');
+    },
+
     async pluginSync(owner) {
       if (!owner) return Promise.all(['primary', ...Object.keys(this.pluginPeers)].map(id => this.pluginSync(id)));
+      const dialog = this.pluginDialog;
+      if (owner === 'primary' && dialog?.reportID && (dialog.reportID !== reviewReportID(this) ||
+          dialog.reviewScope !== this.selectedReviewScope || dialog.ticket !== this.selectedTicket?.id)) {
+        this.pluginCloseCommand();
+      }
       const target = this.pluginState(owner);
       if (!target?.pluginCatalog || target.pluginCatalogPending || this._appDestroyed || this.needsAuth) return;
       const read = reader(owner);
@@ -372,7 +411,7 @@ export function kontoraPlugins() {
         const id = viewKey(job);
         jobs.set(id, read.active.get(id) || read.cache.get(id) || job);
       }
-      for (const [id, job] of read.active) if (!jobs.has(id)) job.controller?.abort();
+      for (const [id, job] of read.active) if (!jobs.has(id)) retire(job);
       read.active = jobs;
       const current = () => read.active === jobs && !this._appDestroyed && !this.needsAuth && this.pluginViewKey(owner) === key;
       target.pluginBadgeError = '';
@@ -390,6 +429,7 @@ export function kontoraPlugins() {
           selections.set(view.id, this.pluginQueueID);
         }
         target.pluginModels[view.id] = model;
+        if (job.reportID) expireSnapshot(this, read, id, job);
       };
       // Patch each owner's cards in catalog order without waiting for other owners.
       await Promise.all([...jobs].map(load));
@@ -413,18 +453,25 @@ export function kontoraPlugins() {
       }
     },
 
+    reviewPluginHTML() {
+      return this.pluginMarkup('review');
+    },
+
     pluginMarkup(slot) {
       const esc = text => this._escapeHtml(text);
-      const detail = ['ticket', 'ticket_tab', 'workflow_evidence'].includes(slot);
+      const detail = ['ticket', 'ticket_tab', 'workflow_evidence', 'review'].includes(slot);
       if (detail && !this.selectedTicket) return '';
+      if (slot === 'review' && !reviewReportID(this)) return '';
       const owner = detail ? ownerOf(this.selectedTicket) : 'primary';
       if (this.pluginState(owner)?.pluginOffline) return '';
       const views = slot === 'page' ? [this.pluginPageView()].filter(Boolean)
+        : slot === 'review' ? this.pluginViews('workflow_evidence')
         : slot === 'ticket' ? this.pluginViews('ticket_panel', 'workflow_evidence')
         : slot === 'ticket_tab' ? this.pluginTabs().filter(view => 'plugin:' + view.id === (this.isMobile ? this.detailTab : this.activeTab))
         : this.pluginViews(slot);
-      return views.map(view => {
-        const model = this.pluginState(owner).pluginModels[view.id];
+      return views.filter(view => reviewView(view) === (slot === 'review')).map(view => {
+        const loaded = this.pluginState(owner).pluginModels[view.id];
+        const model = slot === 'review' && !currentReview(this, loaded) ? null : loaded;
         const content = !model ? '<p role="status" class="text-tx-3">Loading…</p>'
           : model.error ? `<p role="alert" class="text-err">${esc(model.error)}</p><button type="button" class="min-h-11 text-accent" data-plugin-retry>Try again</button>`
           : projectionMarkup(this, view, model);
@@ -442,6 +489,7 @@ export function kontoraPlugins() {
       const view = target?.pluginCatalog?.views?.find(view => view.id === id);
       const model = target?.pluginModels[id];
       if (!view || !model || !button || (ticketKinds.includes(view.kind) && ownerOf(this.selectedTicket) !== owner)) return;
+      if (reviewView(view) && (owner !== 'primary' || !currentReview(this, model))) return;
       const data = button.dataset;
       if ('pluginRetry' in data) return this.pluginLoadCatalog(false, owner);
       // Alpine can still show the old controls while it applies a refreshed view.
@@ -473,6 +521,7 @@ export function kontoraPlugins() {
       if (data.pluginCommand) {
         const binding = viewCommand(this, view, model, data.pluginCommand, data.target, data.pluginControl);
         if (!binding || data.target !== (binding.target?.id || '')) return;
+        if (this.pluginDialog) return;
         return this.pluginOpenCommand(binding.command.id, binding.target, button, binding);
       }
     },

@@ -1,0 +1,58 @@
+{
+  "version": 2,
+  "grants": ["tickets.read"],
+  "steps": [
+    {
+      "method": "view",
+      "input": {"tickets": [{"id": "one", "revision": "v1", "review": {
+        "id": "report-a", "project": "demo", "stage": "build", "run": 0,
+        "head": "abc", "external": {"repository": "org/demo", "review_id": "42"}
+      }}]},
+      "result": {"components": [{"type": "button", "ticket": "one", "command": "demo/refresh"}]}
+    },
+    {
+      "method": "command",
+      "input": {"request_id": "first", "ticket_id": "one", "revision": "v1", "inspection": {
+        "view": "demo/report", "tickets": ["one"], "report_id": "report-a",
+        "control": {"type": "button", "ticket": "one", "command": "demo/refresh"}
+      }},
+      "result": {"selected": "report-a"}
+    },
+    {
+      "method": "view",
+      "input": {"tickets": [{"id": "one", "revision": "v1", "review": {
+        "id": "report-b", "project": "demo", "stage": "build", "run": 1
+      }}]},
+      "result": {"components": [{"type": "button", "ticket": "one", "command": "demo/refresh"}]}
+    },
+    {
+      "method": "command",
+      "input": {"request_id": "stale", "ticket_id": "one", "revision": "v1", "inspection": {
+        "view": "demo/report", "tickets": ["one"], "report_id": "report-a",
+        "control": {"type": "button", "ticket": "one", "command": "demo/refresh"}
+      }},
+      "error": {"contains": "inspected view control"}
+    },
+    {
+      "method": "command",
+      "input": {"request_id": "missing", "ticket_id": "one", "revision": "v1", "inspection": {
+        "view": "demo/report", "tickets": ["one"],
+        "control": {"type": "button", "ticket": "one", "command": "demo/refresh"}
+      }},
+      "error": {"contains": "inspected view control"}
+    },
+    {
+      "method": "command",
+      "input": {"request_id": "second", "ticket_id": "one", "revision": "v1", "inspection": {
+        "view": "demo/report", "tickets": ["one"], "report_id": "report-b",
+        "control": {"type": "button", "ticket": "one", "command": "demo/refresh"}
+      }},
+      "result": {"selected": "report-b"}
+    },
+    {
+      "method": "command",
+      "input": {"request_id": "direct", "ticket_id": "one", "revision": "v1"},
+      "result": {"selected": "none"}
+    }
+  ]
+}

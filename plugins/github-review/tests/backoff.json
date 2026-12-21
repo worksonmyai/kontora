@@ -1,0 +1,105 @@
+{
+  "version": 2,
+  "clock": "2026-01-02T03:04:05Z",
+  "grants": ["tickets.read", "config.read", "state.read", "state.write", "provider.http:github"],
+  "steps": [
+    {
+      "method": "view", "id": "checks",
+      "input": {"tickets": [{"id": "demo-1", "revision": "v1", "review": {
+        "id": "report-a", "project": "demo", "project_revision": "f8bec65f3a3fb50a343aed9af51ef781611575c317358062ae1b0ec27d2b1b79", "stage": "build", "run": 0,
+        "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "external": {"repository": "org/demo", "review_id": "42"}
+      }}]},
+      "result": {"components": [
+        {"type": "text", "text": "Not fetched"},
+        {"type": "button", "ticket": "demo-1", "command": "github-review/refresh", "label": "Refresh checks"}
+      ]}
+    },
+    {
+      "method": "command", "id": "refresh",
+      "input": {"request_id": "limited", "ticket_id": "demo-1", "revision": "v1", "inspection": {
+        "view": "github-review/checks", "tickets": ["demo-1"], "report_id": "report-a",
+        "control": {"type": "button", "ticket": "demo-1", "command": "github-review/refresh", "label": "Refresh checks"}
+      }},
+      "expect": [
+        {"op": "projects.list", "request": {}, "result": [{"name": "demo", "review_evidence": true, "github_repo": "org/demo"}]},
+        {"op": "http.request", "request": {"provider": "github", "method": "GET", "path": "/repos/org/demo/pulls/42", "headers": {}, "body": ""},
+          "result": {"status": 429, "headers": {"Retry-After": ["90"], "X-RateLimit-Remaining": ["42"], "X-RateLimit-Reset": ["1767326645"]}, "body": "{}"}},
+        {"op": "projects.list", "request": {}, "result": [{"name": "demo", "review_evidence": true, "github_repo": "org/demo"}]}
+      ],
+      "result": {"status": "unavailable"}
+    },
+    {
+      "method": "view", "id": "checks",
+      "input": {"tickets": [{"id": "demo-1", "revision": "v1", "review": {
+        "id": "report-a", "project": "demo", "project_revision": "f8bec65f3a3fb50a343aed9af51ef781611575c317358062ae1b0ec27d2b1b79", "stage": "build", "run": 0,
+        "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "external": {"repository": "org/demo", "review_id": "42"}
+      }}]},
+      "result": {"expires_at": 1767323165, "components": [
+        {"type": "text", "text": "Checks: unavailable"},
+        {"type": "text", "text": "Fetched 2026-01-02 03:04:05 UTC"},
+        {"type": "button", "ticket": "demo-1", "command": "github-review/refresh", "label": "Refresh checks"}
+      ]}
+    },
+    {
+      "method": "command", "id": "refresh", "advance": "89s",
+      "input": {"request_id": "too-soon", "ticket_id": "demo-1", "revision": "v1", "inspection": {
+        "view": "github-review/checks", "tickets": ["demo-1"], "report_id": "report-a",
+        "control": {"type": "button", "ticket": "demo-1", "command": "github-review/refresh", "label": "Refresh checks"}
+      }},
+      "expect": [
+        {"op": "projects.list", "request": {}, "result": [{"name": "demo", "review_evidence": true, "github_repo": "org/demo"}]}
+      ],
+      "result": {"status": "unavailable"}
+    },
+    {
+      "method": "command", "id": "refresh", "advance": "1s",
+      "input": {"request_id": "retry", "ticket_id": "demo-1", "revision": "v1", "inspection": {
+        "view": "github-review/checks", "tickets": ["demo-1"], "report_id": "report-a",
+        "control": {"type": "button", "ticket": "demo-1", "command": "github-review/refresh", "label": "Refresh checks"}
+      }},
+      "expect": [
+        {"op": "projects.list", "request": {}, "result": [{"name": "demo", "review_evidence": true, "github_repo": "org/demo"}]},
+        {"op": "http.request", "request": {"provider": "github", "method": "GET", "path": "/repos/org/demo/pulls/42", "headers": {}, "body": ""},
+          "result": {"status": 403, "headers": {"X-RateLimit-Remaining": ["10"], "X-RateLimit-Reset": ["1767326645"]}, "body": "{}"}},
+        {"op": "projects.list", "request": {}, "result": [{"name": "demo", "review_evidence": true, "github_repo": "org/demo"}]}
+      ],
+      "result": {"status": "unavailable"}
+    },
+    {
+      "method": "command", "id": "refresh", "advance": "59s",
+      "input": {"request_id": "still-blocked", "ticket_id": "demo-1", "revision": "v1", "inspection": {
+        "view": "github-review/checks", "tickets": ["demo-1"], "report_id": "report-a",
+        "control": {"type": "button", "ticket": "demo-1", "command": "github-review/refresh", "label": "Refresh checks"}
+      }},
+      "expect": [
+        {"op": "projects.list", "request": {}, "result": [{"name": "demo", "review_evidence": true, "github_repo": "org/demo"}]}
+      ],
+      "result": {"status": "unavailable"}
+    },
+    {
+      "method": "command", "id": "refresh", "advance": "1s",
+      "input": {"request_id": "timeout", "ticket_id": "demo-1", "revision": "v1", "inspection": {
+        "view": "github-review/checks", "tickets": ["demo-1"], "report_id": "report-a",
+        "control": {"type": "button", "ticket": "demo-1", "command": "github-review/refresh", "label": "Refresh checks"}
+      }},
+      "expect": [
+        {"op": "projects.list", "request": {}, "result": [{"name": "demo", "review_evidence": true, "github_repo": "org/demo"}]},
+        {"op": "http.request", "request": {"provider": "github", "method": "GET", "path": "/repos/org/demo/pulls/42", "headers": {}, "body": ""}, "error": "network timeout"},
+        {"op": "projects.list", "request": {}, "result": [{"name": "demo", "review_evidence": true, "github_repo": "org/demo"}]}
+      ],
+      "result": {"status": "unavailable"}
+    },
+    {
+      "method": "view", "id": "checks",
+      "input": {"tickets": [{"id": "demo-1", "revision": "v1", "review": {
+        "id": "report-a", "project": "demo", "project_revision": "f8bec65f3a3fb50a343aed9af51ef781611575c317358062ae1b0ec27d2b1b79", "stage": "build", "run": 0,
+        "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "external": {"repository": "org/demo", "review_id": "42"}
+      }}]},
+      "result": {"expires_at": 1767323315, "components": [
+        {"type": "text", "text": "Checks: unavailable"},
+        {"type": "text", "text": "Fetched 2026-01-02 03:06:35 UTC"},
+        {"type": "button", "ticket": "demo-1", "command": "github-review/refresh", "label": "Refresh checks"}
+      ]}
+    }
+  ]
+}

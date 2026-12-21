@@ -561,10 +561,10 @@ export function fixtures({ base, assets, engine }, options = {}) {
     expectedHTTPFailures.push(base + path);
     return json(route, { error: behavior.boardFailure }, 503);
   }
-  async function readResponse(route, path, value) {
+  async function readResponse(route, path, value, contentType = 'application/json') {
     const failureURL = route.request().url?.() || base + path;
     const held = readQueues.get(path)?.shift();
-    if (!held) return json(route, value);
+    if (!held) return contentType === 'application/json' ? json(route, value) : route.fulfill({ contentType, headers: authHeaders, body: value });
     const snapshot = structuredClone(value);
     held.claimed = true;
     held.signalStarted();
@@ -584,8 +584,9 @@ export function fixtures({ base, assets, engine }, options = {}) {
       if (status >= 400) expectedHTTPFailures.push(failureURL);
       // Playwright's WebKit backend rejects every 3xx status, including 304.
       if (status === 304) headers['X-Fixture-Status'] = '304';
-      return await route.fulfill({ status: status === 304 ? 200 : status, contentType: 'application/json', headers,
-        body: status === 304 || status === 204 ? '' : JSON.stringify(result.value ?? snapshot) });
+      const payload = result.value ?? snapshot;
+      return await route.fulfill({ status: status === 304 ? 200 : status, contentType, headers,
+        body: status === 304 || status === 204 ? '' : contentType === 'application/json' ? JSON.stringify(payload) : payload });
     } finally { held.signalDone(); }
   }
   async function releaseReads() {
@@ -604,6 +605,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
       : /\/reactions(?:\/[^/]+)?$/.test(path) ? ['actor']
       : method === 'GET' && ((serverTicket && !serverTicket[3]) || /^\/api\/tickets?\/[^/]+$/.test(path)) ? ['view']
       : openingChanges ? ['view']
+      : options.capturedFiles?.[path] ? ['view', 'generation', 'report_id']
       : path === '/api/stats' ? ['range', 'project', 'pipeline']
       : ['/api/today', '/api/today/briefing'].includes(path) ? ['project']
       : path === '/api/whats-new' ? ['since']
@@ -624,6 +626,10 @@ export function fixtures({ base, assets, engine }, options = {}) {
       pocketID?.rejectedAPI.push(`${method} ${path}`);
       expectedHTTPFailures.push(url.href);
       return json(route, { error: 'Fixture authentication required' }, 401);
+    }
+    if (method === 'GET' && options.capturedFiles?.[path]) {
+      const { contentType, body } = options.capturedFiles[path];
+      return readResponse(route, path, body, contentType);
     }
     if (serverPlugin) {
       const [, owner, operation] = serverPlugin;
@@ -664,7 +670,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
       return readResponse(route, path, await options.pluginView(request.postDataJSON()));
     }
     if (method === 'POST' && path === '/api/plugins/run' && options.pluginRun) {
-      return json(route, await options.pluginRun(request.postDataJSON()));
+      return readResponse(route, path, await options.pluginRun(request.postDataJSON()));
     }
     if (method === 'POST' && path === '/api/bootstrap') {
       if (pocketID) assert.equal(await request.headerValue('origin'), base);
@@ -1735,14 +1741,16 @@ export function fixtures({ base, assets, engine }, options = {}) {
         }
         const id = response.headers.get('X-Fixture-Decode');
         if (id !== null) {
-          const json = response.json.bind(response);
           // Let tests wait for late bodies to settle, including fetches aborted during navigation.
           const pending = window.__fixturePendingDecodes ??= new Set();
-          response.json = async () => {
-            const read = window.__fixtureDecode(id).then(json);
-            pending.add(read);
-            try { return await read; } finally { pending.delete(read); }
-          };
+          for (const method of ['json', 'text']) {
+            const decode = response[method].bind(response);
+            response[method] = async () => {
+              const read = window.__fixtureDecode(id).then(decode);
+              pending.add(read);
+              try { return await read; } finally { pending.delete(read); }
+            };
+          }
         }
         return response;
       };

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { kontoraBoard } from '../ui/board.js';
 import { kontoraPluginCommands } from '../ui/plugin_commands.js';
-import { pluginProjection, projectionMarkup } from '../ui/plugin_views.js';
+import { pluginProjection, projectionMarkup, supportedView, viewCommand } from '../ui/plugin_views.js';
 import { kontoraPlugins } from '../ui/plugins.js';
 import { kontoraSources } from '../ui/sources.js';
 import { releaseControls } from './plugin_controls.mjs';
@@ -22,6 +22,7 @@ const text = text => ({ type: 'text', text });
 function state(kinds = [], props = {}) {
   return Object.assign({}, kontoraSources(), kontoraPlugins(), kontoraPluginCommands(), {
     currentView: 'board', _navigationSeq: 1, _escapeHtml: kontoraBoard()._escapeHtml,
+    selectedReviewScope: 'generation-1', reviewScope() { return this.selectedReviewScope; },
     pluginCatalog: { ...catalog, views: kinds.map(view) }, _board: { open: [ticket] }, expandedColumns: () => [{ key: 'open' }],
     mobileBoardListVisible: () => true, mobileListGroups() { return [{ rows: this._board.open }]; },
     ...props,
@@ -172,6 +173,150 @@ test('only the active ticket tab, panel and workflow evidence receive the primar
   app.settingsSection = 'general';
   await app.pluginSync();
   assert.deepEqual(requests.slice(3).map(r => [r.view, r.tickets]), [['sample/today_widget', undefined], ['sample/settings', undefined]]);
+});
+
+const review = { ...view('workflow_evidence'), id: 'sample/review', label: 'Checks & status', features: ['view_controls', 'review_report'] };
+const reviewModel = value => ({ ...model(text(value), { type: 'button', command: command.id, report_binding: 'host-token' }), target_revisions: { [ticket.id]: catalog.target_revision } });
+const reviewClick = { pluginControl: '0', pluginCommand: command.id, target: ticket.id };
+
+for (const isMobile of [false, true]) {
+  test(`review evidence is exclusive to primary Changes on ${isMobile ? 'phone' : 'desktop'}`, async t => {
+    const tab = isMobile ? 'detailTab' : 'activeTab';
+    const app = state(['workflow_evidence'], { selectedTicket: ticket, isMobile, selectedReviewID: '001' });
+    app.pluginCatalog.views.push(review);
+    const requests = [];
+    t.mock.method(globalThis, 'fetch', async (_, init) => {
+      const body = JSON.parse(init.body);
+      requests.push(body);
+      return ok(body.report_id ? reviewModel('Not fetched & waiting') : model(text('Ordinary evidence')));
+    });
+    await app.pluginSync();
+    assert.equal(app.reviewPluginHTML(), '');
+    assert.match(app.pluginMarkup('ticket'), /Ordinary evidence/);
+    assert.doesNotMatch(app.pluginMarkup('ticket'), /sample\/review/);
+    app[tab] = 'diff';
+    app.selectedReviewID = 1;
+    await app.syncReviewPlugins();
+    assert.equal(app.reviewPluginHTML(), '');
+    app.selectedReviewID = '001';
+    await app.syncReviewPlugins();
+    await app.syncReviewPlugins();
+    assert.equal(requests.length, 2);
+    assert.equal(requests[0].report_id, undefined);
+    assert.deepEqual(requests[1], { board: catalog.board, revision: catalog.revision, source: 'primary', view: review.id, tickets: [ticket.id], report_id: '001' });
+    assert.match(app.reviewPluginHTML(), /Checks &amp; status[\s\S]*Not fetched &amp; waiting[\s\S]*Refresh checks/);
+    assert.doesNotMatch(app.pluginMarkup('workflow_evidence'), /sample\/review/);
+    app[tab] = 'ticket';
+    await app.syncReviewPlugins();
+    assert.equal(app.reviewPluginHTML(), '');
+    assert.equal(app.pluginModels[review.id], undefined);
+    app[tab] = 'diff';
+    await app.syncReviewPlugins();
+    assert.equal(requests.length, 3);
+    app.selectedTicket = { ...ticket, source: 'server-other' };
+    app.pluginPeers['server-other'] = { pluginCatalog: { ...catalog, views: [review] }, pluginBadges: {} };
+    await app.pluginSync();
+    assert.equal(app.reviewPluginHTML(), '');
+    assert.equal(app.pluginMarkup('ticket'), '');
+    assert.equal(requests.length, 3);
+  });
+}
+
+test('review controls bind only the inspected primary report and ticket revision', async t => {
+  const app = state([], { selectedTicket: ticket, activeTab: 'diff', selectedReviewID: 'A',
+    pluginCatalog: { ...catalog, views: [review], commands: [{ ...command, fields: [] }] } });
+  t.mock.method(globalThis, 'fetch', async url => url.includes('/catalog?') ? ok(catalog) : ok(reviewModel('Snapshot')));
+  await app.syncReviewPlugins();
+  const first = app.pluginModels[review.id];
+  assert.deepEqual(app.pluginCommands(ticket), []);
+  await app.pluginOpenCommand(command.id, ticket);
+  assert.equal(app.pluginDialog, null);
+  await clickView(app, review.id, reviewClick);
+  assert.equal(app.pluginDialog.status, 'ready');
+  app.selectedReviewID = 'B';
+  assert.doesNotMatch(app.reviewPluginHTML(), /Snapshot/);
+  assert.equal(viewCommand(app, review, first, command.id, ticket.id, 0), null);
+  await app.syncReviewPlugins();
+  assert.equal(app.pluginDialog, null);
+  const opened = [];
+  app.pluginOpenCommand = (_, target, button, binding) => opened.push(binding);
+  clickView(app, review.id, reviewClick, first.snapshot);
+  clickView(app, review.id, reviewClick);
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].targetRevision, catalog.target_revision);
+  assert.deepEqual(opened[0].inspection, { view: review.id, tickets: [ticket.id], report_id: 'B', control: { type: 'button', command: command.id, ticket: ticket.id, report_binding: 'host-token' } });
+  app.selectedTicket = { id: 'check-2' };
+  clickView(app, review.id, reviewClick);
+  assert.equal(opened.length, 1);
+  assert.doesNotMatch(app.reviewPluginHTML(), /Snapshot/);
+});
+
+test('same-ID replacements retire the inspected control, dialog and snapshot', async t => {
+  const app = state([], { selectedTicket: ticket, activeTab: 'diff', selectedReviewID: 'A',
+    pluginCatalog: { ...catalog, views: [review], commands: [{ ...command, fields: [] }] } });
+  let reads = 0;
+  t.mock.method(globalThis, 'fetch', async url => url.includes('/catalog?') ? ok(catalog) : ok(reviewModel('Snapshot ' + ++reads)));
+  await app.syncReviewPlugins();
+  const old = app.pluginModels[review.id];
+  await clickView(app, review.id, reviewClick);
+  assert.equal(app.pluginDialog.status, 'ready');
+  app.selectedReviewScope = 'generation-2';
+  assert.doesNotMatch(app.reviewPluginHTML(), /Snapshot 1/);
+  assert.equal(viewCommand(app, review, old, command.id, ticket.id, 0), null);
+  await app.syncReviewPlugins();
+  assert.equal(app.pluginDialog, null);
+  assert.match(app.reviewPluginHTML(), /Snapshot 2/);
+});
+
+test('review snapshots expire at the absolute deadline without polling or losing refresh', async t => {
+  const app = state([], { selectedTicket: ticket, activeTab: 'diff', selectedReviewID: 'A', pluginCatalog: { ...catalog, views: [review] } });
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 199500 });
+  const fetch = t.mock.method(globalThis, 'fetch', async () => ok({ ...reviewModel('Checks: passed'), expires_at: 200 }));
+  await app.syncReviewPlugins();
+  t.mock.timers.tick(499);
+  assert.match(app.reviewPluginHTML(), /Checks: passed/);
+  t.mock.timers.tick(1);
+  assert.equal(app.pluginModels[review.id].expired, true);
+  assert.doesNotMatch(app.reviewPluginHTML(), /passed/);
+  assert.match(app.reviewPluginHTML(), /stale.*Refresh checks/);
+  app.selectedReviewID = 'B';
+  await app.syncReviewPlugins();
+  assert.doesNotMatch(app.reviewPluginHTML(), /passed/);
+  assert.equal(fetch.mock.callCount(), 2);
+});
+
+test('late review reads cannot populate another report or a reopened Changes pane', async t => {
+  const app = state([], { selectedTicket: ticket, activeTab: 'diff', selectedReviewID: 'A', pluginCatalog: { ...catalog, views: [review] } });
+  const held = [Promise.withResolvers(), Promise.withResolvers()];
+  const reads = [];
+  t.mock.method(globalThis, 'fetch', async (_, init) => {
+    reads.push(init);
+    return held[reads.length - 1]?.promise || ok(reviewModel('Current'));
+  });
+  const first = app.syncReviewPlugins();
+  app.selectedReviewID = 'B';
+  const second = app.syncReviewPlugins();
+  app.activeTab = 'ticket';
+  await app.syncReviewPlugins();
+  assert.ok(reads[0].signal.aborted && reads[1].signal.aborted);
+  app.activeTab = 'diff';
+  await app.syncReviewPlugins();
+  held.forEach(h => h.resolve(ok(reviewModel('Obsolete'))));
+  await Promise.all([first, second]);
+  assert.deepEqual(reads.map(r => JSON.parse(r.body).report_id), ['A', 'B', 'B']);
+  assert.match(app.reviewPluginHTML(), /Current/);
+  assert.doesNotMatch(app.reviewPluginHTML(), /Obsolete/);
+});
+
+test('review projections require the negotiated features and exactly one inspected report target', () => {
+  assert.equal(supportedView({ ...review, kind: 'ticket_panel' }), false);
+  assert.equal(supportedView({ ...review, features: ['review_report'] }), false);
+  assert.equal(supportedView({ ...review, features: [...review.features, 'unknown'] }), false);
+  assert.throws(() => pluginProjection(review, reviewModel('Checks'), [ticket.id]));
+  assert.throws(() => pluginProjection(review, reviewModel('Checks'), [ticket.id, 'other'], 'A'));
+  assert.throws(() => pluginProjection(review, model(text('<script>')), [ticket.id], 'A'));
+  assert.throws(() => pluginProjection(review, model({ type: 'button', command: command.id }), [ticket.id], 'A'));
+  assert.throws(() => pluginProjection(review, { ...reviewModel('Checks'), expires_at: 'later' }, [ticket.id], 'A'));
 });
 
 for (const reason of ['navigation', 'removal', 'destroy']) {

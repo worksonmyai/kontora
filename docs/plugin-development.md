@@ -263,6 +263,18 @@ A ticket command uses the control's `ticket`, then the nearest ancestor's `ticke
 
 Use `children` for nesting. Stay within four component levels, 256 components, 4 KiB per string and 256 KiB for the model. The older `web_views` key below has a separate, fixed schema.
 
+### Bind a view to a saved report
+
+For a panel in **Changes**, add `review_report` and `view_controls` to `required_features` alongside `views` and `commands`. Request `tickets.read`. Declare the view with `kind = "workflow_evidence"`, `features = { "view_controls", "review_report" }` and `commands = { "refresh" }` for a ticket-scoped command.
+
+Read `input.tickets[1].review` in `render` and `input.review` in the inspected command. The host supplies `id`, `project`, `stage`, zero-based `run`, `project_revision`, `provider_revision`, optional `head` and optional `external = { repository, review_id }`. The ID in `review_id` is a string. This contract exposes neither report text nor files. A direct command has no inspected report; don't guess the latest one.
+
+Render from state only. Include the ticket, report ID and both opaque revisions in cache keys so a project or provider change can't reuse the old snapshot. Set `expires_at` on the view to the snapshot deadline in Unix seconds. Don't extend it when rendering cached data.
+
+With `config.read`, the inspected command also gets `input.review.project_path`. Compare it with the path from `k.projects.list({})` and check `review_evidence` and `github_repo` before contacting a provider. Don't trust command arguments for the association.
+
+See [GitHub Review](plugins.md#github-review) for the grants. Its offline fixtures pair a view with a command carrying the same `inspection.report_id`. Run `kontora plugin test ./plugins/github-review` from the checkout.
+
 ### Add row actions
 
 Add `view_controls` to the package's `required_features` and set `features = { 'view_controls' }` on each view that uses the extension. Supported kinds are `page`, `queue`, `ticket_panel`, `ticket_tab` and `workflow_evidence`.

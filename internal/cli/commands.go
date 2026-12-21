@@ -166,6 +166,12 @@ var Commands = []Command{
 		{Name: "thresholds", Desc: "Comma-separated token thresholds", Value: "text"},
 		{Name: "top", Desc: "Number of top sessions to show", Value: "text"},
 	}},
+	{Name: "publish-review", Group: "Other", Desc: "Stage local review paths for the current launch", Flags: []Flag{
+		{Name: "markdown", Desc: "Worktree-relative Markdown report (required)", Value: "path"},
+		{Name: "image", Desc: "Worktree-relative PNG (repeat up to four times)", Value: "path"},
+		{Name: "repo", Desc: "Repository owner/repo (requires --pr)", Value: "text"},
+		{Name: "pr", Desc: "Positive pull request number (requires --repo)", Value: "number"},
+	}},
 	{Name: "result", Group: "Other", Desc: "Report a terminal stage result for the current invocation", TicketID: true, Flags: []Flag{
 		{Name: "input-file", Desc: "Absolute path to result JSON (default: stdin)", Value: "path"},
 		{Name: "verdict", Desc: "Declared workflow verdict (result version 2 or 3)", Value: "text"},

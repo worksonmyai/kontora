@@ -2260,7 +2260,8 @@ projects:
 | Field | Required | Description |
 |-------|----------|-------------|
 | `path` | yes | Repository the entry applies to. |
-| `github_repo` | no | GitHub repository as `owner/repo`, for pull request lookup. |
+| `github_repo` | no | GitHub repository as `owner/repo`, for pull request lookup and matching GitHub Review reports. |
+| `review_evidence` | no | Save [review evidence](#review-evidence) for new agent runs. Default: `false`. |
 | `pipeline` | no | Ordinary pipeline default at creation or initialization. |
 | `epic_child_pipeline` | for epic activation, Run, and Retry | Pipeline for eligible children. Also the creation and initialization default for children of passive or agent epics. If unset, ordinary child creation and initialization fall back to `pipeline`. |
 | `agent` | no | Agent written into new tickets for this repository. A ticket-level agent overrides the agent on every pipeline step. |
@@ -2331,6 +2332,26 @@ Choosing a named pipeline equal to the preview still makes an explicit choice.
 `path` is matched after `~` expansion and cleaning, so `~/projects/kontora`, `/home/you/projects/kontora`, and a trailing slash all reach the same entry. Only the complete path matches. A ticket pointing at `~/projects/kontora/internal` inherits nothing, and symlinks are not resolved. A relative path is not resolved either, because only the daemon host knows what it would be relative to: `kontora new --path . "..."` matches no project.
 
 Locally, `kontora new --parent EPIC_ID` without `--path` inherits the resolved parent epic's stored `path`. Without a parent, it uses the current git root, which can be a linked worktree rather than the configured repository path. Project matching remains lexical: a linked-worktree path does not match the main repository's entry. An explicit `--path` wins. Remote and API creation still require a daemon-host path, even with a parent.
+
+### Review evidence
+
+Opt in one project and [reload](#reloading-the-config). Only the optional [GitHub Review package](plugins.md#github-review) needs `github_repo` for checks.
+
+```yaml
+projects:
+  widget-api:
+    path: ~/projects/widget-api
+    review_evidence: true
+    github_repo: example/widget-api
+```
+
+Ask ordinary legacy or graph agents to [submit a report](cli.md#supervised-results). Allow up to 64 KiB of UTF-8 Markdown and four PNGs (at most 16,777,216 pixels each), 8 MiB total. Keep secrets out of both: anyone with board access can read saved evidence. The staging file is not a sandbox against processes running as the same user.
+
+Turning off `review_evidence` stops collection and report plugin views. It does not revoke file access or erase history. Reports survive worktree cleanup and daemon restarts. Kontora uses the ticket directory, ID, project path and `created` timestamp to identify the original ticket. When Kontora claims an opted-in ticket without a creation time, it sets `created` before launching the agent. Restore backups to the same ticket directory.
+
+Back up the ticket store, `logs_dir` and its sibling `<logs_dir>.reviews` together. For example, with `logs_dir: /data/logs`, Kontora saves receipts and legacy captures in `/data/logs.reviews/<report-id>/`. Graph reports reuse the original result captures. Keep the `.review` ownership markers beside those captures. The 512 MiB quota covers only `<logs_dir>.reviews`. If a new report would exceed it, Kontora skips that report without evicting older evidence.
+
+To reclaim space offline, stop the daemon and back up first. Remove only report directories you no longer need. Check `history[].review.id` in retained tickets, including archives, before deleting. Removing a receipt makes the entire report unreadable, even if its graph captures remain. Leave shared result files in place.
 
 ### Opting out with `none`
 

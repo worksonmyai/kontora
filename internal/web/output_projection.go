@@ -59,6 +59,11 @@ func (t *TicketInfo) trimEventOutputs() {
 		row := &t.History[i]
 		row.Wait = eventWait(row.Wait)
 		row.Captures = nil
+		if row.Review != nil && len(row.Review.Captures) > 0 {
+			review := *row.Review
+			review.Captures = nil
+			row.Review = &review
+		}
 		out := row.Outputs
 		row.Outputs = nil
 		if out == nil || budget <= 0 {

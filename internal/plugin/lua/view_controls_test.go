@@ -10,6 +10,31 @@ import (
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
+func TestAPI2ReviewReport(t *testing.T) {
+	const source = `local k = require('kontora')
+return k.plugin{name='ci',api_version=2,required_features={'view_controls','review_report'},
+  views={{id='report',kind='workflow_evidence',label='Report',features={'view_controls','review_report'},
+    render=function(input)
+      assert(k.features.review_report)
+      return {components={{type='text',text=input.tickets[1].review.external.review_id}}}
+    end}}}`
+	p, d, err := loadAPI2(t, source)
+	require.NoError(t, err)
+	require.Equal(t, []string{"view_controls", "review_report"}, d.Views[0].Features)
+	raw, err := p.Invoke(t.Context(), "view", "report", json.RawMessage(`{"tickets":[{"review":{"external":{"review_id":"42"}}}]}`))
+	require.NoError(t, err)
+	require.JSONEq(t, `{"components":[{"type":"text","text":"42"}]}`, string(raw))
+	for _, invalid := range []string{
+		strings.Replace(source, "workflow_evidence", "ticket_panel", 1),
+		strings.Replace(source, "'view_controls','review_report'", "'view_controls'", 1),
+		strings.Replace(source, ",features={'view_controls','review_report'}", ",features={'review_report'}", 1),
+	} {
+		_, _, err := loadAPI2(t, invalid)
+		require.ErrorIs(t, err, ErrInvalidDescriptor)
+		require.ErrorContains(t, err, "review_report")
+	}
+}
+
 func TestAPI2ViewControls(t *testing.T) {
 	const source = `local k = require('kontora')
 return k.plugin{name='ci', api_version=2, required_features={'view_controls'},

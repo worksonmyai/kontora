@@ -195,8 +195,11 @@ export function kontoraToday() {
       this.mobileStatusFilter = ':all';
       this.mobileProjectFilter = this.mobileAgentFilter = this.sourceFilter = '';
       this.needsInputOnly = false;
-      if (this.isMobile) this.recomputeBoard();
-      else {
+      this.boardFieldSelection = { filters: [], sort: '' };
+      if (this.isMobile) {
+        this.boardFilterWriteURL();
+        this.recomputeBoard();
+      } else {
         this.boardFilterBarOpen = true;
         this.boardFilterSet(tokens.join(' '));
         if (row.column) await this.expandBoardColumn(row.column, { focus: true });

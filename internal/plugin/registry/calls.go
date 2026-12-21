@@ -199,6 +199,19 @@ func withFallbackTimeout(ctx context.Context, fallback time.Duration) (context.C
 	return context.WithTimeout(ctx, fallback)
 }
 
+type resourceCallerKey struct{}
+
+// ActiveCaller checks that the callback belongs to the currently installed API 2
+// instance. A replacement gets a new entry even if it restores identical grants.
+// Callers must serialize this check and publication with registry replacement.
+func (r *Registry) ActiveCaller(ctx context.Context, name string) bool {
+	generation, _ := ctx.Value(resourceCallerKey{}).(string)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e := r.entries[name]
+	return e != nil && e.Descriptor.APIVersion == 2 && e.identity.InstallID == generation && e.life.Err() == nil
+}
+
 type publisherKey struct{}
 
 // PublisherGeneration identifies the installation that entered the callback.
@@ -267,6 +280,7 @@ func callQueued[T any](ctx context.Context, r *Registry, start time.Time, name, 
 	if err != nil {
 		return result, err
 	}
+	ctx = context.WithValue(ctx, resourceCallerKey{}, e.identity.InstallID)
 	switch method {
 	case "action", "command", "schedule":
 		ctx = context.WithValue(ctx, publisherKey{}, e.identity.InstallID)

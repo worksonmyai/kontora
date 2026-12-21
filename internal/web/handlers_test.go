@@ -2364,9 +2364,9 @@ func TestHandleGetStats(t *testing.T) {
 		},
 		{
 			name:       "range and filters reach the service",
-			query:      "?range=30d&project=kontora&pipeline=default",
+			query:      "?range=30d&project=kontora&pipeline=default&field=test%2Fready",
 			wantStatus: http.StatusOK,
-			wantQuery:  &StatsQuery{Days: 35, Project: "kontora", Pipeline: "default"},
+			wantQuery:  &StatsQuery{Days: 35, Project: "kontora", Pipeline: "default", Field: "test/ready"},
 		},
 		{
 			name:       "all range",

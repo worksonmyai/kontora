@@ -39,12 +39,13 @@ func (e *ScriptError) Error() string {
 func (e *ScriptError) Unwrap() error { return e.Err }
 
 type entry struct {
-	settings config.PluginSettings
-	channels map[string]config.PluginChannelType
-	waits    map[string]config.PluginWaitMode
-	actions  map[string]config.PluginActionMode
-	tools    map[string]config.PluginTool
-	webViews map[string]pluginwire.WebViewDescriptor
+	settings     config.PluginSettings
+	channels     map[string]config.PluginChannelType
+	waits        map[string]config.PluginWaitMode
+	actions      map[string]config.PluginActionMode
+	tools        map[string]config.PluginTool
+	webViews     map[string]pluginwire.WebViewDescriptor
+	ticketFields pluginwire.TicketFieldCatalog
 }
 
 type catalog map[string]entry
@@ -95,6 +96,9 @@ func (s Scripts) Describe(ctx context.Context, describe DescribeFunc) (config.Ca
 		descriptor, err := describe(ctx, script.name, script.path)
 		if err != nil {
 			return nil, &ScriptError{Name: script.name, Path: script.path, Err: err}
+		}
+		if len(descriptor.TicketFields) > 0 && len(script.name) > pluginwire.MaxLocalIDLength {
+			return nil, &ScriptError{Name: script.name, Path: script.path, Err: fmt.Errorf("ticket_fields instance key cannot exceed %d bytes", pluginwire.MaxLocalIDLength)}
 		}
 		plugin, err := describeEntry(descriptor)
 		if err != nil {
@@ -185,6 +189,19 @@ func describeEntry(d pluginwire.Descriptor) (entry, error) {
 		p.actions[action.Name] = config.PluginActionMode{
 			Fields: Fields(action.Fields), Ports: slices.Clone(action.Ports), Inputs: slices.Clone(action.Inputs),
 			Produces: contracts(action.Produces), Accepts: contracts(action.Accepts), PackageIdentity: d.PackageIdentity,
+		}
+	}
+	if len(d.TicketFields) > 0 {
+		// Stored namespaces follow the declared package name across upgrades,
+		// not the installation digest or the package's release version.
+		if strings.TrimSpace(d.Name) == "" {
+			return entry{}, errors.New("ticket_fields require a package name")
+		}
+		p.ticketFields = make(pluginwire.TicketFieldCatalog, len(d.TicketFields))
+		for _, field := range d.TicketFields {
+			p.ticketFields[field.Name] = pluginwire.TicketFieldSchema{
+				TicketField: field.Clone(), Identity: d.Name, Version: pluginwire.TicketFieldVersion,
+			}
 		}
 	}
 	if len(d.Tools) > 0 {
@@ -329,6 +346,17 @@ func (c catalog) Tool(name string) (*config.PluginTool, error) {
 		return &tool, nil
 	}
 	return nil, unknownType(name, key, "tool", slices.Sorted(maps.Keys(p.tools)))
+}
+
+func (c catalog) TicketFields() pluginwire.TicketFieldCatalog {
+	out := make(pluginwire.TicketFieldCatalog)
+	for instance, p := range c {
+		for name, schema := range p.ticketFields {
+			schema.TicketField = schema.Clone()
+			out[instance+"/"+name] = schema
+		}
+	}
+	return out
 }
 
 func (c catalog) WebViews() []config.PluginWebViewInfo {

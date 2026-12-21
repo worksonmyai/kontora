@@ -33,6 +33,21 @@ func spent(r Run, in, out int) Run {
 	return r
 }
 
+func TestStatsFieldCountsFollowShippedScope(t *testing.T) {
+	tickets := []Ticket{
+		{Project: "web", Pipeline: "build", Status: statusArchived, CompletedAt: ago(6, 0), FieldValue: ""},
+		{Project: "web", Pipeline: "build", Status: statusDone, CompletedAt: ago(1, 9)},
+		{Project: "web", Pipeline: "build", Status: statusDone, CompletedAt: ago(7, 23), FieldValue: "old"},
+		{Project: "web", Pipeline: "build", Status: statusCancelled, CompletedAt: ago(0, 9)},
+		{Project: "web", Pipeline: "other", Status: statusDone, CompletedAt: ago(1, 9)},
+		{Project: "other", Pipeline: "build", Status: statusArchived, CompletedAt: ago(1, 9)},
+	}
+	result := Compute(tickets, Options{Now: testNow, Days: 7, Project: "web", Pipeline: "build",
+		Field: "test/tag", Values: []any{"old", ""}})
+	require.Equal(t, 2, result.Totals.Shipped)
+	require.Equal(t, []FieldCount{{Value: "old"}, {Value: "", Count: 1}, {Count: 1}}, result.FieldCounts)
+}
+
 func TestSemanticOutcomesAreIndependentOfRunnerExit(t *testing.T) {
 	tickets := []Ticket{}
 	for _, outcome := range []string{"complete", "blocked", "protocol_error", "failed", "", "future"} {

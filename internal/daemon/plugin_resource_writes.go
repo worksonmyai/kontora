@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -109,9 +110,51 @@ func (h *pluginHost) changePluginTicket(ctx context.Context, op string, r plugin
 		return d.addNote(ctx, id, web.AddNoteRequest{Text: r.Note.Text, Parent: r.Note.Parent, Author: "plugin:" + h.name})
 	case "tickets.update":
 		return d.updatePluginTicket(ctx, r)
+	case "tickets.patch_fields":
+		var patch web.TicketFieldPatch
+		if err := r.DecodeOptions(&patch); err != nil {
+			return err
+		}
+		// Return only the usual TicketChange, never the operator's field state.
+		_, err := d.PatchTicketFields(ctx, id, patch)
+		return err
 	default:
 		return d.controlPluginTicket(ctx, op, r)
 	}
+}
+
+// authorizeTicketFieldReads checks every projected, filtered and sorted key.
+// Call outside d.mu with the Resource context, before inspecting any fields
+// and again before returning the snapshot if a reload could have intervened.
+func (h *pluginHost) authorizeTicketFieldReads(ctx context.Context, keys []string) error {
+	return h.authorizeTicketFields(ctx, "read", keys)
+}
+
+func (h *pluginHost) authorizeTicketFields(ctx context.Context, access string, keys []string) error {
+	d := h.d
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err := d.checkActiveFieldCaller(ctx); err != nil {
+		return err
+	}
+	denied := &pluginwire.ResourceError{Code: "denied", Message: "ticket field permission denied"}
+	if ctx.Value(resourceInstanceKey{}) != h.name {
+		return denied
+	}
+	// Interactive grants are the intersection of requested permissions and
+	// operator grants. Never combine one generation's requests with another's grants.
+	for _, p := range d.pluginRuntime.Load().Interactive() {
+		if p.Name != h.name || !slices.Contains(p.Grants, "tickets."+access) {
+			continue
+		}
+		for _, key := range keys {
+			if access == "write" && !strings.HasPrefix(key, h.name+"/") || !slices.Contains(p.Grants, "tickets.fields."+access+":"+key) {
+				return denied
+			}
+		}
+		return nil
+	}
+	return denied
 }
 
 func (d *Daemon) updatePluginTicket(ctx context.Context, r pluginwire.ResourceWrite) error {

@@ -46,6 +46,12 @@ func workflowExecutionFrom(ctx context.Context) *executionRecord {
 }
 
 func workflowFingerprint(cfg *config.Config, t *ticket.Ticket, graph *config.WorkflowGraph) (string, error) {
+	// An empty ticket resolves the selected contracts without incorporating
+	// any live values or unrelated declarations into the definition.
+	contracts, err := config.CaptureWorkflowFields(graph, &ticket.Ticket{})
+	if err != nil {
+		return "", err
+	}
 	normalized := *graph
 	normalized.SummaryPrompt = ""
 	normalized.Nodes = slices.Clone(graph.Nodes)
@@ -67,6 +73,9 @@ func workflowFingerprint(cfg *config.Config, t *ticket.Ticket, graph *config.Wor
 			when := *node.When
 			when.In = slices.Clone(when.In)
 			slices.SortFunc(when.In, func(a, b any) int {
+				if alias, ok := strings.CutPrefix(when.Field, "ticket_fields."); ok {
+					return pluginwire.CompareTicketFieldValues(graph.FieldSchemas[alias].Field, a, b)
+				}
 				if when.Field == "exit_code" {
 					return cmp.Compare(a.(int), b.(int))
 				}
@@ -123,17 +132,18 @@ func workflowFingerprint(cfg *config.Config, t *ticket.Ticket, graph *config.Wor
 		hooks[event] = cfg.HooksFor(t.Path, event)
 	}
 	data, err := json.Marshal(struct {
-		Graph         config.WorkflowGraph
-		Stages        map[string]config.Stage
-		Agents        map[string]config.Agent
-		Override      string
-		Hooks         map[string][]config.Hook
-		SystemPrompt  string
-		ResumePrompt  string
-		Environment   map[string]string
-		ActionPlugins map[string]config.Plugin `json:",omitempty"`
-		BoundModes    map[string]boundMode     `json:",omitempty"`
-	}{normalized, stages, agents, t.Agent, hooks, cfg.SystemPrompt, cfg.ResumePrompt, cfg.Environment, actionPlugins, bound})
+		Graph          config.WorkflowGraph
+		Stages         map[string]config.Stage
+		Agents         map[string]config.Agent
+		Override       string
+		Hooks          map[string][]config.Hook
+		SystemPrompt   string
+		ResumePrompt   string
+		Environment    map[string]string
+		ActionPlugins  map[string]config.Plugin        `json:",omitempty"`
+		BoundModes     map[string]boundMode            `json:",omitempty"`
+		FieldContracts map[string]ticket.WorkflowField `json:",omitempty"`
+	}{normalized, stages, agents, t.Agent, hooks, cfg.SystemPrompt, cfg.ResumePrompt, cfg.Environment, actionPlugins, bound, contracts})
 	if err != nil {
 		return "", err
 	}
@@ -211,7 +221,16 @@ func workflowPickupCursor(t *ticket.Ticket, graph *config.WorkflowGraph, fingerp
 		if stage != "" && stage != graph.Entry {
 			return nil, "", fmt.Errorf("a new graph workflow must start at its entry %q; saved stage is %q; use workflow-restart", graph.Entry, stage)
 		}
-		return &ticket.GraphState{Version: workflowStateVersion(graph), ExecutionID: newID(), DefinitionFingerprint: fingerprint}, "", nil
+		fields, err := config.CaptureWorkflowFields(graph, t)
+		if err != nil {
+			return nil, "", err
+		}
+		return &ticket.GraphState{Version: workflowStateVersion(graph), ExecutionID: newID(), DefinitionFingerprint: fingerprint, TicketFields: fields}, "", nil
+	}
+	// Never adopt a changed selection, or repair a missing snapshot from
+	// the current ticket, even if the stored fingerprint still matches.
+	if err := config.ValidateWorkflowFields(graph, state); err != nil {
+		return nil, "", err
 	}
 	if t.InvocationID != "" {
 		return nil, "", errors.New("previous workflow invocation has not been resolved")
@@ -717,7 +736,9 @@ func (d *Daemon) explainChangedWorkflowRun(snapshot *ticket.Ticket, path string,
 		before, after := executionOf(snapshot), executionOf(current)
 		fields := changedWorkflowExecutionFields(before, after)
 		var reason string
-		if len(fields) != 0 {
+		if err := config.ValidateWorkflowFields(d.config().Pipelines[current.Pipeline].Graph, current.GraphState); err != nil {
+			reason = err.Error()
+		} else if len(fields) != 0 {
 			reason = fmt.Sprintf("%s changed while node %q ran, so the run stopped without a result; restore the previous value before Retry", strings.Join(fields, ", "), rec.Invocation.Stage)
 		} else if before.status != after.status {
 			reason = workflowMoveStopReason(current.Status, rec.Invocation.Stage)
@@ -776,6 +797,7 @@ func changedWorkflowExecutionFields(before, after executionIdentity) []string {
 		{"started_at", before.started != after.started},
 		{"kontora", before.kontora != after.kontora},
 		{"inputs", before.inputs != after.inputs},
+		{"workflow ticket fields", before.fields != after.fields},
 	} {
 		if field.changed {
 			fields = append(fields, field.key)
@@ -854,6 +876,11 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 		d.finishWorkflowExit(root, saved, p, node, run)
 	}
 	saved, err := d.patchAgentExit(context.WithoutCancel(task), cfg, t, path, &run, func(current *ticket.Ticket) error {
+		// Reload can replace a selected contract while the runner is active.
+		// Keep the invocation journal for recovery rather than taking an edge.
+		if err := config.ValidateWorkflowFields(d.config().Pipelines[current.Pipeline].Graph, current.GraphState); err != nil {
+			return errExecutionChanged
+		}
 		if h := after.State.Handoff; capture != nil && !after.Rejected && h != nil && h.Check != nil && h.InvocationID == rec.Invocation.ID {
 			h.Check = capture
 		}

@@ -22,6 +22,7 @@ var _ web.WorkflowRestartFromService = (*Daemon)(nil)
 type workflowRestartPlan struct {
 	graph       *config.WorkflowGraph
 	fingerprint string
+	fields      map[string]ticket.WorkflowField
 	preview     web.WorkflowRestartPreview
 }
 
@@ -70,8 +71,11 @@ func (d *Daemon) workflowRestartFrom(ctx context.Context, id string, req web.Wor
 			return fmt.Errorf("%w: the ticket or workflow definition changed after the preview; preview the restart again", web.ErrInvalidState)
 		}
 		t := st.Ticket
+		if len(plan.fields) != 0 {
+			st.GuardFile = true
+		}
 		state := &ticket.GraphState{Version: workflowStateVersion(plan.graph), ExecutionID: newSessionID(),
-			DefinitionFingerprint: plan.fingerprint, StartNode: req.Node}
+			DefinitionFingerprint: plan.fingerprint, StartNode: req.Node, TicketFields: plan.fields}
 		populateWorkflowDisplay(state, plan.graph)
 		state.RetainExecution(t.GraphState)
 		after := pipeline.StartGraphAt(plan.graph, req.Node, state)
@@ -113,7 +117,11 @@ func (d *Daemon) planWorkflowRestartFromLocked(cfg *config.Config, repo app.Muta
 	if err != nil {
 		return nil, plan, err
 	}
-	probe := &ticket.GraphState{Version: workflowStateVersion(plan.graph), ExecutionID: "preview", DefinitionFingerprint: plan.fingerprint}
+	plan.fields, err = config.CaptureWorkflowFields(plan.graph, t)
+	if err != nil {
+		return nil, plan, fmt.Errorf("%w: %w", web.ErrInvalidState, err)
+	}
+	probe := &ticket.GraphState{Version: workflowStateVersion(plan.graph), ExecutionID: "preview", DefinitionFingerprint: plan.fingerprint, TicketFields: plan.fields}
 	after := pipeline.StartGraphAt(plan.graph, node, probe)
 	if after.Rejected {
 		return nil, plan, fmt.Errorf("%w: cannot start at node %q: %s", web.ErrInvalidState, node, after.Reason)

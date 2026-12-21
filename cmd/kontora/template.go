@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -163,6 +164,14 @@ func createFromTemplate(client *remote.Client, req web.TemplateTicketRequest, fi
 	}
 	if len(preview.Blockers) > 0 {
 		log.Fatalf("cannot create the ticket: %s", strings.Join(preview.Blockers, "; "))
+	}
+	if len(req.Fields) != 0 {
+		// Compare on the wire: JSON decodes an integer in a map as float64.
+		want, _ := json.Marshal(req.Fields)
+		got, _ := json.Marshal(preview.Fields)
+		if preview.PreviewToken == "" || preview.SchemaRevision != req.SchemaRevision || !bytes.Equal(want, got) {
+			log.Fatal("template preview did not confirm the requested ticket fields and schema")
+		}
 	}
 	if !quiet {
 		for _, warning := range preview.Warnings {

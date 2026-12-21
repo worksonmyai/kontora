@@ -14,12 +14,16 @@ type TicketChange struct {
 }
 
 type TicketPage struct {
-	Tickets []TicketInfo `json:"tickets"`
-	Total   int          `json:"total"`
-	Cursor  string       `json:"cursor,omitempty"`
+	Tickets        []TicketInfo `json:"tickets"`
+	Total          int          `json:"total"`
+	Cursor         string       `json:"cursor,omitempty"`
+	SchemaRevision string       `json:"schema_revision,omitempty"`
 }
 
 type TicketInfo struct {
+	Fields               map[string]any        `json:"fields,omitempty"`
+	FieldRevision        string                `json:"field_revision,omitempty"`
+	SchemaRevision       string                `json:"schema_revision,omitempty"`
 	Source               string                `json:"source"`
 	Revision             string                `json:"revision"`
 	CanEdit              bool                  `json:"can_edit"`

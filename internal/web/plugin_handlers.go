@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,6 +25,10 @@ type InteractivePluginService interface {
 	RunPlugin(context.Context, pluginwire.CommandRequest) (pluginwire.CommandResponse, error)
 	PluginRequest(context.Context, string) (pluginwire.CommandResponse, error)
 	PluginView(context.Context, pluginwire.ViewRequest) (pluginwire.ViewResponse, error)
+}
+
+type PluginFieldCatalogService interface {
+	TicketFieldCatalog(revision string) (pluginwire.TicketFieldCatalog, error)
 }
 
 type PluginJobService interface {
@@ -114,6 +119,17 @@ func handlePluginCatalog(w http.ResponseWriter, r *http.Request, svc Interactive
 	}
 	features := strings.Split(r.Header.Get("X-Kontora-Plugin-Features"), ",")
 	catalog, err := svc.PluginCatalog(context.WithValue(r.Context(), pluginFeaturesKey{}, features), ticket)
+	// Only the primary operator endpoint negotiates field schemas. Peer
+	// catalogs and clients that did not opt in retain the original shape.
+	if fields, ok := svc.(PluginFieldCatalogService); err == nil && ok && slices.Contains(features, "ticket_fields") {
+		schemas, err := fields.TicketFieldCatalog(catalog.Revision)
+		writePluginResponse(w, struct {
+			pluginwire.PluginCatalog
+			TicketFields        pluginwire.TicketFieldCatalog `json:"ticket_fields"`
+			TicketFieldRevision string                        `json:"ticket_field_revision"`
+		}{catalog, schemas, schemas.Revision()}, err)
+		return
+	}
 	writePluginResponse(w, catalog, err)
 }
 

@@ -139,7 +139,8 @@ export function kontoraMobile() {
 
     mobileFilterSummary() {
       return [this.mobileFilterLabel(), this.mobileProjectFilter && 'Project: ' + this.mobileProjectFilter,
-        this.mobileAgentFilter && 'Agent: ' + this.mobileAgentFilter, this.needsInputOnly && 'Needs input']
+        this.mobileAgentFilter && 'Agent: ' + this.mobileAgentFilter, this.needsInputOnly && 'Needs input',
+        ...(this.boardFieldSummary?.() || [])]
         .filter(Boolean).join(' · ');
     },
 
@@ -203,7 +204,7 @@ export function kontoraMobile() {
 
     mobileWindowKey() {
       return JSON.stringify([this.mobileStatusFilter, this.mobileProjectFilter, this.mobileAgentFilter,
-        this.searchQuery, this.sourceFilter, this.needsInputOnly]);
+        this.searchQuery, this.sourceFilter, this.needsInputOnly, this.boardFieldSelection]);
     },
 
     mobileMatchedRows(text, { column = '', ignoreProject = false } = {}) {
@@ -244,10 +245,11 @@ export function kontoraMobile() {
 
     mobileHomeFiltered() {
       return !!this.searchQuery.trim() || this.mobileStatusFilter !== ':attention' || this.needsInputOnly ||
-        !!this.mobileProjectFilter || !!this.mobileAgentFilter || !!this.sourceFilter;
+        !!this.mobileProjectFilter || !!this.mobileAgentFilter || !!this.sourceFilter || !!this.boardFieldCount?.();
     },
 
     mobileClearFilters() {
+      if (this.boardFieldCount?.()) this.boardFieldSet([], '');
       this.searchQuery = '';
       this.mobileStatusFilter = ':attention';
       this.mobileProjectFilter = '';
@@ -280,7 +282,7 @@ export function kontoraMobile() {
 
     mobileScopedHomeEpics() {
       // Epic summaries are a separate scoped resource, not part of the status windows.
-      if (this.mobileStatePick()) return [];
+      if (this.mobileStatePick() || this.boardFieldCount?.()) return [];
       const query = this.parseFilterQuery(this.searchQuery);
       const statuses = this.columns.find(col => col.key === this.mobileStatusFilter)?.statuses;
       return (this.epics || []).filter(epic => (!this.sourceFilter || this.sourceFilter === 'primary') &&
@@ -402,6 +404,7 @@ export function kontoraMobile() {
     },
 
     mobileClearColumnFilters() {
+      if (this.boardFieldCount?.()) this.boardFieldSet([], '');
       this.mobileColumnQuery('');
       this.mobileProjectFilter = '';
       this.mobileAgentFilter = '';
@@ -676,7 +679,8 @@ export function kontoraMobile() {
 
     mobileListSignature() {
       return this.mobileColumnKey ? JSON.stringify([this.mobileColumnKey, this.mobileColumnPreference()?.query || '',
-        this.mobileColumnMode(), this.mobileProjectFilter, this.mobileAgentFilter, this.sourceFilter, this.needsInputOnly]) : this.mobileWindowKey();
+        this.mobileColumnMode(), this.mobileProjectFilter, this.mobileAgentFilter, this.sourceFilter, this.needsInputOnly,
+        this.boardFieldSelection]) : this.mobileWindowKey();
     },
 
     mobileAcceptDetail(ticket, kind = 'ticket') {
@@ -880,7 +884,7 @@ export function kontoraMobile() {
 
     mobileSelectionScope() {
       return JSON.stringify([this.mobileColumnKey, this.mobileColumnPreference()?.query || '',
-        this.mobileProjectFilter, this.mobileAgentFilter, this.sourceFilter, this.needsInputOnly]);
+        this.mobileProjectFilter, this.mobileAgentFilter, this.sourceFilter, this.needsInputOnly, this.boardFieldSelection]);
     },
 
     mobileResetSelection() {

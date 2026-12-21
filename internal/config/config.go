@@ -25,6 +25,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/automation"
 	"github.com/worksonmyai/kontora/internal/githubrepo"
 	"github.com/worksonmyai/kontora/internal/notify"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 
 	"gopkg.in/yaml.v3"
 )
@@ -111,6 +112,7 @@ type Config struct {
 	AttachmentsDir               string                        `yaml:"attachments_dir,omitempty"`
 	PluginsDir                   string                        `yaml:"plugins_dir,omitempty"`
 	Plugins                      map[string]Plugin             `yaml:"plugins,omitempty"`
+	TicketFields                 pluginwire.TicketFieldCatalog `yaml:"-" json:"-"` // Immutable after validation.
 	Editor                       string                        `yaml:"editor"`
 	Pager                        string                        `yaml:"pager"`
 	DefaultAgent                 string                        `yaml:"default_agent"`

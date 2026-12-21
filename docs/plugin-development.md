@@ -182,6 +182,7 @@ return k.plugin {
 | `version` | Optional version string for the plugin. |
 | `api_version` | Lua number `2` for `package`. For `path`, use `1` or omit it for the unversioned contract. |
 | `settings` | Optional list of field declarations for the plugin's `with` map. |
+| `ticket_fields` | API 2. Optional public [ticket field declarations](#declare-ticket-fields). Require the `ticket_fields` feature. |
 | `waits` | Optional list of wait mode declarations. |
 | `channels` | Optional list of channel type declarations. |
 | `actions` | Optional list of action declarations. |
@@ -204,7 +205,7 @@ API 2 uses one namespace for these names and the IDs of commands, views, hooks, 
 
 Both numbered APIs include `api_version` in plugin context. `version` names your release; `kontora_version` identifies the host. Neither is the package SHA-256 or the running instance's `active_runtime.install_id`.
 
-For optional features, check `k.features.views` or another feature in a callback. The feature table is available after declaration, not while building the descriptor. Supported names are `actions`, `channels`, `commands`, `durable_events`, `events`, `hooks`, `jobs`, `permissions`, `plugin_events`, `plugin_tools`, `providers`, `review_report`, `rich_views`, `schedules`, `state_store`, `view_controls`, `view_queries`, `views`, `waits`, `workflow_bindings` and `workflow_inputs`. A feature is not a grant. Unknown required features prevent loading.
+For optional features, check `k.features.views` or another feature in a callback. The feature table is available after declaration, not while building the descriptor. Supported names are `actions`, `channels`, `commands`, `durable_events`, `events`, `hooks`, `jobs`, `permissions`, `plugin_events`, `plugin_tools`, `providers`, `review_report`, `rich_views`, `schedules`, `state_store`, `ticket_fields`, `view_controls`, `view_queries`, `views`, `waits`, `workflow_bindings` and `workflow_inputs`. A feature is not a grant. Unknown required features prevent loading.
 
 ### Settings fields
 
@@ -239,6 +240,87 @@ settings = {
 ```
 
 The applied catalog supplies field metadata for plugin, channel, action and wait forms. It omits sensitive defaults, including those in nested settings. Masking does not protect literals in source or YAML.
+
+### Declare ticket fields
+
+Use `ticket_fields` for public metadata that follows the ticket, not for
+credentials, package settings or private state. The [triage package](https://github.com/worksonmyai/kontora/tree/main/docs/examples/plugins/triage)
+adds this declaration to `k.plugin`:
+
+```lua
+required_features = { "ticket_fields", "commands" },
+ticket_fields = {{
+  name = "priority", type = "string", label = "Priority",
+  enum = { "low", "normal", "high", "urgent" },
+  filterable = true, sortable = true,
+}},
+```
+
+Declare up to 64 distinct local names per instance. Use `string` (optionally
+with `enum` or length constraints), `int` (optionally with `min` and `max`)
+or `bool`. Fields are optional, without defaults. Values must match the type;
+`false`, `0` and an allowed empty string are present values. `label`, `doc`,
+`filterable` and `sortable` do not change the value contract. Ascending enum
+sort follows declaration order, so `urgent` sorts first in descending order.
+
+Test from the repository root without a daemon:
+
+```sh
+kontora plugin test docs/examples/plugins/triage
+```
+
+Expect both fixtures to pass. `tests/denied.json` checks that `tickets.read`
+alone cannot query priority. `tests/next.json` checks the exact
+`tickets.query` request from the `next` board command. One reply gives the
+first of three matching drafts; the other has no matches. The command reports
+the total and, if present, the first ticket ID and priority. It does not
+schedule work. The example uses the **instance key** `triage` in both the
+query and permission. If you change it, update those references, the fixture,
+grants and [graph selections](configuration.md#select-ticket-fields) together.
+
+**Read.** Request `tickets.read` and `tickets.fields.read:triage/priority`
+and obtain both grants, even in the declaring package. Another instance can
+request the same pair. Select values explicitly:
+
+```lua
+local row = k.tickets.get { id = id, source = "primary", fields = { "triage/priority" } }
+local priority = (row.fields or {})["triage/priority"]
+```
+
+`tickets.query` accepts the same `fields` list, `field_filters` (one of
+`equals`, `["in"]` or `present` per predicate) and one `field_sort` with `key`
+and optional `desc`. Filtering or sorting alone also requires the exact read
+grant but does not select the value. Repeat `schema_revision` with `cursor`
+on subsequent pages. API 1 and ordinary view snapshots do not receive these
+values.
+
+**Write.** Only the declaring instance can use `k.tickets.patch_fields`.
+Request and obtain `tickets.write` and the exact `tickets.fields.write:INSTANCE/NAME`
+for every changed field. The example command deliberately requests neither.
+After approval, use the inspected row, not a fresh read:
+
+```lua
+k.tickets.patch_fields {
+  id = row.id, source = "primary", revision = row.revision,
+  field_revision = row.field_revision, schema_revision = row.schema_revision,
+  request_id = input.request_id, set = { ["triage/priority"] = "urgent" },
+}
+```
+
+Use `unset = { "triage/priority" }` instead of `set` to clear it. A stale
+revision or invalid member rejects the whole patch. Retry an identical write
+with the same request ID. Ownership, editability and callback restrictions
+still apply. `ticket_updated` reports the change without the field values.
+
+**Upgrade and rollback.** Test the new package and compare its declarations
+with the deployed version. Back up tickets and retain the old package, config
+and graph. The [stored namespace](tickets.md#plugin-ticket-fields) uses the
+instance key, descriptor `name` and host field format version, not the release
+string or archive digest. Installing a package never adopts a user's `priority`
+key. Restore compatible declarations or explicitly migrate incompatible data;
+rolling back Lua or `k.state` does not roll back tickets. A changed selection
+or contract cannot replace a running graph's snapshot. Restore the matching
+config or inspect earlier effects before an explicit [workflow restart](configuration.md#select-ticket-fields).
 
 ### Add commands and views
 
@@ -852,6 +934,8 @@ List exact permission strings in `k.plugin { permissions = { ... } }`. The opera
 | `http:https://ci.example.org` | `k.http.request` to that exact origin. Include a nondefault port explicitly. No paths, trailing slash or wildcards in the permission. |
 | `exec:/absolute/path` | `k.exec` with that exact executable and no environment overrides. Arguments are not restricted. `exec:*` allows unrestricted execution and environment overrides. |
 | `tickets.read` | `k.tickets.get`, `list`, `query`. Also required for paged views. |
+| `tickets.fields.read:INSTANCE/NAME` | With `tickets.read`, select, filter or sort by this [ticket field](#declare-ticket-fields). |
+| `tickets.fields.write:INSTANCE/NAME` | With `tickets.write`, use `k.tickets.patch_fields` as the declaring instance. |
 | `jobs.run` | Launch a declared [read-only job](#write-a-job-step) from a confirmed board command. |
 | `tickets.note`, `tickets.edit`, `tickets.pause` | `k.tickets.note`, `update` or `pause`, respectively. |
 | `tickets.relations` | `k.tickets.depend`, `undepend`, `link`, `unlink` and `parent`. |

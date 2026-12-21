@@ -11,7 +11,7 @@ import (
 
 func TestResourceDefinitions(t *testing.T) {
 	defs := ResourceDefinitions()
-	require.Len(t, defs, 33)
+	require.Len(t, defs, 34)
 	seen := make(map[string]bool)
 	for _, d := range defs {
 		require.False(t, seen[d.Name], d.Name)
@@ -20,7 +20,12 @@ func TestResourceDefinitions(t *testing.T) {
 		require.True(t, found, d.Name)
 		require.Equal(t, d, got)
 		require.True(t, ValidPermission(d.Grant), d.Name)
-		require.True(t, d.Granted(map[string]bool{d.Grant: true}), d.Name)
+		allowed := map[string]bool{d.Grant: true}
+		if d.Name == "tickets.patch_fields" {
+			require.False(t, d.Granted(allowed))
+			allowed["tickets.fields.write:triage/priority"] = true
+		}
+		require.True(t, d.Granted(allowed), d.Name)
 		require.False(t, d.Granted(nil), d.Name)
 		if d.NarrowGrant != "" {
 			require.True(t, ValidPermission(d.NarrowGrant), d.Name)
@@ -51,7 +56,7 @@ func TestResourcePermissions(t *testing.T) {
 		ops   string
 	}{
 		{"tickets.read", false, "tickets.get tickets.list tickets.query"},
-		{"tickets.write", true, "tickets.create tickets.update tickets.depend tickets.undepend tickets.link tickets.unlink tickets.parent tickets.pause tickets.note"},
+		{"tickets.write", true, "tickets.create tickets.update tickets.patch_fields tickets.depend tickets.undepend tickets.link tickets.unlink tickets.parent tickets.pause tickets.note"},
 		{"tickets.run", true, "tickets.run tickets.schedule tickets.retry tickets.complete_review"},
 		{"runs.read", false, "runs.get runs.list runs.outputs runs.activity runs.cost"},
 		{"workflows.read", false, "workflows.get workflows.waits workflows.history"},
@@ -70,6 +75,20 @@ func TestResourcePermissions(t *testing.T) {
 	unknown, ok := LookupResource("")
 	require.False(t, ok)
 	require.False(t, unknown.Granted(map[string]bool{"": true}))
+}
+
+func TestTicketFieldPermissions(t *testing.T) {
+	for _, prefix := range []string{"tickets.fields.read:", "tickets.fields.write:"} {
+		for _, key := range []string{"triage/priority", "Team.A/ready", "qa/rank-2"} {
+			require.True(t, ValidPermission(prefix+key), key)
+		}
+		for _, key := range []string{"", "priority", "*", "*/priority", "triage/*", "triage/", "../priority", "triage/a/b", "triage/Bad", " triage/ready", strings.Repeat("a", MaxLocalIDLength+1) + "/ready"} {
+			require.False(t, ValidPermission(prefix+key), key)
+		}
+	}
+	d, _ := LookupResource("tickets.patch_fields")
+	require.False(t, d.Granted(map[string]bool{"tickets.edit": true, "tickets.fields.write:triage/priority": true}))
+	require.False(t, d.Granted(map[string]bool{"tickets.write": true, "tickets.fields.read:triage/priority": true}))
 }
 
 func TestResourceResponseNullability(t *testing.T) {

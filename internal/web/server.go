@@ -186,6 +186,11 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	mux.HandleFunc("POST /api/tickets", s.handleCreateTicket)
 	mux.HandleFunc("POST /api/templates/preview", s.handleTemplatePreview)
 	mux.HandleFunc("POST /api/templates/create", s.handleTemplateCreate)
+	// Field-aware operations are direct only. Never register these on the peer mux.
+	s.registerTicketFields(mux)
+	mux.HandleFunc("POST /api/tickets/with-fields", s.handleCreateTicket)
+	mux.HandleFunc("POST /api/templates/preview/with-fields", s.handleTemplatePreview)
+	mux.HandleFunc("POST /api/templates/create/with-fields", s.handleTemplateCreate)
 	mux.HandleFunc("POST "+attachmentUploadPath, s.handleStageAttachment)
 	mux.HandleFunc("GET /api/tickets/{id}/files/{attachment}", s.handleTicketAttachment)
 	mux.HandleFunc("GET /api/tickets/{id}/runs/{invocation}/files/{capture}", s.handleTicketCapture)

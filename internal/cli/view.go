@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,6 +27,38 @@ func historyStage(h ticket.HistoryEntry) string {
 		return "action · " + h.Template
 	}
 	return h.Stage
+}
+
+// Quote strings so empty, absent and control characters stay unambiguous.
+func displayTicketField(value any) string {
+	switch v := value.(type) {
+	case nil:
+		return "—"
+	case string:
+		return strconv.Quote(v)
+	case float64: // JSON numbers are safe integers; don't switch to exponents.
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	default:
+		return fmt.Sprint(v)
+	}
+}
+
+// ViewFields prints the independently guarded ticket field snapshot.
+func ViewFields(w io.Writer, state web.TicketFieldState, asJSON bool) error {
+	if asJSON {
+		return json.NewEncoder(w).Encode(state)
+	}
+	fmt.Fprintf(w, "Field revision: %s\nSchema revision: %s\n", state.FieldRevision, state.SchemaRevision)
+	if state.Conflict {
+		fmt.Fprintln(w, "Conflicting plugin_fields storage")
+	}
+	for _, key := range state.Invalid {
+		fmt.Fprintf(w, "%s: invalid\n", key)
+	}
+	for _, key := range slices.Sorted(maps.Keys(state.Fields)) {
+		fmt.Fprintf(w, "%s: %s\n", key, displayTicketField(state.Fields[key]))
+	}
+	return nil
 }
 
 // View prints ticket details to the given writer.

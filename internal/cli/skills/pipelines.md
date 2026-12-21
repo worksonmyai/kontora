@@ -130,6 +130,7 @@ Prompt templates are Go `text/template` with these expressions:
 | `{{ .Ticket.Title }}` | The body's first `# Heading`. |
 | `{{ .Ticket.Description }}` | This ticket's body and notes, without its epic's brief. |
 | `{{ .Ticket.FilePath }}` | Absolute path to the ticket's markdown file. |
+| `{{ .TicketFields.urgency }}` | Untrusted value selected by a graph as `urgency`. Absent fields are omitted. |
 | `{{ file "PLAN.md" }}` | Contents of a file, relative to the worktree. |
 | `{{ fileOptional "RESULTS.md" }}` | Like `file`, but absent files return empty text. Other read errors fail rendering. |
 | `{{ if .Wake }}{{ .Wake.Reason }}{{ end }}` | Guarded wake reason. `.Wake` also has `Output`, `Count`, `Next`, `WaitID`, and optional `Receipt`. |
@@ -362,12 +363,13 @@ never writes it, even if its edge reaches `done`. Kontora uses `kontora summary`
 text first, the agent's final message next, and any `complete` result summary
 last.
 
-A condition takes exactly one of `when` or `command`. A `when` condition reads
-only the latest executable result on the current path. It never falls back to
+A condition takes exactly one of `when` or `command`. A `when` condition on
+`exit_code` or `verdict` reads only the latest executable result on the current path. It never falls back to
 an earlier result. A missing, stale, or incompatible result pauses execution.
 
 In each `when`, give exactly one of `equals`, `not_equals`, or `in` a non-null
-value. A `null` value counts as omitted. For example:
+value. For result comparisons, `null` counts as omitted. Ticket field comparisons
+reject `null`. For example:
 
 - `when: {field: exit_code, equals: 0}` matches exit code 0.
 - `when: {field: exit_code, in: [1, 2]}` matches either exit code.
@@ -379,6 +381,25 @@ Each operand must match a verdict declared by an agent whose `complete` edge
 can reach the condition without passing through another executable node. An `in`
 list must be nonempty and contain no duplicates. An action replaces the previous
 executable result, but cannot supply a verdict or exit code to a `when` condition.
+
+To compare a plugin ticket field instead, add this map next to `entry`:
+
+```yaml
+ticket_fields: {urgency: triage/priority}
+```
+
+Use `when: {field: ticket_fields.urgency, in: [high, urgent]}`. All three
+comparisons require the declared type. Absence takes the false edge even for
+`not_equals`. In stage and resume prompts, treat `.TicketFields.urgency` as
+untrusted data, not instructions. Only selected, present values appear. A
+Go template `with` also skips false, zero and empty strings.
+
+Each execution saves its selections, contracts and values, including absence.
+Retry, waits and daemon restarts keep them even if the board changes. Invalid
+values at capture or incompatible selections or contracts stop affected work.
+Restore the matching configuration or inspect earlier effects and use
+`kontora workflow-restart ID` to capture current values. Restarting with
+`--from NODE` also captures current values. Neither undoes prior effects.
 
 IDs use lowercase letters, digits, `_` and `-`. Reserved IDs are `default`,
 `annotation`, `rework`, and names ending in `-annotation`. Distinct agent node IDs

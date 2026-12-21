@@ -73,6 +73,9 @@ func (w *workflowRunWrite) check(instance string, current, proposed *app.StoredT
 	if current.FilePath != w.before.FilePath || executionOf(t) != executionOf(before) || !reflect.DeepEqual(t.GraphState, before.GraphState) {
 		return fmt.Errorf("%w: ticket claim or workflow execution changed; reload the ticket and try again", app.ErrInvalidState)
 	}
+	if next := proposed.Ticket.GraphState; next != nil && len(next.TicketFields) != 0 && graphExecutionChanged(before, proposed.Ticket) && t.PluginFieldRevision() != before.PluginFieldRevision() {
+		return fmt.Errorf("%w: ticket fields changed; reload the ticket and try again", app.ErrInvalidState)
+	}
 	if w.retry {
 		return claimRearmedPluginWait(instance, before, proposed.Ticket)
 	}
@@ -109,7 +112,16 @@ func (d *Daemon) overrideWorkflowStageLocked(cfg *config.Config, repo app.Mutati
 		if target == nil && t.Stage != "" && t.Stage != graph.Entry {
 			return false, fmt.Errorf("%w: stage %q predates the graph execution; use set-stage to select a node or workflow-restart to start at %q", web.ErrInvalidState, t.Stage, graph.Entry)
 		}
-		state = &ticket.GraphState{Version: workflowStateVersion(graph), ExecutionID: newSessionID(), DefinitionFingerprint: fingerprint}
+		fields, err := config.CaptureWorkflowFields(graph, t)
+		if err != nil {
+			return false, fmt.Errorf("%w: %w", web.ErrInvalidState, err)
+		}
+		if len(fields) != 0 {
+			st.GuardFile = true
+		}
+		state = &ticket.GraphState{Version: workflowStateVersion(graph), ExecutionID: newSessionID(), DefinitionFingerprint: fingerprint, TicketFields: fields}
+	} else if err := config.ValidateWorkflowFields(graph, state); err != nil {
+		return false, fmt.Errorf("%w: %w", web.ErrInvalidState, err)
 	} else if state.DefinitionFingerprint != fingerprint {
 		return false, fmt.Errorf("%w: workflow definition changed; restore it or use workflow-restart", web.ErrInvalidState)
 	}
@@ -266,6 +278,11 @@ func (d *Daemon) retryTicketRequest(ctx context.Context, id string, explicit boo
 			return err
 		}
 		graph := cfg.Pipelines[t.Pipeline].Graph
+		if t.GraphState != nil {
+			if err := config.ValidateWorkflowFields(graph, t.GraphState); err != nil {
+				return fmt.Errorf("%w: %w", app.ErrInvalidState, err)
+			}
+		}
 		if s := t.GraphState; s != nil && s.Wait == nil && (len(s.PluginResults) != 0 || len(s.FrozenBindings) != 0) {
 			fingerprint, err := workflowFingerprint(cfg, t, graph)
 			if err != nil || fingerprint != s.DefinitionFingerprint {
@@ -355,7 +372,7 @@ func savedDeploymentDestination(graph *config.WorkflowGraph, t *ticket.Ticket) *
 	// Replay only the pure graph traversal. Different ports can lead to the
 	// same wait, including through conditions and loops in this revision.
 	before := &ticket.GraphState{Version: s.Version, ExecutionID: s.ExecutionID, DefinitionFingerprint: s.DefinitionFingerprint,
-		Visit: s.Visit, VisitID: s.VisitID, Revision: s.Revision - 1, LoopCounts: p.LoopCountsBefore}
+		Visit: s.Visit, VisitID: s.VisitID, Revision: s.Revision - 1, LoopCounts: p.LoopCountsBefore, TicketFields: maps.Clone(s.TicketFields)}
 	if node, ok := graph.Node(h.Stage); ok && len(node.Bindings) != 0 {
 		// Only control nodes ran between this invocation and the deployment wait.
 		before.PluginResults, before.Transitions, before.Overrides = s.PluginResults, s.Transitions[:first], s.Overrides
@@ -455,11 +472,15 @@ func (d *Daemon) workflowRestart(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
+		fields, err := config.CaptureWorkflowFields(graph, t)
+		if err != nil {
+			return fmt.Errorf("%w: %w", web.ErrInvalidState, err)
+		}
 		write.expect(st)
 		if err := d.prepareWorkflowRunLocked(cfg, repo, st, false); err != nil {
 			return err
 		}
-		state := &ticket.GraphState{Version: workflowStateVersion(graph), ExecutionID: newSessionID(), DefinitionFingerprint: fingerprint}
+		state := &ticket.GraphState{Version: workflowStateVersion(graph), ExecutionID: newSessionID(), DefinitionFingerprint: fingerprint, TicketFields: fields}
 		populateWorkflowDisplay(state, graph)
 		state.RetainExecution(t.GraphState)
 		after := pipeline.AdvanceGraph(graph, "", state, nil)

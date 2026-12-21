@@ -104,7 +104,7 @@ func TestWorkflowWaitInMemoryValidation(t *testing.T) {
 		{ID: "check", Type: "check", Command: "true", Wake: &WorkflowWake{Max: 1}},
 		{ID: "end", Type: "end", Status: "done", Mode: "human"},
 	} {
-		require.ErrorContains(t, (&Config{}).validateWorkflowNode(node), "not supported")
+		require.ErrorContains(t, (&Config{}).validateWorkflowNode(nil, node), "not supported")
 	}
 }
 

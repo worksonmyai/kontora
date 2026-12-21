@@ -35,7 +35,7 @@ func TestBoardContinuationAfterWindowChange(t *testing.T) {
 				}
 			}
 		}
-		filterBoardRows(t.Context(), q, &res, time.Now(), len(rows), candidates, map[string]bool{"open": true, "human_review": true}, nil,
+		filterBoardRows(t.Context(), q, &res, time.Now(), len(rows), candidates, map[string]bool{"open": true, "human_review": true}, nil, nil,
 			func(r *boardRow) web.TicketInfo { return web.TicketInfo{ID: r.id} })
 		return res
 	}

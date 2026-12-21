@@ -268,6 +268,9 @@ func (d *Daemon) releaseApplication(t *ticket.Ticket, path string, receipt *tick
 	plugin := ticket.IsPluginWaitKind(w.Kind)
 	cfg := d.config()
 	graph := cfg.Pipelines[t.Pipeline].Graph
+	if err := config.ValidateWorkflowFields(graph, s); err != nil {
+		return nil, workflowReleaseConflict(err.Error())
+	}
 	if err := app.ValidateWorkflowWaitEvidence(graph, t, s); err != nil {
 		return nil, workflowReleaseConflict(err.Error())
 	}

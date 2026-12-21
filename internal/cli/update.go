@@ -71,23 +71,33 @@ func UpdateSelectedTicket(configPath, ticketsDir, input string, req web.UpdateTi
 	return result, err
 }
 
-func updateViaLocalDaemon(configPath, ticketsDir, input string, req web.UpdateTicketRequest, expectedBodyHash string) (web.TicketBodyReplacement, error) {
+// SelectedDaemonConnection loads only connection settings. A rejected plugin
+// or pipeline draft must not hide the running daemon's applied schema.
+func SelectedDaemonConnection(configPath, ticketsDir string) (*config.Config, error) {
 	connection, err := configload.LoadDaemonConnection(configPath)
 	if err != nil {
-		return web.TicketBodyReplacement{}, fmt.Errorf("load local daemon connection: %w", err)
+		return nil, fmt.Errorf("load local daemon connection: %w", err)
 	}
 	connection.ApplyEnvOverrides()
 	connection.SetTicketsDir(ticketsDir)
 	dir, err := config.DirectoryIdentity(connection.TicketsDir)
 	if err != nil {
-		return web.TicketBodyReplacement{}, err
+		return nil, err
 	}
 	connection.TicketsDir = dir
+	return connection, nil
+}
+
+func updateViaLocalDaemon(configPath, ticketsDir, input string, req web.UpdateTicketRequest, expectedBodyHash string) (web.TicketBodyReplacement, error) {
+	connection, err := SelectedDaemonConnection(configPath, ticketsDir)
+	if err != nil {
+		return web.TicketBodyReplacement{}, err
+	}
 	client, err := LocalClient(connection)
 	if err != nil {
 		return web.TicketBodyReplacement{}, err
 	}
-	id, err := ResolveTicketID(dir, input)
+	id, err := ResolveTicketID(connection.TicketsDir, input)
 	if err != nil {
 		return web.TicketBodyReplacement{}, err
 	}

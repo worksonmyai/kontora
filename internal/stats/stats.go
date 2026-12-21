@@ -44,6 +44,7 @@ type Ticket struct {
 	StartedAt   *time.Time
 	CompletedAt *time.Time
 	History     []Run
+	FieldValue  any // Current validated enum string or boolean; nil if missing or invalid.
 }
 
 // Run is one history entry, carrying the token counts of its sidecar. Usage is
@@ -89,6 +90,15 @@ type Options struct {
 	Days     int
 	Project  string // "" = all
 	Pipeline string // "" = all
+	Field    string // Optional qualified field name.
+	Values   []any  // Allowed values in display order.
+}
+
+// FieldCount partitions Shipped by current value, not value at completion.
+// A null value is the missing bucket, distinct from false and the empty string.
+type FieldCount struct {
+	Value any `json:"value"`
+	Count int `json:"count"`
 }
 
 type Day struct {
@@ -263,7 +273,9 @@ type Result struct {
 	Window   Window    `json:"window"`
 	// ProjectMatched reports whether any ticket matches the requested project,
 	// regardless of the time window or pipeline. It is omitted without a project filter.
-	ProjectMatched *bool `json:"project_matched,omitempty"`
+	ProjectMatched *bool        `json:"project_matched,omitempty"`
+	Field          string       `json:"field,omitempty"`
+	FieldCounts    []FieldCount `json:"field_counts,omitempty"`
 }
 
 // Compute aggregates tickets over the last opts.Days days ending on the day of
@@ -274,7 +286,7 @@ func Compute(tickets []Ticket, opts Options) Result {
 	w := windowOf(opts)
 
 	selected, projectMatched := selectTickets(tickets, opts)
-	cur := aggregate(selected, w, bucketUnit(max(opts.Days, 1)), loc)
+	cur := aggregate(selected, w, bucketUnit(max(opts.Days, 1)), loc, opts.Values)
 	prevMedian, prevHasCycle, prevTokens := compare(selected, w.prevStart, w.prevEndExcl)
 
 	// Clamped to the window so the figure stays a subset of Shipped when the
@@ -306,6 +318,8 @@ func Compute(tickets []Ticket, opts Options) Result {
 		Agents:         cur.agents,
 		Projects:       cur.projects,
 		ProjectMatched: projectMatched,
+		Field:          opts.Field,
+		FieldCounts:    cur.fields,
 		Totals:         cur.totals,
 		Window: Window{
 			Days:    max(opts.Days, 1),
@@ -343,6 +357,11 @@ func windowOf(opts Options) window {
 	w.prevEndExcl = w.start
 	w.prevStart = addDays(addDays(w.start, -1, loc), -(days - 1), loc)
 	return w
+}
+
+// CurrentStart excludes the comparison window, where field values are not used.
+func CurrentStart(opts Options) time.Time {
+	return windowOf(opts).start
 }
 
 // Since is the earliest instant a query with these options reads, which is the
@@ -399,6 +418,7 @@ func projectName(t Ticket) string {
 // windowAgg is one window's worth of aggregation. hasCycle separates "the
 // median is zero" from "nothing shipped", which the delta needs.
 type windowAgg struct {
+	fields   []FieldCount
 	days     []Day
 	buckets  []Bucket
 	unit     string
@@ -430,8 +450,33 @@ func compare(tickets []Ticket, start, endExcl time.Time) (medianCycleMS int64, h
 	return percentile(cycles, 50), true, tokens
 }
 
-func aggregate(tickets []Ticket, w window, unit string, loc *time.Location) windowAgg {
-	agg := windowAgg{unit: unit}
+func newFieldCounts(values []any) ([]FieldCount, map[any]int) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	byValue := make(map[any]int, len(values))
+	counts := make([]FieldCount, len(values)+1) // Missing comes last.
+	for i, value := range values {
+		byValue[value] = i
+		counts[i].Value = value
+	}
+	return counts, byValue
+}
+
+func (agg *windowAgg) countField(byValue map[any]int, value any) {
+	if byValue == nil {
+		return
+	}
+	i, ok := byValue[value]
+	if !ok {
+		i = len(agg.fields) - 1
+	}
+	agg.fields[i].Count++
+}
+
+func aggregate(tickets []Ticket, w window, unit string, loc *time.Location, values []any) windowAgg {
+	fields, byValue := newFieldCounts(values)
+	agg := windowAgg{unit: unit, fields: fields}
 	start, end, endExcl := w.start, w.end, w.endExcl
 
 	dayRuns := map[string]int{}
@@ -448,6 +493,7 @@ func aggregate(tickets []Ticket, w window, unit string, loc *time.Location) wind
 			case isShipped(t.Status):
 				buckets.done(*t.CompletedAt)
 				agg.totals.Shipped++
+				agg.countField(byValue, t.FieldValue)
 				cycle := cycleOf(t)
 				cycles = append(cycles, cycle)
 				proj := projectAccFor(projects, t.Project)

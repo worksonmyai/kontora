@@ -34,7 +34,7 @@ func TestPluginSchema(t *testing.T) {
 		If:   schemaProperty("tools", &pluginType{MinItems: new(1)}),
 		Then: schemaProperty("required_features", &pluginType{Contains: &pluginType{Enum: []string{"plugin_tools"}}}),
 	})
-	require.ElementsMatch(t, []string{"api_version", "name", "version", "min_host_version", "required_features", "state_version", "permissions", "settings", "actions", "channels", "waits", "commands", "jobs", "tools", "views", "web_views", "hooks", "schedules", "subscriptions", "topics", "doctor", "on"}, slices.Collect(maps.Keys(root.Properties)))
+	require.ElementsMatch(t, []string{"api_version", "name", "version", "min_host_version", "required_features", "state_version", "permissions", "settings", "ticket_fields", "actions", "channels", "waits", "commands", "jobs", "tools", "views", "web_views", "hooks", "schedules", "subscriptions", "topics", "doctor", "on"}, slices.Collect(maps.Keys(root.Properties)))
 	for _, tc := range []struct{ group, callback string }{
 		{"actions", "run"}, {"waits", "probe"}, {"channels", "deliver"}, {"jobs", "step"},
 		{"tools", "run"}, {"views", "render"}, {"hooks", "run"}, {"schedules", "run"}, {"subscriptions", "handle"},
@@ -139,7 +139,7 @@ func TestPluginSchemaResources(t *testing.T) {
 		}
 		for _, typ := range []reflect.Type{op.Request, result} {
 			var keys, required []string
-			for field := range typ.Fields() {
+			for _, field := range reflect.VisibleFields(typ) {
 				key, options, _ := strings.Cut(field.Tag.Get("json"), ",")
 				if key == "" || key == "-" {
 					continue
@@ -167,7 +167,7 @@ func TestPluginSchemaResources(t *testing.T) {
 		class, _, _ = strings.Cut(class, "\n\n")
 		require.Contains(t, class, "---@field "+method+" "+call.Signature, op.Name)
 	}
-	require.Equal(t, "fun(id: string): Kontora.TicketInfo", s.Host["tickets.get"].Signature)
+	require.Equal(t, "fun(id: string|Kontora.GetTicketRequest): Kontora.TicketInfo", s.Host["tickets.get"].Signature)
 	require.Equal(t, "fun(options?: Kontora.ListTicketsRequest): Kontora.TicketInfo[]", s.Host["tickets.list"].Signature)
 	require.Equal(t, "fun(options: Kontora.RunRequest): Kontora.Outputs|Kontora.JSONNull", s.Host["runs.outputs"].Signature)
 	require.Equal(t, "null", s.Defs["JSONNull"].Type)

@@ -17,6 +17,21 @@ const FLAGS = boardFlags.map(flag => ({ ...flag, value: flag.key }));
 const WEEKDAYS = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
 const FILTER_KEYS = ['active', 'is', ...FACETS.map(facet => facet.key)];
 
+// Keep typed values out of the free-text token grammar (which folds case and
+// cannot distinguish empty strings, false and zero from missing values).
+function fieldSelection(value) {
+  const validKey = key => typeof key === 'string' && key.includes('/');
+  const filters = value?.filters, sort = value?.sort;
+  if (!Array.isArray(filters) || typeof sort !== 'string' || (sort && (!'+-'.includes(sort[0]) || !validKey(sort.slice(1))))) return null;
+  for (const f of filters) {
+    if (!validKey(f?.key)) return null;
+    if (typeof f.present === 'boolean' && f.values === undefined) continue;
+    if (f.present !== undefined || !Array.isArray(f.values) || !f.values.length ||
+        !f.values.every(v => ['string', 'number', 'boolean'].includes(typeof v))) return null;
+  }
+  return { filters, sort };
+}
+
 function monthStart(date) {
   date.setDate(1);
   date.setHours(0, 0, 0, 0);
@@ -29,6 +44,7 @@ export function kontoraBoardFilters() {
   let effectiveTokens;
   return {
     boardFilterTokens: '',
+    boardFieldSelection: { filters: [], sort: '' },
     boardFilterBarOpen: false,
     boardFilterMenu: '',
     boardFilterValueKey: '',
@@ -58,18 +74,78 @@ export function kontoraBoardFilters() {
       if (typeof location === 'undefined') return;
       const params = new URLSearchParams(location.search);
       this.boardFilterTokens = this.boardFilterNormalize(params.get('filters') || '');
+      let selection;
+      try { selection = fieldSelection(JSON.parse(params.get('ticketFields'))); } catch { /* Invalid link. */ }
+      this.boardFieldSelection = selection || { filters: [], sort: '' };
       this.boardFilterBarOpen = params.get('filterBar') === '1';
       if (!this.isMobile) this.searchQuery = params.get('q') || '';
     },
 
     boardFilterWriteURL() {
-      if (this.isMobile || !globalThis.location?.href || !globalThis.history?.replaceState) return;
+      if (!globalThis.location?.href || !globalThis.history?.replaceState) return;
       const url = new URL(location.href);
-      for (const [key, value] of [['q', this.searchQuery], ['filters', this.boardFilterTokens], ['filterBar', this.boardFilterBarOpen ? '1' : '']]) {
+      if (this.boardFieldCount()) url.searchParams.set('ticketFields', JSON.stringify(this.boardFieldSelection));
+      else url.searchParams.delete('ticketFields');
+      if (!this.isMobile) for (const [key, value] of [['q', this.searchQuery], ['filters', this.boardFilterTokens], ['filterBar', this.boardFilterBarOpen ? '1' : '']]) {
         if (value) url.searchParams.set(key, value);
         else url.searchParams.delete(key);
       }
       if (url.href !== location.href) history.replaceState(history.state, '', url);
+    },
+
+    boardFieldCount() {
+      return this.boardFieldSelection.filters.length + Number(!!this.boardFieldSelection.sort);
+    },
+
+    boardFieldSummary() {
+      const { filters, sort } = this.boardFieldSelection;
+      const labels = filters.map(({ key, present, values }) => {
+        const name = this.ticketFieldLabel(key);
+        if (present != null) return `${name}: ${present ? 'has value' : 'missing'}`;
+        return `${name}: ${values.map(v => v === '' ? '""' : String(v)).join(' or ')}`;
+      });
+      if (sort) labels.push(`${this.ticketFieldLabel(sort.slice(1))} ${sort[0] === '-' ? '↓' : '↑'}`);
+      return labels;
+    },
+
+    boardFieldIssue() {
+      const { filters, sort } = this.boardFieldSelection;
+      const fields = this.configCache?.ticket_fields;
+      if (sort && !fields?.[sort.slice(1)]?.sortable) return `Remove the unavailable sort: ${sort.slice(1)}.`;
+      for (const { key, values } of filters) {
+        if (!fields?.[key]?.filterable) return `Remove the unavailable filter: ${key}.`;
+        if (!values) continue;
+        try {
+          if (values.every(v => this.ticketFieldValue(key, v) === v)) continue;
+        } catch { /* The schema no longer accepts a saved value. */ }
+        return `Remove the outdated filter: ${key}.`;
+      }
+      return '';
+    },
+
+    boardFieldSet(filters, sort = this.boardFieldSelection.sort) {
+      this.boardFieldSelection = { filters, sort };
+      this.boardFilterWriteURL();
+      if (this.isMobile) this.mobileListFilterChanged();
+      this.debounceRecomputeBoard();
+    },
+
+    boardFieldAdd(key, match, raw) {
+      const filters = this.boardFieldSelection.filters;
+      const others = filters.filter(f => f.key !== key);
+      if (match === 'equals') {
+        let value;
+        try { value = this.ticketFieldValue(key, raw); } catch (error) { return error.message; }
+        const previous = filters.find(f => f.key === key)?.values || [];
+        others.push({ key, values: [...new Set([...previous, value])] });
+      } else others.push({ key, present: match === 'present' });
+      this.boardFieldSet(others);
+      return '';
+    },
+
+    boardFieldRemove(index) {
+      const { filters, sort } = this.boardFieldSelection;
+      this.boardFieldSet(filters.filter((_, i) => i !== index), index === filters.length ? '' : sort);
     },
 
     boardFilterEffective() {
@@ -106,6 +182,7 @@ export function kontoraBoardFilters() {
 
     boardFilterClear(restoreFocus = true) {
       this.boardFilterStripSearch(FILTER_KEYS);
+      this.boardFieldSelection = { filters: [], sort: '' };
       this.boardFilterSet('');
       this.boardFilterCloseMenu();
       if (restoreFocus) this.$nextTick(() => this.$refs.boardFilterAdd?.focus());
@@ -133,7 +210,7 @@ export function kontoraBoardFilters() {
 
     boardFilterFocusPopup() {
       this.$nextTick(() => {
-        const controls = this.$refs.boardFilterPopup?.querySelectorAll('input, button:not(:disabled)');
+        const controls = this.$refs.boardFilterPopup?.querySelectorAll('input, select, button:not(:disabled)');
         if (controls) [...controls].find(control => control.getClientRects().length)?.focus();
       });
     },
@@ -166,7 +243,7 @@ export function kontoraBoardFilters() {
 
     boardFilterBadge() {
       const parsed = this.parseFilterQuery(this.boardFilterEffective());
-      return FACETS.filter(({ key }) => parsed[key].length).length + parsed.is.length + Number(!!parsed.active.length);
+      return FACETS.filter(({ key }) => parsed[key].length).length + parsed.is.length + Number(!!parsed.active.length) + this.boardFieldCount();
     },
 
     boardFilterFacetLabel(key, value) {
@@ -460,29 +537,34 @@ export function kontoraBoardFilters() {
     boardFilterLoadViews() {
       try {
         const saved = JSON.parse(localStorage.getItem(SAVED_VIEWS_KEY));
-        if (Array.isArray(saved)) this.boardFilterSavedViews = saved.filter(view => typeof view?.name === 'string' && typeof view?.query === 'string');
+        if (Array.isArray(saved)) this.boardFilterSavedViews = saved.filter(view => typeof view?.name === 'string' && typeof view?.query === 'string' &&
+          (!view.ticketFields || fieldSelection(view.ticketFields)));
       } catch { /* Browser storage is optional. */ }
     },
 
     boardFilterViewSelected(view) {
       const key = tokens => filterSplitTerms(tokens).sort().join(' ');
-      return key(view.query) === key(this.boardFilterEffective());
+      return key(view.query) === key(this.boardFilterEffective()) &&
+        JSON.stringify(view.ticketFields || null) === JSON.stringify(this.boardFieldCount() ? this.boardFieldSelection : null);
     },
 
     boardFilterViewName() {
-      return [this.boardFilterTime() && this.boardFilterTimeLabel(), ...this.boardFilterPills().map(pill => pill.title)].filter(Boolean).join(', ');
+      return [this.boardFilterTime() && this.boardFilterTimeLabel(), ...this.boardFilterPills().map(pill => pill.title),
+        ...this.boardFieldSummary()].filter(Boolean).join(', ');
     },
 
     boardFilterSaveView() {
       const query = this.boardFilterEffective();
-      if (!query || this.boardFilterSavedViews.some(view => this.boardFilterViewSelected(view))) return;
-      this.boardFilterSavedViews.push({ name: this.boardFilterViewName(), query });
+      const ticketFields = this.boardFieldCount() ? this.boardFieldSelection : null;
+      if ((!query && !ticketFields) || this.boardFilterSavedViews.some(view => this.boardFilterViewSelected(view))) return;
+      this.boardFilterSavedViews.push({ name: this.boardFilterViewName(), query, ...(ticketFields && { ticketFields }) });
       try { localStorage.setItem(SAVED_VIEWS_KEY, JSON.stringify(this.boardFilterSavedViews)); } catch { /* Browser storage is optional. */ }
       this.boardFilterCloseMenu(true);
     },
 
     boardFilterApplyView(view) {
       this.boardFilterStripSearch(FILTER_KEYS);
+      this.boardFieldSelection = view.ticketFields || { filters: [], sort: '' };
       this.boardFilterSet(view.query);
       this.boardFilterCloseMenu(true);
     },

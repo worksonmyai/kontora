@@ -125,6 +125,41 @@ this package's public fields. Keep generated files and archives outside the
 package. For a multi-file example with a command, wait and views, see
 [Forge CI](https://github.com/worksonmyai/kontora/tree/main/docs/examples/plugins/forge-ci).
 
+## Declare ticket fields
+
+Use an API 2 package for optional public metadata that travels with a ticket.
+In `k.plugin`, declare the feature and up to 64 fields per instance:
+
+```lua
+required_features = { "ticket_fields" },
+ticket_fields = {
+  { name = "priority", type = "string", label = "Priority",
+    enum = { "low", "normal", "high", "urgent" },
+    filterable = true, sortable = true },
+},
+```
+
+Use `string`, `int` or `bool`. No required fields, defaults, sensitive data or
+credentials. Enum order controls ascending sort. The configured instance key
+`triage` makes the field `triage/priority`. For storage and compatibility,
+see `kontora skills show tickets 'Plugin ticket fields'`.
+
+For a permitted callback, request `tickets.read` and
+`tickets.fields.read:triage/priority` and obtain both operator grants. Use
+`k.tickets.get { id = id, fields = { "triage/priority" } }` on the primary
+board. `k.tickets.query` also accepts `fields`, `field_filters` and `field_sort`.
+Require exact read grants even for keys used only to filter or sort. Carry
+`schema_revision` with the next `cursor`. API 1 and ordinary reads without a
+selection do not receive these values.
+
+Only `triage` can write this field. Request `tickets.write` and
+`tickets.fields.write:triage/priority` and get matching grants. Use
+`k.tickets.patch_fields` with the inspected `id`, `source = "primary"`,
+`revision`, `field_revision`, `schema_revision` and a stable `request_id`.
+Supply `set = { ["triage/priority"] = "urgent" }` or
+`unset = { "triage/priority" }`. The host checks the active instance, callback
+scope and every key. An identical retry returns the recorded outcome.
+
 ## Build an application
 
 Create a starter in a new directory outside the daemon's watched paths:

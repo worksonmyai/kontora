@@ -44,6 +44,9 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "Invalid bootstrap JSON")
 		return
 	}
+	if denyPeerBoardFields(w, r, req.Board) {
+		return
+	}
 	if err := req.validate(); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -61,8 +64,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusConflict, changed)
 		return
 	}
-	if board.Stale {
-		writeJSONError(w, http.StatusConflict, "Board results changed; restart from the first page")
+	if boardQueryFailed(w, board.Stale, board.FieldError) {
 		return
 	}
 	writeJSON(w, http.StatusOK, struct {

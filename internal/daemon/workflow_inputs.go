@@ -22,6 +22,12 @@ func validateWaitReplayInputs(graph *config.WorkflowGraph, t *ticket.Ticket, aft
 	if after.ExecutionID != before.ExecutionID || after.DefinitionFingerprint != before.DefinitionFingerprint {
 		return errors.New("saved workflow release belongs to a different execution or definition")
 	}
+	if err := config.ValidateWorkflowFields(graph, before); err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(before.TicketFields, after.TicketFields) {
+		return errors.New("workflow ticket fields changed after the release decision")
+	}
 	i := len(before.WaitHistory)
 	if i >= len(after.WaitHistory) || after.WaitHistory[i].ID != before.Wait.ID || !maps.Equal(after.WaitHistory[i].FrozenBindings, before.Wait.FrozenBindings) {
 		return errors.New("workflow wait bindings changed after the release decision")

@@ -732,7 +732,11 @@ func (d *Daemon) checkWaitHasNoBoardReceipt(t *ticket.Ticket, path string) error
 }
 
 func validatedWaitGraph(cfg *config.Config, t *ticket.Ticket) (*config.WorkflowGraph, error) {
-	if graph := cfg.Pipelines[t.Pipeline].Graph; graph != nil {
+	graph := cfg.Pipelines[t.Pipeline].Graph
+	if err := config.ValidateWorkflowFields(graph, t.GraphState); err != nil {
+		return nil, err
+	}
+	if graph != nil {
 		if fingerprint, err := workflowFingerprint(cfg, t, graph); err == nil && fingerprint == t.GraphState.DefinitionFingerprint {
 			return graph, nil
 		}

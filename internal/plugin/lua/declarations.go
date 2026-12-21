@@ -102,8 +102,23 @@ func (v *vm) describePackage(d *declaration, desc *pluginwire.Descriptor, names 
 	desc.RequiredFeatures = stringList(d, "required_features")
 	desc.Permissions = stringList(d, "permissions")
 	desc.Topics = d.contracts("topics")
+	ticketFields := arrayOf[*glua.LTable](d, "ticket_fields")
 	if d.err != nil {
 		return d.err
+	}
+	for i, t := range ticketFields {
+		item := declaration{ctx: d.ctx, table: t}
+		f, err := describeField(d.ctx, t, 1, false, "label", "filterable", "sortable")
+		if err != nil {
+			return fmt.Errorf("ticket_fields[%d]: %w", i+1, err)
+		}
+		field := pluginwire.TicketField{
+			Field: f, Label: item.text("label"), Filterable: item.flag("filterable"), Sortable: item.flag("sortable"),
+		}
+		if item.err != nil {
+			return fmt.Errorf("ticket_fields[%d]: %w", i+1, item.err)
+		}
+		desc.TicketFields = append(desc.TicketFields, field)
 	}
 	if d.table.RawGetString("min_host_version") != glua.LNil && desc.MinHostVersion == "" {
 		return errors.New("min_host_version must not be empty")

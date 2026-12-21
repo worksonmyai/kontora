@@ -361,6 +361,9 @@ func validateGraphStructure(graph *config.WorkflowGraph) string {
 }
 
 func validateGraphState(graph *config.WorkflowGraph, s *ticket.GraphState) string {
+	if err := config.ValidateWorkflowFields(graph, s); err != nil {
+		return err.Error()
+	}
 	if s.WakeCount < 0 {
 		return "invalid graph wake count"
 	}
@@ -858,6 +861,19 @@ func validateGraphResult(graph *config.WorkflowGraph, s *ticket.GraphState) stri
 }
 
 func graphCondition(graph *config.WorkflowGraph, node config.WorkflowNode, s *ticket.GraphState) (string, string) {
+	if node.When != nil {
+		if alias, ok := strings.CutPrefix(node.When.Field, "ticket_fields."); ok {
+			field, selected := s.TicketFields[alias]
+			if !selected {
+				return "", fmt.Sprintf("ticket field %q is not selected", alias)
+			}
+			port, err := graph.TicketFieldPort(alias, node.When, field.Value)
+			if err != nil {
+				return "", err.Error()
+			}
+			return port, ""
+		}
+	}
 	if node.When == nil || s.LastResult == nil {
 		return "", "condition requires an executable result"
 	}

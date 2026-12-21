@@ -320,6 +320,7 @@ func cmdWorkflowSimulate() {
 	fs.StringVar(&opts.Config, "config", "", "explicit config file path (requires --pipeline)")
 	fs.StringVar(&opts.Pipeline, "pipeline", "", "graph pipeline name in --config")
 	fs.StringVar(&opts.Scenario, "scenario", "", cli.WorkflowScenarioHelp)
+	fs.StringVar(&opts.Ticket, "ticket", "", cli.WorkflowTicketHelp)
 	fs.BoolVar(&opts.Preflight, "preflight", false, cli.WorkflowPreflightHelp)
 	_ = fs.Parse(os.Args[2:])
 	if fs.NArg() != 0 {
@@ -494,6 +495,8 @@ func cmdLs() {
 	attention := fs.Bool("attention", false, "show tickets in human_review or with a live question (requires daemon)")
 	limit := fs.Int("limit", 0, "print at most N tickets")
 	asJSON := fs.Bool("json", false, "print JSON instead of a table")
+	var fields listFieldFlags
+	fields.add(fs)
 	urlFlag, tokenFlag := addRemoteFlags(fs)
 	parseArgs(fs, args, 0)
 
@@ -516,7 +519,8 @@ func cmdLs() {
 	}
 
 	rc := remoteClient(*urlFlag, *tokenFlag)
-	query := *static || *closed || *archived || opts.Filtering()
+	withFields := fields.query.Active() || len(fields.values) != 0
+	query := *static || *closed || *archived || opts.Filtering() || withFields
 	stage := os.Getenv(config.TicketEnvVar) != ""
 	if *openTUI {
 		switch {
@@ -531,6 +535,14 @@ func cmdLs() {
 				log.Fatal(err)
 			}
 			return
+		}
+	}
+	if withFields {
+		rc = fieldClient(rc, *configPath, *ticketsDir)
+		var err error
+		opts.FieldQuery, err = fields.resolve(rc)
+		if err != nil {
+			log.Fatal(err)
 		}
 	}
 	if rc == nil && opts.Attention {
@@ -586,6 +598,7 @@ func cmdNew() {
 	notifyChannels := fs.String("notify-channels", "", "comma-separated notification channels, or \"none\" to disable delivery")
 	descriptionFile := fs.String("description-file", "", "read the ticket description from a file ('-' for stdin)")
 	quiet := fs.Bool("quiet", false, "print only the new ticket ID")
+	fields := addFieldValues(fs, false)
 	urlFlag, tokenFlag := addRemoteFlags(fs)
 	if err := fs.Parse(os.Args[2:]); err != nil {
 		log.Fatalf("parsing flags: %v", err)
@@ -625,14 +638,24 @@ func cmdNew() {
 		if *status != "" && *status != "open" && *status != "todo" {
 			log.Fatalf("status must be open or todo, got %q", *status)
 		}
-		client := daemonClientWithConfig(*urlFlag, *tokenFlag, func() *config.Config {
-			return mustLoadStoreConfig(*configPath, *ticketsDir)
-		})
+		client := remoteClient(*urlFlag, *tokenFlag)
+		var patch web.TicketFieldPatch
+		if len(fields) != 0 {
+			client = fieldClient(client, *configPath, *ticketsDir)
+			var err error
+			patch, err = fields.patch(client, nil)
+			if err != nil {
+				log.Fatal(err)
+			}
+		} else if client == nil {
+			client = mustLocalClient(mustLoadStoreConfig(*configPath, *ticketsDir))
+		}
 		info, err := client.Config()
 		if err != nil {
 			log.Fatal(err)
 		}
 		req, files := templateRequest(client, info, remoteModeSelected(*urlFlag), *templateID, *repoPath, *status, *agent, *parent, templateInputs.values)
+		req.Fields, req.SchemaRevision = patch.Set, patch.SchemaRevision
 		printNewTicket(createFromTemplate(client, req, files, *quiet), *quiet)
 		return
 	}
@@ -659,15 +682,21 @@ func cmdNew() {
 		}
 	}
 
-	if rc := remoteClient(*urlFlag, *tokenFlag); rc != nil {
-		// Paths are on the daemon host, not the caller's machine, so a
-		// local git-root default would be meaningless. Require --path.
-		if *repoPath == "" {
-			log.Fatal("remote new requires --path (a path on the daemon host)")
+	rc := remoteClient(*urlFlag, *tokenFlag)
+	path := *repoPath
+	switch {
+	case rc != nil && path == "":
+		log.Fatal("remote new requires --path (a path on the daemon host)")
+	case path == "" && *parent == "":
+		path, err = cli.GitRoot()
+		if err != nil {
+			log.Fatal(err)
 		}
-		info, err := rc.CreateTicket(web.CreateTicketRequest{
+	}
+	if rc != nil || len(fields) != 0 {
+		req := web.CreateTicketRequest{
 			Title:          title,
-			Path:           *repoPath,
+			Path:           path,
 			Pipeline:       *pipeline,
 			Agent:          *agent,
 			Status:         *status,
@@ -679,21 +708,36 @@ func cmdNew() {
 			Parent:         *parent,
 			Notify:         notifyList,
 			NotifyChannels: notifyChannelList,
-		})
+		}
+		var info web.TicketInfo
+		if len(fields) != 0 {
+			rc = fieldClient(rc, *configPath, *ticketsDir)
+			// Local new inherits the epic's path, but the create API requires it up front.
+			if req.Path == "" {
+				req.Parent = mustResolveRemote(rc, req.Parent)
+				epic, err := rc.GetTicket(req.Parent)
+				if err != nil {
+					log.Fatal(err)
+				}
+				if epic.Path == "" {
+					log.Fatalf("parent %s has no repository path; --path is required", req.Parent)
+				}
+				req.Path = epic.Path
+			}
+			patch, patchErr := fields.patch(rc, nil)
+			if patchErr != nil {
+				log.Fatal(patchErr)
+			}
+			req.Fields, req.SchemaRevision = patch.Set, patch.SchemaRevision
+			info, err = rc.CreateTicketWithFields(context.Background(), req)
+		} else {
+			info, err = rc.CreateTicket(req)
+		}
 		if err != nil {
 			log.Fatal(err)
 		}
 		printNewTicket(info.ID, *quiet)
 		return
-	}
-
-	// Without a parent, default to current git root if --path not specified.
-	path := *repoPath
-	if path == "" && *parent == "" {
-		path, err = cli.GitRoot()
-		if err != nil {
-			log.Fatal(err)
-		}
 	}
 
 	cfg := mustLoadStoreConfig(*configPath, *ticketsDir)
@@ -740,6 +784,7 @@ func cmdView() {
 	notesOnly := fs.Bool("notes", false, "print the Notes section and all later sections")
 	last := fs.Int("last", 0, "print the last N notes and all later sections")
 	jsonOutput := fs.Bool("json", false, "print ticket details as JSON")
+	fields := fs.Bool("fields", false, "print only typed fields and revisions (requires daemon)")
 	urlFlag, tokenFlag := addRemoteFlags(fs)
 	taskID := parseTicketFlags(fs, os.Args[2:])
 	lastSet := false
@@ -761,6 +806,20 @@ func cmdView() {
 		log.Fatal("ticket ID is required: kontora view TICKET_ID")
 	}
 
+	if *fields {
+		if *bodyOnly || *notesOnly || lastSet {
+			log.Fatal("--fields cannot be combined with --body, --notes, or --last")
+		}
+		rc := fieldClient(remoteClient(*urlFlag, *tokenFlag), *configPath, *ticketsDir)
+		state, err := rc.GetTicketFields(context.Background(), mustResolveRemote(rc, taskID))
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err := cli.ViewFields(os.Stdout, state, *jsonOutput); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if rc := remoteClient(*urlFlag, *tokenFlag); rc != nil {
 		info, err := rc.GetTicket(mustResolveRemote(rc, taskID))
 		if err != nil {
@@ -848,6 +907,14 @@ func cmdUpdate() {
 	bodyFile := fs.String("body-file", "", "read the full ticket body from a file ('-' for stdin)")
 	descriptionFile := fs.String("description-file", "", "read the title and description from a file without replacing notes ('-' for stdin)")
 	expectedBodyHash := fs.String("expected-body-hash", "", "require the SHA-256 body_hash from ticket detail before replacing the body")
+	fields := addFieldValues(fs, false)
+	var unset []string
+	fs.Func("unset-field", "clear INSTANCE/NAME (repeatable; requires daemon)", func(key string) error {
+		unset = append(unset, key)
+		return nil
+	})
+	fieldRevision := nonEmptyStringFlag(fs, "expected-field-revision", "require field_revision from view --fields")
+	schemaRevision := nonEmptyStringFlag(fs, "expected-schema-revision", "require schema_revision from view --fields")
 	pipeline := fs.String("pipeline", "", "set pipeline (pass \"\" or \"none\" to clear)")
 	repoPath := fs.String("path", "", "set repository path")
 	agent := fs.String("agent", "", "set agent override (pass \"\" or \"none\" to clear)")
@@ -867,6 +934,27 @@ func cmdUpdate() {
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 
+	if (*fieldRevision == "") != (*schemaRevision == "") {
+		log.Fatal("provide --expected-field-revision and --expected-schema-revision together")
+	}
+	if len(fields)+len(unset) != 0 {
+		// Separate endpoints cannot commit prose/settings and typed fields atomically.
+		for _, name := range []string{"body-file", "description-file", "expected-body-hash", "pipeline", "path", "agent", "branch", "base-branch", "notify", "notify-channels"} {
+			if set[name] {
+				log.Fatalf("ticket field edits cannot be combined with --%s", name)
+			}
+		}
+		rc := fieldClient(remoteClient(*urlFlag, *tokenFlag), *configPath, *ticketsDir)
+		id := mustResolveRemote(rc, taskID)
+		if err := updateTicketFields(rc, id, fields, unset, *fieldRevision, *schemaRevision); err != nil {
+			log.Fatal(err)
+		}
+		confirm(id, "updated")
+		return
+	}
+	if *fieldRevision != "" {
+		log.Fatal("expected field revisions require --field or --unset-field")
+	}
 	req, err := readUpdateProse(set, *bodyFile, *descriptionFile, *expectedBodyHash)
 	if err != nil {
 		log.Fatal(err)
@@ -898,7 +986,7 @@ func cmdUpdate() {
 	}
 
 	if !hasTicketUpdate(req) {
-		log.Fatal("nothing to update: pass at least one of --description-file, --body-file, --pipeline, --path, --agent, --branch, --base-branch, --notify, --notify-channels")
+		log.Fatal("nothing to update: pass at least one of --description-file, --body-file, --pipeline, --path, --agent, --branch, --base-branch, --notify, --notify-channels, --field, --unset-field")
 	}
 
 	var result web.TicketBodyReplacement

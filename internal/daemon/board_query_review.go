@@ -22,26 +22,30 @@ const (
 )
 
 func (d *Daemon) QueryBoardReviewIDs(ctx context.Context, q web.BoardQueryRequest) web.BoardReviewIDs {
-	if q.Source != "" && q.Source != "primary" {
+	if !q.Active() && q.Source != "" && q.Source != "primary" {
 		return web.BoardReviewIDs{IDs: []string{}}
 	}
 	snapshot := d.captureBoard(ctx, &q, true)
+	if msg, stale := snapshot.prepareFields(&q); msg != "" {
+		return web.BoardReviewIDs{FieldError: msg, Stale: stale}
+	}
+	paged := web.BoardReviewIDs{Paged: true, SchemaRevision: snapshot.schemaRevision}
 	if snapshot.reviewsPaged {
-		return web.BoardReviewIDs{Paged: true}
+		return paged
 	}
 	partitions := newBoardPartitions(&q, snapshot.now)
 	buckets := make(map[string][]*boardRow)
 	n, ok := snapshot.collectReviews(ctx, &q, &partitions, buckets)
 	if !ok {
-		return web.BoardReviewIDs{Paged: true}
+		return paged
 	}
 	// Ordering uses only values captured under the ticket lock.
-	result := web.BoardReviewIDs{IDs: make([]string, 0, n), Groups: partitions.orderedGroups()}
+	result := web.BoardReviewIDs{IDs: make([]string, 0, n), Groups: partitions.orderedGroups(), SchemaRevision: snapshot.schemaRevision}
 	appendGroup := func(rows []*boardRow) bool {
 		if ctx.Err() != nil {
 			return false
 		}
-		slices.SortFunc(rows, func(a, b *boardRow) int { return boardColumnOrder(a, b, q.View == "desktop") })
+		slices.SortFunc(rows, func(a, b *boardRow) int { return boardColumnOrder(a, b, q.View == "desktop", snapshot.fieldQuery) })
 		for _, row := range rows {
 			if ctx.Err() != nil {
 				return false
@@ -52,12 +56,12 @@ func (d *Daemon) QueryBoardReviewIDs(ctx context.Context, q web.BoardQueryReques
 	}
 	if q.View == "desktop" {
 		if !appendGroup(buckets[""]) {
-			return web.BoardReviewIDs{Paged: true}
+			return paged
 		}
 	} else {
 		for _, group := range result.Groups {
 			if !appendGroup(buckets[group.Key]) {
-				return web.BoardReviewIDs{Paged: true}
+				return paged
 			}
 		}
 	}
@@ -66,12 +70,12 @@ func (d *Daemon) QueryBoardReviewIDs(ctx context.Context, q web.BoardQueryReques
 
 func unfilteredBoardReviews(q *web.BoardQueryRequest) bool {
 	return (q.Column == "" || q.Column == string(ticket.StatusHumanReview)) &&
-		q.Text == "" && !q.NeedsInput && q.AgentPick == "" && q.ProjectPick == "" &&
+		len(q.FieldFilters) == 0 && q.Text == "" && !q.NeedsInput && q.AgentPick == "" && q.ProjectPick == "" &&
 		len(q.Activity) == 0 && len(q.Flags) == 0 && len(q.Project) == 0 && len(q.Agent) == 0 && len(q.Machine) == 0 && len(q.Epic) == 0
 }
 
 func (s *boardSnapshot) collectReviews(ctx context.Context, q *web.BoardQueryRequest, partitions *boardPartitions, buckets map[string][]*boardRow) (int, bool) {
-	filter := newBoardRowFilter(q, s.now)
+	filter := newBoardRowFilter(q, s.now, s.fieldQuery)
 	count, size := 0, 0
 	for c := range s.candidates {
 		if ctx.Err() != nil {

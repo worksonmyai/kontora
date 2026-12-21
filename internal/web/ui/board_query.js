@@ -57,13 +57,33 @@ export function kontoraBoardQuery() {
         windows: this.expandedColumns().map(col => ({ column: col.key, limit: BOARD_PAGE_SIZE })),
       };
       const { windows, excluded, ...viewQuery } = view;
-      const query = { ...viewQuery, ...this.boardQueryFilters(textQuery) };
+      const query = { ...viewQuery, ...this.boardQueryFilters(textQuery, { cards: true }) };
       return { query, windows, excluded, scope: JSON.stringify(query), key: JSON.stringify([query, windows, excluded]) };
     },
 
-    boardQueryFilters(parsed) {
+    boardFieldQuery(cards = true) {
+      const schema_revision = this.configCache?.ticket_field_revision;
+      const { filters = [], sort } = this.boardFieldSelection || {};
+      // Even a projection-only typed query excludes secondary rows. Don't
+      // silently drop those machines on a combined, unfiltered board.
+      if (!filters.length && !sort && (!cards || !schema_revision || (!this.sourceFilter && this.ticketSources?.some(s => s.id !== 'primary')))) return {};
+      if (this.sourceFilter && this.sourceFilter !== 'primary') return {};
+      const field_filters = filters.map(({ key, values, present }) => {
+        if (present != null) return { key, present };
+        return values.length === 1 ? { key, equals: values[0] } : { key, in: values };
+      });
+      // The wire limit applies across instances. Keep the chosen fields on
+      // the cards even when the catalog is larger than one projection.
+      const keys = filters.map(f => f.key);
+      if (sort) keys.push(sort.slice(1));
+      const fields = [...new Set([...keys, ...Object.keys(this.configCache?.ticket_fields || {})])].slice(0, 64);
+      return { ...(cards && { fields }), schema_revision, ...(field_filters.length && { field_filters }),
+        ...(sort && { field_sort: { key: sort.slice(1), desc: sort[0] === '-' } }) };
+    },
+
+    boardQueryFilters(parsed, { cards = false } = {}) {
       const filter = this.prepareFilterQuery(parsed);
-      return { text: filter.text, project: filter.project, agent: filter.agent, epic: filter.epic, machine: filter.machine,
+      return { ...this.boardFieldQuery(cards), text: filter.text, project: filter.project, agent: filter.agent, epic: filter.epic, machine: filter.machine,
         flags: filter.is.map(({ value }) => value),
         activity: filter.timeBounds.filter(Boolean).map(({ start, end }) => ({
           ...(Number.isFinite(start) && { from_ms: start }), ...(Number.isFinite(end) && { to_ms: end }),
@@ -209,7 +229,8 @@ export function kontoraBoardQuery() {
             this.boardAwaitingRefresh = false;
           }
           return snapshot;
-        }).catch(error => {
+        }).catch(async error => {
+          if (error.status === 409 && plan.query.schema_revision && current()) await this.readTicketColumnConfig();
           if (firstRead !== request || this._appDestroyed || this.needsAuth || plan.key !== this.scopedBoardSignature() ||
               (this.boardAwaitingRefresh && request.revision !== revision) || controller.signal.reason?.message === 'Board changed') return;
           this.ticketsLoadError = error.message;
@@ -358,7 +379,13 @@ export function kontoraBoardQuery() {
         const index = page.tickets.findIndex(row => this.ticketKey(row) === key);
         if (index < 0 || ticket.status !== page.tickets[index].status) continue;
         const rows = page.tickets.slice();
-        rows[index] = { ...this.boardEntry(ticket), ...(rows[index]._boardStale && { _boardStale: true }) };
+        // Progress and lifecycle patches have no field projection. Only a
+        // versioned snapshot can distinguish a cleared last value from that.
+        const previous = rows[index];
+        const projection = previous.schema_revision && !ticket.schema_revision ? {
+          schema_revision: previous.schema_revision, field_revision: previous.field_revision, fields: previous.fields,
+        } : {};
+        rows[index] = { ...this.boardEntry(ticket), ...projection, ...(previous._boardStale && { _boardStale: true }) };
         this._scopedBoardPages[window] = { ...page, tickets: rows };
         columns.add(page.column);
       }
@@ -424,7 +451,8 @@ export function kontoraBoardQuery() {
       }
       for (const col of this.columns) {
         // SSE can move a loaded card between sections before the next page refresh.
-        if (board[col.key] && (col.key === 'in_progress' || col.key === 'done' || affected.has(col.key))) {
+        // Typed pages already have their final server order, including ties.
+        if (!accepted?.query.fields && board[col.key] && (col.key === 'in_progress' || col.key === 'done' || affected.has(col.key))) {
           this._sortColumn(board[col.key], col.statuses, true);
         }
       }

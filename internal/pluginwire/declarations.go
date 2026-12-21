@@ -79,12 +79,15 @@ type SubscriptionDescriptor struct {
 const viewControls = "view_controls"
 
 func HostFeatures() []string {
-	return []string{"actions", "channels", "commands", "durable_events", "events", "hooks", "jobs", "permissions", "plugin_events", "plugin_tools", "providers", "review_report", "rich_views", "schedules", "state_store", viewControls, "view_queries", "views", "waits", "workflow_bindings", "workflow_inputs"}
+	return []string{"actions", "channels", "commands", "durable_events", "events", "hooks", "jobs", "permissions", "plugin_events", "plugin_tools", "providers", "review_report", "rich_views", "schedules", "state_store", "ticket_fields", viewControls, "view_queries", "views", "waits", "workflow_bindings", "workflow_inputs"}
 }
 
 func (d Descriptor) ValidateRequirements() error {
 	features := HostFeatures()
 	if err := CheckList("required_features", d.RequiredFeatures, func(s string) bool { return slices.Contains(features, s) }); err != nil {
+		return err
+	}
+	if err := d.checkTicketFieldFeature(); err != nil {
 		return err
 	}
 	if len(d.Tools) != 0 && !slices.Contains(d.RequiredFeatures, "plugin_tools") {

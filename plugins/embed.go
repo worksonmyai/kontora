@@ -2,5 +2,7 @@ package plugins
 
 import "embed"
 
-//go:embed */plugin.lua
+// Standalone packages require installation with their library files.
+//
+//go:embed github/plugin.lua slack/plugin.lua
 var Scripts embed.FS

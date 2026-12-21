@@ -1992,7 +1992,7 @@ func TestLoadProjects(t *testing.T) {
 			name: "kontora",
 			want: Project{
 				Path: "~/projects/kontora", Pipeline: "implement", EpicChildPipeline: "epic-child",
-				Agent: "claude", BranchPrefix: "feature",
+				Agent: "claude", BranchPrefix: "feature", ReviewEvidence: true,
 			},
 			wantPipeline:      "implement",
 			wantChildPipeline: "epic-child",

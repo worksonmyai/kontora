@@ -1,4 +1,4 @@
-import { pluginProjection, validTargetRevision, viewCommand } from './plugin_views.js';
+import { pluginProjection, reviewReportID, reviewView, validTargetRevision, viewCommand } from './plugin_views.js';
 
 const structured = field => ['object', 'list', 'string_list'].includes(field.type);
 const sensitive = field => field.sensitive || field.fields?.some(sensitive) || (field.items && sensitive(field.items));
@@ -232,6 +232,7 @@ export function kontoraPluginCommands() {
   const receipts = new Map();
   let owner;
   const current = (app, session) => session === owner && !session.lookup.signal.aborted && !app._appDestroyed && !app.needsAuth &&
+    (!session.reviewScope || (session.reviewScope === app.selectedReviewScope && session.inspection.report_id === reviewReportID(app))) &&
     app._navigationSeq === session.navigation && (session.recovery || (app.pluginState(session.source)?.pluginCatalog?.revision === session.revision &&
       app.pluginState(session.source)?.pluginCatalog?.board === session.board));
   // Keep the ID, never the arguments. A reload can interrupt a write after the
@@ -303,11 +304,18 @@ export function kontoraPluginCommands() {
       appendItem(field);
     },
 
-    pluginCommands(ticket) {
+    pluginCommands(ticket, binding) {
       if (ticket && (this.isFolder(ticket) || !this.ticketCanControl(ticket) || ticket.status === 'archived')) return [];
       const source = ticket?.source || 'primary';
       if (source !== 'primary' && !this.pluginCommandReady(source)) return [];
-      const commands = (this.pluginState(source)?.pluginCatalog?.commands || []).filter(c => c.scope === (ticket ? 'ticket' : 'board'));
+      const catalog = this.pluginState(source)?.pluginCatalog;
+      const commands = (catalog?.commands || []).filter(c => {
+        if (c.scope !== (ticket ? 'ticket' : 'board')) return false;
+        // A report command has no target in the palette or ticket menu.
+        if (!catalog.views?.some(v => v.features?.includes('review_report') && v.commands?.includes(c.id))) return true;
+        return source === 'primary' && binding?.view && reviewView(binding.view) &&
+          binding.inspection?.control?.report_binding && binding.inspection.report_id === reviewReportID(this);
+      });
       return source === 'primary' ? commands : commands.map(c => ({ ...c, label: c.label + ' on ' + this.sourceName(ticket) }));
     },
 
@@ -334,20 +342,22 @@ export function kontoraPluginCommands() {
 
     async pluginOpenCommand(id, ticket, trigger, binding) {
       if (this.pluginDialog || this.needsAuth || this._appDestroyed) return;
-      const command = this.pluginCommands(ticket).find(c => c.id === id);
+      const command = this.pluginCommands(ticket, binding).find(c => c.id === id);
       if (!command || (ticket && !ticket.id)) return;
       const source = ticket?.source || 'primary';
       const { board, revision } = this.pluginState(source).pluginCatalog;
       const target = ticket?.id || '';
-      const session = owner = { source, board, revision, id, target, view: binding?.view, targetRevision: binding?.targetRevision,
+      const reportID = binding?.inspection?.report_id;
+      const reviewScope = reportID && this.selectedReviewScope;
+      const session = owner = { source, board, revision, id, target, reviewScope, view: binding?.view, targetRevision: binding?.targetRevision,
         inspection: binding?.inspection && JSON.parse(JSON.stringify(binding.inspection)),
         navigation: this._navigationSeq, lookup: new AbortController(),
-        key: 'kontora-plugin:' + JSON.stringify([board, id, target]) };
+        key: 'kontora-plugin:' + JSON.stringify([board, id, target, ...(reportID ? [ticket.created_at, reportID] : [])]) };
       const saved = source === 'primary' ? recall(session.key) : this.pluginPendingFor(ticket).find(r => r.id === id && r.board === board)?.request;
       const pending = validRequest(saved) ? saved : '';
       session.recovery = source !== 'primary' && !!pending;
       this.rememberDialogTrigger?.('plugin-command', trigger);
-      this.pluginDialog = { command, source, ticket: target, fields: (command.fields || []).map(field => commandField(field, session.inspection?.control)), confirmed: false,
+      this.pluginDialog = { command, source, ticket: target, reportID, reviewScope, fields: (command.fields || []).map(field => commandField(field, session.inspection?.control)), confirmed: false,
         status: pending ? 'uncertain' : 'loading', request: pending || '', error: '', result: '' };
       this.pluginCommandOpen = true;
       if (pending) return;
@@ -386,11 +396,11 @@ export function kontoraPluginCommands() {
         dialog.status = 'loading';
         dialog.error = '';
         try {
-          const { view, tickets } = inspection;
-          const data = await pluginRequest('view', { owner: session.source, signal: session.lookup.signal, body: { board, revision, source: 'primary', view, tickets } });
+          const { view, tickets, report_id } = inspection;
+          const data = await pluginRequest('view', { owner: session.source, signal: session.lookup.signal, body: { board, revision, source: 'primary', view, tickets, report_id } });
           if (!current(this, session)) return;
           if (this.daemonConnected === false || !this.pluginCommandReady(session.source)) return staleView(this);
-          const fresh = pluginProjection(session.view, data, tickets);
+          const fresh = pluginProjection(session.view, data, tickets, report_id, session.reviewScope);
           fresh.owner = session.source;
           if (!viewTargetCurrent(this, session, fresh) || !viewTargetCurrent(this, session)) return staleView(this);
         } catch {

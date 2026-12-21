@@ -39,9 +39,10 @@ type CommandRequest struct {
 
 // ControlInspection keeps the tickets from the original view request separate from the control's bound target.
 type ControlInspection struct {
-	View    string    `json:"view"`
-	Tickets []string  `json:"tickets,omitempty"`
-	Control Component `json:"control"`
+	ReportID string    `json:"report_id,omitempty"`
+	View     string    `json:"view"`
+	Tickets  []string  `json:"tickets,omitempty"`
+	Control  Component `json:"control"`
 }
 
 type CommandRefusal struct{ ID string }
@@ -63,6 +64,7 @@ type CommandResponse struct {
 }
 
 type ViewRequest struct {
+	ReportID string   `json:"report_id,omitempty"`
 	Board    string   `json:"board"`
 	Revision string   `json:"revision"`
 	Source   string   `json:"source"`
@@ -71,16 +73,19 @@ type ViewRequest struct {
 }
 
 type ViewModel struct {
+	ExpiresAt  int64       `json:"expires_at,omitempty"` // Absolute Unix seconds, not a TTL from render time.
 	Components []Component `json:"components"`
 }
 
 // ViewResponse keeps host revisions out of the model Lua can return.
 type ViewResponse struct {
+	ExpiresAt       int64             `json:"expires_at,omitempty"`
 	Components      []Component       `json:"components"`
 	TargetRevisions map[string]string `json:"target_revisions,omitempty"`
 }
 
 type Component struct {
+	ReportBinding  string              `json:"report_binding,omitempty"`
 	Type           string              `json:"type"`
 	Label          string              `json:"label,omitempty"`
 	Text           string              `json:"text,omitempty"`

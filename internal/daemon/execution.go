@@ -25,7 +25,7 @@ type executionIdentity struct {
 	kind                                                                     ticket.Kind
 	annotation, status, runningStatus                                        ticket.Status
 	attempt                                                                  int
-	started                                                                  string
+	created, started                                                         string
 	kontora                                                                  bool
 	workflow, visit, definition                                              string
 	revision                                                                 uint64
@@ -41,7 +41,7 @@ func executionOf(t *ticket.Ticket) executionIdentity {
 	}
 	return executionIdentity{
 		workflow: workflow, visit: visit, definition: definition, revision: revision,
-		id: t.ID, pipeline: t.Pipeline, stage: t.Stage, path: t.Path,
+		id: t.ID, pipeline: t.Pipeline, stage: t.Stage, path: t.Path, created: ticketGeneration(t),
 		branch: t.Branch, base: t.BaseBranch, owner: t.ClaimedBy,
 		epic: t.EpicExecution, parent: t.Parent, kind: t.Kind,
 		annotation: t.AnnotationReturnStatus, status: t.Status, runningStatus: t.RunningStatus,
@@ -223,6 +223,15 @@ func (d *Daemon) initializeExecution(cfg *config.Config, t *ticket.Ticket, now t
 	}
 	if err := t.SetRunningStatus(runningStatus); err != nil {
 		return err
+	}
+	// Older hand-written tickets can lack a generation. Persist it with the
+	// claim, before any opted-in runner or hook sees the ticket.
+	if t.Created == nil || t.Created.IsZero() {
+		if _, project, ok := cfg.ProjectFor(t.Path); ok && project.ReviewEvidence {
+			if err := t.SetField("created", now.UTC()); err != nil {
+				return err
+			}
+		}
 	}
 	_ = t.SetField("started_at", now.Format(time.RFC3339Nano))
 	return t.SetField("claimed_by", d.instanceName)

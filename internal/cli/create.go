@@ -217,7 +217,7 @@ func (r ResolvedNewTicket) Prepare(cfg *config.Config) (PreparedNewTicket, error
 	if !ticket.IsSafeID(id) {
 		return PreparedNewTicket{}, fmt.Errorf("unsafe ticket id %q", id)
 	}
-	content, err := ticketFrontmatter(id, opts, time.Now().UTC().Format(time.RFC3339))
+	content, err := ticketFrontmatter(id, opts, time.Now().UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return PreparedNewTicket{}, err
 	}

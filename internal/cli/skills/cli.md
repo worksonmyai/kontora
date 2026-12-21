@@ -160,6 +160,26 @@ Do not create the files with `echo` or `printf`.
 If a launched submission fails or lacks acknowledgement, read the ticket before resubmitting.
 The write outcome may be unknown. Do not retry automatically or switch submission methods automatically.
 
+## kontora publish-review
+
+```sh
+kontora publish-review --markdown ./review.md --image ./after.png --repo owner/repo --pr 123
+```
+
+Only use this when the launch supplies `KONTORA_REVIEW_STAGING_FILE`.
+Pass one Markdown report (up to 64 KiB), up to four PNGs with repeated
+`--image` flags (8 MiB total including Markdown), and optionally both `--repo`
+and `--pr`. Paths are relative to the worktree root. The command stages one
+local manifest of paths, not file contents. Leave the files in place through
+completion. `staged` does not guarantee publication or complete the run.
+No ticket ID, daemon connection or operator credentials are needed.
+
+For graph runs with result capture, use `kontora result` instead: report the
+Markdown under `outputs.documents` with `kind` set to `review` and PNGs
+under `outputs.artifacts` with `media_type` set to `image/png`. Prefer a
+structured `outputs.pull_request`
+when available.
+
 ## kontora result
 
 ```sh

@@ -182,11 +182,42 @@ const (
 	RunOutcomeFailed        RunOutcome = "failed"
 )
 
+type ReviewReference struct {
+	Repository string `yaml:"repository" json:"repository"`
+	ReviewID   string `yaml:"review_id" json:"review_id"`
+}
+
+type ReviewEvidence struct {
+	ID         string           `yaml:"id" json:"id"`
+	Project    string           `yaml:"project" json:"project"`
+	RecordedAt string           `yaml:"recorded_at" json:"recorded_at"`
+	Head       string           `yaml:"head,omitempty" json:"head,omitempty"`
+	External   *ReviewReference `yaml:"external,omitempty" json:"external,omitempty"`
+	Markdown   string           `yaml:"markdown" json:"markdown"`
+	Images     []string         `yaml:"images,omitempty" json:"images,omitempty"`
+	// Only legacy launches lack invocation captures on the history row.
+	Captures []runoutput.Capture `yaml:"captures,omitempty" json:"captures,omitempty"`
+}
+
+func (r *ReviewEvidence) Clone() *ReviewEvidence {
+	if r == nil {
+		return nil
+	}
+	out := *r
+	if r.External != nil {
+		out.External = new(*r.External)
+	}
+	out.Images = append([]string(nil), r.Images...)
+	out.Captures = append([]runoutput.Capture(nil), r.Captures...)
+	return &out
+}
+
 type HistoryEntry struct {
-	WorkflowExecutionID   string `yaml:"workflow_execution_id,omitempty" json:"workflow_execution_id,omitempty"`
-	NodeVisitID           string `yaml:"node_visit_id,omitempty" json:"node_visit_id,omitempty"`
-	DefinitionFingerprint string `yaml:"definition_fingerprint,omitempty" json:"definition_fingerprint,omitempty"`
-	Template              string `yaml:"template,omitempty" json:"template,omitempty"`
+	Review                *ReviewEvidence `yaml:"review,omitempty" json:"review,omitempty"`
+	WorkflowExecutionID   string          `yaml:"workflow_execution_id,omitempty" json:"workflow_execution_id,omitempty"`
+	NodeVisitID           string          `yaml:"node_visit_id,omitempty" json:"node_visit_id,omitempty"`
+	DefinitionFingerprint string          `yaml:"definition_fingerprint,omitempty" json:"definition_fingerprint,omitempty"`
+	Template              string          `yaml:"template,omitempty" json:"template,omitempty"`
 
 	Verdict      string             `yaml:"verdict,omitempty" json:"verdict,omitempty"`
 	NextStep     string             `yaml:"next_step,omitempty" json:"next_step,omitempty"`

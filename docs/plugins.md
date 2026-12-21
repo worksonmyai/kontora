@@ -121,6 +121,43 @@ The plugin-level `with.api_url` defaults to `https://slack.com/api`. Override it
 
 See [notification defaults and routing](configuration.md#notifications) for which tickets and transitions send messages.
 
+## GitHub Review
+
+Open **Changes → Review evidence** on a primary ticket. Select a report to see its Markdown and screenshots. Check the stage, time and **Historical evidence** label, then choose **Open run** to inspect the producing run. This works without a diff or plugin. Kontora displays validated PNGs separately, not HTML or images embedded in the Markdown.
+
+To add checks for a public GitHub.com PR, [enable review evidence](configuration.md#review-evidence) and set `github_repo` to the recorded repository. From the Kontora checkout, test and pack the independent API 2 package:
+
+```sh
+kontora plugin test ./plugins/github-review
+kontora plugin pack ./plugins/github-review --output ./github-review.tar
+```
+
+[Verify and install](#install-an-api-2-package) `github-review.tar` using its trusted SHA-256. Use the printed `package` line in this config, then reload:
+
+```yaml
+plugins:
+  github-review:
+    package: packages/REPLACE_WITH_SHA256
+    grants: [tickets.read, config.read, state.read, state.write]
+    providers:
+      http:
+        github:
+          origin: https://api.github.com
+          methods: [GET]
+```
+
+The binding grants anonymous GET access. Don't add credentials, environment access, `gh` or `exec`. Check the active permissions with `kontora plugin permissions github-review`.
+
+Opening Changes reads only saved evidence and plugin state. **Not fetched** means there's no snapshot for this association. Only **Refresh checks** can contact GitHub. It requires a valid PR number and a matching current project mapping. It reuses fresh results for two minutes, respects rate-limit backoff and never polls.
+
+Compare the fetch time and **PR head** with **Report HEAD**. The latter is the checkout revision observed at collection, not proof of what the screenshot shows. The package reads check runs and commit statuses for the PR head, then checks the head again:
+
+- **passed**, **pending**, **failed** or **no checks** describe what GitHub returned, not mergeability.
+- **incomplete** means the data was partial or invalid. **unavailable** means checks couldn't be fetched, for example during throttling.
+- **stale** means the snapshot expired or the PR moved during refresh. Refresh again before relying on it.
+
+Checks never change the saved report, approve work or release the [workflow wait](#wait-for-github-checks).
+
 ## Wait for GitHub checks
 
 The [bundled GitHub script](https://github.com/worksonmyai/kontora/blob/main/plugins/github/plugin.lua) provides `github/checks`. Install the GitHub CLI (`gh`) on the daemon host. The plugin uses `gh` authentication from the daemon's account and environment. It does not take a token in `with`. Check authentication for the target host and verify access to the repository's checks and commit statuses. If needed, run `gh auth login` for the target host as the daemon's account. If `gh` is not on the daemon's `PATH`, set `plugins.github.with.gh` to its absolute path.

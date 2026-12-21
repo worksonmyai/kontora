@@ -58,19 +58,28 @@ func NewPeerCatalog(local PluginCatalog, commands bool, features []string) PeerC
 		Board: local.Board, Revision: local.Revision,
 		Commands: []CommandDescriptor{}, Views: []ViewDescriptor{},
 	}
+	// Peer protocol 1 has no local report selection or inspection binding.
+	reportCommands := make(map[string]bool)
+	for _, v := range local.Views {
+		if slices.Contains(v.Features, "review_report") {
+			for _, id := range v.Commands {
+				reportCommands[id] = true
+			}
+		}
+	}
 	allowed := make(map[string]bool)
 	if commands {
 		out.Operations = append(out.Operations, "run", "requests")
 		out.TargetRevision = local.TargetRevision
 		for _, c := range local.Commands {
-			if c.Scope == "ticket" {
+			if c.Scope == "ticket" && !reportCommands[c.ID] {
 				allowed[c.ID] = true
 				out.Commands = append(out.Commands, c)
 			}
 		}
 	}
 	for _, v := range local.Views {
-		if TicketView(v.Kind) {
+		if TicketView(v.Kind) && !slices.Contains(v.Features, "review_report") {
 			v.Commands = slices.DeleteFunc(slices.Clone(v.Commands), func(id string) bool { return !allowed[id] })
 			out.Views = append(out.Views, v)
 		}
@@ -80,7 +89,7 @@ func NewPeerCatalog(local PluginCatalog, commands bool, features []string) PeerC
 
 func (catalog PeerCatalog) View(id string) (ViewDescriptor, bool) {
 	for _, v := range catalog.Views {
-		if v.ID == id && TicketView(v.Kind) {
+		if v.ID == id && TicketView(v.Kind) && !slices.Contains(v.Features, "review_report") {
 			return v, true
 		}
 	}

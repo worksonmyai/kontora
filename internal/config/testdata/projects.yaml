@@ -28,6 +28,7 @@ projects:
     epic_child_pipeline: epic-child
     agent: claude
     branch_prefix: feature
+    review_evidence: true
   widget-api:
     path: ~/projects/widget-api
     epic_child_pipeline: ""

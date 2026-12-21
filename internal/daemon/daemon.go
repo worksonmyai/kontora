@@ -2066,6 +2066,7 @@ func (d *Daemon) runTicket(ctx context.Context, ticketID string) {
 		isPipeline:   true,
 		finalOutcome: resolved.FinalOutcome,
 	})
+	defer cleanupReviewStage(log, run.ReviewStage)
 	if !spawnOK {
 		return
 	}
@@ -2179,6 +2180,7 @@ func (d *Daemon) runSimpleTicket(ctx, taskCtx context.Context, cfg *config.Confi
 		isPipeline:     false,
 		supervisorTurn: turn,
 	})
+	defer cleanupReviewStage(log, run.ReviewStage)
 	if !spawnOK {
 		return
 	}
@@ -2245,8 +2247,12 @@ func (d *Daemon) runSimpleTicket(ctx, taskCtx context.Context, cfg *config.Confi
 			}
 		}
 	}
-	taskCtx = withSimpleStageExit(taskCtx, t, run, runIndex, hookErr)
-	saved, err := d.patchFinalExecution(taskCtx, t2, filePath, run.Execution, func(current *ticket.Ticket) error {
+	run.Review = d.collectLegacyReview(cfg, t2, wtPath, run, simpleStageName, runIndex, errors.Join(hookErr, completionErr))
+	// A history row already emits the stage completion event.
+	if !run.recordsHistory(t2, simpleStageName) {
+		taskCtx = withSimpleStageExit(taskCtx, t, run, runIndex, hookErr)
+	}
+	saved, err := d.patchAgentExit(taskCtx, cfg, t2, filePath, &run, func(current *ticket.Ticket) error {
 		if supervisor {
 			if err := applySupervisorExit(current, &run, hookErr, plan); err != nil {
 				return err
@@ -2492,6 +2498,7 @@ func (d *Daemon) handleAgentExit(ctx, taskCtx context.Context, p handleExitParam
 		return
 	}
 
+	p.runData.Review = d.collectLegacyReview(p.cfg, t2, p.wtPath, p.runData, p.stageName, p.run, hookErr)
 	var exitAction pipeline.Action
 	hookPaused := hookErr != nil
 	finish := func(current *ticket.Ticket) {
@@ -2499,7 +2506,7 @@ func (d *Daemon) handleAgentExit(ctx, taskCtx context.Context, p handleExitParam
 		d.recordValidatedRun(ctx, p.stageName, p.agentName, current.Pipeline, p.runData)
 		d.finishAgentExit(ctx, current, p, exitAction.Kind, hookPaused)
 	}
-	saved, err := d.patchFinalExecution(taskCtx, t2, p.filePath, p.runData.Execution, func(current *ticket.Ticket) error {
+	saved, err := d.patchAgentExit(taskCtx, p.cfg, t2, p.filePath, &p.runData, func(current *ticket.Ticket) error {
 		var err error
 		exitAction, err = evaluateAgentExit(current, &p, hookErr)
 		if err != nil {
@@ -2523,6 +2530,7 @@ func (d *Daemon) handleAgentExit(ctx, taskCtx context.Context, p handleExitParam
 			exitAction.History.SessionKind = p.sessionKind
 			exitAction.History.SessionRef = p.sessionRef
 			exitAction.History.RawLogID = p.runData.RawLogID
+			exitAction.History.Review = p.runData.Review
 		}
 
 		nextStage := fieldValue(exitAction.Fields, "stage")
@@ -2820,6 +2828,9 @@ func (p spawnAgentParams) sessionStage(rec *resumeRecord) string {
 type agentRun struct {
 	Result       process.Result
 	FinalMessage string
+	ReviewStage  string // Optional submission path owned by this launch, not persisted.
+	Review       *ticket.ReviewEvidence
+	reviewOwner  string // Primary board and ticket generation at physical launch.
 	// Resumed reports that the invocation continued a recorded session instead
 	// of opening a new conversation.
 	Resumed bool
@@ -3088,6 +3099,9 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 	if bindErr != nil {
 		return agentAttempt{run: agentRun{Execution: execution}, pauseReason: "persist invocation: " + bindErr.Error()}
 	}
+	owner, reviewStage := prepareLaunchReview(p, t, params.Env)
+	// A refused resume must release its directory before the fresh launch.
+	defer func() { cleanupReviewStage(p.log, reviewStage) }()
 	reportObserved := watchRunnerReport(&params)
 	ckpt.attach(&params)
 	scope := newRunScope(params, rec, p.annotation)
@@ -3179,6 +3193,8 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 
 	attempt := d.validateAgentAttempt(taskCtx, p, logDetectionParams(params, capture), logStart, scope.startedAt, run)
 	applyLiveAgentCompletion(taskCtx, runnerErr, &attempt)
+	attempt.run.reviewOwner = owner
+	attempt.takeReviewStage(&reviewStage)
 	return attempt
 }
 
@@ -3553,7 +3569,7 @@ func agentEnv(cfg *config.Config, agentCfg config.Agent, configPath, agentName, 
 			env[k] = v
 		}
 	}
-	for _, key := range []string{pluginToolsEnv, pluginToolURLEnv, pluginToolTokenEnv} {
+	for _, key := range []string{pluginToolsEnv, pluginToolURLEnv, pluginToolTokenEnv, session.ReviewStagingFileEnvVar} {
 		if env[key] != "" || os.Getenv(key) != "" {
 			env[key] = ""
 		}

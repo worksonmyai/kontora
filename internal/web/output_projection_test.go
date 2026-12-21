@@ -24,7 +24,8 @@ func TestOutputEvents(t *testing.T) {
 	wait := &ticket.WorkflowWait{ID: "checks", Inputs: &ticket.WorkflowInputs{Outputs: out}, FrozenBindings: map[string]ticket.PluginResult{"checks": result}}
 	edges := []ticket.GraphTransition{{From: "checks", Port: "failed", Revision: 5, Outputs: out, PluginResult: &result}}
 	detail := TicketInfoFromView(app.View{
-		History: []app.HistoryView{{Wait: wait, Outputs: out, Captures: []runoutput.Capture{{Path: "test"}}}},
+		History: []app.HistoryView{{Wait: wait, Outputs: out, Captures: []runoutput.Capture{{Path: "test"}},
+			Review: &ticket.ReviewEvidence{ID: "saved", Captures: []runoutput.Capture{{Path: "legacy"}}}}},
 		GraphExecution: &GraphExecutionInfo{
 			ExecutionID: "current", SelectedEdges: edges, Transitions: edges, Wait: wait,
 			WaitHistory: []ticket.WorkflowWait{*wait}, PreviousExecutions: []ticket.GraphEvidence{{
@@ -42,6 +43,9 @@ func TestOutputEvents(t *testing.T) {
 		compact := (<-events).Ticket
 		require.Equal(t, detail.OutputsRevision, compact.OutputsRevision)
 		require.Empty(t, compact.History[0].Captures)
+		require.Equal(t, "saved", compact.History[0].Review.ID)
+		require.Nil(t, compact.History[0].Review.Captures)
+		require.Len(t, detail.History[0].Review.Captures, 1)
 		require.Equal(t, "failed", compact.GraphExecution.Transitions[0].Port)
 		data, err := json.Marshal(compact)
 		require.NoError(t, err)

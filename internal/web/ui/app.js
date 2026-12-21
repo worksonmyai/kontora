@@ -337,6 +337,7 @@ export function kontoraApp() {
       this._invalidateRawLog();
       this.destroyMobile();
       this.closeReviewQueue?.();
+      this.cancelReviewRead?.();
       this.pluginDispose?.();
       this.destroyDialogs?.();
       this._disposeBoardEvents?.();

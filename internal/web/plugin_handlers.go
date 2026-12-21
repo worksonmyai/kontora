@@ -294,6 +294,15 @@ func decodePluginCommand(w http.ResponseWriter, r *http.Request) (pluginwire.Com
 		writeJSONError(w, http.StatusBadRequest, "ticket and target_revision must be supplied together")
 		return req, false
 	}
+	if i := req.Inspection; i != nil && i.ReportID != "" {
+		if !checkPluginReport(w, r, i.ReportID, i.Tickets) {
+			return req, false
+		}
+		if req.Ticket == "" || i.Tickets[0] != req.Ticket {
+			writeJSONError(w, http.StatusBadRequest, "report ticket must match the command target")
+			return req, false
+		}
+	}
 	if len(req.Args) > 32<<10 || len(req.Args) != 0 && req.Args.Kind() != '{' {
 		writeJSONError(w, http.StatusBadRequest, "args must be a JSON object of at most 32 KiB")
 		return req, false
@@ -315,11 +324,26 @@ func decodePluginView(w http.ResponseWriter, r *http.Request) (pluginwire.ViewRe
 	if !decodePluginRequest(w, r, &req) || !checkPluginTarget(w, req.Board, req.Revision, req.Source, req.View) {
 		return req, false
 	}
+	if req.ReportID != "" && !checkPluginReport(w, r, req.ReportID, req.Tickets) {
+		return req, false
+	}
 	if len(req.Tickets) > 100 || pluginwire.CheckList("tickets", req.Tickets, validPluginTicket) != nil {
 		writeJSONError(w, http.StatusBadRequest, "expected at most 100 distinct primary ticket IDs")
 		return req, false
 	}
 	return req, true
+}
+
+func checkPluginReport(w http.ResponseWriter, r *http.Request, id string, tickets []string) bool {
+	if peerIdentity(r.Context()).Name != "" {
+		writeJSONError(w, http.StatusForbidden, "review reports are local only")
+		return false
+	}
+	if !ValidPluginRequestID(id) || len(tickets) != 1 {
+		writeJSONError(w, http.StatusBadRequest, "expected a valid report_id and one ticket")
+		return false
+	}
+	return true
 }
 
 func validPluginIdentity(id string) bool {

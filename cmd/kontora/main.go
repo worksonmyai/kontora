@@ -127,6 +127,7 @@ var handlers = map[string]func(){
 	"stats":               cmdStats,
 	"estimate-compaction": cmdEstimateCompaction,
 	"phase-complete":      cmdPhaseComplete,
+	"publish-review":      cmdPublishReview,
 	"result":              cmdResult,
 	"supervisor":          cmdSupervisor,
 	"resource":            cmdResource,
@@ -1556,6 +1557,33 @@ func cmdWait() {
 	if err := cli.ReportWait(opts, os.Stdout, os.Getenv); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// cmdPublishReview only stages paths for the current launch. It needs no
+// ticket resolution, daemon access or operator credentials.
+func cmdPublishReview() {
+	fs := newFlagSet("publish-review")
+	var stage session.ReviewStage
+	markdown := fs.String("markdown", "", "worktree-relative Markdown report path")
+	fs.Func("image", "worktree-relative PNG path (repeat up to four times)", func(value string) error {
+		stage.Images = append(stage.Images, strings.TrimPrefix(value, "./"))
+		return nil
+	})
+	repo := fs.String("repo", "", "repository owner/repo (requires --pr)")
+	pr := fs.String("pr", "", "positive pull request number (requires --repo)")
+	parseArgs(fs, os.Args[2:], 0)
+	stage.Markdown = strings.TrimPrefix(*markdown, "./")
+	if flagProvided(fs, "repo") || flagProvided(fs, "pr") {
+		n, err := strconv.ParseInt(*pr, 10, 64)
+		if err != nil || n <= 0 || strconv.FormatInt(n, 10) != *pr {
+			log.Fatal("--repo owner/repo requires a positive decimal --pr number")
+		}
+		stage.External = &session.ReviewExternalRef{Repo: *repo, PR: n}
+	}
+	if err := stage.Write(os.Getenv(session.ReviewStagingFileEnvVar)); err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("staged")
 }
 
 // cmdResult publishes a stage result using only the daemon-supplied invocation

@@ -10,9 +10,27 @@ const isControl = c => c.type === 'button' || c.type === 'form';
 const allowed = (view, id) => view.commands?.includes(id) && id.split('/')[0] === view.id.split('/')[0];
 const implicitActions = view => !view.features?.length && ['queue', 'command_menu'].includes(view.kind);
 
+export function reviewView(view) {
+  return view.kind === 'workflow_evidence' && Array.isArray(view.features) && view.features.length === 2 &&
+    view.features.includes('view_controls') && view.features.includes('review_report');
+}
+
+export function reviewReportID(app) {
+  const ticket = app.selectedTicket;
+  if (app.currentView !== 'board' || !ticket?.id || (ticket.source || 'primary') !== 'primary' ||
+      (app.isMobile ? app.detailTab : app.activeTab) !== 'diff' || app.needsAuth || app._appDestroyed) return '';
+  if (!app.selectedReviewScope || app.selectedReviewScope !== app.reviewScope()) return '';
+  return typeof app.selectedReviewID === 'string' ? app.selectedReviewID : '';
+}
+
+export function currentReview(app, model) {
+  return !!model?.reportID && model.reportID === reviewReportID(app) && model.reviewScope === app.selectedReviewScope &&
+    model.requestTickets[0] === app.selectedTicket.id;
+}
+
 export function supportedView(view) {
   const features = view.features || [];
-  return !features.length || (features.length === 1 && features[0] === 'view_controls' && controlKinds.includes(view.kind));
+  return !features.length || (features.length === 1 && features[0] === 'view_controls' && controlKinds.includes(view.kind)) || reviewView(view);
 }
 
 function check(ok) {
@@ -56,15 +74,20 @@ function checkControl(c) {
 
 // Keep provider data out of Alpine expressions. The DOM holds an index into
 // the view snapshot, not the command arguments.
-export function pluginProjection(view, data, tickets = []) {
+export function pluginProjection(view, data, tickets = [], reportID = '', reviewScope) {
   const rows = [];
   const ids = new Set();
   const controls = new Map();
   const actions = [];
   check(supportedView(view));
+  if (reviewView(view)) check(typeof reportID === 'string' && reportID && tickets.length === 1);
+  else check(!reportID);
+  if (data.expires_at !== undefined) check(reportID && Number.isSafeInteger(data.expires_at) && data.expires_at > 0);
+  const expiresAt = (data.expires_at || 0) * 1000;
   const extended = view.features?.includes('view_controls');
   function register(c, ticket) {
     check(isControl(c) && allowed(view, c.command));
+    if (reportID) check(typeof c.report_binding === 'string' && c.report_binding.trim());
     if (!controls.has(c.command)) controls.set(c.command, new Set());
     controls.get(c.command).add(ticket);
     if (!extended) return;
@@ -123,7 +146,7 @@ export function pluginProjection(view, data, tickets = []) {
   visit(data.components, 1, tickets.length === 1 && ticketKinds.includes(view.kind) ? tickets[0] : '');
   const revisions = data.target_revisions;
   const targetRevisions = new Map(revisions && typeof revisions === 'object' && !Array.isArray(revisions) ? Object.entries(revisions) : []);
-  return { rows, controls, actions, requestTickets: [...tickets], targetRevisions, tickets: [...ids], refs: Object.create(null) };
+  return { rows, controls, actions, reportID, reviewScope, expiresAt, requestTickets: [...tickets], targetRevisions, tickets: [...ids], refs: Object.create(null) };
 }
 
 export function badgeMarkup(app, c) {
@@ -163,6 +186,7 @@ export function viewCommand(app, view, model, id, ticket, index) {
       app.selectedTicket?.source !== model.owner || app.selectedTicket.id !== ticket)) return null;
   const commands = remote ? app.pluginCommands(app.selectedTicket) : app.pluginCatalog?.commands;
   const command = commands?.find(c => c.id === id);
+  if (reviewView(view) && (remote || !currentReview(app, model) || command?.scope !== 'ticket')) return null;
   if (remote && command?.scope !== 'ticket') return null;
   const binding = { command, view };
   if (index !== undefined || (targets && view.features?.includes('view_controls'))) {
@@ -176,6 +200,7 @@ export function viewCommand(app, view, model, id, ticket, index) {
       delete control.ticket;
     } else if (ticket) control.ticket = ticket;
     binding.inspection = { view: view.id, ...(model.requestTickets.length && { tickets: model.requestTickets }), control };
+    if (model.reportID) binding.inspection.report_id = model.reportID;
   }
   if (command?.scope === 'board') return binding;
   if (command?.scope !== 'ticket') return null;
@@ -272,6 +297,10 @@ export function projectionMarkup(app, view, model) {
       case 'button': case 'form': return button(c.command, c.ticket, caption(c), c.controlIndex);
     }
   };
+  if (model.expired || (model.expiresAt && Date.now() >= model.expiresAt)) {
+    const controls = model.rows.filter(isControl).map(render).join('');
+    return '<p role="status" class="text-warn">This snapshot is stale.</p>' + controls;
+  }
   const content = model.rows.map((c, i) => {
     const html = render(c, i);
     return html ? `<div class="min-w-0 ${tone(c)} ${c.depth > 1 ? 'pl-3' : ''}">${html}</div>` : '';

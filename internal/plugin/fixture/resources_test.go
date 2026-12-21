@@ -24,7 +24,8 @@ func TestFixturePackageResources(t *testing.T) {
 		{"op":"tickets.run","request":{"id":"b","source":"primary","revision":"7","request_id":"r3"},"error":{"code":"conflict","message":"revision changed"}},
 		{"op":"automations.run","request":{"id":"check","source":"primary","revision":"3","request_id":"r4","input":[{},null]},"result":{"n":1}},
 		{"op":"runs.outputs","request":{"id":"a","invocation_id":"run-1"},"error":{"code":"busy","message":"retry later","retry_after":"5s"}},
-		{"op":"projects.list","request":{},"result":[]}
+		{"op":"projects.list","request":{},"result":[]},
+		{"op":"projects.list","request":{},"result":[{"name":"demo","github_repo":"team/demo","review_evidence":true},{"name":"disabled","review_evidence":false}]}
 	]}`)
 	const script = `local k = require('kontora')
 		return k.plugin{name='offline', api_version=2,
@@ -46,6 +47,9 @@ func TestFixturePackageResources(t *testing.T) {
 				ok, err = pcall(k.workflows.release, {id='b',source='primary',revision='8',request_id='denied'})
 				assert(not ok and err.code == 'denied')
 				assert(k.json.encode(k.projects.list{}) == '[]')
+				local projects = k.projects.list{}
+				assert(projects[1].review_evidence == true and projects[1].github_repo == 'team/demo')
+				assert(projects[2].review_evidence == false)
 				return {}
 			end}`
 	snapshot := packagefs.Snapshot{Files: map[string][]byte{"plugin.lua": []byte(script)}}

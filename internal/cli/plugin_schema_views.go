@@ -10,13 +10,20 @@ func requireSchemaFeature(condition *pluginType, feature string) *pluginType {
 	return &pluginType{If: condition, Then: schemaProperty("required_features", &pluginType{Contains: &pluginType{Enum: []string{feature}}})}
 }
 
+func viewFeature(name string) *pluginType {
+	return schemaProperty("features", &pluginType{Contains: &pluginType{Enum: []string{name}}})
+}
+
 func (defs pluginDefs) viewDeclarations() {
 	view := defs["ViewDescriptor"]
 	view.Properties["kind"].Enum = []string{"page", "board_filter", "queue", "card_badge", "ticket_panel", "ticket_tab", "workflow_evidence", "today_widget", "settings", "command_menu"}
 	features := view.Properties["features"]
-	features.Items.Enum = []string{"view_controls"}
+	features.Items.Enum = []string{"view_controls", "review_report"}
 	features.UniqueItems = true
-	features.Description = "For row actions, presets, choices, disabled controls, interactive tables or charts, list view_controls here and in required_features."
+	features.Description = "List each feature here and in required_features. Use view_controls for interactive controls or charts. Add review_report on workflow_evidence for the selected report."
+	view.AllOf = []*pluginType{{If: viewFeature("review_report"), Then: &pluginType{AllOf: []*pluginType{
+		schemaProperty("kind", &pluginType{Enum: []string{"workflow_evidence"}}), viewFeature("view_controls"),
+	}}}}
 	view.If = schemaProperty("features", &pluginType{MinItems: new(1)})
 	view.Then = schemaProperty("kind", &pluginType{Enum: []string{"page", "queue", "ticket_panel", "ticket_tab", "workflow_evidence"}})
 	commands := view.Properties["commands"]
@@ -24,8 +31,12 @@ func (defs pluginDefs) viewDeclarations() {
 	commands.UniqueItems = true
 	commands.Description = "List the local IDs of all commands used by this view. Row actions require ticket commands."
 
+	expires := defs["ViewModel"].Properties["expires_at"]
+	expires.Min = new(1)
+	expires.Description = "Review report views only. Unix timestamp in seconds when the snapshot becomes stale."
 	component := defs["Component"]
 	p := component.Properties
+	delete(p, "report_binding") // Only the host can bind a rendered control.
 	p["type"].Enum = []string{"text", "badge", "stat", "table", "ticket_list", "key_value", "progress", "link", "button", "form", "chart"}
 	p["tone"].Enum = []string{"ok", "warn", "error", "neutral"}
 	p["columns"].MinItems, p["columns"].MaxItems = new(1), new(16)

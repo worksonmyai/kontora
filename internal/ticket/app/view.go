@@ -116,6 +116,7 @@ type HistoryView struct {
 	Wait                  *ticket.WorkflowWait
 	Outputs               *runoutput.Outputs
 	Captures              []runoutput.Capture
+	Review                *ticket.ReviewEvidence
 	Continuation          bool
 	RunOutcome            string
 	OutcomeReason         string
@@ -687,6 +688,9 @@ func buildView(cfg *config.Config, t *ticket.Ticket, detail, document bool) View
 					Kind:                  h.Kind,
 					SessionReused:         h.SessionReused,
 					Action:                h.Action.Clone(),
+				}
+				if !v.History[i].Imported {
+					v.History[i].Review = h.Review.Clone()
 				}
 			}
 		}

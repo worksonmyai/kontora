@@ -12,9 +12,49 @@ export const DETAIL_RUN_EVIDENCE = `
   <p x-show="!detailSelectedRun() && !executionActive(outputSubject()) && !outputRuns().length" class="text-xs text-tx-3">No recorded runs yet.</p>
 </section>`;
 
+const REVIEW_EVIDENCE = `
+<template x-if="reviewOwner() && (reviewRows().length || reviewChoice?.owner === reviewOwner())">
+  <section data-review-evidence aria-label="Review evidence" class="flex flex-col gap-3 min-w-0 text-sm [overflow-wrap:anywhere]">
+    <h3 class="side-label">Review evidence</h3>
+    <div class="flex flex-wrap items-center gap-2">
+      <select aria-label="Review report" class="min-w-0 max-w-full min-h-11 rounded-md border border-edge-input bg-surface-900 px-2 text-sm text-tx"
+              @change="reviewChoice = { owner: reviewOwner(), id: $event.target.value }">
+        <template x-if="!selectedReviewID"><option value="" disabled selected>Report unavailable</option></template>
+        <template x-for="row in reviewRows()" :key="row.scope">
+          <option :value="row.report.id" :selected="row.report.id === selectedReviewID" x-text="row.label + ' · ' + formatAbsDate(row.report.recorded_at)"></option>
+        </template>
+      </select>
+      <button type="button" x-show="selectedReviewID" @click="openActivity(reviewSelection().stage, reviewSelection().run)" class="min-h-11 text-accent">Open run</button>
+    </div>
+    <p x-show="!selectedReviewID" role="alert" class="text-warn">The selected report is no longer available.</p>
+    <template x-for="row in reviewRows().filter(r => r.scope === selectedReviewScope)" :key="row.scope">
+      <div class="flex flex-col gap-3 min-w-0">
+        <div class="flex flex-wrap items-baseline gap-2 text-xs text-tx-3">
+          <strong :class="row.historical ? 'text-warn' : 'text-tx-2'" x-text="row.historical ? 'Historical evidence' : 'Saved evidence'"></strong>
+          <span x-text="row.stage + ' · run ' + (row.run + 1)"></span>
+          <time :datetime="row.report.recorded_at" x-text="formatAbsDate(row.report.recorded_at)"></time>
+          <template x-if="row.pr"><a :href="row.pr.url" target="_blank" rel="noopener noreferrer" class="text-accent" x-text="row.pr.repo + ' #' + row.pr.number"></a></template>
+          <span x-show="row.report.head" class="font-mono break-all" x-text="'Checkout HEAD: ' + row.report.head"></span>
+        </div>
+        <div x-html="reviewPluginHTML()" @click="pluginViewClick($event)"></div>
+        <p x-show="reviewLoading" role="status" class="text-tx-3">Loading saved report…</p>
+        <p x-show="reviewUnavailable" role="alert" class="text-warn">Saved report unavailable. <button type="button" class="underline" @click="syncReviewEvidence()">Retry report</button></p>
+        <div class="ticket-prose ticket-read overflow-x-auto" x-html="reviewHTML"></div>
+        <template x-for="(url, i) in row.images" :key="url">
+          <div x-data="{ failed: false }">
+            <a x-show="!failed" :href="url" target="_blank" rel="noopener noreferrer"><img class="max-w-full rounded-md" :alt="'Review screenshot ' + (i + 1)" @error="failed = true" :src="url"></a>
+            <p x-show="failed" class="text-warn" x-text="'Review screenshot ' + (i + 1) + ' unavailable.'"></p>
+          </div>
+        </template>
+      </div>
+    </template>
+  </section>
+</template>`;
+
 export const DETAIL_CHANGES = `
 <section class="detail-changes detail-shared flex flex-col gap-4" aria-label="Changes">
   <div class="flex flex-wrap items-center gap-3"><h2 class="side-label">Changes</h2><span x-show="canCompareChanges() && ticketChanges?.base" class="text-xs text-tx-3" x-text="'vs ' + ticketChanges?.base"></span><button type="button" x-show="canCompareChanges()" :disabled="ticketChangesLoading" @click="fetchChanges(ticketKey(selectedTicket))" class="ml-auto text-xs text-accent">Refresh changes</button></div>
+  ${REVIEW_EVIDENCE}
   <p x-show="isFolder(selectedTicket)" class="text-xs text-tx-3">Changes are unavailable for tickets from other folders.</p>
   <p x-show="selectedTicket && !isFolder(selectedTicket) && !selectedTicket.branch" class="text-sm text-tx-3">This ticket has no branch yet.</p>
   <p x-show="!isFolder(selectedTicket) && selectedTicket?.branch && !selectedTicket.path" class="text-sm text-tx-3">Cannot compare commits: no repository path is stored for this ticket.</p>

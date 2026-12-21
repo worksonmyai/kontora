@@ -1,0 +1,177 @@
+{
+  "version": 2,
+  "clock": "2026-01-02T03:04:05Z",
+  "grants": ["tickets.read", "config.read", "state.read", "state.write", "provider.http:github"],
+  "steps": [
+    {
+      "method": "view", "id": "checks",
+      "input": {"tickets": [{"id": "demo-1", "revision": "v1", "review": {
+        "id": "report-a", "project": "demo", "project_revision": "f8bec65f3a3fb50a343aed9af51ef781611575c317358062ae1b0ec27d2b1b79", "stage": "build", "run": 0,
+        "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "external": {"repository": "org/demo", "review_id": "42"}
+      }}]},
+      "result": {"components": [
+        {"type": "text", "text": "Not fetched"},
+        {"type": "button", "ticket": "demo-1", "command": "github-review/refresh", "label": "Refresh checks"}
+      ]}
+    },
+    {
+      "method": "command", "id": "refresh",
+      "input": {"request_id": "initial", "ticket_id": "demo-1", "revision": "v1", "inspection": {
+        "view": "github-review/checks", "tickets": ["demo-1"], "report_id": "report-a",
+        "control": {"type": "button", "ticket": "demo-1", "command": "github-review/refresh", "label": "Refresh checks"}
+      }},
+      "expect": [
+        {"op": "projects.list", "request": {}, "result": [{"name": "demo", "review_evidence": true, "github_repo": "org/demo"}]},
+        {"op": "http.request", "request": {"provider": "github", "method": "GET", "path": "/repos/org/demo/pulls/42", "headers": {}, "body": ""},
+          "result": {"status": 200, "headers": {}, "body": "{\"head\":{\"sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"repo\":{\"full_name\":\"org/demo\"}}}"}},
+        {"op": "projects.list", "request": {}, "result": [{"name": "demo", "review_evidence": true, "github_repo": "org/demo"}]},
+        {"op": "http.request", "request": {"provider": "github", "method": "GET", "path": "/repos/org/demo/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/check-runs?per_page=100&page=1", "headers": {}, "body": ""},
+          "result": {"status": 200, "headers": {}, "body": "{\"total_count\":1,\"check_runs\":[{\"id\":1,\"name\":\"build\",\"status\":\"completed\",\"conclusion\":\"success\"}]}"}},
+        {"op": "projects.list", "request": {}, "result": [{"name": "demo", "review_evidence": true, "github_repo": "org/demo"}]},
+        {"op": "http.request", "request": {"provider": "github", "method": "GET", "path": "/repos/org/demo/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/statuses?per_page=100&page=1", "headers": {}, "body": ""},
+          "result": {"status": 200, "headers": {}, "body": "[{\"id\":2,\"context\":\"lint\",\"state\":\"success\"},{\"id\":1,\"context\":\"lint\",\"state\":\"failure\"}]"}},
+        {"op": "projects.list", "request": {}, "result": [{"name": "demo", "review_evidence": true, "github_repo": "org/demo"}]},
+        {"op": "http.request", "request": {"provider": "github", "method": "GET", "path": "/repos/org/demo/pulls/42", "headers": {}, "body": ""},
+          "result": {"status": 200, "headers": {}, "body": "{\"head\":{\"sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"repo\":{\"full_name\":\"org/demo\"}}}"}},
+        {"op": "projects.list", "request": {}, "result": [{"name": "demo", "review_evidence": true, "github_repo": "org/demo"}]}
+      ],
+      "result": {"status": "passed"}
+    },
+    {
+      "method": "view", "id": "checks",
+      "input": {"tickets": [{"id": "demo-1", "revision": "v1", "review": {
+        "id": "report-b", "project": "demo", "project_revision": "f8bec65f3a3fb50a343aed9af51ef781611575c317358062ae1b0ec27d2b1b79", "stage": "build", "run": 1,
+        "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "external": {"repository": "org/demo", "review_id": "42"}
+      }}]},
+      "result": {"components": [
+        {"type": "text", "text": "Not fetched"},
+        {"type": "button", "ticket": "demo-1", "command": "github-review/refresh", "label": "Refresh checks"}
+      ]}
+    },
+    {
+      "method": "command", "id": "refresh",
+      "input": {"request_id": "obsolete-control", "ticket_id": "demo-1", "revision": "v1", "inspection": {
+        "view": "github-review/checks", "tickets": ["demo-1"], "report_id": "report-a",
+        "control": {"type": "button", "ticket": "demo-1", "command": "github-review/refresh", "label": "Refresh checks"}
+      }},
+      "error": {"contains": "inspected view control"}
+    },
+    {
+      "method": "command", "id": "refresh",
+      "input": {"request_id": "report-b-redirect", "ticket_id": "demo-1", "revision": "v1", "inspection": {
+        "view": "github-review/checks", "tickets": ["demo-1"], "report_id": "report-b",
+        "control": {"type": "button", "ticket": "demo-1", "command": "github-review/refresh", "label": "Refresh checks"}
+      }},
+      "expect": [
+        {"op": "projects.list", "request": {}, "result": [{"name": "demo", "review_evidence": true, "github_repo": "org/demo"}]},
+        {"op": "http.request", "request": {"provider": "github", "method": "GET", "path": "/repos/org/demo/pulls/42", "headers": {}, "body": ""},
+          "result": {"status": 302, "headers": {"Location": ["https://example.invalid/elsewhere"]}, "body": ""}},
+        {"op": "projects.list", "request": {}, "result": [{"name": "demo", "review_evidence": true, "github_repo": "org/demo"}]}
+      ],
+      "result": {"status": "unavailable"}
+    },
+    {
+      "method": "view", "id": "checks",
+      "input": {"tickets": [{"id": "demo-1", "revision": "v1", "review": {
+        "id": "report-a", "project": "demo", "project_revision": "config-2", "stage": "build", "run": 0,
+        "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "external": {"repository": "org/demo", "review_id": "42"}
+      }}]},
+      "result": {"components": [
+        {"type": "text", "text": "Not fetched"},
+        {"type": "button", "ticket": "demo-1", "command": "github-review/refresh", "label": "Refresh checks"}
+      ]}
+    },
+    {
+      "method": "view", "id": "checks", "advance": "1m59s",
+      "input": {"tickets": [{"id": "demo-1", "revision": "v1", "review": {
+        "id": "report-a", "project": "demo", "project_revision": "f8bec65f3a3fb50a343aed9af51ef781611575c317358062ae1b0ec27d2b1b79", "stage": "build", "run": 0,
+        "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "external": {"repository": "org/demo", "review_id": "42"}
+      }}]},
+      "result": {"expires_at": 1767323165, "components": [
+        {"type": "text", "text": "Checks: passed"},
+        {"type": "text", "text": "2 passed, 0 pending, 0 failed"},
+        {"type": "text", "text": "Fetched 2026-01-02 03:04:05 UTC"},
+        {"type": "text", "text": "PR head: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"type": "text", "text": "Report HEAD: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+        {"type": "text", "text": "Mismatch: PR head differs from report HEAD"},
+        {"type": "button", "ticket": "demo-1", "command": "github-review/refresh", "label": "Refresh checks"}
+      ]}
+    },
+    {
+      "method": "command", "id": "refresh",
+      "input": {"request_id": "coalesced", "ticket_id": "demo-1", "revision": "v1", "inspection": {
+        "view": "github-review/checks", "tickets": ["demo-1"], "report_id": "report-a",
+        "control": {"type": "button", "ticket": "demo-1", "command": "github-review/refresh", "label": "Refresh checks"}
+      }},
+      "expect": [
+        {"op": "projects.list", "request": {}, "result": [{"name": "demo", "review_evidence": true, "github_repo": "org/demo"}]}
+      ],
+      "result": {"status": "passed"}
+    },
+    {
+      "method": "command", "id": "refresh",
+      "input": {"request_id": "revoked-while-fresh", "ticket_id": "demo-1", "revision": "v1", "inspection": {
+        "view": "github-review/checks", "tickets": ["demo-1"], "report_id": "report-a",
+        "control": {"type": "button", "ticket": "demo-1", "command": "github-review/refresh", "label": "Refresh checks"}
+      }},
+      "expect": [
+        {"op": "projects.list", "request": {}, "result": []}
+      ],
+      "result": {"status": "unavailable"}
+    },
+    {
+      "method": "view", "id": "checks", "advance": "1s",
+      "input": {"tickets": [{"id": "demo-1", "revision": "v1", "review": {
+        "id": "report-a", "project": "demo", "project_revision": "f8bec65f3a3fb50a343aed9af51ef781611575c317358062ae1b0ec27d2b1b79", "stage": "build", "run": 0,
+        "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "external": {"repository": "org/demo", "review_id": "42"}
+      }}]},
+      "result": {"components": [
+        {"type": "text", "text": "Checks: stale"},
+        {"type": "text", "text": "Fetched 2026-01-02 03:04:05 UTC"},
+        {"type": "text", "text": "PR head: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"type": "text", "text": "Report HEAD: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+        {"type": "text", "text": "Mismatch: PR head differs from report HEAD"},
+        {"type": "button", "ticket": "demo-1", "command": "github-review/refresh", "label": "Refresh checks"}
+      ]}
+    },
+    {
+      "method": "command", "id": "refresh",
+      "input": {"request_id": "rerun", "ticket_id": "demo-1", "revision": "v1", "inspection": {
+        "view": "github-review/checks", "tickets": ["demo-1"], "report_id": "report-a",
+        "control": {"type": "button", "ticket": "demo-1", "command": "github-review/refresh", "label": "Refresh checks"}
+      }},
+      "expect": [
+        {"op": "projects.list", "request": {}, "result": [{"name": "demo", "review_evidence": true, "github_repo": "org/demo"}]},
+        {"op": "http.request", "request": {"provider": "github", "method": "GET", "path": "/repos/org/demo/pulls/42", "headers": {}, "body": ""},
+          "result": {"status": 200, "headers": {}, "body": "{\"head\":{\"sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"repo\":{\"full_name\":\"org/demo\"}}}"}},
+        {"op": "projects.list", "request": {}, "result": [{"name": "demo", "review_evidence": true, "github_repo": "org/demo"}]},
+        {"op": "http.request", "request": {"provider": "github", "method": "GET", "path": "/repos/org/demo/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/check-runs?per_page=100&page=1", "headers": {}, "body": ""},
+          "result": {"status": 200, "headers": {}, "body": "{\"total_count\":1,\"check_runs\":[{\"id\":2,\"name\":\"build\",\"status\":\"in_progress\",\"conclusion\":null}]}"}},
+        {"op": "projects.list", "request": {}, "result": [{"name": "demo", "review_evidence": true, "github_repo": "org/demo"}]},
+        {"op": "http.request", "request": {"provider": "github", "method": "GET", "path": "/repos/org/demo/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/statuses?per_page=100&page=1", "headers": {}, "body": ""},
+          "result": {"status": 200, "headers": {}, "body": "[]"}},
+        {"op": "projects.list", "request": {}, "result": [{"name": "demo", "review_evidence": true, "github_repo": "org/demo"}]},
+        {"op": "http.request", "request": {"provider": "github", "method": "GET", "path": "/repos/org/demo/pulls/42", "headers": {}, "body": ""},
+          "result": {"status": 200, "headers": {}, "body": "{\"head\":{\"sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"repo\":{\"full_name\":\"org/demo\"}}}"}},
+        {"op": "projects.list", "request": {}, "result": [{"name": "demo", "review_evidence": true, "github_repo": "org/demo"}]}
+      ],
+      "result": {"status": "pending"}
+    },
+    {
+      "method": "view", "id": "checks",
+      "input": {"tickets": [{"id": "demo-1", "revision": "v1", "review": {
+        "id": "report-a", "project": "demo", "project_revision": "f8bec65f3a3fb50a343aed9af51ef781611575c317358062ae1b0ec27d2b1b79", "stage": "build", "run": 0,
+        "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "external": {"repository": "org/demo", "review_id": "42"}
+      }}]},
+      "result": {"expires_at": 1767323285, "components": [
+        {"type": "text", "text": "Checks: pending"},
+        {"type": "text", "text": "0 passed, 1 pending, 0 failed"},
+        {"type": "text", "text": "Fetched 2026-01-02 03:06:05 UTC"},
+        {"type": "text", "text": "PR head: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"type": "text", "text": "Report HEAD: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+        {"type": "text", "text": "Mismatch: PR head differs from report HEAD"},
+        {"type": "button", "ticket": "demo-1", "command": "github-review/refresh", "label": "Refresh checks"}
+      ]}
+    }
+  ]
+}

@@ -272,7 +272,8 @@ func (defs pluginDefs) declarations() {
 	defs["WebViewDescriptor"].Properties["kind"].Enum = []string{pluginwire.WebViewKindHumanReviewQueue}
 	defs.viewDeclarations()
 	root.AllOf = []*pluginType{
-		requireSchemaFeature(schemaProperty("views", &pluginType{Contains: defs["ViewDescriptor"].If}), "view_controls"),
+		requireSchemaFeature(schemaProperty("views", &pluginType{Contains: viewFeature("view_controls")}), "view_controls"),
+		requireSchemaFeature(schemaProperty("views", &pluginType{Contains: viewFeature("review_report")}), "review_report"),
 		requireSchemaFeature(schemaProperty("state_version", &pluginType{Min: new(1)}), "state_store"),
 	}
 	defs["HookDescriptor"].Properties["event"].Enum = []string{"worktree_created", "stage_start", "stage_end"}
@@ -401,7 +402,12 @@ func (defs pluginDefs) callbacks() {
 		defs[name+"Input"] = d
 		return d.Properties
 	}
-	input("Command", "board", "source", "ticket_id", "revision", "request_id", "args")["args"] = &pluginType{Type: "object"}
+	command := input("Command", "board", "source", "ticket_id", "revision", "request_id", "args")
+	command["args"] = &pluginType{Type: "object"}
+	command["review"] = defs.wire(reflect.TypeFor[pluginwire.ReviewReport]())
+	command["review"].Description = "Selected report from the inspected workflow_evidence ticket, not a command argument."
+	run := defs["ReviewReport"].Properties["run"]
+	run.Min, run.Description = new(0), "Zero-based run index within the recorded stage."
 	input("Schedule", "source", "id", "scheduled_for", "request_id")
 	sub := input("Subscription", "event", "attempt")
 	sub["event"] = &pluginType{OneOf: []*pluginType{schemaRef("LifecycleEvent"), schemaRef("TopicEvent")}}
@@ -415,6 +421,8 @@ func (defs pluginDefs) callbacks() {
 	row.Properties["branch"], row.Properties["revision"] = &pluginType{Type: "string"}, &pluginType{Type: "string"}
 	row.Properties["history"] = &pluginType{Type: "array", Items: &pluginType{Type: "object"}}
 	row.Properties["graph_execution"] = &pluginType{Type: "object"}
+	row.Properties["review"] = schemaRef("ReviewReport")
+	row.Properties["review"].Description = "Selected report metadata only, for workflow_evidence with review_report."
 	defs["ViewTicket"] = row
 }
 

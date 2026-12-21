@@ -612,6 +612,7 @@ export function kontoraTickets() {
         this._updateCardTimers();
       }, 30000);
       this.$watch('scopedBoardSignature()', () => this.scopedBoardQueryChanged());
+      this.$watch('reviewScope()', () => this.syncReviewEvidence());
       this.$watch('paletteQuery', () => this.onPaletteQueryChanged({ onlyIfChanged: true }));
       // On desktop, detail covers the board without rebuilding the column DOM.
       const dismissCoveredMenu = () => {
@@ -1383,7 +1384,9 @@ export function kontoraTickets() {
     },
 
     showDiffTab() {
-      return !this.isFolder(this.selectedTicket) && !this.serverOffline(this.selectedTicket) && (!!this.selectedTicket?.branch || this.showReviewWorktree());
+      const t = this.selectedTicket;
+      return !this.isFolder(t) && !this.serverOffline(t) && (!!t?.branch || this.showReviewWorktree() ||
+        (!this.isSecondary(t) && !!t?.history?.some(h => !h.imported && h.review?.id)));
     },
 
     // Board entries omit detail-only data: keeping the body and notes would
@@ -1493,6 +1496,7 @@ export function kontoraTickets() {
           }
           if (this.editing) {
             Object.assign(this.selectedTicket, this.liveWaitFields(ticket), this.changesRefs(ticket));
+            this.selectedTicket.created_at = ticket.created_at;
             this.selectedTicket.pipeline = ticket.pipeline;
             this.selectedTicket.template = ticket.template;
             this.selectedTicket.inputs = ticket.inputs;

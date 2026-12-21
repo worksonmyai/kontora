@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,8 +19,9 @@ import (
 )
 
 func TestReportResultCapturesReportedFiles(t *testing.T) {
-	png := append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{7}, 32)...)
-	sum := sha256.Sum256(png)
+	var shot bytes.Buffer
+	require.NoError(t, png.Encode(&shot, image.NewRGBA(image.Rect(0, 0, 2, 2))))
+	sum := sha256.Sum256(shot.Bytes())
 	digest := hex.EncodeToString(sum[:])
 	outside := filepath.Join(t.TempDir(), "secret.txt")
 	require.NoError(t, os.WriteFile(outside, []byte("not in the worktree"), 0o600))
@@ -29,6 +33,7 @@ func TestReportResultCapturesReportedFiles(t *testing.T) {
 		err      string
 	}{
 		{"artifact and document", `{"artifacts":[{"name":"Shot","path":"out/shot.png","sha256":"` + digest + `"}],"documents":[{"title":"Report","path":"docs/report.md"}]}`, true, []string{"artifacts-0", "documents-0"}, ""},
+		{"graph review preserves output indexes", `{"artifacts":[{"name":"Remote","url":"https://example.test/remote"},{"name":"Before","path":"out/shot.png","media_type":"image/png"},{"name":"After","path":"out/after.png","media_type":"image/png"}],"documents":[{"title":"Review","kind":"review","path":"docs/report.md"}]}`, true, []string{"artifacts-1", "artifacts-2", "documents-0"}, ""},
 		{"URL is never read", `{"documents":[{"title":"Remote","url":"https://docs.example.test/report"}]}`, true, nil, ""},
 		{"missing and directory stay references", `{"documents":[{"title":"Gone","path":"docs/gone.md"},{"title":"Dir","path":"docs"}]}`, true, nil, ""},
 		{"symlink out of the worktree", `{"documents":[{"title":"Link","path":"escape.txt"}]}`, true, nil, ""},
@@ -39,7 +44,9 @@ func TestReportResultCapturesReportedFiles(t *testing.T) {
 			wt := t.TempDir()
 			require.NoError(t, os.MkdirAll(filepath.Join(wt, "out"), 0o700))
 			require.NoError(t, os.MkdirAll(filepath.Join(wt, "docs"), 0o700))
-			require.NoError(t, os.WriteFile(filepath.Join(wt, "out", "shot.png"), png, 0o600))
+			for _, name := range []string{"shot.png", "after.png"} {
+				require.NoError(t, os.WriteFile(filepath.Join(wt, "out", name), shot.Bytes(), 0o600))
+			}
 			require.NoError(t, os.WriteFile(filepath.Join(wt, "docs", "report.md"), []byte("# Report\n"), 0o600))
 			require.NoError(t, os.Symlink(outside, filepath.Join(wt, "escape.txt")))
 			inv := waitInvocation(t)
@@ -73,9 +80,13 @@ func TestReportResultCapturesReportedFiles(t *testing.T) {
 			}
 			assert.Equal(t, tc.captured, ids)
 			if len(tc.captured) > 0 {
+				markdown, images, err := session.ReviewFiles(inv.ResultPath, result.Outputs, captures)
+				require.NoError(t, err)
+				assert.Equal(t, "documents-0", markdown)
+				assert.Equal(t, tc.captured[:len(tc.captured)-1], images)
 				assert.Equal(t, digest, captures[0].SHA256)
 				assert.Equal(t, "image/png", captures[0].MediaType)
-				assert.Contains(t, out.String(), `"captured_files":2`)
+				assert.Contains(t, out.String(), fmt.Sprintf(`"captured_files":%d`, len(tc.captured)))
 				// Changed bytes after acceptance are never returned.
 				require.NoError(t, os.WriteFile(filepath.Join(session.CaptureDir(inv.ResultPath), "documents-0"), []byte("# Edited\n"), 0o600))
 				_, err = session.ReadCaptures(inv, result.Outputs)

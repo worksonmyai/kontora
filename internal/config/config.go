@@ -640,6 +640,7 @@ func ClearNone(value string) string {
 type Project struct {
 	Path              string       `yaml:"path"`
 	GitHubRepo        string       `yaml:"github_repo,omitempty"`
+	ReviewEvidence    bool         `yaml:"review_evidence,omitempty"`
 	Pipeline          string       `yaml:"pipeline"`
 	EpicChildPipeline string       `yaml:"epic_child_pipeline"`
 	Agent             string       `yaml:"agent"`

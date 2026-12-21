@@ -1121,6 +1121,20 @@ with the credential Kontora supplies in `KONTORA_SUPERVISOR_URL` and
 `--request-id`; repeating a request with the same ID returns the first result.
 Run `kontora skills show cli "kontora supervisor"` for flags and rules.
 
+### `kontora publish-review --markdown report.md [--image shot.png] [--repo owner/repo --pr 123]`
+
+For projects with `review_evidence: true`, a legacy agent can stage one report when Kontora sets `KONTORA_REVIEW_STAGING_FILE`. Use paths relative to the worktree. Repeat `--image` for up to four PNGs. Keep the files until the run ends. `staged` means Kontora received the paths. Only a successful run can publish the report.
+
+```sh
+kontora publish-review --markdown out/review.md --image out/after.png --repo example/project --pr 42
+```
+
+Supply `--repo` and a positive `--pr` together or omit both. No ticket ID, daemon token or upload is needed. A fresh launch after a refused resume gets a new staging file. Only the selected launch can publish.
+
+For graph agents, use `kontora result` instead. In a `complete` result's [delivery outputs](#delivery-outputs), mark the report document with `"kind":"review"` and list screenshots as local PNG artifacts. Without that marker, Kontora selects a single unambiguous `.md` or `.markdown` path. To associate a PR, include `outputs.pull_request` with a URL like `https://github.com/example/project/pull/42`. Kontora never guesses from prose or a branch.
+
+Both paths share the [review limits](configuration.md#review-evidence). A missing or invalid optional report doesn't change the run outcome. Normal result validation still applies.
+
 ### `kontora result [--input-file /absolute/path/result.json] TICKET_ID`
 
 Submit the current invocation's terminal result. Without `--input-file`, read JSON

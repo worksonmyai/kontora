@@ -32,6 +32,8 @@ web:
   port: 8080
 ```
 
+Tailscale can come up after the daemon: Kontora serves loopback at once and adds the tailnet address when it becomes available, without a restart.
+
 Give the daemon a long random token. Use a [private web token file](configuration.md#web-token-file)
 or supply `KONTORA_WEB_TOKEN` through your shell or service manager. Keep the token
 out of shared config and shell history. At startup, a nonblank `KONTORA_WEB_TOKEN`

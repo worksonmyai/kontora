@@ -576,9 +576,11 @@ web:
 | `token` | no | `""` | Daemon token as a literal string or a [file reference](#web-token-file). At startup, a nonblank `KONTORA_WEB_TOKEN` overrides either form. |
 | `trust_loopback` | no | `false` | Let clients on this machine connect without the token. See [Skip the token on this machine](#skip-the-token-on-this-machine). |
 
-If any address in `listen_hosts` cannot bind, the daemon continues without the
-web server. Run `kontora doctor` to check the addresses. Edit `listen_hosts`
-in `config.yaml`, then restart the daemon.
+Each address binds independently. If one is unavailable, the daemon serves the
+others and retries the missing one in the background, at most 30 seconds apart,
+until it binds. The same applies to a single `host`. Run `kontora doctor` to
+check the addresses. A wrong address shows up only there and in the daemon log.
+To change `listen_hosts`, edit `config.yaml`, then restart the daemon.
 
 In legacy shared-token mode, most `/api/*` and `/ws/*` routes need no credentials
 if no token is set. [Plugin commands](api.md#plugin-commands), request lookup,

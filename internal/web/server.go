@@ -8,6 +8,7 @@ import (
 	"embed"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/config"
@@ -37,7 +39,8 @@ type Server struct {
 	log          *slog.Logger
 	bindHosts    []string
 	port         int
-	listeners    []net.Listener
+	listenMu     sync.Mutex
+	listeners    []net.Listener // Indexed like bindHosts; nil while unbound.
 	token        string
 	assets       map[string]*staticAsset
 	orchestrator OrchestratorService
@@ -397,48 +400,81 @@ func (s *Server) signIn(w http.ResponseWriter, r *http.Request, framed bool) boo
 	return true
 }
 
+// Start binds and serves every configured address that is not bound yet. The
+// error joins the addresses that failed; call Start again to retry only those.
 func (s *Server) Start() error {
-	listeners := make([]net.Listener, 0, len(s.bindHosts))
-	port := s.port
-	for _, host := range s.bindHosts {
-		addr := net.JoinHostPort(UnbracketHost(host), strconv.Itoa(port))
-		ln, err := net.Listen("tcp", addr)
-		if err != nil {
-			for _, opened := range listeners {
-				_ = opened.Close()
-			}
-			return fmt.Errorf("web server listen: %w", err)
-		}
-		listeners = append(listeners, ln)
-		port = ln.Addr().(*net.TCPAddr).Port
+	return s.StartContext(context.Background())
+}
+
+// StartContext is Start with a context that ends a hostname lookup in progress.
+// Canceling it does not close bound addresses.
+func (s *Server) StartContext(ctx context.Context) error {
+	s.listenMu.Lock()
+	defer s.listenMu.Unlock()
+	if s.listeners == nil {
+		s.listeners = make([]net.Listener, len(s.bindHosts))
 	}
-	s.listeners = listeners
-	for _, ln := range listeners {
+	port := s.port
+	if port == 0 {
+		// All addresses share one port, including those bound by a later call.
+		for _, ln := range s.listeners {
+			if ln != nil {
+				port = ln.Addr().(*net.TCPAddr).Port
+				break
+			}
+		}
+	}
+	var errs []error
+	for i, host := range s.bindHosts {
+		if s.listeners[i] != nil {
+			continue
+		}
+		ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", net.JoinHostPort(UnbracketHost(host), strconv.Itoa(port)))
+		if err != nil {
+			errs = append(errs, fmt.Errorf("web server listen: %w", err))
+			continue
+		}
+		s.listeners[i] = ln
+		port = ln.Addr().(*net.TCPAddr).Port
 		go func() {
 			if err := s.httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
 				s.log.Error("web server error", "addr", ln.Addr(), "err", err)
 			}
 		}()
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
+// Addr prefers a bound loopback address, then the first bound one. It returns
+// "" while nothing is bound.
 func (s *Server) Addr() string {
+	s.listenMu.Lock()
+	defer s.listenMu.Unlock()
+	first := ""
 	for _, ln := range s.listeners {
-		if ln.Addr().(*net.TCPAddr).IP.IsLoopback() {
-			return ln.Addr().String()
+		if ln == nil {
+			continue
+		}
+		addr := ln.Addr().(*net.TCPAddr)
+		if addr.IP.IsLoopback() {
+			return addr.String()
+		}
+		if first == "" {
+			first = addr.String()
 		}
 	}
-	if len(s.listeners) == 0 {
-		return ""
-	}
-	return s.listeners[0].Addr().String()
+	return first
 }
 
+// Addrs returns the bound addresses in configured order.
 func (s *Server) Addrs() []string {
-	addrs := make([]string, len(s.listeners))
-	for i, ln := range s.listeners {
-		addrs[i] = ln.Addr().String()
+	s.listenMu.Lock()
+	defer s.listenMu.Unlock()
+	addrs := make([]string, 0, len(s.listeners))
+	for _, ln := range s.listeners {
+		if ln != nil {
+			addrs = append(addrs, ln.Addr().String())
+		}
 	}
 	return addrs
 }
@@ -449,8 +485,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	}
 	err := s.httpSrv.Shutdown(ctx)
 	// Serve may not have registered every listener when shutdown begins.
+	s.listenMu.Lock()
+	defer s.listenMu.Unlock()
 	for _, ln := range s.listeners {
-		_ = ln.Close()
+		if ln != nil {
+			_ = ln.Close()
+		}
 	}
 	return err
 }

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep the web board and API running when one address in `web.listen_hosts` is unavailable. The daemon serves the other addresses and retries the missing one in the background, so a Tailscale address that appears after startup needs no restart.
 - Read the `web.token` file from the local CLI and TUI when `KONTORA_TOKEN` is not set, so commands on the daemon host need no extra setup.
 - Add `web.trust_loopback` to open the board and use the API on this machine without the web token. It is off by default. Network clients and plugin commands still need a token, and bots cannot run with it.
 - Connect remote boards over HTTP on Tailscale IPs without a TLS proxy. Set `transport: tailnet-http` on both ends. Owners with native Pocket ID still require loopback.

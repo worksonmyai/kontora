@@ -141,19 +141,23 @@ exec /bin/sleep 30
 	return started
 }
 
-func TestNoTmuxSocketDiscoveryWithoutWebListener(t *testing.T) {
+func TestTmuxSocketDiscoveryWaitsForWebListener(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		enabled bool
+		name     string
+		enabled  bool
+		released bool
 	}{
 		{name: "disabled"},
 		{name: "port in use", enabled: true},
+		{name: "port released later", enabled: true, released: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newReloadHarness(t)
 			var port int
+			var ln net.Listener
 			if tc.enabled {
-				ln, err := net.Listen("tcp", "127.0.0.1:0")
+				var err error
+				ln, err = net.Listen("tcp", "127.0.0.1:0")
 				require.NoError(t, err)
 				defer ln.Close()
 				port = ln.Addr().(*net.TCPAddr).Port
@@ -170,6 +174,15 @@ func TestNoTmuxSocketDiscoveryWithoutWebListener(t *testing.T) {
 				_, err := os.Stat(started)
 				return err == nil
 			}, 300*time.Millisecond, 10*time.Millisecond)
+			if tc.released {
+				require.NoError(t, ln.Close())
+				require.Eventually(t, func() bool {
+					_, err := os.Stat(started)
+					return err == nil
+				}, 15*time.Second, 10*time.Millisecond)
+				require.NotNil(t, d.webAddr.Load())
+				return
+			}
 			stop()
 			require.Nil(t, d.tmuxSocket.Load())
 			if tc.enabled {

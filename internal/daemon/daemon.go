@@ -677,6 +677,10 @@ type Daemon struct {
 	// server starts, and empty for a daemon running without one.
 	webAddr atomic.Pointer[string]
 
+	// webBound closes when the web server first binds an address.
+	webBound     chan struct{}
+	webBoundOnce sync.Once
+
 	// stats caches the Stats page payload and the sidecars it reads. It keeps
 	// its own lock so aggregation never holds d.mu across file I/O.
 	stats      *statsCache
@@ -794,6 +798,7 @@ func New(cfg *config.Config, opts ...Option) *Daemon {
 		assistant:           newAssistantState(),
 		companion:           newCompanionState(),
 		automationWake:      make(chan struct{}, 1),
+		webBound:            make(chan struct{}),
 		automationRoot:      os.Getenv("KONTORA_AUTOMATIONS_ROOT"),
 		stats:               newStatsCache(),
 	}
@@ -1050,11 +1055,13 @@ func (d *Daemon) run(ctx context.Context, ready chan<- struct{}) error {
 	}
 
 	var wg sync.WaitGroup
-	if d.webAddr.Load() != nil {
-		wg.Go(func() {
+	wg.Go(func() {
+		select {
+		case <-d.webBound:
 			d.discoverTmuxSocket(ctx, 5*time.Second, 5*time.Second)
-		})
-	}
+		case <-ctx.Done():
+		}
+	})
 
 	wg.Go(func() { d.runPluginDeliveries(ctx) })
 	wg.Go(func() { d.runPluginSchedules(ctx) })

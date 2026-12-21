@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -74,23 +75,61 @@ func (d *Daemon) startWebServer(cfg config.Web, pocketID *web.PocketID) (func(),
 		// `kontora doctor` reports the free port as healthy.
 		return nil, fmt.Errorf("building the web UI: %w", err)
 	}
-	if err := srv.Start(); err != nil {
-		d.log.Warn("web server failed to listen, continuing without it", "err", err)
-		return func() {}, nil
-	}
 	stopRemote := d.startRemoteServers(srv, startup.RemoteServers)
-	addr := srv.Addr()
-	d.webAddr.Store(&addr)
-	for _, bound := range srv.Addrs() {
-		d.log.Info("web server started", "addr", bound)
-	}
+	stopBinding := d.bindWebServer(srv)
 	return func() {
+		// Before the rest, so no late bind restores webAddr or outlives Shutdown.
+		stopBinding()
 		d.webAddr.Store(nil)
 		stopRemote()
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(ctx)
 	}, nil
+}
+
+// bindWebServer binds the addresses that are available and retries the others
+// in the background. The returned function stops the retries and waits for them.
+func (d *Daemon) bindWebServer(srv *web.Server) func() {
+	ctx, cancel := context.WithCancel(context.Background())
+	started := make(map[string]bool)
+	bind := func() error {
+		err := srv.StartContext(ctx)
+		if addr := srv.Addr(); addr != "" {
+			d.webAddr.Store(&addr)
+			d.webBoundOnce.Do(func() { close(d.webBound) })
+		}
+		for _, addr := range srv.Addrs() {
+			if !started[addr] {
+				started[addr] = true
+				d.log.Info("web server started", "addr", addr)
+			}
+		}
+		return err
+	}
+	err := bind()
+	if err == nil {
+		return cancel
+	}
+	d.log.Warn("web server failed to listen, retrying in the background", "err", err)
+	var retries sync.WaitGroup
+	retries.Go(func() {
+		delay := time.Second
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(delay):
+			}
+			err := bind()
+			if err == nil {
+				return
+			}
+			delay = min(delay*2, 30*time.Second)
+			d.log.Debug("web server still cannot listen", "err", err, "retry_in", delay)
+		}
+	})
+	return func() { cancel(); retries.Wait() }
 }
 
 // RunningAgents returns the number of agents currently running.

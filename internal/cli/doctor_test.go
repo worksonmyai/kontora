@@ -601,7 +601,7 @@ func TestDoctor_WebPortBound(t *testing.T) {
 			name:          "a daemon that lost the port still warns",
 			daemonRunning: true,
 			wantSymbol:    "!",
-			want:          "so the running daemon has no dashboard",
+			want:          "so the running daemon is not serving this address; it keeps retrying",
 		},
 		{
 			name:        "a port the dashboard answers on is fine",
@@ -657,6 +657,8 @@ pipelines:
 
 			out := buf.String()
 			assert.Regexp(t, tc.wantSymbol+` Web port\s+.*`+regexp.QuoteMeta(tc.want), out)
+			assert.Contains(t, out, fmt.Sprintf("127.0.0.1:%d", port))
+			assert.NotContains(t, out, "has no dashboard")
 		})
 	}
 }

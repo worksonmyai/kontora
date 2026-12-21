@@ -137,7 +137,11 @@ func (p *PocketID) boardRequest(r *http.Request) bool {
 	if host != p.host && host != p.host+":443" {
 		return false
 	}
-	return isHTTPS(r) || (strings.HasPrefix(r.URL.Path, "/ws/") && isForwardedWSS(r))
+	return isHTTPS(r) || (boardSocketPath(r.URL.Path) && isForwardedWSS(r))
+}
+
+func boardSocketPath(path string) bool {
+	return strings.HasPrefix(path, "/ws/") || serverTerminalPath(path)
 }
 
 // Traefik reports WSS instead of HTTPS for secure WebSocket upgrades.
@@ -189,7 +193,7 @@ func (p *PocketID) protect(token string, next http.Handler) http.Handler {
 			return
 		}
 		safeRead := r.Method == http.MethodGet || r.Method == http.MethodHead
-		if (!safeRead || strings.HasPrefix(r.URL.Path, "/ws/")) && !p.sameOrigin(r) {
+		if (!safeRead || boardSocketPath(r.URL.Path)) && !p.sameOrigin(r) {
 			writeJSONError(w, http.StatusForbidden, "Pocket ID session requires the board origin")
 			return
 		}

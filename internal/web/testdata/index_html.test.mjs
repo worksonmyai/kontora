@@ -5181,7 +5181,7 @@ test("index.html shares routed pages and builds board layers exclusively", () =>
   const mobile = html.slice(html.indexOf('class="mobile-detail detail-enter"'), html.indexOf('<!-- action bar -->'));
   assert.ok(mobile.indexOf('aria-label="Back"') < mobile.indexOf('class="mobile-detail-body"'));
   assert.match(mobile, /class="mobile-detail-content" :style="\{ visibility: detailLoading \? 'hidden' : 'visible' \}"/);
-  assert.match(mobile, /x-show="!isSecondary\(selectedTicket\) && detailTab==='terminal'" class="mobile-terminal-pane"/);
+  assert.match(mobile, /x-show="hasLiveTerminal\(selectedTicket\) && detailTab==='terminal'" class="mobile-terminal-pane"/);
   assert.match(mobile, /<div id="terminal-container-mobile" class="mobile-terminal-host"><\/div>/);
   const pendingContent = mobile.slice(mobile.indexOf('class="mobile-detail-content"'));
   assert.doesNotMatch(pendingContent, /x-(?:if|show)="[^"]*detailLoading/);
@@ -5226,8 +5226,8 @@ test('mobile rows keep their identity, content, and action hooks', () => {
 
 test('mobile rows show accessible per-stage progress only for eligible active runs', () => {
   const row = mobileRowsHTML();
-  const stage = row.match(/<template x-if="executionActive\(ticket\)">\s*<span class="mobile-ios-stage">([\s\S]*?)<\/template>\s*<\/button>/)?.[1];
-  assert.ok(stage, 'inactive rows do not mount stage progress');
+  const stage = row.match(/<template x-if="executionActive\(ticket\) && !serverOffline\(ticket\)">\s*<span class="mobile-ios-stage">([\s\S]*?)<\/template>\s*<\/button>/)?.[1];
+  assert.ok(stage, 'inactive and offline rows do not mount stage progress');
   assert.match(stage, /x-show="cardStageProgress\(ticket\)" class="mobile-ios-segments" role="img" :aria-label="cardStageProgress\(ticket\)\?\.label"/);
   assert.match(stage, /x-for="\(segment, i\) in \(cardStageProgress\(ticket\)\?\.segments \|\| \[\]\)"/);
   assert.match(stage, /'is-complete': segment === 'done', 'is-current': segment === 'current'/);
@@ -6113,7 +6113,8 @@ test('combined secondary statuses never count as primary execution', () => {
   state.searchQuery = '';
   state.mobileColumnKey = 'archived';
   assert.equal(state.mobileColumnCount(), '0 tickets in loaded tickets');
-  assert.match(htmlNoComments(), /!ticketsLoadError && !mobileColumnTotal\(\)[^>]*mobileColumnIncomplete\(\) \? 'No matches from available folders.'/);
+  assert.equal(state.mobileAvailableSources(), 'available folders');
+  assert.match(htmlNoComments(), /!ticketsLoadError && !mobileColumnTotal\(\)[^>]*mobileColumnIncomplete\(\) \? 'No matches from ' \+ mobileAvailableSources\(\)/);
   state.sourceFilter = 'primary';
   state.recomputeBoard();
   assert.equal(state.colCount('archived'), 0);
@@ -14431,7 +14432,7 @@ test('mobile draft progress is noninteractive and does not mark stages before th
   const strip = mobile.split('aria-label="Workflow stage progress"')[1].split('</div>')[0];
   assert.match(strip, /x-for="seg in mobileTicketProgress\.stages"/);
   assert.doesNotMatch(strip, /<button|@click/);
-  assert.match(mobile, /!mobileRunningOverview\(\) && !isSecondary\(selectedTicket\) && !epicIsAgent\(selectedTicket\)/);
+  assert.match(mobile, /!mobileRunningOverview\(\) && !isFolder\(selectedTicket\) && !serverOffline\(selectedTicket\) && !epicIsAgent\(selectedTicket\)/);
   const state = pageState({ id: 'kon-suffix', status: 'open', stage: 'code', stages: ['plan', 'code', 'test'] });
   assert.deepEqual(Array.from(state.mobileTicketProgress.stages, seg => seg.state), ['queued', 'start', 'queued']);
   assert.equal(state.mobileTicketProgress.runs, 0);
@@ -15267,6 +15268,66 @@ function activityHarness(responses, ticket = RUNNING_TICKET) {
   };
 }
 
+for (const mobile of [false, true]) test(`server activity keeps the owner's cursor, validators and tool results: mobile=${mobile}`, async () => {
+  const ticket = { ...RUNNING_TICKET, source: 'server-studio' };
+  const tool = { kind: 'tool', id: 'tool', tool: 'read' };
+  const h = activityHarness([
+    [200, { ...livePayload([tool], { offset: 1 }), deferred_results: [1] }, 'studio'],
+    [200, livePayload([tapeEvent(0)]), 'studio'],
+    [200, livePayload([{ ...tool, result: 'studio result' }], { offset: 1 }), 'studio'],
+    [304],
+    [200, livePayload([tapeEvent(2)], { offset: 2 }), 'late', true],
+    [200, livePayload([tapeEvent(10)]), 'local'],
+  ], ticket);
+  const { state, calls } = h;
+  Object.assign(state, { isMobile: mobile, detailTab: 'activity' });
+  await state.fetchActivity('commit', 0);
+  state.activityUpdated(ticket.id);
+  state.outputReady(ticket.id);
+  assert.equal(h.delay(), 2000, 'local events do not wake a server transcript');
+  await state.loadEarlierTapeEvents();
+  await state.loadActivityResult(tool, 1);
+  assert.equal(tool.result, 'studio result');
+  assert.deepEqual(calls.slice(1).map(call => call.ifMatch), ['studio', 'studio']);
+  await h.tick();
+  assert.equal(calls[3].ifNoneMatch, 'studio');
+  assert.match(calls[3].url, /&after=2$/);
+  await h.tick();
+  assert.ok(calls.every(call => call.url.startsWith('/api/servers/server-studio/tickets/kon-1/activity?stage=commit&run=0&')));
+  state._resetActivity();
+  state.selectedTicket = RUNNING_TICKET;
+  await state.fetchActivity('commit', 0);
+  await h.release();
+  assert.equal(calls[5].ifNoneMatch, null);
+  assert.match(calls[5].url, /^\/api\/tickets\/kon-1\/activity\?/);
+  assert.deepEqual(state.tapeEvents(), [tapeEvent(10)]);
+  assert.equal(state._activityETag, 'local');
+});
+
+test('an outage invalidates pending reads and recovery reopens the selected server run', async () => {
+  const ticket = { ...RUNNING_TICKET, source: 'server-studio' };
+  const h = activityHarness([[200, { content: 'old' }, 'old', true], [200, { content: 'recovered' }, 'new']], ticket);
+  const server = { id: ticket.source, kind: 'server', available: true };
+  const { state, calls } = h;
+  state.ticketSources = [server];
+  state.openActivity('review', 1);
+  server.available = false;
+  state.reconcileOutput(ticket);
+  await state.fetchActivity('commit', 0);
+  await state.fetchStageLogs(state.ticketKey(ticket), 'commit');
+  await state.openRawLog();
+  assert.equal(calls.length, 1);
+  assert.equal(state.activityLoading, false);
+  assert.equal(h.pending(), 0);
+  server.available = true;
+  state.reconcileOutput(ticket);
+  await h.release();
+  assert.equal(calls[0].url, calls[1].url);
+  assert.match(calls[1].url, /\/activity\?stage=review&run=1&/);
+  assert.equal(state.activity.content, 'recovered');
+  assert.equal(state.outputRunKey(), 'review#1');
+});
+
 test('a deferred result uses its absolute position, survives an append and retries a changed snapshot', async () => {
   const tool = { kind: 'tool', id: 'tool', tool: 'read' };
   const page = { ...livePayload([tool], { offset: 201 }), deferred_results: [201] };
@@ -15474,7 +15535,7 @@ test("activity survives a breakpoint round trip and refreshes in both layouts", 
 
 test('phone Output retains activity controls, shared scroller, selectors and four primary panels', () => {
   const html = fs.readFileSync(htmlPath, 'utf8');
-  const pane = html.slice(html.indexOf('<div x-show="!isSecondary(selectedTicket) && !importedRun(activityStage, activityRun) && detailTab===\'activity\'"')).split('<!-- logs (stage history) -->')[0];
+  const pane = html.slice(html.indexOf('<div x-show="activityTicketKey() && !importedRun(activityStage, activityRun) && detailTab===\'activity\'"')).split('<!-- logs (stage history) -->')[0];
   assert.match(pane, /detailTab==='activity'/);
   assert.match(pane, /id="activity-scroll"/);
   assert.match(pane, /@click="toggleLogFollow\(\)" :aria-pressed="logFollow"/);
@@ -15989,7 +16050,7 @@ for (const [label, refs, snapshot] of [
 
 test("Changes explains a missing repository instead of reporting an empty comparison", () => {
   const markup = kontoraDetailMarkup().detailChangesMarkup;
-  assert.match(markup, /x-show="!isSecondary\(selectedTicket\) && selectedTicket\?\.branch && !selectedTicket\.path"[^>]*>Cannot compare commits: no repository path is stored for this ticket\./);
+  assert.match(markup, /x-show="!isFolder\(selectedTicket\) && selectedTicket\?\.branch && !selectedTicket\.path"[^>]*>Cannot compare commits: no repository path is stored for this ticket\./);
   assert.match(markup, /x-if="canCompareChanges\(\) && !ticketChangesLoading && !ticketChangesError"/);
 });
 
@@ -19123,14 +19184,21 @@ test('the card Reply button bypasses card selection', () => {
 });
 
 test('desktop Reply opens Session only for the question shown on the card', async () => {
-  for (const { epic, alreadyOpen, changed } of [
+  for (const { epic, alreadyOpen, changed, server } of [
     { epic: false }, { epic: false, alreadyOpen: true }, { epic: true }, { epic: true, changed: true },
-    { epic: false, changed: true },
+    { epic: false, changed: true }, { server: true }, { server: true, epic: true }, { server: true, changed: true },
   ]) {
     const state = loadKontoraState();
     const record = waitingTicket(epic ? { kind: 'epic', epic_execution: 'agent' } : {});
-    const panel = epic ? 'selectedEpic' : 'selectedTicket';
+    const panel = epic && !server ? 'selectedEpic' : 'selectedTicket';
     const calls = [];
+    if (server) {
+      state.selectedTicket = waitingTicket();
+      record.source = 'server-studio';
+      state.ticketSources = [{ id: record.source, name: 'Studio', kind: 'server', available: true }];
+      assert.notEqual(state.questionIdentity(record), state.questionIdentity(state.selectedTicket));
+      assert.match(state._cardHTML(record, { key: 'in_progress' }), /card-ask-reply/);
+    }
     if (alreadyOpen) state[panel] = record;
     const open = (id) => {
       calls.push(['open', id]);
@@ -19145,7 +19213,7 @@ test('desktop Reply opens Session only for the question shown on the card', asyn
     assert.equal(await state.boardReply(record), !changed);
     assert.deepEqual(calls, [
       ...(!alreadyOpen ? [['open', record.id]] : []),
-      changed ? ['toast', 'The question changed. Check the ticket before replying.'] : [epic ? 'epic' : 'ticket', 'session'],
+      changed ? ['toast', 'The question changed. Check the ticket before replying.'] : [epic && !server ? 'epic' : 'ticket', 'session'],
     ]);
     assert.equal(state.terminalRW, false);
   }
@@ -19193,6 +19261,31 @@ test("waitingLabel names the tool, and falls back to it when there is no questio
   assert.equal(state.waitingLabel(waitingTicket({ waiting_tool: "" })), "a question: Which database should I use?");
   assert.equal(state.waitingLabel({ id: "x" }), "");
   assert.equal(state.waitingFor({ id: "x" }), "");
+});
+
+test('phone machine selection keeps the other search terms and the Open exception on Home and in a list', () => {
+  const state = loadKontoraState();
+  const server = { id: 'server-studio', kind: 'server', name: 'Studio Mac', available: true, path: '' };
+  state.ticketSources = [server, { id: 'team', path: '/team', available: true }];
+  state.isMobile = true;
+  state.tickets = [waitingTicket(), waitingTicket({ id: 'open', status: 'open', waiting_for_input: false })];
+  state.secondaryTickets = [waitingTicket({ source: 'team' }), waitingTicket({ source: server.id })];
+  state.searchQuery = 'Blocked machine:team';
+  state.mobilePickMachine(server.name);
+  assert.equal(state.searchQuery, 'Blocked machine:="Studio Mac"');
+  assert.equal(state.mobileMachineOptions().find(option => option.selected).value, server.name);
+  assert.deepEqual(vmValue(state.mobileScopedBoardRequest().textQuery.machine), [{ value: 'studio mac', exact: true }]);
+  assert.deepEqual(Array.from(state.mobileMatchedRows(state.searchQuery), row => state.ticketKey(row)), ['open', 'server-studio/kon-wait']);
+  state.mobileColumnKey = 'in_progress';
+  state.mobileColumnQuery('is:needs-input');
+  state.mobilePickMachine(server.name);
+  assert.equal(state.mobileColumnPreference().query, 'is:needs-input machine:="Studio Mac"');
+  assert.deepEqual(Array.from(state.mobileColumnRows(), row => state.ticketKey(row)), ['server-studio/kon-wait']);
+  server.available = false;
+  assert.equal(state.mobileMachineOptions().find(option => option.selected).label, 'Studio Mac (offline)');
+  state.mobilePickMachine('');
+  assert.equal(state.mobileColumnPreference().query, 'is:needs-input');
+  assert.equal(state.searchQuery, 'Blocked machine:="Studio Mac"');
 });
 
 test('Phone Needs input counts search and source matches before applying the toggle', () => {
@@ -22511,6 +22604,26 @@ for (const issue of ['stale', 'unmarked preview', 'imported', 'missing']) test(`
   assert.equal(await blobs[0].text(), 'latest output');
 });
 
+for (const mobile of [false, true]) test(`a late raw log cannot reach the local namesake: mobile=${mobile}`, async () => {
+  const opened = [], reserved = [], reads = [], result = deferred();
+  const { state } = loadKontoraContext({
+    Blob, URL: { createObjectURL: () => 'blob:raw-output' },
+    window: { open: () => rawLogPopup(opened, reserved) },
+    fetch: async url => { reads.push(url); return { ok: true, json: () => result.promise }; },
+  });
+  Object.assign(state, { selectedTicket: { ...TAPE_TICKET, source: 'server-studio' }, isMobile: mobile,
+    activeTab: 'activity', detailTab: 'activity', activityStage: 'review', activityRun: 1 });
+  const exporting = state.openRawLog();
+  await flushMicrotasks();
+  state.selectedTicket = TAPE_TICKET;
+  result.resolve({ content: 'studio' });
+  await exporting;
+  assert.deepEqual(reads, ['/api/servers/server-studio/tickets/kon-1/logs?stage=review&run=1']);
+  assert.equal(reserved[0].closed, true);
+  assert.deepEqual(opened, []);
+  assert.equal(state.rawLogError, '');
+});
+
 for (const delayed of ['response', 'json']) test(`Raw reserves its tab before awaiting ${delayed}`, async () => {
   const response = deferred(), opened = [], reserved = [];
   const { state } = loadKontoraContext({
@@ -25551,6 +25664,55 @@ for (const secondary of [false, true]) {
     if (secondary) assert.equal(state.selectedTicket.revision, 'old', 'Claim still requires the reviewed revision');
   });
 }
+
+test('source lists keep server and folder namesakes separate through an outage', async () => {
+  const server = { id: 'server-studio', kind: 'server', name: 'Studio', available: true, path: '' };
+  const folder = { id: 'team', name: 'Team', available: true, path: '/team' };
+  const catalog = [{ id: 'primary', available: true }, folder, server];
+  const requests = [];
+  const card = waitingTicket({ status: 'checking', execution_active: true });
+  const state = loadKontoraState({ fetch: async url => {
+    requests.push(url);
+    if (url === '/api/ticket-sources') return { ok: true, json: async () => structuredClone(catalog) };
+    return { ok: true, json: async () => ({ tickets: [{ ...card }], archived_count: 0 }) };
+  } });
+  state.updateFavicon = () => {};
+  state.isMobile = true;
+  state.tickets = [waitingTicket({ waiting_for_input: false })];
+  assert.equal((await state.fetchTicketSources()).ok, true);
+  state.flushTicketUpdates();
+  assert.deepEqual(requests, ['/api/ticket-sources', '/api/sources/team/tickets?archived=include', '/api/servers/server-studio/tickets']);
+  assert.deepEqual(Array.from(state.allBoardTickets(), t => [state.ticketKey(t), state.isSecondary(t), state.isFolder(t), state.isServer(t)]), [
+    ['kon-wait', false, false, false], ['team/kon-wait', true, true, false], ['server-studio/kon-wait', true, false, true],
+  ]);
+  assert.deepEqual(Array.from(state.mobileTicketList().waiting, row => row.source), [server.id]);
+  assert.equal(state.needsInputCount, 1);
+  assert.equal(state.runningAgents, 1);
+  assert.equal(state._agentRunning.pi, 1);
+  assert.equal(state._statusCounts.in_progress, 2);
+  assert.equal(state.filteredTicketCount(), 3);
+
+  server.available = false;
+  requests.length = 0;
+  await state.fetchTicketSources();
+  state.flushTicketUpdates();
+  assert.deepEqual(requests, ['/api/ticket-sources', '/api/sources/team/tickets?archived=include']);
+  assert.equal(state.sourceTicketById(card.id, { source: server.id })._boardStale, true);
+  assert.equal(state.filteredTicketCount(), 2);
+  assert.equal(state.colCount('checking'), 1);
+  assert.equal(state.mobileHomeTotal(), 2);
+  assert.equal(state.mobileHomeTiles()[0].count, 1);
+  assert.equal(state.globalNeedsInputCount, 0);
+  assert.equal(state._statusCounts.in_progress, 1);
+  assert.equal(state.machineRows().find(row => row.name === server.name).count, 0);
+
+  server.available = true;
+  await state.fetchTicketSources();
+  state.flushTicketUpdates();
+  assert.equal(state.globalNeedsInputCount, 1);
+  assert.equal(state.filteredTicketCount(), 3);
+  assert.ok(!state.sourceTicketById(card.id, { source: server.id })._boardStale);
+});
 
 test('source refresh renders new names and matches their filters before ticket reads finish', async () => {
   const slowList = deferred();

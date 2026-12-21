@@ -51,7 +51,7 @@ export function editBranchField(field, key, value) {
   field.status = field.project && field.branch.trim() ? 'pending' : 'empty';
 }
 
-export async function lookupBranch(field, force = false) {
+export async function lookupBranch(field, force = false, api = '/api') {
   const project = field.project;
   const branch = field.branch.trim();
   const base = field.base.trim();
@@ -73,7 +73,7 @@ export async function lookupBranch(field, force = false) {
     const query = new URLSearchParams({ project, branch });
     if (base) query.set('base', base);
     if (field.ticket) query.set('ticket', field.ticket);
-    const res = await fetch('/api/branch-lookup?' + query);
+    const res = await fetch(api + '/branch-lookup?' + query);
     const data = await res.json();
     if (current()) applyBranchResult(field, data);
   } catch {
@@ -131,10 +131,10 @@ export function branchComposerHTML(model, id, { required = true, onEdit, onLooku
         <select id="${input}-project" :value="branchFieldModel.project" aria-required="${required}" aria-label="Project" class="nt-input"
                 @change="${edit}'project', $event.target.value); ${lookup})">
           <option value="" :selected="!branchFieldModel.project">Choose a project</option>
-          <template x-for="project in configCache?.projects || []" :key="project.name">
+          <template x-for="project in createConfig()?.projects || []" :key="project.name">
             <option :value="project.name" :selected="project.name === branchFieldModel.project" x-text="project.name"></option>
           </template>
-          <template x-if="branchFieldModel.project && !(configCache?.projects || []).some(project => project.name === branchFieldModel.project)">
+          <template x-if="branchFieldModel.project && !(createConfig()?.projects || []).some(project => project.name === branchFieldModel.project)">
             <option :value="branchFieldModel.project" selected x-text="branchFieldModel.project + ' (not configured)'"></option>
           </template>
         </select>

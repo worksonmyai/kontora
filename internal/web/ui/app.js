@@ -295,8 +295,10 @@ export function kontoraApp() {
       if (ticket.kontora && ticket.status === 'todo') {
         return this._lifecycleMoveStatuses(ticket).includes('open') ? { id: 'move:open', label: 'Unqueue' } : null;
       }
-      if (!ticket.kontora || ticket.status === 'open') return { id: 'run', label: 'Run…', accent: true };
-      if (ticket.status === 'human_review' && !this.isGraphTicket(ticket) &&
+      if (!ticket.kontora || ticket.status === 'open') {
+        return { id: 'run', label: this.isServer(ticket) ? 'Run on ' + this.sourceName(ticket) + '…' : 'Run…', accent: true };
+      }
+      if (!this.isSecondary(ticket) && ticket.status === 'human_review' && !this.isGraphTicket(ticket) &&
           ((ticket.id in this.plannotatorInFlight && Object.hasOwn(this.plannotatorInFlight, ticket.id)) ||
             this._lifecycleAllowed(ticket, { kind: 'review' }))) {
         return { id: 'review', label: 'Review diff in Plannotator' };
@@ -316,7 +318,7 @@ export function kontoraApp() {
         items.push({ id: 'retry', label: this.lifecycleCommand(ticket, 'retry').label });
       }
       if (primary === 'move:open') items.push({ id: 'start', label: 'Run now' });
-      if (this.canAnnotateTicket(ticket)) items.push({ id: 'annotate', label: 'Annotate in Plannotator' });
+      if (!this.isSecondary(ticket) && this.canAnnotateTicket(ticket)) items.push({ id: 'annotate', label: 'Annotate in Plannotator' });
       return items;
     },
 
@@ -378,8 +380,8 @@ export function kontoraApp() {
     },
 
     needsLiveInput(ticket) {
-      return !this.isSecondary(ticket) && !!ticket?.kontora && !!ticket.waiting_for_input && this.executionActive(ticket)
-        && (ticket.kind !== 'epic' || this.epicIsAgent(ticket));
+      return !!ticket?.kontora && !!ticket.waiting_for_input && this.executionActive(ticket) &&
+        !this.isFolder(ticket) && !this.serverOffline(ticket) && (ticket.kind !== 'epic' || this.epicIsAgent(ticket));
     },
 
     questionIdentity(ticket) {

@@ -7,7 +7,7 @@ export const DETAIL_METADATA = `
     <span role="status" class="text-xs text-tx-3" x-text="!editing || !editorCanEdit(selectedTicket) ? '' : editSubmitting ? 'Saving…' : editSaved ? 'Saved' : ''"></span>
   </div>
   <fieldset :disabled="detailLoading || lifecycleBusy(selectedTicket) || editorClaimLocked()" class="min-w-0">
-    <div class="detail-metadata-primary">
+    <div class="detail-metadata-primary" x-data="editSettingsScope()">
       <label class="detail-field"><span>Workflow</span>
         <template x-if="editing && editorCanEdit(selectedTicket) && selectedTicket?.kind !== 'epic'">
           <select aria-label="Workflow" @change="changeTicketWorkflow($event)" x-effect="editForm.pipeline; configCache?.pipelines; $nextTick(() => { $el.value = editForm.pipeline || ''; })">
@@ -88,7 +88,7 @@ export const DETAIL_METADATA = `
           <button type="button" x-show="selectedTicket?.scheduled_at && canSchedule(selectedTicket)" :disabled="scheduleSubmitting" @click="clearTicketSchedule()" class="text-xs text-accent">Clear schedule</button>
           <span x-show="scheduleError" role="alert" class="text-xs text-err" x-text="scheduleError"></span>
         </div>
-        <div class="detail-field" x-show="!isSecondary(selectedTicket) && selectedTicket?.last_log"><span>Log</span><button type="button" class="detail-value text-left" @click="copyCmd(selectedTicket?.last_log)" x-text="selectedTicket?.last_log"></button></div>
+        <div class="detail-field" x-show="!isFolder(selectedTicket) && selectedTicket?.last_log"><span>Log</span><button type="button" class="detail-value text-left" @click="copyCmd(selectedTicket?.last_log)" x-text="selectedTicket?.last_log"></button></div>
       </div>
     </details>
   </fieldset>

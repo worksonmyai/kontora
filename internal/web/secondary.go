@@ -29,6 +29,7 @@ type SecondaryTicketService interface {
 }
 
 type TicketSourceInfo struct {
+	Kind          string `json:"kind,omitempty"`
 	ID            string `json:"id"`
 	Path          string `json:"path"`
 	Name          string `json:"name"`
@@ -124,6 +125,9 @@ func (s *Server) handleTicketSources(w http.ResponseWriter, _ *http.Request) {
 	var sources []TicketSourceInfo
 	if svc, ok := s.svc.(SecondaryTicketService); ok {
 		sources = svc.ListTicketSources()
+	}
+	if svc, ok := s.svc.(remoteService); ok {
+		sources = append(sources, svc.RemoteSources()...)
 	}
 	if sources == nil {
 		sources = []TicketSourceInfo{}

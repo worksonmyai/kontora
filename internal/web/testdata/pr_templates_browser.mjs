@@ -28,6 +28,62 @@ const config = {
 
 export function registerPRTemplateTests(test, withPage) {
   for (const width of [390, 1440]) {
+    test(`PR templates: switch machines and keep an unconfirmed draft at ${width}px`, async t => {
+      const writes = [];
+      const studio = { id: 'server-studio', kind: 'server', name: 'Studio', available: false };
+      let revision = 1;
+      await withPage(t, width, 'dark', async (page, fixture) => {
+        const form = page.locator('#new-view');
+        const machines = form.getByRole('group', { name: 'Machine' });
+        await expect(machines.getByRole('button')).toHaveCount(2);
+        await expect(machines.getByRole('button', { name: 'mbp' })).toHaveAttribute('aria-pressed', 'true');
+        await form.locator('#new-title').fill('Keep this title');
+        const destination = machines.getByRole('button', { name: /Studio/ });
+        await expect(destination).toBeDisabled();
+        fixture.behavior.ticketSources[0].available = true;
+        await page.evaluate(() => window.__fixtureSSE.findLast(s => s.url === '/api/events' && !s.closed).emit('ticket_sources_changed'));
+        await destination.click();
+        await expect(form.locator('#new-title')).toHaveValue('Keep this title');
+        await expect(form.locator('#new-create-reason')).toHaveText('Choose a project');
+        await form.locator('#new-agent').click();
+        const agents = form.getByRole('listbox', { name: 'Agents for new ticket' });
+        await expect(agents).not.toContainText('fixture-agent');
+        await agents.getByRole('option', { name: /studio-agent/ }).click();
+        await chooseNewTemplate(form, template.name);
+        await expect(form.locator('.nt-tone:visible')).toContainText('Stays local');
+        revision++;
+        await page.evaluate(source => window.__fixtureSSE.findLast(s => s.url === '/api/events' && !s.closed)
+          .emit('server_config_reloaded', { source }), studio.id);
+        await expect(form.locator('.nt-tone:visible')).toContainText('May push');
+        await form.locator('#new-pr').fill(pr.url);
+        const submit = form.getByRole('button', { name: 'Save draft' });
+        await submit.click();
+        await expect(form.getByRole('alert').filter({ hasText: /Check Studio/ })).toBeVisible();
+        await expect(submit).toBeDisabled();
+        await expect(form.locator('#new-pr')).toHaveValue(pr.url);
+        assert.equal(writes.length, 1);
+        assert.equal(writes[0].agent, 'studio-agent');
+        assert.equal(writes[0].preview_token, 'studio-token');
+        assert.equal(writes[0].inputs.pull_request.head, pr.sha);
+        assert.equal(fixture.mutations.length, 0);
+      }, {
+        hash: '#/new', ticketSources: [studio, { id: 'folder', kind: 'folder', name: 'Files', available: true }],
+        beforeNavigation: async (page, fixture) => {
+          const api = '**/api/servers/server-studio/';
+          await page.route(api + 'config', route => route.fulfill({ json: { ...config, revision, agents: ['studio-agent'],
+            pipeline_infos: config.pipeline_infos.map(info => ({ ...info, pushes: info.pushes && revision > 1 })) } }));
+          await page.route(api + 'pr-lookup?*', route => route.fulfill({ json: { status: 'found', pr } }));
+          await page.route(api + 'templates/preview', route => route.fulfill({ json: { title: 'Inspect PR', preview_token: 'studio-token',
+            config_revision: revision, template: template.id, pipeline: template.pipeline, status: 'open', pushes: revision > 1 } }));
+          await page.route(api + 'templates/create', route => {
+            writes.push(route.request().postDataJSON());
+            fixture.expectedHTTPFailures.push(route.request().url());
+            return route.fulfill({ status: 502, json: { error: 'Connection lost' } });
+          });
+        },
+      });
+    });
+
     test(`PR templates: deep link reviews changes before creating at ${width}px`, async t => {
       const lookup = deferred();
       let lookedUp = false;

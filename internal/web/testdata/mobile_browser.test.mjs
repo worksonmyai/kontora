@@ -24,6 +24,7 @@ import { registerBranchInputTests } from './branch_inputs_browser.mjs';
 import { registerSupervisorTests } from './supervisor_browser.mjs';
 import { registerWorkflowPolishTests } from './workflow_polish_browser.mjs';
 import { registerReviewQueueTests } from './review_queue_browser.mjs';
+import { registerRemoteServerTests } from './remote_servers_browser.mjs';
 import { registerPluginTests } from './plugins_browser.mjs';
 import {
   fixtureSession, fixtures as createFixtures, servePocketIDFixture, unloadFixtureDocuments, boardQueryPath, archiveQueryPath, archiveCountPath, ticketLookupPath,
@@ -122,6 +123,7 @@ registerTicketInputTests(test, withPage);
 registerBranchInputTests(test, withPage);
 registerWorkflowPolishTests(test, withPage);
 registerReviewQueueTests(test, withPage);
+registerRemoteServerTests(test, withPage, pickRun);
 registerPluginTests(test, withPage);
 
 // Bindings are used only to locate existing controls; tests never call mutating
@@ -12827,7 +12829,7 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
           await visible(output.getByText(/Imported history is readable here.*Local transcripts, logs and terminal are unavailable/));
           await expect(output.getByRole('combobox', { name: 'Run', exact: true })).toHaveCount(0);
           await expect(output.getByRole('region', { name: 'Run history', exact: true }).getByRole('button')).toBeDisabled();
-        } else await visible(page.getByText('Changes are available for primary tickets only.', { exact: true }).filter({ visible: true }));
+        } else await visible(page.getByText('Changes are unavailable for tickets from other folders.', { exact: true }).filter({ visible: true }));
         await noPageOverflow(page);
         if (captureDirectory) await mobileCapture(page, width, 'light', `secondary-${panel.toLowerCase()}`);
         await page.setViewportSize({ width: 1280, height: 900 });

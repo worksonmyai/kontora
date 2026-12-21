@@ -27,6 +27,7 @@ function activityPageData(data) {
 export function kontoraActivity() {
   const runsByHistory = new WeakMap();
   let readingSeq = null;
+  let suspendedOutput = null;
   let updatePending = false;
   return {
     _activityExplicit: false,
@@ -60,15 +61,25 @@ export function kontoraActivity() {
       return this.runningRun() || this.latestCompletedRun();
     },
 
-    _resetActivity() {
+    activityTicketKey() {
+      const ticket = this.outputSubject();
+      if (!ticket || ticket.kind === 'automation' || this._appDestroyed || this.needsAuth || this.serverOffline(ticket)) return null;
+      return this.ticketKey(ticket);
+    },
+
+    _resetActivity({ keepRun = false } = {}) {
       this._invalidateStageLogs();
       this._invalidateRawLog();
       this._activityLoadSeq++;
-      this._activityExplicit = false;
       this._stopActivityPoll();
+      this._activityETag = null;
       this.activity = null;
-      this.activityStage = null;
-      this.activityRun = 0;
+      if (!keepRun) {
+        suspendedOutput = null;
+        this._activityExplicit = false;
+        this.activityStage = null;
+        this.activityRun = 0;
+      }
       this.activityLoading = false;
       this.activityError = null;
       this.expandedTools = {};
@@ -86,7 +97,7 @@ export function kontoraActivity() {
 
     // Load one run's transcript, replacing everything the pane holds.
     async fetchActivity(stage, run) {
-      if (!this.outputSubject() || this.importedRun(stage, run)) return;
+      if (!this.activityTicketKey() || this.importedRun(stage, run)) return;
       this._invalidateStageLogs();
       this._invalidateRawLog();
       this._stopActivityPoll();
@@ -101,19 +112,20 @@ export function kontoraActivity() {
       await this._loadActivity(stage, run, { merge: false });
     },
 
-    _activityURL(id, stage, run) {
-      return '/api/tickets/' + encodeURIComponent(id) + '/activity'
+    _activityURL(key, stage, run) {
+      return this.ticketURL(key, '/activity')
         + '?stage=' + encodeURIComponent(stage || '') + '&run=' + (run || 0) + '&log_tail_bytes=262144';
     },
 
     async _loadActivity(stage, run, { merge = false } = {}) {
-      if (!this.outputSubject() || this.importedRun(stage, run)) return;
-      var id = this.outputSubject().id;
+      const key = this.activityTicketKey();
+      if (!key || this.importedRun(stage, run)) return;
       var seq = ++this._activityLoadSeq;
       readingSeq = seq;
       updatePending = false;
       this.activityEarlierLoading = false;
-      var url = this._activityURL(id, stage, run) + '&results=defer';
+      const current = () => this._activityCurrent(key, stage, run, seq);
+      var url = this._activityURL(key, stage, run) + '&results=defer';
       var headers = {};
       const running = this._activityIsRunning(stage, run);
       const retryLive = running || !!this.activity?.live;
@@ -131,7 +143,7 @@ export function kontoraActivity() {
         res = await fetch(url, { headers: headers });
         // A ribbon click or a ticket switch while this was in flight makes the
         // answer describe a run nobody is looking at.
-        if (!this._activityCurrent(id, stage, run, seq)) return;
+        if (!current()) return;
         if (res.status === 304) {
           this._activityFailures = 0;
           this.activityError = null;
@@ -140,22 +152,22 @@ export function kontoraActivity() {
         }
         if (!res.ok) {
           var err = await res.json().catch(function () { return {}; });
-          if (!this._activityCurrent(id, stage, run, seq)) return;
+          if (!current()) return;
           this._activityFailed(merge, err.error || 'Failed to load activity');
           this._armActivityPoll(stage, run, retryLive);
           return;
         }
         data = activityPageData(await res.json());
       } catch (e) {
-        if (!this._activityCurrent(id, stage, run, seq)) return;
+        if (!current()) return;
         this._activityFailed(merge, 'Failed to load activity');
         this._armActivityPoll(stage, run, retryLive);
         return;
       } finally {
         if (readingSeq === seq) readingSeq = null;
-        if (this._activityCurrent(id, stage, run, seq)) this.activityLoading = false;
+        if (current()) this.activityLoading = false;
       }
-      if (!this._activityCurrent(id, stage, run, seq)) return;
+      if (!current()) return;
 
       this._activityFailures = 0;
       this.activityError = null;
@@ -173,9 +185,9 @@ export function kontoraActivity() {
     // answer a later load has already superseded: the run ending starts a read
     // of the finished transcript while a poll is still in flight, and merging
     // that poll's partial tape afterwards would cut the transcript back down.
-    _activityCurrent(id, stage, run, seq) {
+    _activityCurrent(key, stage, run, seq) {
       return seq === this._activityLoadSeq
-        && this.outputSubject()?.id === id
+        && this.activityTicketKey() === key
         && this.activityStage === (stage || '') && this.activityRun === (run || 0);
     },
 
@@ -227,9 +239,9 @@ export function kontoraActivity() {
       return !this._appDestroyed && !this.needsAuth && this.currentView === 'board' && this.outputTab() === 'activity';
     },
 
-    activityUpdated(id) {
-      if (updatePending || !id || !this._activityPaneOpen() || globalThis.document?.hidden) return;
-      if (this.outputSubject()?.id !== id) return;
+    activityUpdated(key) {
+      if (updatePending || !key || !this._activityPaneOpen() || globalThis.document?.hidden) return;
+      if (this.activityTicketKey() !== key) return;
       const stage = this.activityStage, run = this.activityRun;
       if (!this._activityIsRunning(stage, run)) return;
       // Even a 304 can predate the write. Let the current read finish before
@@ -243,13 +255,13 @@ export function kontoraActivity() {
         clearTimeout(this._activityPoll);
         this._activityPoll = null;
       }
-      const id = this.outputSubject()?.id, seq = this._activityLoadSeq;
-      if (!live || !id || !this._activityPaneOpen()) return;
+      const key = this.activityTicketKey(), seq = this._activityLoadSeq;
+      if (!live || !key || !this._activityPaneOpen()) return;
       const delay = updatePending ? ACTIVITY_UPDATE_MS : ACTIVITY_POLL_MS;
       const timer = setTimeout(() => {
         if (this._activityPoll !== timer) return;
         this._activityPoll = null;
-        if (!this._activityCurrent(id, stage, run, seq) || !this._activityPaneOpen()) return;
+        if (!this._activityCurrent(key, stage, run, seq) || !this._activityPaneOpen()) return;
         if (readingSeq === seq || this.activityEarlierLoading) return;
         if (globalThis.document?.hidden) {
           updatePending = false;
@@ -332,7 +344,7 @@ export function kontoraActivity() {
 
     // Show the transcript for one run and bring the activity tab forward.
     openActivity(stage, run) {
-      if (!this.outputSubject()) return;
+      if (!this.activityTicketKey()) return;
       this._resetActivity();
       this._activityExplicit = true;
       // Set the target before changing panes so tab handlers cannot load the
@@ -351,15 +363,54 @@ export function kontoraActivity() {
       }
     },
 
+    resumeSuspendedOutput() {
+      if (suspendedOutput?.previous && this.activityTicketKey() === suspendedOutput.key) {
+        this.reconcileOutput(suspendedOutput.previous);
+      }
+    },
+
     reconcileOutput(previous, { openTerminal = true } = {}) {
-      var t = this.outputSubject();
+      // Automations can keep a board ticket selected while they own the terminal.
+      if (this.currentView === 'automations') return;
+      const t = this.outputSubject();
+      if (this.serverOffline(t)) {
+        if (!this.sameTicket(t, previous)) return;
+        suspendedOutput = { key: this.ticketKey(t), previous: null };
+        this.closeTerminal();
+        this.terminalRW = false;
+        this._resetActivity({ keepRun: true });
+        this.logViewContent = null;
+        this.resetChanges();
+        return;
+      }
       if (!t && previous) {
         this.closeTerminal();
         this._resetActivity();
         if (this.selectedEpic && ['session', 'activity'].includes(this.epicTab)) this.epicSwitchTab('children');
         return;
       }
-      if (!t || t.id !== previous?.id) return;
+      if (!this.sameTicket(t, previous)) return;
+      if (suspendedOutput && suspendedOutput.key === this.ticketKey(t)) {
+        // Keep the state before the first refresh. If the run finishes while hidden,
+        // the Session tab still needs to switch to Activity when the board returns.
+        suspendedOutput.previous ??= previous;
+        if (this.currentView !== 'board' || globalThis.document?.hidden || this._appDestroyed || this.needsAuth) return;
+        previous = suspendedOutput.previous;
+        suspendedOutput = null;
+        // The router may already have restarted the read on return to the board.
+        if (this._activityPaneOpen()) {
+          const target = this._activityExplicit ? { stage: this.activityStage, run: this.activityRun } : this.activityTarget();
+          const empty = !this.activity && !this.activityLoading;
+          if (target && (empty || target.stage !== this.activityStage || target.run !== this.activityRun)) {
+            this.fetchActivity(target.stage, target.run);
+          }
+          return;
+        }
+        if (this.outputTab() === 'logs' && this.logViewContent === null && !this.logViewLoading) {
+          this.fetchStageLogs(this.ticketKey(t), this.logViewStage);
+        }
+        if (this.terminalWanted()) openTerminal = true;
+      }
       if (this.executionActive(t) && !this.hasLiveTerminal(previous)) void this.preloadTerminal?.(t);
       if (!this.executionActive(t)) {
         this.closeTerminal();
@@ -403,8 +454,8 @@ export function kontoraActivity() {
       }
     },
 
-    outputReady(id) {
-      if (this.outputSubject()?.id !== id) return;
+    outputReady(key) {
+      if (!key || this.activityTicketKey() !== key) return;
       if (this.terminalWanted()) this.reconnectTerminal();
       else if (this.outputTab() === 'activity') {
         var run = this.activityStage === null ? this.activityTarget() : { stage: this.activityStage, run: this.activityRun };
@@ -559,15 +610,16 @@ export function kontoraActivity() {
         return;
       }
       // A page and a poll must not splice different versions of the same run.
-      const id = this.outputSubject().id;
+      const key = this.activityTicketKey();
+      if (!key) return;
       const stage = this.activityStage, run = this.activityRun;
       const seq = ++this._activityLoadSeq;
-      const current = () => this._activityCurrent(id, stage, run, seq);
+      const current = () => this._activityCurrent(key, stage, run, seq);
       clearTimeout(this._activityPoll);
       this._activityPoll = null;
       this.activityEarlierLoading = true;
       this.activityEarlierError = false;
-      const url = this._activityURL(id, stage, run) + '&results=defer';
+      const url = this._activityURL(key, stage, run) + '&results=defer';
       try {
         let res;
         if (this._activityETag) {
@@ -705,11 +757,13 @@ export function kontoraActivity() {
     async loadActivityResult(ev, idx, retry = false) {
       if (!ev.resultDeferred || ev.resultLoading || (ev.resultError && !retry)) return;
       // A stage switch or cursor rewind replaces the event. A verified append keeps it.
-      const current = () => this.tapeEvents()[idx - (this.activity?.offset || 0)] === (globalThis.Alpine?.raw ? Alpine.raw(ev) : ev);
+      const key = this.activityTicketKey();
+      const current = () => key && this.activityTicketKey() === key &&
+        this.tapeEvents()[idx - (this.activity?.offset || 0)] === (globalThis.Alpine?.raw ? Alpine.raw(ev) : ev);
       if (!current()) return;
       ev.resultLoading = true;
       ev.resultError = '';
-      const url = this._activityURL(this.outputSubject().id, this.activityStage, this.activityRun);
+      const url = this._activityURL(key, this.activityStage, this.activityRun);
       try {
         const tag = this._activityETag;
         if (!tag) throw new Error();
@@ -1126,7 +1180,7 @@ export function kontoraActivity() {
     stageMaxAttempts() {
       var t = this.selectedTicket;
       if (!t || t.graph_definition || t.graph_execution || !t.pipeline || !t.stage) return 0;
-      var infos = (this.configCache && this.configCache.pipeline_infos) || [];
+      var infos = this.ownerConfig(t)?.pipeline_infos || [];
       for (var i = 0; i < infos.length; i++) {
         if (infos[i].name !== t.pipeline) continue;
         var idx = (infos[i].stages || []).indexOf(t.stage);

@@ -1,6 +1,7 @@
 // The phone ticket list, detail panels, and navigation and action sheets.
 import { activeDialog, blockingInteraction, canReturnInteractionFocus, dialogFocusable, focusAvailable, stepDialogTab, syncInteractionCoverage } from './dialogs.js';
 import { boardDateInput } from './board_filter_time.js';
+import { filterSplitTerms, filterToken } from './filter.js';
 import { mobileGroupList } from './mobile_groups.js';
 import { CARD_STATES, cardStateKey } from './card_state.js';
 import { countStates } from './column_summary.js';
@@ -142,6 +143,28 @@ export function kontoraMobile() {
         .filter(Boolean).join(' · ');
     },
 
+    mobileMachineOptions() {
+      const query = this.mobileColumnKey ? this.mobileColumnPreference()?.query : this.searchQuery;
+      const { machine } = this.parseFilterQuery(query);
+      const selected = machine.length === 1 && machine[0].exact ? machine[0].value : null;
+      const options = this.machineRows().map(row => ({
+        value: row.name, label: row.name + (row.available ? '' : ' (offline)'),
+        selected: row.name.toLowerCase() === selected, disabled: !row.available,
+      }));
+      if (machine.length && !options.some(option => option.selected)) {
+        options.push({ value: null, label: 'Custom search', selected: true, disabled: true });
+      }
+      return [{ value: '', label: 'All machines', selected: !machine.length }, ...options];
+    },
+
+    mobilePickMachine(name) {
+      const query = this.mobileColumnKey ? this.mobileColumnPreference()?.query : this.searchQuery;
+      const terms = filterSplitTerms(query).filter(term => filterToken(term)?.key !== 'machine');
+      if (name) terms.push('machine:=' + this._quoteFilterValue(name));
+      if (this.mobileColumnKey) this.mobileColumnQuery(terms.join(' '));
+      else this.searchQuery = terms.join(' ');
+    },
+
     mobileFacetOptions(key) {
       const configured = key === 'project' ? (this.configCache?.projects || []).map(project => project.name) : this.configCache?.agents || [];
       const names = this.boardScoped ? Object.keys(this.scopedBoard?.facets?.[key] || {})
@@ -167,11 +190,15 @@ export function kontoraMobile() {
         (this.secondaryTickets.length > 0 || this.ticketSources.some(source => source.id !== 'primary' && source.available))));
     },
 
+    mobileAvailableSources() {
+      return this.hasServerSources() ? 'available sources' : 'available folders';
+    },
+
     mobileIncompleteCount() {
       if (!this.ticketsLoadError && !this.ticketSourcesFailed()) return '';
       if (this.boardScoped && !this.scopedBoard) return '';
       const count = this.mobileHomeTotal();
-      return count + (count === 1 ? ' match' : ' matches') + (this.ticketsLoadError ? ' at last refresh' : ' from available folders');
+      return count + (count === 1 ? ' match' : ' matches') + (this.ticketsLoadError ? ' at last refresh' : ' from ' + this.mobileAvailableSources());
     },
 
     mobileWindowKey() {
@@ -206,7 +233,7 @@ export function kontoraMobile() {
       const ranked = [];
       for (const ticket of rows) {
         const active = this.executionActive(ticket);
-        if (!statuses.has(ticket.status) && (!active || this.isSecondary(ticket))) continue;
+        if (!statuses.has(ticket.status) && (!active || this.isFolder(ticket))) continue;
         const rank = this.needsLiveInput(ticket) ? 0 : active ? 1
           : ticket.status === 'paused' ? 2 : ticket.status === 'todo' ? 3 : 4;
         ranked.push({ ticket, rank, started: rank < 2 ? (Date.parse(ticket.started_at) || 0) : 0 });
@@ -266,8 +293,9 @@ export function kontoraMobile() {
     mobileScopedHomeProjection() {
       const columnByStatus = new Map(this.columns.flatMap(col => col.statuses.map(status => [status, col.key])));
       const byColumn = new Map(this.columns.map(col => [col.key, []]));
-      const waiting = this.mobileScopedPage(':input')?.tickets || [];
-      const progress = this.mobileScopedPage(':progress')?.tickets || [];
+      const input = this.mobileScopedPage(':input')?.tickets || [];
+      const waiting = input.filter(ticket => !this.serverOffline(ticket));
+      const progress = (this.mobileScopedPage(':progress')?.tickets || []).concat(input.filter(ticket => this.serverOffline(ticket)));
       const open = this.mobileScopedPage('open')?.tickets || [];
       const tickets = this.mobileHomeFiltered() ? this.mobileScopedPage(':results')?.tickets || []
         : [...waiting, ...progress, ...open];
@@ -289,7 +317,7 @@ export function kontoraMobile() {
     },
 
     mobileHomeTotal() {
-      if (!this.boardScoped) return this.mobileTicketList().rows.length;
+      if (!this.boardScoped) return this.liveTicketCount(this.mobileTicketList().rows);
       return this.mobileHomeFiltered() ? this.mobileScopedTotal(':results') : this.scopedBoard?.total ?? 0;
     },
 
@@ -408,7 +436,7 @@ export function kontoraMobile() {
     },
 
     mobileColumnTotal() {
-      return this.boardScoped ? this.mobileScopedTotal(this.mobileColumnKey) : this.mobileColumnRows().length;
+      return this.boardScoped ? this.mobileScopedTotal(this.mobileColumnKey) : this.liveTicketCount(this.mobileColumnRows());
     },
 
     mobileColumnCount() {
@@ -416,12 +444,12 @@ export function kontoraMobile() {
         if (!this.scopedBoard) return '';
         const count = this.mobileColumnTotal();
         const oldest = this.mobileColumnKey === 'human_review' && this.scopedBoard.columns?.human_review?.oldest;
-        const scope = this.ticketsLoadError ? ' at last refresh' : this.ticketSourcesFailed() ? ' from available folders' : '';
+        const scope = this.ticketsLoadError ? ' at last refresh' : this.ticketSourcesFailed() ? ' from ' + this.mobileAvailableSources() : '';
         const label = scope ? (count === 1 ? 'match' : 'matches') : (count === 1 ? 'ticket' : 'tickets');
         return `${count} ${label}${scope}` +
           (oldest ? ' · Oldest ' + this.noteAgo(oldest) : '');
       }
-      const rows = this.mobileColumnRows();
+      const rows = this.mobileColumnRows().filter(t => !this.serverOffline(t));
       const oldest = this.mobileColumnKey === 'human_review' && rows.reduce((min, ticket) => {
         const time = this.mobileColumnTime(ticket);
         return time > 0 ? Math.min(time, min) : min;
@@ -520,7 +548,7 @@ export function kontoraMobile() {
       const projection = this.mobileTicketList();
       return this.columns.filter(col => ['done', 'cancelled'].includes(col.key))
         .map(col => ({ key: col.key, label: col.label, count: this.boardScoped ? this.mobileScopedTotal(col.key)
-          : projection.byColumn.get(col.key)?.length || 0 }))
+          : this.liveTicketCount(projection.byColumn.get(col.key)) }))
         .concat({ key: ':epics', label: 'Epics', count: projection.epics.length });
     },
 
@@ -570,18 +598,18 @@ export function kontoraMobile() {
       }
       const { progress, waiting, open, byColumn } = this.mobileTicketList();
       return [
-        { key: 'in_progress', label: 'In progress', count: progress.length },
+        { key: 'in_progress', label: 'In progress', count: this.liveTicketCount(progress) },
         { key: 'input', label: 'Needs input', count: waiting.length },
-        { key: 'open', label: 'Open', count: open.length },
-        { key: 'human_review', label: 'Human review', count: byColumn.get('human_review')?.length || 0 },
+        { key: 'open', label: 'Open', count: this.liveTicketCount(open) },
+        { key: 'human_review', label: 'Human review', count: this.liveTicketCount(byColumn.get('human_review')) },
       ];
     },
 
     mobileHomeTile(tile) {
       if (tile.key === 'human_review') return this.openMobileColumn(tile.key, false, tile.key);
       if (tile.key === 'input') {
-        const rows = this.boardScoped ? this.mobileScopedPage(':input')?.tickets ||
-          this.mobileScopedPage(':results')?.tickets?.filter(ticket => this.needsLiveInput(ticket)) || [] : this.mobileTicketList().waiting;
+        const rows = this.boardScoped ? (this.mobileScopedPage(':input')?.tickets || this.mobileScopedPage(':results')?.tickets || [])
+          .filter(ticket => this.needsLiveInput(ticket)) : this.mobileTicketList().waiting;
         if (tile.count === 1 && rows.length === 1) return this.openMobileTicket(rows[0]);
         return this.toggleNeedsInput();
       }
@@ -616,7 +644,7 @@ export function kontoraMobile() {
     },
 
     mobileOpenTotal() {
-      return this.boardScoped ? this.mobileScopedTotal('open') : this.mobileTicketList().open.length;
+      return this.boardScoped ? this.mobileScopedTotal('open') : this.liveTicketCount(this.mobileTicketList().open);
     },
 
     mobileHasMore() {
@@ -812,12 +840,13 @@ export function kontoraMobile() {
     async mobileQueueSaved(ticket) {
       if (!this.lifecycleCanQueueSaved(ticket)) return;
       const key = this.ticketKey(ticket);
+      if (this.isServer(this.ticketIdentity(key))) return this.openMobileRun(this.lifecycleResolve(key), true);
       return this.dispatchLifecycle(key, this.lifecycleCommand(key, 'queue-saved'));
     },
 
     mobileReviewCommands(subject) {
       const ticket = this.lifecycleResolve(subject);
-      if (ticket?.status !== 'human_review' || ticket.kontora !== true || this.executionActive(ticket) ||
+      if (this.isSecondary(ticket) || ticket?.status !== 'human_review' || ticket.kontora !== true || this.executionActive(ticket) ||
           !this.ticketCanControl(ticket) || (ticket.kind === 'epic' && !this.epicIsAgent(ticket))) return [];
       const commands = this.lifecycleActions(ticket).filter(command => command.id === 'retry');
       const done = this.lifecycleDestinations(ticket).find(command => command.id === 'move:done');
@@ -826,6 +855,7 @@ export function kontoraMobile() {
     },
 
     mobileSelectionAllowed(ticket) {
+      if (this.isSecondary(ticket)) return false;
       if (this.mobileColumnKey === 'open') return this._lifecycleCanQueueSaved(ticket);
       return this.mobileColumnKey === 'human_review' && ticket.status === 'human_review' && ticket.kontora === true &&
         !this.executionActive(ticket) && this._lifecycleAllowed(ticket, { kind: 'move', status: 'done' });
@@ -833,7 +863,8 @@ export function kontoraMobile() {
 
     mobileSelectionReason(ticket) {
       if (this.mobileSelectionAllowed(ticket)) return '';
-      if (this.isSecondary(ticket)) return 'From another ticket folder';
+      if (this.isServer(ticket)) return 'From ' + this.sourceName(ticket);
+      if (this.isFolder(ticket)) return 'From another ticket folder';
       if (!this.ticketCanControl(ticket)) return 'Ticket actions unavailable';
       if (this.lifecycleNeedsReconciliation(ticket)) return 'Refresh ticket first';
       if (ticket.scheduled_at) return 'Already scheduled';
@@ -1132,6 +1163,10 @@ export function kontoraMobile() {
     },
 
     mobileTicketStatus(ticket) {
+      if (this.isServer(ticket)) {
+        if ((this.mobileColumnKey || this.mobileHomeFiltered()) && this.needsLiveInput(ticket)) return 'Needs input';
+        return this.detailStatusLabel(ticket.status);
+      }
       if (ticket.status === 'todo') return 'Queued';
       if (ticket.status === 'human_review') return 'Human review';
       if (ticket.status === 'paused') return 'Paused';
@@ -1154,8 +1189,8 @@ export function kontoraMobile() {
     },
 
     mobileAssistantReturnRoute(ticket = this.mobileAssistantContext) {
-      return { view: 'board', ticketId: ticket?.kind === 'epic' ? null : ticket?.id,
-        epicId: ticket?.kind === 'epic' ? ticket.id : null, source: ticket?.source };
+      const epic = ticket?.kind === 'epic' && !this.isSecondary(ticket);
+      return { view: 'board', ticketId: epic ? null : ticket?.id, epicId: epic ? ticket.id : null, source: ticket?.source };
     },
 
     mobileAssistantBack() {
@@ -1294,7 +1329,10 @@ export function kontoraMobile() {
             this.$nextTick(() => {
               if (lifecycle !== owner || this._appDestroyed) return;
               this.syncDetailCoverage();
-              if (key === 'currentView' && this.currentView === 'board') this.restoreDetailScroll();
+              if (key === 'currentView' && this.currentView === 'board') {
+                if (this._applyingRoute == null) this.resumeSuspendedOutput?.();
+                this.restoreDetailScroll();
+              }
             });
           });
           if (typeof stop === 'function') owner.watches.push(stop);
@@ -1419,6 +1457,7 @@ export function kontoraMobile() {
       this.cancelTicketDocument?.();
       this.closeRunSettings?.();
       if (this.moveRunTicket) this.closeMoveRun(false);
+      if (this.runConfirmOpen) this.closeRunConfirm(false);
       if (this.currentView === 'assistant') this.mobileAssistantLeave();
       if (this.currentView === 'more') moreRequest?.abort();
       this.rememberDetailView();
@@ -1562,9 +1601,9 @@ export function kontoraMobile() {
     // A ticket "has a run" once it leaves the draft/queued states; that's when
     // the terminal/logs tabs and the detail tab bar appear.
     mobileHasRun(t) {
-      if (!t || this.isSecondary(t) || (t.kind === 'epic' && !this.epicIsAgent(t))) return false;
+      if (!t || this.isFolder(t) || (t.kind === 'epic' && !this.epicIsAgent(t))) return false;
       if (!['open', 'todo'].includes(t.status) || (t.history || []).length > 0) return true;
-      return this.selectedTicket?.id === t.id && (this.ticketCost?.tracked_runs || 0) > 0;
+      return this.sameTicket(this.selectedTicket, t) && (this.currentTicketCost()?.tracked_runs || 0) > 0;
     },
     mobileFirstTab() {
       if (!this.executionActive(this.selectedTicket)) return 'logs';
@@ -1617,7 +1656,8 @@ export function kontoraMobile() {
 
     mobileSwitchTab(tab, { logStage = null } = {}) {
       if (!this.selectedTicket || (!['ticket', 'notes', 'diff', 'terminal', 'activity', 'logs'].includes(tab) && !this.pluginTabAvailable?.(tab)) ||
-          (this.isSecondary(this.selectedTicket) && ['terminal', 'logs'].includes(tab))) return;
+          (this.isFolder(this.selectedTicket) && ['terminal', 'logs'].includes(tab)) ||
+          (this.serverOffline(this.selectedTicket) && ['terminal', 'logs', 'activity', 'diff'].includes(tab))) return;
       if (tab === 'terminal' && !this.hasLiveTerminal(this.selectedTicket)) {
         if (this.executionActive(this.selectedTicket)) {
           this._resetActivity();
@@ -1639,7 +1679,7 @@ export function kontoraMobile() {
       this.detailTab = tab;
       this.activeTab = tab === 'terminal' ? 'session' : tab;
       this._activateTicketPane(tab);
-      if (tab === 'diff') this.fetchChanges(this.selectedTicket.id);
+      if (tab === 'diff') this.fetchChanges(this.ticketKey(this.selectedTicket));
       this.restoreDetailScroll();
       if (tab === 'terminal') {
         this.logViewContent = null;
@@ -1649,10 +1689,10 @@ export function kontoraMobile() {
         if (this.terminalOpen) this.closeTerminal();
         if (tab === 'logs') {
           var t = this.selectedTicket;
-          var stage = logStage ?? t.stage;
+          var stage = logStage ?? (this._activityExplicit ? this.activityStage : t.stage);
           if (!stage && t.history && t.history.length) stage = t.history[t.history.length - 1].stage;
-          this.fetchStageLogs(t.id, stage);
-        } else if (tab === 'activity' && !this.isSecondary(this.selectedTicket)) {
+          this.fetchStageLogs(this.ticketKey(t), stage);
+        } else if (tab === 'activity' && !this.isFolder(this.selectedTicket)) {
           var target = this._activityExplicit && this.activityStage !== null
             ? { stage: this.activityStage, run: this.activityRun } : this.activityTarget();
           if (target && !this.activityLoading && (!this.activity || target.stage !== this.activityStage || target.run !== this.activityRun)) {
@@ -1807,11 +1847,11 @@ export function kontoraMobile() {
 
     mobilePrimaryAction(t) {
       const key = this.ticketKey(t);
-      const command = t?.status === 'human_review' && !this.executionActive(t)
+      const command = !this.isSecondary(t) && t?.status === 'human_review' && !this.executionActive(t)
         ? this.lifecycleCommand(key, 'move:done') : this.lifecycleActions(key)[0];
       if (!command || command.id === 'pause') return { hidden: true };
       const reviewRun = command.id === 'start' && this.lifecycleCanQueueSaved(key);
-      return { label: command.id === 'move:done' ? 'Approve' : reviewRun ? 'Run…' : command.label, play: command.id === 'start',
+      return { label: command.id === 'move:done' ? 'Approve' : reviewRun && !this.isServer(t) ? 'Run…' : command.label, play: command.id === 'start',
         disabled: this.lifecycleBusy(key) || this.lifecycleNeedsReconciliation(key) ||
           (['start', 'retry'].includes(command.id) && !!this.ticketRunInputBlock?.(t)),
         run: () => reviewRun ? this.openMobileRun(t) : this.dispatchLifecycle(key, command) };
@@ -1862,7 +1902,7 @@ export function kontoraMobile() {
     },
 
     mobileRunningOverview() {
-      return !this.detailLoading && !!this.selectedTicket && !this.isSecondary(this.selectedTicket) &&
+      return !this.detailLoading && !!this.selectedTicket && !this.isFolder(this.selectedTicket) && !this.serverOffline(this.selectedTicket) &&
         this.selectedTicket.kind !== 'epic' && this.executionActive(this.selectedTicket);
     },
 
@@ -1870,7 +1910,7 @@ export function kontoraMobile() {
       const question = this.questionIdentity(ticket);
       if (!question) return false;
       const ticketKey = this.ticketKey(ticket);
-      const epic = this.epicIsAgent(ticket);
+      const epic = !this.isSecondary(ticket) && this.epicIsAgent(ticket);
       let navigation = this._navigationSeq;
       if (ticketKey !== this.ticketKey(this.outputSubject())) {
         navigation = ++this._navigationSeq;
@@ -1880,7 +1920,7 @@ export function kontoraMobile() {
       if (navigation !== this._navigationSeq || this._appDestroyed || !this.isMobile || this.currentView !== 'board' ||
           this.ticketKey(this.outputSubject()) !== ticketKey || this.detailLoading) return false;
       const key = this.outputSubjectKey();
-      if (this.questionIdentity(this.outputSubject()) !== question) {
+      if (!this.hasLiveTerminal(this.outputSubject()) || this.questionIdentity(this.outputSubject()) !== question) {
         this.showToast('The question changed. Check the ticket before replying.');
         return false;
       }
@@ -1915,7 +1955,7 @@ export function kontoraMobile() {
       intent.sending = true;
       try {
         const result = await this.sendGuardedTerminalCompose(draft, { subjectKey: key, isCurrent });
-        if (this._appDestroyed) return result === 'sent';
+        if (this._appDestroyed || this.mobileReplyIntents[key] !== intent) return result === 'sent';
         if (result === 'partial') {
           intent.partial = true;
           this.mobileReplyMessages[key] = 'Enter wasn’t sent. Your draft was kept. Check Terminal before opening Reply again.';
@@ -2188,13 +2228,13 @@ export function kontoraMobile() {
       if (!this.sheet?.ticketMenu && this.sameTicket(t, this.selectedTicket || this.selectedEpic)) add('Assistant', 'default', () => this.mobileOpenAssistant(t));
       if (t.kind === 'epic' && !this.sameTicket(t, this.selectedEpic) && !this.isSecondary(t)) add('Epic overview', 'default', () => this.openEpic(t.id));
       const current = this.lifecycleResolve(key) || t;
-      if (this.isSecondary(current) && !refreshRequired && this.lifecycleDestinations(key).length) {
+      if (this.isFolder(current) && !refreshRequired && this.lifecycleDestinations(key).length) {
         add('Set status', 'default', () => this.openMoveSheet(t));
       }
       if (this.ticketCanControl(current) && !refreshRequired) {
         this.lifecycleActions(key).forEach(command => {
-          if (command.id === 'start' && this.sheet?.ticketMenu && this.lifecycleCanQueueSaved(key)) {
-            add('Run…', 'default', () => this.openMobileRun(t));
+          if (command.id === 'start' && (this.sheet?.ticketMenu || this.isServer(t)) && this.lifecycleCanQueueSaved(key)) {
+            add(this.isServer(t) ? command.label : 'Run…', 'default', () => this.openMobileRun(t, !this.sameTicket(t, this.selectedTicket)));
             add('Set up and run…', 'default', () => this.dispatchLifecycle(key, command));
           } else addCommand(command);
         });

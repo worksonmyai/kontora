@@ -15,6 +15,7 @@ export const CARD_STATES = Object.freeze({
   merged:    { label: 'Merged',       tier: 'rest',      hue: 'hsl(var(--st-done))',     icon: 'merge', dim: true },
   done:      { label: 'Done',         tier: 'rest',      hue: 'hsl(var(--st-done))',     icon: 'check' },
   cancelled: { label: 'Cancelled',    tier: 'rest',      hue: 'hsl(var(--st-cancel))',   icon: 'cancel', dim: true },
+  offline:   { label: 'Offline',      tier: 'rest',      hue: 'rgb(var(--warn))',        icon: 'alert' },
   other:     { label: '',             tier: 'rest',      hue: 'rgb(var(--tx-3))',        icon: 'open' },
 });
 
@@ -30,17 +31,20 @@ export const COLUMN_SECTIONS = Object.freeze({
     { key: 'queued',  label: 'Queued' },
     { key: 'paused',  label: 'Paused' },
     { key: 'idle',    label: 'Not running' },
+    { key: 'offline', label: 'Offline' },
   ],
   done: [
     { key: 'unmerged', label: 'Unmerged' },
     { key: 'done',     label: 'Done' },
     { key: 'merged',   label: 'Merged' },
+    { key: 'offline',  label: 'Offline' },
   ],
 });
 
 // Keep precedence in sync with boardCardState in internal/daemon/board_query.go.
 export function cardStateKey(ticket, h) {
   const t = ticket || {};
+  if (h.serverOffline?.(t)) return 'offline';
   if (h.needsLiveInput(t)) return 'waiting';
   if (h.executionActive(t) && t.status !== 'done' && t.status !== 'cancelled') return 'running';
   if (h.ticketFailed?.(t)) return 'failed';

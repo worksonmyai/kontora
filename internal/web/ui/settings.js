@@ -2535,7 +2535,7 @@ export function kontoraSettings() {
         else if (this.isMobile && this.selectedTicket && this.detailTab === 'logs') {
           var ticket = this.selectedTicket;
           var stage = this.logViewStage || ticket.stage || ticket.history?.at(-1)?.stage;
-          this.fetchStageLogs(ticket.id, stage);
+          this.fetchStageLogs(this.ticketKey(ticket), stage);
         } else if (this.outputTab() === 'activity') {
           var run = this.activityStage === null ? this.activityTarget() : { stage: this.activityStage, run: this.activityRun };
           if (run) this.fetchActivity(run.stage, run.run);

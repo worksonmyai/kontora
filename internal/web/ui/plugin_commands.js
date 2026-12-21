@@ -139,7 +139,7 @@ export function kontoraPluginCommands() {
     pluginCommandOpen: false,
 
     pluginCommands(ticket) {
-      if (ticket && (!this.ticketCanControl(ticket) || ticket.status === 'archived')) return [];
+      if (ticket && (this.isSecondary(ticket) || !this.ticketCanControl(ticket) || ticket.status === 'archived')) return [];
       return (this.pluginCatalog?.commands || []).filter(c => c.scope === (ticket ? 'ticket' : 'board'));
     },
 

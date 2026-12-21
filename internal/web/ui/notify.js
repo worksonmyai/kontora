@@ -253,7 +253,7 @@ export function kontoraNotify() {
     // shows the row and does not open it: an agent owns the file, and the write
     // would be lost when the run puts it back.
     notifyCanEdit() {
-      if (!this.ticketCanEdit(this.selectedTicket)) return false;
+      if (this.isServer(this.selectedTicket) || !this.ticketCanEdit(this.selectedTicket)) return false;
       if (this.isSecondary(this.selectedTicket)) return true;
       if (this.executionActive(this.selectedTicket)) return false;
       var status = this.selectedTicket?.status;
@@ -266,7 +266,8 @@ export function kontoraNotify() {
     // The rail's read value, built from the open ticket rather than a draft, so
     // it follows an edit made anywhere else.
     notifyRailLabel() {
-      return this.notifyLabel({
+      const owner = this.isServer(this.selectedTicket) ? this.formSettings(this.ownerConfig(this.selectedTicket)) : this;
+      return owner.notifyLabel({
         notify: this.selectedTicket?.notify || [],
         notifyChannels: this.selectedTicket?.notify_channels || [],
         path: this.selectedTicket?.path || '',

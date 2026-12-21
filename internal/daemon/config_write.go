@@ -67,6 +67,17 @@ func (d *Daemon) replaceConfigAndReload(content string, expected *string, reload
 	if err := d.validateConfigDraft(content); err != nil {
 		return nil, fmt.Errorf("%w: %w", web.ErrInvalidConfig, err)
 	}
+	// An operator can revoke a client's access on disk before restarting.
+	// A draft that matches the running config must not restore that access.
+	var disk struct {
+		Servers []config.RemoteServer `yaml:"remote_servers"`
+		Access  config.RemoteAccess   `yaml:"remote_access"`
+	}
+	if yaml.Unmarshal(before, &disk) == nil {
+		if err := validateRemoteMutation(d.config(), &config.Config{RemoteServers: disk.Servers, RemoteAccess: disk.Access}); err != nil {
+			return nil, fmt.Errorf("%w: %w", web.ErrInvalidConfig, err)
+		}
+	}
 	currentPath, current, _, err := d.configDocument()
 	if err != nil {
 		return nil, err
@@ -118,6 +129,9 @@ func (d *Daemon) validateConfigDraft(content string) error {
 	d.applyConfigOverrides(next)
 	cur := d.config()
 	if err := validateLivePipelineKinds(cur, next); err != nil {
+		return err
+	}
+	if err := validateRemoteMutation(cur, next); err != nil {
 		return err
 	}
 	if d.pocketIDConfigPath != "" || next.PocketIDConfigPath != "" {

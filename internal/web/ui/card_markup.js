@@ -83,7 +83,7 @@ export function footerHTML(parts, esc) {
         + '" aria-label="' + esc('Filter by machine ' + p.machine) + '">' + inner + '</button>'
       : '<span class="kt-foot-machine" title="' + esc(p.machineTitle || p.machine) + '">' + inner + '</span>';
   }
-  if (p.stale) machine += '<span class="text-warn" title="Folder unavailable">Stale</span>';
+  if (p.stale) machine += '<span class="text-warn" title="' + esc(p.stale) + '">Stale</span>';
   const flow = p.workflow
     ? '<span class="kt-foot-flow" role="img" title="' + esc(p.workflow + ' workflow') + '" aria-label="' + esc(p.workflow + ' workflow') + '">'
       + svg(WORKFLOW_ICONS[p.workflow] || WORKFLOW_ICONS.default, 12, 2) + '</span>'

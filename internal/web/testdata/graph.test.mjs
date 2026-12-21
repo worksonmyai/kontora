@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { kontoraTickets } from '../ui/tickets.js';
+import { kontoraSources } from '../ui/sources.js';
 import { kontoraActivity } from '../ui/activity.js';
 import { kontoraBoard } from '../ui/board.js';
 import { kontoraDetail } from '../ui/detail.js';
@@ -29,11 +30,10 @@ function graphTicket() {
 }
 function state(ticket = graphTicket()) {
   const merged = {};
-  for (const mixin of [kontoraTickets(), kontoraActivity(), kontoraDetail(), kontoraMobile(), kontoraDetailMarkup()]) Object.defineProperties(merged, Object.getOwnPropertyDescriptors(mixin));
+  for (const mixin of [kontoraSources(), kontoraTickets(), kontoraActivity(), kontoraDetail(), kontoraMobile(), kontoraDetailMarkup()]) Object.defineProperties(merged, Object.getOwnPropertyDescriptors(mixin));
   return Object.assign(merged, {
     selectedTicket: ticket, now: Date.now(), outputSubject() { return this.selectedTicket; }, currentTicketCost: () => null,
     ticketStageCost: () => null, ticketCanControl: () => true, plannotatorInFlight: {}, configCache: {},
-    isSecondary: t => !!t?.source && t.source !== 'primary',
   });
 }
 

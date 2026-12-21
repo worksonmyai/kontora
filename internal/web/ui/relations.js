@@ -18,7 +18,7 @@ export function kontoraRelations() {
       var rows = this.relationRows(subject);
       for (var i = 0; i < rows.length; i++) {
         var hit = rows[i].refs.find(function (r) { return r.id === id && !!r.status; });
-        if (hit) return hit;
+        if (hit) return this._ownedRelation(hit, subject);
       }
       return null;
     },
@@ -172,11 +172,18 @@ export function kontoraRelations() {
       };
     },
 
+    // A server shares its primary tickets. Its folder names have no meaning on this board.
+    _ownedRelation(ref, subject = this.selectedTicket) {
+      if (!this.isServer(subject) || !ref || ref.source === subject.source) return ref;
+      if (this.isSecondary(ref)) return null;
+      return { ...ref, source: subject.source };
+    },
+
     // A ref the daemon could not resolve names a ticket that is no longer in
     // the tickets dir. It stays on screen, because the frontmatter still points
     // at it, but it is not a link.
     relationKnown(ref) {
-      return !!ref?.status && !ref.missing;
+      return !!ref?.status && !ref.missing && !!this._ownedRelation(ref);
     },
 
     relationChipClass(ref) {
@@ -208,7 +215,7 @@ export function kontoraRelations() {
 
     async openTicketRef(ref) {
       if (!this.relationKnown(ref)) return;
-      var source = ref.source || this.selectedTicket?.source;
+      var source = this._ownedRelation(ref).source || this.selectedTicket?.source;
       var identity = { id: ref.id, ...(source ? { source: source } : {}) };
       this.rememberDetailView();
       await this.navigateDestination({ view: !this.isSecondary(identity) && ref.status === 'archived' ? 'archive' : 'board',

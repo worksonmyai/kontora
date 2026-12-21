@@ -672,6 +672,7 @@
     :is(.kt-card, .kt-seg, .kt-legend)[data-state="paused"]    { --k: hsl(var(--st-paused)); }
     :is(.kt-card, .kt-seg, .kt-legend)[data-state="idle"],
     :is(.kt-card, .kt-seg, .kt-legend)[data-state="other"]     { --k: rgb(var(--tx-3)); }
+    .kt-card[data-state="offline"],
     :is(.kt-card, .kt-seg, .kt-legend)[data-state="stale"]     { --k: rgb(var(--warn)); }
     :is(.kt-card, .kt-seg, .kt-legend)[data-state="merged"],
     :is(.kt-card, .kt-seg, .kt-legend)[data-state="done"]      { --k: hsl(var(--st-done)); }
@@ -740,6 +741,9 @@
       padding: 0; border: 0; background: none; color: inherit; font: inherit; white-space: nowrap;
     }
     .kt-foot .kt-foot-machine.machine-tag { height: auto; flex-shrink: 10; max-width: 45%; padding: 0; border: 0; border-radius: 0; background: none; color: inherit; font: inherit; }
+    .kt-card[data-server] .kt-foot-machine.machine-tag { flex-shrink: .1; color: hsl(var(--pipe-h)); }
+    .mobile-ios-row-open[data-server] .mobile-ios-meta { flex-wrap: wrap; row-gap: 2px; }
+    .mobile-ios-row-open[data-server] .mobile-ios-machine { max-width: 50%; }
     button.kt-foot-machine { cursor: pointer; }
     button.kt-foot-machine:hover, .kt-foot .kt-foot-machine.machine-tag:hover { color: rgb(var(--tx-2)); background: none; }
     .kt-foot-machine > span { overflow: hidden; text-overflow: ellipsis; }
@@ -1664,7 +1668,8 @@
             </span>
           </template>
           <span class="status-chip status-chip-sm" data-status="todo">Queued</span>
-          <span class="ml-auto font-mono text-[11px] text-surface-600" x-text="initForm.ticketId"></span>
+          <span x-show="isServer(initForm)" class="text-sm text-tx-2 truncate" x-text="sourceName(initForm)"></span>
+          <span class="ml-auto font-mono text-[11px] text-surface-600" x-text="initForm.id || initForm.ticketId"></span>
           <button @click="closeInitModal()" class="ml-[2px] flex text-surface-600 hover:text-tx-3" aria-label="Close">
             <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
           </button>
@@ -1690,7 +1695,7 @@
                 <option value="inherit" x-text="inheritedPipelineLabel(_initInherited)"></option>
               </template>
               <option value="none">none (single run, no stages)</option>
-              <template x-for="p in configCache?.pipelines || []" :key="p">
+              <template x-for="p in initConfig()?.pipelines || []" :key="p">
                 <option :value="'pipeline:' + p" x-text="p"></option>
               </template>
             </select>
@@ -1708,7 +1713,7 @@
             </div>
           </div>
           <div class="grid grid-cols-2 max-[420px]:grid-cols-1 gap-[14px]">
-            <div class="flex flex-col gap-[7px] min-w-0">
+            <div class="flex flex-col gap-[7px] min-w-0" x-data="formSettingsScope('init')">
               <label id="init-agent-label" :for="_agentPickerPopoverSupported ? agentPickerTriggerID('init') : agentPickerFallbackID('init')" class="font-mono text-[11px] tracking-[.06em] uppercase text-tx-faint">agent</label>
               <div x-data="{ pickerHost: 'init' }" x-html="agentPickerControl"></div>
               <span class="font-mono text-[10.5px] text-surface-600 truncate" x-text="agentPickerHint('init')"></span>
@@ -1736,7 +1741,7 @@
                channel is stated rather than asked for. An unrouted notification
                exposes the channel picker so the ticket cannot start silently.
                The full status set is one click away under `custom`. -->
-          <div class="flex flex-col gap-[8px]" role="group" aria-label="notify me"
+          <div class="flex flex-col gap-[8px]" role="group" aria-label="notify me" x-data="formSettingsScope('init')"
                :aria-describedby="!configCache ? 'init-notify-loading' : (!notifyHasChannels() ? 'init-notify-unavailable' : null)">
             <label class="font-mono text-[11px] tracking-[.06em] uppercase text-tx-faint">notify me</label>
             <div class="flex items-center gap-[10px] flex-wrap">
@@ -1787,6 +1792,7 @@
             <p class="m-0 font-mono text-[11px] text-tx-3" x-text="notifyEcho(initForm)"></p>
           </div>
           <p x-show="initForm.kind === 'epic'" class="text-[11px] text-surface-600">All sub-tickets must use this repository. Pausing stops only the supervisor; child agents keep running.</p>
+          <p x-show="serverOffline(initForm)" class="text-[11px] text-err" x-text="sourceName(initForm) + ' is offline.'"></p>
           <p x-show="initError" class="text-[11px] text-err" x-text="initError"></p>
         </div>
         <div class="shrink-0 p-[14px_20px] border-t border-surface-700 bg-surface-rail/60 flex items-center gap-[12px]">
@@ -1796,7 +1802,7 @@
                     class="font-mono text-[13px] h-[31px] px-[14px] rounded-[7px] bg-transparent border border-edge-input text-tx-3 hover:text-tx-2 hover:border-edge-hover transition-colors">
               Cancel
             </button>
-            <button type="submit" :disabled="initSubmitting"
+            <button type="submit" :disabled="initSubmitting || serverOffline(initForm)"
                     class="text-[13px] font-sans font-semibold h-[31px] px-[16px] rounded-[7px] bg-accent text-accent-fg hover:bg-accent-bright transition-colors flex items-center gap-[7px] disabled:opacity-50 disabled:cursor-not-allowed">
               <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20"/></svg>
               <span x-text="initSubmitting ? 'Starting…' : (initForm.kind === 'epic' ? 'Start epic' : 'Set up and run')"></span>
@@ -1959,21 +1965,21 @@
             <h4 class="mb-2 font-semibold text-tx-hi">Final Outcome</h4>
             <div x-show="reviewQueueOutcome()" class="ticket-prose overflow-x-auto" x-effect="reviewQueueRenderOutcome($el)"></div>
             <p x-show="!reviewQueueOutcome()" class="text-tx-3">This ticket has no Final Outcome.</p>
-            <p x-show="reviewQueueOutcome() && !reviewQueueTicket?.review_revision" class="mt-2 text-tx-3">This ticket cannot be marked done from the queue.</p>
+            <p x-show="!serverReviewKey && reviewQueueOutcome() && !reviewQueueTicket?.review_revision" class="mt-2 text-tx-3">This ticket cannot be marked done from the queue.</p>
           </div>
         </div>
-        <p x-show="reviewQueueErrorMessage()" role="alert" class="mt-2 text-err" x-text="reviewQueueErrorMessage()"></p>
       </div>
+      <p x-show="reviewQueueErrorMessage()" role="alert" class="px-4 pb-3 text-sm text-err" x-text="reviewQueueErrorMessage()"></p>
       <footer x-show="['ready', 'writing', 'refresh', 'list-error'].includes(reviewQueuePhase)"
               class="flex flex-wrap justify-end gap-2 border-t border-edge-card px-4 py-3">
-        <button type="button" x-show="reviewQueueTicket && reviewQueuePhase !== 'writing'" @click="reviewQueueOpenTicket()"
+        <button type="button" x-show="!serverReviewKey && reviewQueueTicket && reviewQueuePhase !== 'writing'" @click="reviewQueueOpenTicket()"
                 class="rounded-md px-3 min-h-11 text-sm text-tx-2 hover:bg-surface-800">Open ticket</button>
-        <button type="button" x-show="['ready', 'refresh'].includes(reviewQueuePhase)" @click="reviewQueueSkip()"
+        <button type="button" x-show="!serverReviewKey && ['ready', 'refresh'].includes(reviewQueuePhase)" @click="reviewQueueSkip()"
                 class="rounded-md border border-edge-input px-3 min-h-11 text-sm text-tx-hi hover:bg-surface-800">Skip</button>
         <button type="button" x-show="reviewQueuePhase === 'list-error' || reviewQueueCanRefresh()"
                 @click="reviewQueuePhase === 'list-error' ? reviewQueueLoad() : reviewQueueRefresh()"
                 class="rounded-md bg-accent px-3 min-h-11 text-sm font-semibold text-accent-fg hover:bg-accent-bright"
-                x-text="reviewQueuePhase === 'list-error' ? 'Try again' : 'Refresh outcome'"></button>
+                x-text="serverReviewKey ? 'Review again' : reviewQueuePhase === 'list-error' ? 'Try again' : 'Refresh outcome'"></button>
         <button type="button" x-show="reviewQueueCanComplete()" @click="reviewQueueComplete()"
                 class="rounded-md bg-accent px-3 min-h-11 text-sm font-semibold text-accent-fg hover:bg-accent-bright">Mark done</button>
       </footer>
@@ -2278,11 +2284,11 @@
           <span class="text-tx-3" x-text="filteredTicketCount()"></span> matched
         </span>
       </template>
-      <button type="button" class="running-pill" :class="runningAgents + automationsRunningCount() === 0 ? 'is-idle' : ''"
+      <button type="button" class="running-pill" :class="boardRunningCount() === 0 ? 'is-idle' : ''"
               @click="showInProgress()" aria-description="Show the In progress column"
-              :data-tip="(runningAgents + automationsRunningCount()) + ' running · show In progress'">
-        <span class="running-pill-dot" :class="runningAgents + automationsRunningCount() > 0 ? 'pulse-dot' : ''" aria-hidden="true"></span>
-        <span class="running-pill-count num" x-text="runningAgents + automationsRunningCount()"></span>
+              :data-tip="boardRunningCount() + ' running · show In progress'">
+        <span class="running-pill-dot" :class="boardRunningCount() > 0 ? 'pulse-dot' : ''" aria-hidden="true"></span>
+        <span class="running-pill-count num" x-text="boardRunningCount()"></span>
         <span>running</span>
       </button>
       <button type="button" id="assistant-trigger" x-show="!uiBB && assistantFloatingAvailable()" @click="toggleAssistant()" data-pipe-color="mauve"
@@ -2373,14 +2379,14 @@
       <template x-if="boardDetailOpen()">
         <div class="flex items-center gap-2">
           <span class="w-px h-[18px] bg-surface-700 mx-0.5 shrink-0" aria-hidden="true"></span>
-          <button type="button" x-show="isSecondary(selectedTicket)" data-handoff-trigger class="btn-accent"
+          <button type="button" x-show="isFolder(selectedTicket)" data-handoff-trigger class="btn-accent"
                   @click="moveRunTicket ? closeMoveRun(true) : openMoveRun(selectedTicket, { origin: $el })"
                   aria-haspopup="dialog" :aria-expanded="sameTicket(moveRunTicket, selectedTicket)" :aria-controls="moveRunTicket ? 'move-run' : null"
                   :disabled="!ticketCanClaim(selectedTicket) || detailLoading || claimSubmitting">
             <svg x-show="selectedTicket?.kind !== 'epic'" width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20"/></svg>
             <span x-text="editorClaimLocked() ? 'Moving…' : selectedTicket?.kind === 'epic' ? 'Move here…' : 'Run here…'"></span>
           </button>
-          <span x-show="isSecondary(selectedTicket) && (!sourceAvailable(selectedTicket) || !selectedTicket.can_claim)" class="max-w-[240px] font-sans text-[11px] text-warn" x-text="selectedTicket?.refusal_reason || 'This ticket can\'t be moved here.'"></span>
+          <span x-show="isFolder(selectedTicket) && (!sourceAvailable(selectedTicket) || !selectedTicket.can_claim)" class="max-w-[240px] font-sans text-[11px] text-warn" x-text="selectedTicket?.refusal_reason || 'This ticket can\'t be moved here.'"></span>
           <button type="button" x-show="!isSecondary(selectedTicket) && selectedTicket?.kind === 'epic'" @click="openEpic(selectedTicket.id)"
                   class="font-sans text-[13px] text-accent hover:underline">Epic overview</button>
           <div class="relative" x-data="detailStatusMenu()" x-show="lifecycleDestinations(selectedTicket).length"
@@ -2429,59 +2435,14 @@
                     :data-tip-t="'Moves the ticket back to Open.' + (selectedTicket?.scheduled_at ? ' Its schedule is kept.' : '')" @click="dispatchLifecycle(selectedTicket, 'move:open')">Unqueue</button>
           </template>
           <template x-if="['run', 'start'].includes(detailPrimaryAction(selectedTicket)?.id)">
-            <div @click.outside="closeRunConfirm(false)" @keydown.enter="if ($event.repeat) $event.preventDefault()">
-              <button type="button" x-ref="runConfirmTrigger" class="btn-accent" :disabled="detailLoading || lifecycleBusy(selectedTicket) || !!ticketRunInputBlock()"
+            <div @keydown.enter="if ($event.repeat) $event.preventDefault()">
+              <button type="button" x-ref="runConfirmTrigger" data-run-trigger class="btn-accent" :disabled="detailLoading || lifecycleBusy(selectedTicket) || !!ticketRunInputBlock()"
                       :aria-describedby="ticketRunInputBlock() ? 'ticket-run-input-warning' : null"
-                      aria-haspopup="dialog" :aria-expanded="runConfirmOpen" :aria-controls="runConfirmOpen ? 'run-confirm' : null"
+                      aria-haspopup="dialog" :aria-expanded="runConfirmOpen && !runConfirmBoardTicket" :aria-controls="runConfirmOpen && !runConfirmBoardTicket ? 'run-confirm' : null"
                       @click="runConfirmOpen ? closeRunConfirm(true) : openRunConfirm(selectedTicket)">
                 <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20"/></svg>
                 <span x-text="detailPrimaryAction(selectedTicket)?.label"></span>
               </button>
-              <template x-if="runConfirmOpen">
-                <div id="run-confirm" role="dialog" aria-labelledby="run-confirm-title" class="run-confirm font-sans">
-                  <div class="run-confirm-head">
-                    <span id="run-confirm-title" class="text-[14px] font-semibold text-tx-hi" x-text="'Run ' + (selectedTicket?.id || '')"></span>
-                    <span x-show="runConfirmView().repo" class="text-[12.5px] leading-[1.45] text-tx-3" x-text="runConfirmView().start ? 'Kontora checks that the branch has not moved before it creates the checkout.' : 'Kontora may reuse an existing checkout for the saved branch.'"></span>
-                  </div>
-                  <p x-show="runConfirmLoading" role="status" class="px-4 py-3 text-sm text-tx-3">Reading saved run settings…</p>
-                  <p x-show="runConfirmView().error" role="alert" class="px-4 py-3 text-sm text-err" x-text="runConfirmView().error"></p>
-                  <div x-show="runConfirmPreview && !runConfirmPreview.error" class="px-4 py-3 flex flex-col gap-2.5">
-                    <span x-show="runConfirmView().kind" class="font-mono text-[10.5px] text-tx-log" x-text="runConfirmView().kind"></span>
-                    <div x-show="runConfirmView().stages.length" class="flex flex-wrap items-center gap-[5px]">
-                      <template x-for="(s, i) in runConfirmView().stages" :key="s">
-                        <span class="contents">
-                          <span x-show="i > 0" class="text-[10px] text-edge-faint" aria-hidden="true">→</span>
-                          <span class="font-mono text-[10.5px] px-[7px] py-[2px] rounded-[4px] border"
-                                :class="i === 0 ? 'text-accent-bright bg-accent/[.14] border-accent/[.42]' : 'text-tx-3 bg-surface-800 border-surface-700'" x-text="s"></span>
-                        </span>
-                      </template>
-                    </div>
-                    <div class="grid grid-cols-[54px_minmax(0,1fr)] gap-x-2.5 gap-y-[5px] font-mono text-[11px] leading-[1.5]">
-                      <template x-if="runConfirmView().agent"><span class="contents"><span class="text-tx-log">agent</span><span class="text-tx-2" x-text="runConfirmView().agent"></span></span></template>
-                      <template x-if="runConfirmView().branch"><span class="contents"><span class="text-tx-log">branch</span><span class="text-tx-2" x-text="runConfirmView().branch"></span></span></template>
-                      <template x-if="runConfirmView().repo"><span class="contents"><span class="text-tx-log">repo</span><span class="text-tx-2" x-text="runConfirmView().repo"></span></span></template>
-                      <template x-if="runConfirmView().start"><span class="contents"><span class="text-tx-log">starts</span><span class="text-tx-2 [overflow-wrap:anywhere]" x-text="runConfirmView().start"></span></span></template>
-                    </div>
-                    <template x-if="runConfirmView().blocker">
-                      <div class="flex flex-col gap-[3px] px-[11px] py-[9px] rounded-[7px] bg-warn/[.08] border border-warn/[.28] text-[12.5px] leading-[1.45] text-tx-2">
-                        <span class="text-warn font-semibold" x-text="'Waits for ' + runConfirmView().blocker?.id"></span>
-                        <span x-text="runConfirmView().blocker?.body"></span>
-                      </div>
-                    </template>
-                  </div>
-                  <div class="run-confirm-foot">
-                    <button type="button" x-ref="runConfirmCancel" @click="closeRunConfirm(true)" class="h-[30px] px-3 rounded-[7px] font-sans text-[13px] text-tx-3 hover:text-tx-hi">Cancel</button>
-                    <span class="flex-1"></span>
-                    <template x-if="runConfirmView().blocker?.action && !runConfirmView().error">
-                      <button type="button" @click="runBlockerFirst()" class="btn-outline run-confirm-blocker !bg-surface-850" :disabled="lifecycleBusy(selectedTicket)">
-                        <span x-text="runConfirmView().blocker?.action"></span>
-                      </button>
-                    </template>
-                    <button type="button" x-ref="runConfirmPrimary" @click="confirmRun()" class="btn-accent" :disabled="runConfirmLoading || !runConfirmPreview || !!runConfirmView().error || lifecycleBusy(selectedTicket) || !!ticketRunInputBlock()"
-                            x-text="runConfirmView().blocker ? 'Queue' : 'Run'"></button>
-                  </div>
-                </div>
-              </template>
             </div>
           </template>
           <template x-if="detailPrimaryAction(selectedTicket)?.id === 'retry'">
@@ -2490,6 +2451,8 @@
                     :data-tip-t="ticketRunInputBlock() || (workflowWaiting(selectedTicket) ? workflowReleaseInstructions(selectedTicket) : 'Queues the ticket again from this stage.')"
                     x-text="actionLoading === 'retry' ? 'Queuing…' : detailPrimaryAction(selectedTicket)?.label"></button>
           </template>
+          <button type="button" class="btn-accent" x-show="serverReviewAvailable()" :disabled="lifecycleBusy(selectedTicket)"
+                  aria-haspopup="dialog" @click="openServerReview($el)">Review outcome</button>
           <template x-if="detailPrimaryAction(selectedTicket)?.id === 'review'">
             <button type="button" class="btn-outline" @click="startPlannotatorReview(selectedTicket)"
                     :disabled="!!plannotatorInFlight[selectedTicket?.id] || lifecycleBusy(selectedTicket)"
@@ -2506,7 +2469,7 @@
             <div x-show="detailMenuOpen" x-cloak x-transition.origin.top.right @click.stop role="menu"
                  class="absolute right-0 top-9 min-w-[200px] max-h-[70vh] overflow-y-auto rounded-[9px] border border-surface-700 bg-surface-900 shadow-[0_12px_30px_-10px_rgba(0,0,0,.7)] z-40 py-1">
               <template x-for="item in detailMenuActions(selectedTicket)" :key="item.id">
-                <button type="button" role="menuitem" :disabled="!!actionLoading || !!plannotatorInFlight[selectedTicket?.id] || lifecycleBusy(selectedTicket) || (['start', 'retry'].includes(item.id) && !!ticketRunInputBlock())"
+                <button type="button" role="menuitem" :disabled="!!actionLoading || !!plannotatorInFlight[ticketKey(selectedTicket)] || lifecycleBusy(selectedTicket) || (['start', 'retry'].includes(item.id) && !!ticketRunInputBlock())"
                         :aria-describedby="['start', 'retry'].includes(item.id) && ticketRunInputBlock() ? 'ticket-run-input-warning' : null"
                         @click="detailMenuOpen = false; if (item.id === 'annotate') startPlannotatorAnnotate(selectedTicket); else if (item.id === 'start') dispatchLifecycle(selectedTicket, 'start'); else action(item.id)"
                         class="w-full px-3 py-2 text-left font-sans text-[13px] text-tx-2 hover:bg-surface-850 disabled:opacity-50" x-text="item.label"></button>
@@ -2519,14 +2482,14 @@
               <div x-show="detailMenuActions(selectedTicket).length" role="separator" class="h-px my-1 bg-surface-700/60"></div>
               <button type="button" role="menuitem" @click="detailMenuOpen = false; dispatchLifecycle(selectedTicket, 'copy-id')" class="w-full px-3 py-2 text-left font-sans text-[13px] text-tx-3 hover:bg-surface-850">Copy ID</button>
               <button type="button" role="menuitem" @click="detailMenuOpen = false; dispatchLifecycle(selectedTicket, 'copy-link')" class="w-full px-3 py-2 text-left font-sans text-[13px] text-tx-3 hover:bg-surface-850">Copy link</button>
-              <div role="separator" class="h-px my-1 bg-surface-700/60"></div>
-              <button type="button" role="menuitem" x-show="['done', 'cancelled'].includes(selectedTicket?.status)"
-                      @click="detailMenuOpen = false; openArchivePrompt(selectedTicket?.id, $refs.desktopDetailMenuTrigger)"
+              <div x-show="!isSecondary(selectedTicket)" role="separator" class="h-px my-1 bg-surface-700/60"></div>
+              <button type="button" role="menuitem" x-show="!isSecondary(selectedTicket) && ['done', 'cancelled'].includes(selectedTicket?.status)"
+                      @click="detailMenuOpen = false; if (!isSecondary(selectedTicket)) openArchivePrompt(ticketKey(selectedTicket), $refs.desktopDetailMenuTrigger)"
                       class="w-full px-3 py-2 text-left font-sans text-[13px] text-tx-3 hover:bg-surface-850 hover:text-tx-2 flex items-center gap-[7px]">
                 <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="2.5" width="11" height="3" rx=".8"/><path d="M2.5 5.5v5.2c0 .5.4.8.8.8h7.4c.4 0 .8-.3.8-.8V5.5"/><path d="M5.6 8h2.8"/></svg>
                 Archive…
               </button>
-              <button type="button" role="menuitem" @click="detailMenuOpen = false; openDeleteModal(); if (deleteModal) rememberDialogTrigger('delete', $refs.desktopDetailMenuTrigger)"
+              <button type="button" role="menuitem" x-show="!isSecondary(selectedTicket)" @click="detailMenuOpen = false; openDeleteModal(); if (deleteModal) rememberDialogTrigger('delete', $refs.desktopDetailMenuTrigger)"
                       class="w-full px-3 py-2 text-left font-sans text-[13px] text-err hover:bg-err/10 flex items-center gap-[7px]">
                 <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
                 Delete ticket…
@@ -2543,6 +2506,58 @@
       </template>
     </div>
   </header>
+
+  <template x-if="!isMobile && runConfirmOpen">
+    <div class="move-run-layer" :data-dialog-layer="runConfirmBoardTicket ? 'run-confirm' : null"
+         @click.self="if (runConfirmBoardTicket) closeRunConfirm(true)">
+      <section id="run-confirm" role="dialog" :aria-modal="runConfirmBoardTicket ? 'true' : null" aria-labelledby="run-confirm-title"
+               data-dialog-panel tabindex="-1" class="run-confirm font-sans"
+               @click.outside="if (!runConfirmBoardTicket && !$event.target.closest('[data-run-trigger]')) closeRunConfirm(false)"
+               @keydown.enter="if ($event.repeat) $event.preventDefault()">
+        <div class="run-confirm-head">
+          <span id="run-confirm-title" class="text-[14px] font-semibold text-tx-hi" x-text="runConfirmView().title"></span>
+          <span x-show="runConfirmView().repo" class="text-[12.5px] leading-[1.45] text-tx-3" x-text="runConfirmView().start ? 'Kontora checks that the branch has not moved before it creates the checkout.' : 'Kontora may reuse an existing checkout for the saved branch.'"></span>
+        </div>
+        <p x-show="runConfirmLoading" role="status" class="px-4 py-3 text-sm text-tx-3">Reading saved run settings…</p>
+        <p x-show="runConfirmView().error" role="alert" class="px-4 py-3 text-sm text-err" x-text="runConfirmView().error"></p>
+        <div x-show="runConfirmPreview && !runConfirmPreview.error" class="px-4 py-3 flex flex-col gap-2.5">
+          <span x-show="runConfirmView().kind" class="font-mono text-[10.5px] text-tx-log" x-text="runConfirmView().kind"></span>
+          <div x-show="runConfirmView().stages.length" class="flex flex-wrap items-center gap-[5px]">
+            <template x-for="(s, i) in runConfirmView().stages" :key="s">
+              <span class="contents">
+                <span x-show="i > 0" class="text-[10px] text-edge-faint" aria-hidden="true">→</span>
+                <span class="font-mono text-[10.5px] px-[7px] py-[2px] rounded-[4px] border"
+                      :class="i === 0 ? 'text-accent-bright bg-accent/[.14] border-accent/[.42]' : 'text-tx-3 bg-surface-800 border-surface-700'" x-text="s"></span>
+              </span>
+            </template>
+          </div>
+          <div class="grid grid-cols-[54px_minmax(0,1fr)] gap-x-2.5 gap-y-[5px] font-mono text-[11px] leading-[1.5]">
+            <template x-if="runConfirmView().agent"><span class="contents"><span class="text-tx-log">agent</span><span class="text-tx-2" x-text="runConfirmView().agent"></span></span></template>
+            <template x-if="runConfirmView().branch"><span class="contents"><span class="text-tx-log">branch</span><span class="text-tx-2" x-text="runConfirmView().branch"></span></span></template>
+            <template x-if="runConfirmView().repo"><span class="contents"><span class="text-tx-log">repo</span><span class="text-tx-2" x-text="runConfirmView().repo"></span></span></template>
+            <template x-if="runConfirmView().start"><span class="contents"><span class="text-tx-log">starts</span><span class="text-tx-2 [overflow-wrap:anywhere]" x-text="runConfirmView().start"></span></span></template>
+          </div>
+          <template x-if="runConfirmView().blocker">
+            <div class="flex flex-col gap-[3px] px-[11px] py-[9px] rounded-[7px] bg-warn/[.08] border border-warn/[.28] text-[12.5px] leading-[1.45] text-tx-2">
+              <span class="text-warn font-semibold" x-text="'Waits for ' + runConfirmView().blocker?.id"></span>
+              <span x-text="runConfirmView().blocker?.body"></span>
+            </div>
+          </template>
+        </div>
+        <div class="run-confirm-foot">
+          <button type="button" x-ref="runConfirmCancel" @click="closeRunConfirm(true)" class="h-[30px] px-3 rounded-[7px] font-sans text-[13px] text-tx-3 hover:text-tx-hi">Cancel</button>
+          <span class="flex-1"></span>
+          <template x-if="runConfirmView().blocker?.action && !runConfirmView().error">
+            <button type="button" @click="runBlockerFirst()" class="btn-outline run-confirm-blocker !bg-surface-850" :disabled="lifecycleBusy(runConfirmTarget())">
+              <span x-text="runConfirmView().blocker?.action"></span>
+            </button>
+          </template>
+          <button type="button" x-ref="runConfirmPrimary" @click="confirmRun()" class="btn-accent" :disabled="runConfirmLoading || !runConfirmPreview || !!runConfirmView().error || lifecycleBusy(runConfirmTarget()) || !!ticketRunInputBlock(runConfirmTarget())"
+                  x-text="runConfirmView().label"></button>
+        </div>
+      </section>
+    </div>
+  </template>
 
   <template x-if="moveRunTicket">
     <div class="move-run-layer" :class="isMobile ? 'is-phone' : ''" :data-dialog-layer="moveRunModal ? 'move-run' : null"
@@ -2673,7 +2688,7 @@
     <button type="button" class="min-h-11 text-accent" @click="pluginLoadCatalog()">Reload plugins</button>
   </div>
   <div x-show="isMobile && !loading && currentView === 'board' && mobileBoardListVisible()" x-cloak class="mobile-board-safe-top" aria-hidden="true"></div>
-  <div x-show="!loading && currentView === 'board' && !selectedTicket && !selectedEpic && (ticketsRefreshing || boardAwaitingRefresh || ticketsLoadError || ticketSourcesFailed() || epicRailError || (isMobile && mobileFreshnessMessage))" x-cloak
+  <div x-show="!loading && currentView === 'board' && (!selectedTicket || (isMobile && mobileBoardListVisible())) && !selectedEpic && (ticketsRefreshing || boardAwaitingRefresh || ticketsLoadError || ticketSourcesFailed() || epicRailError || (isMobile && mobileFreshnessMessage))" x-cloak
        class="ticket-refresh-banner shrink-0 px-4 py-2 font-mono text-[12px] text-warn border-b border-surface-700" data-mobile-sheet-background>
     <div role="status" aria-label="Ticket refresh status" :tabindex="isMobile && (ticketsLoadError || ticketSourcesFailed() || epicRailError || mobileFreshnessRetry) ? 0 : null">
       <p x-show="isMobile && mobileFreshnessMessage && !ticketsLoadError" x-text="mobileFreshnessMessage"></p>
@@ -2683,7 +2698,7 @@
       <p x-show="ticketsLoadError && ticketsLastLoaded !== null && !boardAwaitingRefresh" x-text="'Showing results from ' + new Date(ticketsLastLoaded).toLocaleString()"></p>
       <p x-show="sourcesError" x-text="sourcesError"></p>
       <template x-for="source in ticketSources.filter(s => s.available === false)" :key="source.id">
-        <p x-text="(source.path || source.id) + ': ' + (source.error || 'Folder unavailable')"></p>
+        <p x-text="sourceFailureMessage(source)"></p>
       </template>
     </div>
     <button type="button" x-show="epicRailError" @click="_epicRefreshRail()" class="px-2 py-2 text-accent underline">Retry epics</button>
@@ -2692,7 +2707,11 @@
             :disabled="ticketsRefreshing" class="px-2 py-2 text-accent underline">Retry</button>
   </div>
   <p x-show="!isMobile && currentView === 'board' && (selectedTicket || selectedEpic) && ticketDetailRefreshError" x-cloak
-     x-text="ticketDetailRefreshError" role="alert" class="px-4 py-2 text-sm text-warn"></p>
+     role="alert" class="px-4 py-2 text-sm text-warn">
+    <span x-text="ticketDetailRefreshError"></span>
+    <button type="button" x-show="isServer(selectedTicket)" @click="refreshTickets({ retrySources: true })"
+            :disabled="ticketsRefreshing" class="px-2 py-2 text-accent underline">Retry</button>
+  </p>
   <p x-show="!isMobile && currentView === 'board' && lifecycleNeedsReconciliation(selectedTicket || selectedEpic)" x-cloak class="px-4 py-2 text-sm text-warn">
     The last request could not be verified.
     <button type="button" class="text-accent underline" @click="lifecycleRefreshTicket(selectedTicket || selectedEpic)">Refresh ticket</button>
@@ -3215,12 +3234,12 @@
         <div class="shrink-0">
           <header class="flex items-center min-h-[51px] gap-[10px] px-[16px] py-[10px] bg-surface-rail">
             <button type="button" @click="closeDetail()" class="shrink-0 font-mono font-bold text-[16px] text-tx-hi hover:text-accent">kontora</button>
-            <span x-show="!uiBB && localMachineLabel()" class="machine-identity" :data-pipe-color="localMachineHue()"
-                  role="img" :aria-label="localMachineDisplayName()" :title="localMachineTooltip()">
+            <span x-show="isServer(selectedTicket) || (!uiBB && localMachineLabel())" class="machine-identity" :data-pipe-color="isServer(selectedTicket) ? machineHue(selectedTicket) : localMachineHue()"
+                  role="img" :aria-label="isServer(selectedTicket) ? sourceName(selectedTicket) : localMachineDisplayName()" :title="isServer(selectedTicket) ? sourceName(selectedTicket) : localMachineTooltip()">
               <span class="contents" x-html="machineIcon()"></span>
-              <span class="machine-identity-label truncate" x-text="localMachineLabel()"></span>
+              <span class="machine-identity-label truncate" x-text="isServer(selectedTicket) ? sourceName(selectedTicket) : localMachineLabel()"></span>
             </span>
-            <span x-show="!uiBB && localMachineLabel()" class="w-px h-[18px] bg-surface-700 mx-0.5 shrink-0" aria-hidden="true"></span>
+            <span x-show="isServer(selectedTicket) || (!uiBB && localMachineLabel())" class="w-px h-[18px] bg-surface-700 mx-0.5 shrink-0" aria-hidden="true"></span>
             <nav aria-label="Breadcrumb" class="flex items-center gap-2 min-w-0 overflow-hidden">
               <button type="button" @click="closeDetail()" class="text-[13px] text-tx-3 hover:text-tx-hi">Board</button>
               <span class="text-edge-faint" aria-hidden="true">/</span>
@@ -3407,7 +3426,7 @@
       <!-- Stage ribbon: one segment per stage, grown by its real duration -->
       <div class="stage-ribbon shrink-0 px-6 pb-[13px] border-b border-surface-700/60"
            x-data="stageRibbonOwner()"
-           x-show="(!desktopSessionActive() || (!sessionFocused() && sessionHeaderExpanded)) && !isSecondary(selectedTicket) && (stageRibbon().length > 0 || ribbonMeters().length > 0)">
+           x-show="(!desktopSessionActive() || (!sessionFocused() && sessionHeaderExpanded)) && !isFolder(selectedTicket) && !serverOffline(selectedTicket) && (stageRibbon().length > 0 || ribbonMeters().length > 0)">
         <div class="stage-ribbon-stages">
           <div class="stage-ribbon-viewport no-scrollbar" role="region" aria-label="Ticket stages">
           <template x-for="seg in stageRibbon()" :key="seg.name">
@@ -3497,7 +3516,7 @@
               <button type="button" x-show="showSummaryTab()" @click="switchTab('summary')"
                       class="font-sans text-[13px] pb-[9px] border-b-2 transition-colors"
                       :aria-pressed="activeTab === 'summary'" :class="activeTab === 'summary' ? 'text-tx-hi font-semibold border-accent' : 'text-tx-3 border-transparent hover:text-tx-2'">Overview</button>
-              <button type="button" x-show="!isSecondary(selectedTicket) && showTerminalTab()" @click="switchTab('activity')"
+              <button type="button" x-show="showTerminalTab()" @click="switchTab('activity')"
                       class="font-sans text-[13px] pb-[9px] border-b-2 transition-colors"
                       :aria-pressed="activeTab === 'activity'" :class="activeTab === 'activity' ? 'text-tx-hi font-semibold border-accent' : 'text-tx-3 border-transparent hover:text-tx-2'">Activity</button>
               <button type="button" x-show="showDiffTab()" @click="switchTab('diff')"
@@ -3521,11 +3540,11 @@
                         :aria-pressed="activeTab === 'plugin:' + view.id" :class="activeTab === 'plugin:' + view.id ? 'text-tx-hi font-semibold border-accent' : 'text-tx-3 border-transparent hover:text-tx-2'" x-text="view.label"></button>
               </template>
               <div class="flex-1"></div>
-              <button type="button" @click="toggleLogFollow()" x-show="!desktopSessionActive() && !isSecondary(selectedTicket) && logTabActive()" :aria-pressed="logFollow"
+              <button type="button" @click="toggleLogFollow()" x-show="!desktopSessionActive() && activityTicketKey() && logTabActive()" :aria-pressed="logFollow"
                       class="font-sans text-[12px] h-[24px] px-[9px] mb-[6px] rounded-md border transition-colors"
                       :class="logFollow ? 'text-tx-2 border-edge-hover' : 'text-tx-3 border-edge-input hover:text-tx-2 hover:border-edge-hover'"
                       data-tip-t="Autoscroll to the newest output">Follow output</button>
-              <button type="button" @click="openRawLog()" x-show="!isSecondary(selectedTicket) && activeTab === 'activity' && activityStage"
+              <button type="button" @click="openRawLog()" x-show="activityTicketKey() && activeTab === 'activity' && activityStage"
                       class="raw-log-action mb-[6px]" data-tip-t="Open the selected run as plain text">Raw log</button>
               <span x-show="rawLogError" role="status" class="font-mono text-xs text-err" x-text="rawLogError"></span>
               <button type="button" x-show="activeTab === 'activity' && rawLogCanExportLatest" @click="openRawLog(true)"
@@ -3587,7 +3606,7 @@
             </div>
 
             <!-- Activity: the structured transcript of one stage run, live while it runs -->
-            <div x-show="!isSecondary(selectedTicket) && activeTab === 'activity'" class="h-full min-h-0 flex flex-col bg-surface-frame">
+            <div x-show="activityTicketKey() && activeTab === 'activity'" class="h-full min-h-0 flex flex-col bg-surface-frame">
               <div class="shrink-0 px-6 pt-[14px] flex items-center gap-2.5 flex-wrap">
                 <!-- The runs rail picks the run whenever it is on screen. -->
                 <label x-show="!railVisible()" class="text-xs text-tx-3">Run <select aria-label="Run" :value="outputRunKey()" @change="selectOutputRun($event.target.value)" :disabled="!outputRuns().length" class="max-w-full bg-surface-900 border border-edge-input rounded-md px-2 py-1"><template x-for="r in outputRuns()" :key="r.key"><option :value="r.key" :selected="r.key === outputRunKey()" x-text="r.label"></option></template></select></label>
@@ -3661,7 +3680,7 @@
                           <span class="final-card-dot"></span>
                           <span class="final-card-name">final outcome</span>
                         </div>
-                        <div class="ticket-prose final-card-body" x-effect="isSecondary(selectedTicket) ? setProse($el, finalSummary()) : setSummaryProse($el, finalSummary())"></div>
+                        <div class="ticket-prose final-card-body" x-effect="isFolder(selectedTicket) ? setProse($el, finalSummary()) : setSummaryProse($el, finalSummary())"></div>
                       </div>
                     </template>
                     <template x-if="ticketDeliverables().length"><div x-html="detailDeliverablesMarkup"></div></template>
@@ -3673,7 +3692,7 @@
                           <span class="flex-1 h-px bg-surface-700/80"></span>
                         </div>
                         <div class="stage-card-body">
-                          <div class="ticket-prose" x-effect="isSecondary(selectedTicket) ? setProse($el, card.summary) : setSummaryProse($el, card.summary)"></div>
+                          <div class="ticket-prose" x-effect="isFolder(selectedTicket) ? setProse($el, card.summary) : setSummaryProse($el, card.summary)"></div>
                         </div>
                       </section>
                     </template>
@@ -3685,7 +3704,7 @@
                         <div class="overview-run-rule">
                           <h2 class="side-label" x-text="card.latest ? 'Latest run' : 'Selected run'"></h2>
                           <span class="flex-1 h-px bg-surface-700/80"></span>
-                          <button type="button" x-show="!isSecondary(selectedTicket) && !card.imported" @click="openActivity(card.stage, card.run)"
+                          <button type="button" x-show="activityTicketKey() && !card.imported" @click="openActivity(card.stage, card.run)"
                                   class="font-mono text-[10.5px] text-accent hover:underline">Open log</button>
                         </div>
                         <div class="overview-run-head">
@@ -3698,7 +3717,7 @@
                         </div>
                         <div class="stage-card-body">
                           <div x-show="card.summary && card.summary !== summaryBlocker?.why && card.summary !== summaryBlocker?.nextStep"
-                               class="ticket-prose" x-effect="isSecondary(selectedTicket) || card.imported ? setProse($el, card.summary) : setSummaryProse($el, card.summary)"></div>
+                               class="ticket-prose" x-effect="isFolder(selectedTicket) || card.imported ? setProse($el, card.summary) : setSummaryProse($el, card.summary)"></div>
                           <p x-show="!card.summary && !card.why && !card.nextStep" class="text-[14px] text-tx-3">This run recorded no summary.</p>
                           <!-- A complete run's reason restates its summary. -->
                           <div x-show="card.why && card.why !== summaryBlocker?.why && card.outcome !== 'complete'" class="stage-card-note">
@@ -3729,10 +3748,10 @@
             </div>
 
             <!-- Diff: the numstat file list the changes endpoint returns -->
-            <div x-show="!isSecondary(selectedTicket) && activeTab === 'diff'"
+            <div x-show="!isFolder(selectedTicket) && activeTab === 'diff'"
                  class="h-full flex flex-col bg-surface-frame">
               <div class="flex-1 min-h-0 overflow-y-auto">
-                <template x-if="!isSecondary(selectedTicket) && activeTab === 'diff'">
+                <template x-if="!isFolder(selectedTicket) && activeTab === 'diff'">
                   <div class="max-w-3xl mx-auto px-6 pt-4 pb-6" x-html="detailChangesMarkup"></div>
                 </template>
               </div>
@@ -3751,7 +3770,7 @@
                   <template x-if="selectedTicket && !selectedTicket.kontora">
                     <div class="border-l-[3px] border-warn pl-3 text-xs">
                       <span class="text-warn text-xs font-mono font-semibold">not a kontora ticket</span>
-                      <p class="text-tx-log text-xs font-mono mt-1" x-text="isSecondary(selectedTicket) ? (ticketCanClaim(selectedTicket) ? 'Select Run here… to review the move and run settings.' : 'This daemon cannot run this ticket from its current folder.') : 'Select Run… to set up the ticket and request pickup.'"></p>
+                      <p class="text-tx-log text-xs font-mono mt-1" x-text="isFolder(selectedTicket) ? (ticketCanClaim(selectedTicket) ? 'Select Run here… to review the move and run settings.' : 'This daemon cannot run this ticket from its current folder.') : 'Select Run… to set up the ticket and request pickup.'"></p>
                     </div>
                   </template>
                   <template x-if="selectedTicket?.last_error && !pauseMessage">
@@ -3914,7 +3933,7 @@
                       <button type="button" aria-label="Change stage" class="text-tx-2 text-left truncate max-w-full justify-self-start"
                               :disabled="!canSetStage()"
                               :class="canSetStage() ? 'cursor-pointer hover:text-accent border-b border-dashed border-surface-600 hover:border-accent/40' : ''"
-                              :title="executionActive(selectedTicket) ? 'Pause first and wait for the agent to stop before changing stages.' : (plannotatorInFlight[selectedTicket?.id] ? 'Close the review before changing stages.' : displayStage())"
+                              :title="executionActive(selectedTicket) ? 'Pause first and wait for the agent to stop before changing stages.' : (plannotatorInFlight[ticketKey(selectedTicket)] ? 'Close the review before changing stages.' : displayStage())"
                               @click="setStageOpen = true"
                               x-text="displayStage() + (selectedTicket?.stages?.includes(displayStage()) ? ' · ' + (selectedTicket.stages.indexOf(displayStage()) + 1) + ' of ' + selectedTicket.stages.length : '')"></button>
                     </template>
@@ -3985,7 +4004,7 @@
                 </template>
                 <span class="text-tx-log">repo</span>
                 <span class="text-tx-2 truncate" x-text="selectedTicket?.path" :title="selectedTicket?.path"></span>
-                <template x-if="!isSecondary(selectedTicket) && selectedTicket?.last_log">
+                <template x-if="!isFolder(selectedTicket) && selectedTicket?.last_log">
                   <span class="contents">
                     <span class="text-tx-log">log</span>
                     <button type="button" class="copyable text-tx-2 hover:text-tx-hi text-left truncate max-w-full justify-self-start"
@@ -4302,7 +4321,7 @@
         <div class="nt-scrim" aria-hidden="true" @mousedown.prevent></div>
         <div class="nt-layer routed-form-scroll" data-compact-scroll>
           <form role="dialog" aria-modal="true" aria-labelledby="new-page-title" @submit.prevent="submitCreateTicket()" :aria-busy="createSubmitting"
-                x-effect="syncCreateTemplatePreview()" x-init="createFocusInitial()" class="new-form nt-dialog">
+                x-effect="syncCreateTemplatePreview()" x-init="loadCreateMachines(); createFocusInitial()" class="new-form nt-dialog">
             <header class="nt-head">
               <h1 id="new-page-title" class="nt-h1">New ticket</h1>
               <span class="nt-slash" aria-hidden="true">/</span>
@@ -4339,7 +4358,26 @@
               </button>
             </header>
 
-            <div x-show="createUploadReceipt || createForm.openedFromLink || createForm.followUp || createError || createSubmitting" class="nt-notices">
+            <div x-show="createMachines().length || createUploadReceipt || createForm.openedFromLink || createForm.followUp || createError || createUnconfirmed || createSubmitting" class="nt-notices">
+              <template x-if="createMachines().length">
+                <div class="min-w-0">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span id="new-machine-label" class="nt-control-label">Machine</span>
+                    <div id="new-machine" class="nt-seg nt-seg--field min-w-0 max-w-full" role="group" aria-labelledby="new-machine-label">
+                      <template x-for="machine in createMachines()" :key="machine.id">
+                        <button type="button" class="max-w-full truncate" :title="machine.name" :data-source="machine.id"
+                                :aria-pressed="String(createSource === machine.id)" :disabled="createSubmitting || !!createUnconfirmed || machine.offline"
+                                @click="changeCreateSource(machine.id)" x-text="machine.name + (machine.offline ? ' (offline)' : '')"></button>
+                      </template>
+                    </div>
+                  </div>
+                  <p id="new-machine-issue" x-show="createMachineIssue()" role="status" class="nt-help">
+                    <span x-text="createMachineIssue()"></span>
+                    <button type="button" class="nt-link" x-show="!createConfigLoading && !createConfig() && !serverOffline({ source: createSource })"
+                            @click="changeCreateSource(createSource)">Retry</button>
+                  </p>
+                </div>
+              </template>
               <p x-show="createUploadReceipt" role="status" class="nt-notice" x-text="createUploadReceipt"></p>
               <aside x-show="createForm.openedFromLink" class="nt-notice">
                 <div class="min-w-0 flex-1">
@@ -4365,7 +4403,11 @@
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
                 </button>
               </aside>
-              <p x-show="createError" role="alert" class="nt-notice nt-notice--err" x-text="createError"></p>
+              <p x-show="createError && createError !== createUnconfirmed && createError !== createMachineIssue()" role="alert" class="nt-notice nt-notice--err" x-text="createError"></p>
+              <aside id="new-unconfirmed" x-show="createUnconfirmed" role="alert" class="nt-notice nt-notice--err">
+                <span x-text="createUnconfirmed"></span>
+                <button type="button" class="nt-link" @click="confirmCreateChecked()">I checked</button>
+              </aside>
               <p x-show="createSubmitting" role="status" class="nt-notice"><span x-text="createPRDetails() ? 'Checking the pull request on GitHub.' : createBranchDetails() ? 'Checking the branch on the daemon host.' : 'Creating ticket.'"></span> Leaving this page does not cancel the request.</p>
             </div>
 
@@ -4464,9 +4506,11 @@
                   <span class="nt-pill-k">Workflow</span>
                   <span class="nt-pill-v" :class="createForm.pipeline && createForm.pipelineChoice !== 'none' && 'font-mono'" x-text="createWorkflowPillValue()"></span>
                 </button>
-                <span id="new-workflow-source" class="sr-only" x-text="createForm.pipelineChoice === 'inherit' ? inheritedPipelineLabel(createPipelineDefaults()) : createWorkflowSummary()"></span>
+                <span id="new-workflow-source" class="sr-only" x-text="createForm.pipelineChoice === 'inherit' ? inheritedPipelineLabel(createPipelineDefaults(), createConfig()) : createWorkflowSummary()"></span>
                 <label id="new-agent-label" :for="agentPickerTriggerID('create')" class="sr-only">Agent</label>
-                <div class="nt-agent" x-data="{ pickerHost: 'create' }" x-html="agentPickerControl"></div>
+                <div class="nt-agent" x-data="formSettingsScope('create')">
+                  <div class="contents" x-data="{ pickerHost: 'create' }" x-html="agentPickerControl"></div>
+                </div>
                 <button type="button" x-show="createBranchPillShown()" class="nt-pill" data-new-anchor="branch" aria-haspopup="dialog" aria-controls="new-branch-pop"
                         :aria-expanded="String(createPopover === 'branch')" :aria-label="'Branch: ' + createBranchPillValue()"
                         :data-set="String(!!(createRepoFields().branch || createRepoFields().base_branch))" @click="toggleCreatePopover('branch')">
@@ -4483,7 +4527,7 @@
 
               <!-- The daemon, not the title field, determines the filename. -->
               <section x-show="createShowFile" class="nt-file" aria-labelledby="new-file-title">
-                <header class="nt-file-head"><h2 id="new-file-title">File preview</h2><span class="font-mono" :title="configCache?.tickets_dir || null" x-text="createTicketsDirTail() + ' · name assigned on save'"></span></header>
+                <header class="nt-file-head"><h2 id="new-file-title">File preview</h2><span class="font-mono" :title="createConfig()?.tickets_dir || null" x-text="createTicketsDirTail() + ' · name assigned on save'"></span></header>
                 <pre tabindex="0" aria-label="Markdown file contents"><template x-for="line in createPreviewLines" :key="line.key"><span :class="line.hue && 'text-st-open'" x-text="line.text"></span></template></pre>
               </section>
 
@@ -4524,7 +4568,7 @@
                   </div>
                   <div class="nt-picker-foot">
                     <span class="nt-keys" aria-hidden="true">↑↓ move</span><span class="nt-keys" aria-hidden="true">⏎ use</span><span class="nt-keys" aria-hidden="true">esc close</span>
-                    <button type="button" @click="closeCreatePopover(false); $refs.uploadInput.click()" class="nt-ghost" aria-label="Import .md files" aria-describedby="new-import-help">
+                    <button type="button" x-show="createSource === 'primary'" @click="closeCreatePopover(false); $refs.uploadInput.click()" class="nt-ghost" aria-label="Import .md files" aria-describedby="new-import-help">
                       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4m-5 5 5-5 5 5M5 20h14"/></svg>
                       Import .md
                     </button>
@@ -4663,7 +4707,7 @@
               <span class="nt-spacer"></span>
               <button type="button" x-show="!isMobile || createForm.pr.status === 'changed' || createForm.gitBranch.status === 'changed'" @click="createCancel()" class="nt-btn nt-btn--ghost"
                       x-text="createForm.pr.status === 'changed' ? 'Keep previous PR values' : createForm.gitBranch.status === 'changed' ? 'Keep previous branch values' : 'Cancel'"></button>
-              <button type="submit" :disabled="createSubmitting || !!createBlockReason()" aria-describedby="new-create-reason" aria-keyshortcuts="Meta+Enter Control+Enter"
+              <button type="submit" :disabled="createSubmitting || !!createBlockReason()" :aria-describedby="createUnconfirmed ? 'new-unconfirmed' : createMachineIssue() ? 'new-machine-issue' : 'new-create-reason'" aria-keyshortcuts="Meta+Enter Control+Enter"
                       class="nt-btn nt-btn--primary" :aria-busy="createSubmitting">
                 <span x-text="createSubmitLabel()"></span>
                 <kbd class="nt-kbd" aria-hidden="true" x-text="isMac ? '⌘↵' : 'Ctrl ↵'"></kbd>
@@ -8188,8 +8232,8 @@
           </div>
           <h1 tabindex="-1" data-mobile-list-heading>Tickets</h1>
           <p class="mobile-ios-home-status">
-            <span class="mobile-ios-run-dot" :class="{ 'is-running': runningAgents + automationsRunningCount() > 0 }" aria-hidden="true"></span>
-            <span title="Active agents and automations, including agents waiting for input"><strong x-text="runningAgents + automationsRunningCount()"></strong> active</span>
+            <span class="mobile-ios-run-dot" :class="{ 'is-running': boardRunningCount() > 0 }" aria-hidden="true"></span>
+            <span title="Active agents and automations, including agents waiting for input"><strong x-text="boardRunningCount()"></strong> active</span>
             <span x-show="globalNeedsInputCount" class="mobile-ios-needs-input" x-text="globalNeedsInputCount + (globalNeedsInputCount === 1 ? ' needs input' : ' need input')"></span>
           </p>
           <label class="mobile-ios-search">
@@ -8258,7 +8302,7 @@
                 <button type="button" :aria-pressed="mobileColumnMode() === 'day'" @click="mobileColumnModeChange('day')">By day</button>
                 <button type="button" :aria-pressed="mobileColumnMode() === 'project'" @click="mobileColumnModeChange('project')">By project</button>
               </div>
-              <p x-show="!ticketsLoadError && !mobileColumnTotal()" class="mobile-list-empty" role="status" x-text="mobileColumnIncomplete() ? 'No matches from available folders.' : 'No tickets match this list.'"></p>
+              <p x-show="!ticketsLoadError && !mobileColumnTotal()" class="mobile-list-empty" role="status" x-text="mobileColumnIncomplete() ? 'No matches from ' + mobileAvailableSources() + '.' : 'No tickets match this list.'"></p>
             </div>
           </template>
         </div>
@@ -8302,6 +8346,7 @@
                   <button type="button" @click="mobileSelecting ? mobileToggleSelected(ticket) : openMobileTicket(ticket)" :data-mobile-ticket-key="ticketKey(ticket)" class="mobile-card mobile-ios-row-open"
                           :data-warm="!mobileSelecting && hasLiveTerminal(ticket) ? 'terminal' : null"
                           :data-remote="remoteRunOwner(ticket) ? '' : null"
+                          :data-server="isServer(ticket) ? '' : null"
                           :aria-pressed="mobileSelecting ? mobileIsSelected(ticket) : null" :disabled="mobileSelecting && !mobileSelectionAllowed(ticket)"
                           :aria-description="mobileSelecting && mobileSelectionReason(ticket) || null"
                           :aria-current="mobileLayout === 'duo-split' && sameTicket(ticket, selectedTicket) ? 'true' : null">
@@ -8321,13 +8366,13 @@
                         </span>
                       </template>
                       <span x-show="epicIsAgent(ticket)">Supervisor</span>
-                      <span x-show="ticket._boardStale" class="text-warn">Stale</span>
+                      <span x-show="serverOffline(ticket) || ticket._boardStale" class="text-warn shrink-0">Stale</span>
                       <template x-if="needsLiveInput(ticket) && ticket.waiting_since"><span x-text="noteAgo(ticket.waiting_since)"></span></template>
                     </span>
                     <template x-if="!mobileSelecting && pluginCardMarkup(ticket)"><span class="flex max-w-full flex-wrap gap-1" x-html="pluginCardMarkup(ticket)"></span></template>
                     <template x-if="isSecondary(ticket)"><span class="sr-only" x-text="'From ' + sourceLabel(ticket)"></span></template>
                     <template x-if="mobileSelecting && mobileSelectionReason(ticket)"><span class="mobile-ios-selection-reason" aria-hidden="true" x-text="mobileSelecting ? mobileSelectionReason(ticket) : ''"></span></template>
-                    <template x-if="executionActive(ticket)">
+                    <template x-if="executionActive(ticket) && !serverOffline(ticket)">
                       <span class="mobile-ios-stage">
                         <span x-show="cardStageProgress(ticket)" class="mobile-ios-segments" role="img" :aria-label="cardStageProgress(ticket)?.label">
                           <template x-for="(segment, i) in (cardStageProgress(ticket)?.segments || [])" :key="i"><span :class="{ 'is-complete': segment === 'done', 'is-current': segment === 'current' }"></span></template>
@@ -8346,7 +8391,7 @@
                   <template x-if="!mobileSelecting && lifecycleNeedsReconciliation(ticket)">
                     <button type="button" class="mobile-ios-row-action" @click="lifecycleRefreshTicket(ticket)" :disabled="lifecycleBusy(ticket)"><span class="mobile-ios-pill">Refresh ticket</span></button>
                   </template>
-                  <template x-if="!mobileSelecting && needsLiveInput(ticket)">
+                  <template x-if="!mobileSelecting && needsLiveInput(ticket) && hasLiveTerminal(ticket)">
                     <button type="button" class="mobile-ios-row-action" :data-warm="hasLiveTerminal(ticket) ? 'terminal' : null" @click="mobileReply(ticket)"><span class="mobile-ios-pill">Reply</span></button>
                   </template>
                   <template x-if="!mobileSelecting && lifecycleCanQueueSaved(ticket)">
@@ -8369,7 +8414,7 @@
                 </template>
               </li>
             </template>
-            <li x-show="!mobileColumnKey && !ticketsLoadError && !group.rows.length" class="mobile-ios-list-note" x-text="mobileIncompleteCount() ? 'No matches from available folders.' : 'No ' + group.label.toLowerCase() + ' tickets.'"></li>
+            <li x-show="!mobileColumnKey && !ticketsLoadError && !group.rows.length" class="mobile-ios-list-note" x-text="mobileIncompleteCount() ? 'No matches from ' + mobileAvailableSources() + '.' : 'No ' + group.label.toLowerCase() + ' tickets.'"></li>
             <li x-show="mobileColumnKey && group.pending">
               <button type="button" class="mobile-ios-list-link" @click="revealMobileGroup(group, $event)">Show remaining loaded tickets</button>
             </li>
@@ -8681,7 +8726,7 @@
           <button type="button" @click="mobileDetailBack()" aria-label="Back"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M15 18l-6-6 6-6"/></svg></button>
           <span class="mobile-terminal-dot" :class="terminalConnected ? 'connected' : ''" aria-hidden="true"></span>
           <span class="mobile-terminal-id" x-text="selectedTicket?.id"></span>
-          <span class="mobile-terminal-title" x-text="selectedTicket?.title"></span>
+          <span class="mobile-terminal-title" x-text="isServer(selectedTicket) ? sourceName(selectedTicket) + ' · ' + selectedTicket.title : selectedTicket?.title"></span>
           <button type="button" @pointerdown.prevent @click="mobileFinishTerminalInput()" class="mobile-input-done">Done</button>
         </div>
         <div x-show="mobileDescriptionFocused()" class="mobile-editor-bar">
@@ -8693,7 +8738,7 @@
           <button type="button" data-mobile-ticket-back data-mobile-action="back" @click="mobileDetailBack()" aria-label="Back"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg></button>
           <div class="mobile-ticket-identity">
             <i x-show="executionActive(selectedTicket)" class="mobile-ticket-pulse" aria-hidden="true"></i>
-            <span class="mobile-ticket-id" x-text="selectedTicket?.id"></span>
+            <span class="mobile-ticket-id" x-text="isServer(selectedTicket) && ['output', 'changes'].includes(mobilePanel()) ? sourceName(selectedTicket) + ' · ' + selectedTicket.id : selectedTicket?.id"></span>
             <span class="mobile-ticket-status" :data-status="selectedTicket?.status" x-text="mobileTicketStatusWord(selectedTicket)"></span>
           </div>
           <button type="button" data-mobile-ticket-menu data-mobile-action="ticket-menu" @click="openTicketMenu()" aria-label="Ticket menu" aria-haspopup="dialog"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button>
@@ -8703,9 +8748,9 @@
         </button>
         <nav class="mobile-detail-tabs" aria-label="Ticket panels" :style="pluginTabs().length ? { gridTemplateColumns: 'none', gridAutoFlow: 'column', gridAutoColumns: 'minmax(84px, max-content)', overflowX: 'auto' } : {}">
           <button type="button" class="mobile-tab" @click="mobileSwitchPanel('ticket')" :aria-pressed="mobilePanel() === 'ticket'">Ticket</button>
-          <button type="button" class="mobile-tab" @click="mobileSwitchPanel('output')" :aria-pressed="mobilePanel() === 'output'"><i x-show="executionActive(selectedTicket)" class="mobile-ticket-pulse" aria-hidden="true"></i>Output</button>
+          <button type="button" class="mobile-tab" @click="mobileSwitchPanel('output')" :aria-pressed="mobilePanel() === 'output'" :disabled="serverOffline(selectedTicket)"><i x-show="executionActive(selectedTicket) && !serverOffline(selectedTicket)" class="mobile-ticket-pulse" aria-hidden="true"></i>Output</button>
           <button type="button" class="mobile-tab" @click="mobileSwitchPanel('notes')" :aria-pressed="mobilePanel() === 'notes'">Notes</button>
-          <button type="button" class="mobile-tab" @click="mobileSwitchPanel('changes')" :aria-pressed="mobilePanel() === 'changes'" :aria-label="ticketChanges?.files?.length ? 'Changes ' + ticketChanges.files.length : 'Changes'">Changes<span x-show="ticketChanges?.files?.length" class="mobile-tab-count" x-text="ticketChanges?.files?.length"></span></button>
+          <button type="button" class="mobile-tab" @click="mobileSwitchPanel('changes')" :aria-pressed="mobilePanel() === 'changes'" :disabled="serverOffline(selectedTicket)" :aria-label="ticketChanges?.files?.length ? 'Changes ' + ticketChanges.files.length : 'Changes'">Changes<span x-show="ticketChanges?.files?.length" class="mobile-tab-count" x-text="ticketChanges?.files?.length"></span></button>
           <template x-for="view in pluginTabs()" :key="view.id">
             <button type="button" class="mobile-tab" @click="mobileSwitchTab('plugin:' + view.id)" :aria-pressed="detailTab === 'plugin:' + view.id" x-text="view.label"></button>
           </template>
@@ -8750,37 +8795,37 @@
         <div x-show="mobilePanel() === 'output' && !mobileTerminalTyping()" class="mobile-output-row">
           <div class="mobile-output-segments" role="group" aria-label="Output view">
             <button type="button" @click="mobileSwitchTab('terminal')" :aria-pressed="detailTab === 'terminal'" :disabled="!hasLiveTerminal(selectedTicket)">Live</button>
-            <button type="button" @click="mobileSwitchTab('activity')" :aria-pressed="detailTab === 'activity'">Activity</button>
-            <button type="button" @click="mobileSwitchTab('logs')" :aria-pressed="detailTab === 'logs'" :disabled="isSecondary(selectedTicket) || importedRun(activityStage, activityRun)">Logs</button>
+            <button type="button" @click="mobileSwitchTab('activity')" :aria-pressed="detailTab === 'activity'" :disabled="serverOffline(selectedTicket)">Activity</button>
+            <button type="button" @click="mobileSwitchTab('logs')" :aria-pressed="detailTab === 'logs'" :disabled="!activityTicketKey() || importedRun(activityStage, activityRun)">Logs</button>
           </div>
           <button type="button" x-show="mobileTerminalPause()" data-mobile-ticket-pause data-mobile-action="pause" @click="mobilePauseTerminal()" :disabled="lifecycleBusy(selectedTicket)" class="mobile-ticket-outline"
                   :title="epicIsAgent(selectedTicket) ? 'Stops only the supervisor. Child agents keep running.' : 'Pause ticket'">
             <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="4" width="5" height="16" rx="1"/><rect x="14" y="4" width="5" height="16" rx="1"/></svg>Pause
           </button>
         </div>
-        <div x-show="detailTab === 'terminal' && !mobileTerminalTyping()" class="mobile-output-stage">
+        <div x-show="detailTab === 'terminal' && !mobileTerminalTyping() && !serverOffline(selectedTicket)" class="mobile-output-stage">
           <span class="mobile-output-stage-name" x-text="selectedTicket?.stage"></span>
           <span x-text="[mobileTicketProgress.position, mobileTicketLiveAge()].filter(Boolean).join(' · ')"></span>
           <span class="mobile-ticket-track" aria-hidden="true"><template x-for="seg in mobileTicketProgress.stages" :key="seg.name"><i :data-stage-state="seg.state"></i></template></span>
         </div>
-        <div x-show="mobilePanel() === 'output' && detailTab !== 'terminal'" data-detail-scroll="evidence" class="mobile-output-toolbar detail-shared" :class="{ 'mobile-output-evidence-only': isSecondary(selectedTicket) || importedRun(activityStage, activityRun) }">
-          <label x-show="!isSecondary(selectedTicket)" class="mobile-output-run">Run
+        <div x-show="mobilePanel() === 'output' && detailTab !== 'terminal'" data-detail-scroll="evidence" class="mobile-output-toolbar detail-shared" :class="{ 'mobile-output-evidence-only': isFolder(selectedTicket) || importedRun(activityStage, activityRun) }">
+          <label x-show="activityTicketKey()" class="mobile-output-run">Run
             <select aria-label="Run" @change="selectOutputRun($event.target.value)" :disabled="!outputRuns().length">
               <option x-show="!outputRuns().length || !outputRunKey()" value="" :selected="!outputRunKey()" x-text="outputRuns().length ? 'Choose a run' : 'No recorded runs'"></option>
               <template x-for="r in outputRuns()" :key="r.key"><option :value="r.key" :selected="r.key === outputRunKey()" x-text="r.label"></option></template>
             </select>
           </label>
-          <template x-if="!isSecondary(selectedTicket)"><div x-show="!(detailTab === 'activity' && activity?.live && activity?.tape) || detailSelectedRun()" x-html="detailRunEvidenceMarkup"></div></template>
-          <div x-show="!isSecondary(selectedTicket) && importedRun(activityStage, activityRun)" class="flex flex-wrap items-center gap-2 px-4 pb-2">
+          <template x-if="!isFolder(selectedTicket)"><div x-show="!(detailTab === 'activity' && activity?.live && activity?.tape) || detailSelectedRun()" x-html="detailRunEvidenceMarkup"></div></template>
+          <div x-show="activityTicketKey() && importedRun(activityStage, activityRun)" class="flex flex-wrap items-center gap-2 px-4 pb-2">
             <button type="button" @click="openRawLog()" class="raw-log-action">⧉ raw</button>
             <span x-show="rawLogError" role="status" class="font-mono text-xs text-err" x-text="rawLogError"></span>
             <button type="button" x-show="rawLogCanExportLatest" @click="openRawLog(true)" class="raw-log-action">Export latest stage log</button>
           </div>
-          <template x-if="isSecondary(selectedTicket)"><div><p class="text-sm text-tx-3 py-3">Imported history is readable here. Local transcripts, logs and terminal are unavailable until a permitted claim.</p><div x-html="detailHistoryMarkup"></div></div></template>
+          <template x-if="isFolder(selectedTicket)"><div><p class="text-sm text-tx-3 py-3">Imported history is readable here. Local transcripts, logs and terminal are unavailable until a permitted claim.</p><div x-html="detailHistoryMarkup"></div></div></template>
         </div>
 
         <!-- terminal (live execution): imperative host remains outside extraction -->
-        <div x-show="!isSecondary(selectedTicket) && detailTab==='terminal'" class="mobile-terminal-pane">
+        <div x-show="hasLiveTerminal(selectedTicket) && detailTab==='terminal'" class="mobile-terminal-pane">
           <span class="mobile-terminal-status" role="status" x-text="terminalConnected ? (mobileTerminalInputTarget === 'terminal' ? 'Tap terminal to type' : 'Connected') : (terminalError ? 'Disconnected' : 'Connecting…')"></span>
           <div x-show="terminalError" class="mobile-terminal-error shrink-0 px-3 pb-3 flex items-center gap-3 font-mono text-xs text-err" role="alert">
             <span class="whitespace-pre-wrap break-words" x-text="terminalError"></span>
@@ -8822,7 +8867,7 @@
           </div>
         </div>
 
-        <div x-show="!isSecondary(selectedTicket) && !importedRun(activityStage, activityRun) && detailTab==='activity'" class="flex-1 min-h-0 flex flex-col">
+        <div x-show="activityTicketKey() && !importedRun(activityStage, activityRun) && detailTab==='activity'" class="flex-1 min-h-0 flex flex-col">
           <div class="shrink-0 p-3 flex items-center gap-2">
             <button type="button" @click="toggleLogFollow()" :aria-pressed="logFollow"
                     class="font-mono text-[10px] px-2 py-1 rounded-md border border-edge-input"
@@ -8874,7 +8919,7 @@
         </div>
 
         <!-- logs (stage history) -->
-        <div x-show="!isSecondary(selectedTicket) && detailTab==='logs'" data-detail-scroll="logs" class="overflow-y-auto" style="flex:1;min-height:0;padding:14px 16px 24px;">
+        <div x-show="activityTicketKey() && detailTab==='logs'" data-detail-scroll="logs" class="overflow-y-auto" style="flex:1;min-height:0;padding:14px 16px 24px;">
           <div x-show="mobileTicketCostLabel()" class="font-mono text-xs text-tx-3 mb-3" :title="costTooltip(currentTicketCost())" x-text="mobileTicketCostLabel()"></div>
           <template x-if="stageRibbon().length">
             <div aria-label="Stages and cost estimates" style="display:flex;align-items:center;gap:7px;overflow-x:auto;padding-bottom:12px;">
@@ -8926,8 +8971,8 @@
                 <span class="contents" x-html="machineIcon()"></span>
                 <span class="truncate" x-text="sourceName(selectedTicket)"></span>
               </span>
-              <p x-show="isSecondary(selectedTicket)" class="text-xs text-tx-3">Source folder: <span class="font-mono whitespace-pre-wrap [overflow-wrap:anywhere]" x-text="sourceLabel(selectedTicket)"></span></p>
-              <p x-show="isSecondary(selectedTicket) && !ticketCanClaim(selectedTicket)" class="text-sm text-warn" x-text="selectedTicket?.refusal_reason || 'This ticket can\'t be moved here.'"></p>
+              <p x-show="isFolder(selectedTicket)" class="text-xs text-tx-3">Source folder: <span class="font-mono whitespace-pre-wrap [overflow-wrap:anywhere]" x-text="sourceLabel(selectedTicket)"></span></p>
+              <p x-show="isFolder(selectedTicket) && !ticketCanClaim(selectedTicket)" class="text-sm text-warn" x-text="selectedTicket?.refusal_reason || 'This ticket can\'t be moved here.'"></p>
               <p id="mobile-ticket-run-input-warning" x-show="ticketRunInputBlock()" role="status" class="text-sm text-warn" x-text="ticketRunInputBlock()"></p>
               <button type="button" x-show="scheduleLabel(selectedTicket)" @click="openScheduleSheet(selectedTicket)" class="mobile-ticket-text-button self-start" :disabled="!canSchedule(selectedTicket)" x-text="'Starts ' + scheduleLabel(selectedTicket)"></button>
             </div>
@@ -8937,7 +8982,7 @@
               <section class="mobile-ticket-callout mobile-ticket-question">
                 <div class="mobile-ticket-section-head"><h2>Waiting for you</h2><small x-show="selectedTicket.waiting_since" x-text="'Asked ' + noteAgo(selectedTicket.waiting_since)"></small></div>
                 <p x-text="liveQuestion(selectedTicket)"></p>
-                <button type="button" @click="mobileReply(selectedTicket)" class="mobile-ticket-accent">Reply</button>
+                <button type="button" x-show="hasLiveTerminal(selectedTicket)" @click="mobileReply(selectedTicket)" class="mobile-ticket-accent">Reply</button>
               </section>
             </template>
             <template x-if="detailTab === 'ticket' && mobileRunningOverview() && (mobileTicketProgress.stages.length || selectedTicket?.stage)">
@@ -8955,7 +9000,7 @@
                 <p x-show="!mobileTicketProgress.stages.length" class="mobile-ticket-agent" x-text="selectedTicket?.stage"></p>
               </section>
             </template>
-            <template x-if="!mobileRunningOverview() && !isSecondary(selectedTicket) && !epicIsAgent(selectedTicket) && mobileTicketProgress.stages.length">
+            <template x-if="!mobileRunningOverview() && !isFolder(selectedTicket) && !serverOffline(selectedTicket) && !epicIsAgent(selectedTicket) && mobileTicketProgress.stages.length">
               <div class="mobile-ticket-stage-preview">
                 <div class="mobile-ticket-track" role="list" aria-label="Workflow stage progress">
                   <template x-for="seg in mobileTicketProgress.stages" :key="seg.name"><i role="listitem" :aria-label="seg.name + ': ' + (seg.state === 'start' ? 'Starts here' : mobileStageState(seg))" :data-stage-state="seg.state"></i></template>
@@ -9055,7 +9100,7 @@
             <section class="mobile-ticket-callout">
               <div class="mobile-ticket-section-head"><h2>Summary</h2><small x-text="summaryStage()"></small></div>
               <div class="ticket-prose" x-effect="if (detailTab === 'ticket' && !mobileDescriptionFocused()) setProse($el, selectedTicket.summary)"></div>
-              <button type="button" x-show="!isSecondary(selectedTicket) && ticketChanges?.commits?.length" @click="mobileSwitchPanel('changes')" class="mobile-ticket-text-button self-start">View changes</button>
+              <button type="button" x-show="!isFolder(selectedTicket) && ticketChanges?.commits?.length" @click="mobileSwitchPanel('changes')" class="mobile-ticket-text-button self-start">View changes</button>
             </section>
           </template>
           <div x-show="selectedTicket?.history?.length" x-html="detailHistoryMarkup"></div>
@@ -9065,23 +9110,26 @@
       </div>
 
       <!-- action bar -->
-      <div x-show="mobileRunningOverview() && detailTab === 'ticket'" class="mobile-detail-actions mobile-ios-running-actions">
+      <div x-show="detailTab === 'ticket' && (mobileRunningOverview() || (isServer(selectedTicket) && !detailLoading && mobileTerminalPause()))" class="mobile-detail-actions mobile-ios-running-actions">
         <button type="button" x-show="mobileTerminalPause()" data-mobile-ticket-pause data-mobile-action="pause" @click="mobilePauseTerminal()" :disabled="lifecycleBusy(selectedTicket)" class="mobile-ticket-outline">
           <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="4" width="5" height="16" rx="1"/><rect x="14" y="4" width="5" height="16" rx="1"/></svg>Pause
         </button>
-        <button type="button" data-mobile-ticket-watch data-mobile-action="watch-live" @click="mobileSwitchTab('terminal')" class="mobile-ticket-accent">
+        <button type="button" x-show="mobileRunningOverview()" data-mobile-ticket-watch data-mobile-action="watch-live" @click="mobileSwitchTab('terminal')" class="mobile-ticket-accent">
           <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 17 6-6-6-6m8 14h8"/></svg>Watch live
         </button>
       </div>
-      <div x-show="!detailLoading && ticketCanControl(selectedTicket) && !mobilePrimaryAction(selectedTicket).hidden" class="mobile-detail-actions">
-        <button type="button" data-mobile-ticket-primary x-ref="runConfirmTrigger" @click="mobilePrimaryAction(selectedTicket).run()" :disabled="mobilePrimaryAction(selectedTicket).disabled" class="mobile-ticket-accent"
+      <div x-show="!detailLoading && ticketCanControl(selectedTicket) && (serverReviewAvailable() || !mobilePrimaryAction(selectedTicket).hidden)" class="mobile-detail-actions">
+        <button type="button" x-show="serverReviewAvailable()" class="mobile-ticket-accent" :disabled="lifecycleBusy(selectedTicket)"
+                aria-haspopup="dialog" @click="openServerReview($el)">Review outcome</button>
+        <button type="button" data-mobile-ticket-primary x-show="!mobilePrimaryAction(selectedTicket).hidden" x-ref="runConfirmTrigger" @click="mobilePrimaryAction(selectedTicket).run()" :disabled="mobilePrimaryAction(selectedTicket).disabled"
+                :class="serverReviewAvailable() ? 'mobile-ticket-outline' : 'mobile-ticket-accent'"
                 :aria-describedby="selectedTicket?.status !== 'human_review' && ticketRunInputBlock() ? 'mobile-ticket-run-input-warning' : null">
           <svg x-show="mobilePrimaryAction(selectedTicket).play" aria-hidden="true" width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="m6 4 14 8-14 8z"/></svg><span x-text="mobilePrimaryAction(selectedTicket).label"></span>
         </button>
-        <button type="button" x-show="selectedTicket?.status === 'human_review'" @click="dispatchLifecycle(selectedTicket, 'retry')" :disabled="mobilePrimaryAction(selectedTicket).disabled || !!ticketRunInputBlock()"
+        <button type="button" x-show="!isSecondary(selectedTicket) && selectedTicket?.status === 'human_review'" @click="dispatchLifecycle(selectedTicket, 'retry')" :disabled="mobilePrimaryAction(selectedTicket).disabled || !!ticketRunInputBlock()"
                 :aria-describedby="ticketRunInputBlock() ? 'mobile-ticket-run-input-warning' : null" class="mobile-ticket-outline">Send back</button>
       </div>
-      <div x-show="!detailLoading && detailTab === 'ticket' && isSecondary(selectedTicket)" class="mobile-detail-actions">
+      <div x-show="!detailLoading && detailTab === 'ticket' && isFolder(selectedTicket)" class="mobile-detail-actions">
         <button type="button" @click="openMoveRun(selectedTicket, { origin: $el })" :disabled="!ticketCanClaim(selectedTicket) || claimSubmitting"
                 aria-haspopup="dialog" :aria-expanded="sameTicket(moveRunTicket, selectedTicket)" class="mobile-ticket-accent"
                 x-text="editorClaimLocked() ? 'Moving…' : selectedTicket?.kind === 'epic' ? 'Move here…' : 'Run here…'"></button>
@@ -9305,7 +9353,7 @@
           <header class="mobile-sheet-header">
             <div class="mobile-sheet-heading">
               <h2 id="mobile-sheet-title" class="mobile-label text-tx-2 m-0"
-                  x-text="sheet.type === 'run' ? 'Run ' + sheet.ticket.id : ({ navigation: 'Navigation', filters: 'Ticket filters', actions: 'Ticket actions', move: 'Set status', schedule: 'Start later', new: 'New ticket', 'bulk-more': 'Selected ticket actions', 'run-settings': 'Run settings', related: 'Related' })[sheet.type] || (sheet.type === 'queue' ? mobileBatchLabel(sheet) : 'Ticket')"></h2>
+                  x-text="sheet.type === 'run' ? runConfirmView().title : ({ navigation: 'Navigation', filters: 'Ticket filters', actions: 'Ticket actions', move: 'Set status', schedule: 'Start later', new: 'New ticket', 'bulk-more': 'Selected ticket actions', 'run-settings': 'Run settings', related: 'Related' })[sheet.type] || (sheet.type === 'queue' ? mobileBatchLabel(sheet) : 'Ticket')"></h2>
               <button type="button" @click="closeSheet()" class="mobile-sheet-close" data-mobile-sheet-initial-focus>Close</button>
             </div>
           </header>
@@ -9325,6 +9373,14 @@
                   <template x-if="mobileStatePick()"><option :value="mobileStatusFilter" selected x-text="mobileFilterLabel()"></option></template>
                   <template x-for="col in columns" :key="col.key"><option :value="col.key" :selected="mobileStatusFilter === col.key" x-text="col.label"></option></template>
                 </select>
+              </label>
+              <label for="mobile-ticket-machine" x-show="machineRows().length > 1">Machine
+                <select id="mobile-ticket-machine" @change="mobilePickMachine($event.target.value)" aria-label="Machine" aria-describedby="mobile-ticket-machine-help">
+                  <template x-for="option in mobileMachineOptions()" :key="option.value">
+                    <option :value="option.value" :selected="option.selected" :disabled="option.disabled" x-text="option.label"></option>
+                  </template>
+                </select>
+                <span id="mobile-ticket-machine-help" class="text-xs text-tx-3">Open tickets from all machines stay visible.</span>
               </label>
               <label for="mobile-ticket-project">Project
                 <select id="mobile-ticket-project" x-model="mobileProjectFilter">
@@ -9415,7 +9471,7 @@
 
           <template x-if="sheet.type === 'move'">
             <div class="mobile-move-destinations overflow-y-auto">
-              <p class="px-5 pb-3 text-sm text-tx-3" x-text="isSecondary(sheet.ticket) ? 'The ticket stays in its current folder.' : 'Choose a status. Selecting Queued can start an agent without a separate Run command.'"></p>
+              <p class="px-5 pb-3 text-sm text-tx-3" x-text="isFolder(sheet.ticket) ? 'The ticket stays in its current folder.' : isServer(sheet.ticket) ? 'Selecting Queued can start an agent on ' + sourceName(sheet.ticket) + '.' : 'Choose a status. Selecting Queued can start an agent without a separate Run command.'"></p>
               <template x-for="destination in mobileMoveDestinations()" :key="destination.id"><button type="button" class="mobile-action-row" :disabled="lifecycleBusy(sheet.ticket)" @click="mobileMoveTo(destination.status)" x-text="destination.statusLabel"></button></template>
             </div>
           </template>
@@ -9446,7 +9502,7 @@
                 </template>
               </div>
               <div class="mobile-run-actions">
-                <button type="button" x-ref="runConfirmPrimary" @click="confirmRun()" :disabled="runConfirmLoading || !runConfirmPreview || !!runConfirmView().error || lifecycleBusy(sheet?.ticket)" class="mobile-ticket-accent" x-text="runConfirmView().blocker ? 'Queue' : 'Run'"></button>
+                <button type="button" x-ref="runConfirmPrimary" @click="confirmRun()" :disabled="runConfirmLoading || !runConfirmPreview || !!runConfirmView().error || lifecycleBusy(sheet?.ticket)" class="mobile-ticket-accent" x-text="runConfirmView().label"></button>
                 <button type="button" x-show="runConfirmView().blocker?.action && !runConfirmView().error" @click="runBlockerFirst()" :disabled="lifecycleBusy(runConfirmBlockerMove()?.ref) || lifecycleBusy(sheet?.ticket)" class="mobile-ticket-outline" x-text="runConfirmView().blocker?.action"></button>
                 <button type="button" x-ref="runConfirmCancel" @click="closeSheet()" class="mobile-ticket-text-button" data-mobile-sheet-initial-focus>Cancel</button>
               </div>

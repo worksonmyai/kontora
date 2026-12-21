@@ -1,0 +1,134 @@
+package config
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
+)
+
+const remoteBase = "agents: {claude: {binary: claude}}\n"
+
+func TestLoadRemoteConnections(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg, err := LoadReader(strings.NewReader(remoteBase + `
+remote_servers:
+  - name: studio
+    url: https://studio.tailnet.ts.net
+    token_file: ~/.kontora/tokens/studio
+    color: mauve
+  - name: Linux workstation
+    id: linux-1
+    url: http://[::1]:8081
+    token_file: /tokens/linux
+remote_access:
+  id: macbook
+  clients:
+    - name: studio
+      token_file: ~/.kontora/tokens/from-studio
+`))
+	require.NoError(t, err)
+	require.Len(t, cfg.RemoteServers, 2)
+	assert.Equal(t, "studio", cfg.RemoteServers[0].BoardID())
+	assert.Empty(t, cfg.RemoteServers[0].ID)
+	assert.Equal(t, "~/.kontora/tokens/studio", cfg.RemoteServers[0].TokenFile)
+	assert.Equal(t, "mauve", cfg.RemoteServers[0].Color)
+	assert.Equal(t, "linux-1", cfg.RemoteServers[1].BoardID())
+	assert.Equal(t, RemoteAccess{ID: "macbook", Clients: []RemoteClient{{Name: "studio", TokenFile: "~/.kontora/tokens/from-studio"}}}, cfg.RemoteAccess)
+
+	data, err := yaml.Marshal(cfg)
+	require.NoError(t, err)
+	again, err := LoadReader(strings.NewReader(string(data)))
+	require.NoError(t, err)
+	assert.Equal(t, cfg.RemoteServers, again.RemoteServers)
+	assert.Equal(t, cfg.RemoteAccess, again.RemoteAccess)
+}
+
+func TestLoadRemoteConnectionsWithoutPeers(t *testing.T) {
+	for _, input := range []string{"", "remote_servers: []", "remote_access: {id: studio, clients: []}"} {
+		cfg, err := LoadReader(strings.NewReader(remoteBase + input))
+		require.NoError(t, err)
+		assert.Empty(t, cfg.RemoteServers)
+		assert.Empty(t, cfg.RemoteAccess.Clients)
+		data, err := yaml.Marshal(cfg)
+		require.NoError(t, err)
+		assert.NotContains(t, string(data), "remote_servers:")
+		if cfg.RemoteAccess.ID == "" {
+			assert.NotContains(t, string(data), "remote_access:")
+		}
+	}
+}
+
+func TestLoadRemoteConnectionsInvalid(t *testing.T) {
+	const server = "{name: studio, url: https://studio, token_file: ~/token}"
+	const client = "{name: laptop, token_file: /tokens/laptop}"
+	for _, tc := range []struct{ name, input, want string }{
+		{"servers mapping", "remote_servers: " + server, "remote_servers"},
+		{"null server", "remote_servers: [null]", "remote_servers"},
+		{"missing name", "remote_servers: [{url: https://studio, token_file: /token}]", "name"},
+		{"boolean name", "remote_servers: [{name: true, url: https://studio, token_file: /token}]", "name"},
+		{"multiline label", `remote_servers: [{name: "Mac\nBook", id: mac, url: https://mac, token_file: /token}]`, "name"},
+		{"missing URL", "remote_servers: [{name: studio, token_file: /token}]", "url"},
+		{"missing token", "remote_servers: [{name: studio, url: https://studio}]", "token_file"},
+		{"relative token", "remote_servers: [{name: studio, url: https://studio, token_file: private-value}]", "token_file"},
+		{"inline server token", "remote_servers: [{name: studio, url: https://studio, token_file: /token, token: private-value}]", "field token"},
+		{"unexpected server field", "remote_servers: [{name: studio, url: https://studio, token_file: /token, insecure: 'yes'}]", "field insecure"},
+		{"bad color", "remote_servers: [{name: studio, url: https://studio, token_file: /token, color: black}]", "color"},
+		{"name needs explicit ID", "remote_servers: [{name: Mac Book, url: https://mac, token_file: /token}]", "board ID"},
+		{"null ID", "remote_servers: [{name: studio, id: null, url: https://studio, token_file: /token}]", "id"},
+		{"unsafe ID", "remote_servers: [{name: studio, id: ../studio, url: https://studio, token_file: /token}]", "board ID"},
+		{"duplicate ID", "remote_servers: [" + server + ", {name: other, id: studio, url: https://other, token_file: /token}]", "duplicate board ID"},
+		{"duplicate display name", "remote_servers: [" + server + ", {name: Studio, id: other, url: https://other, token_file: /token}]", "duplicate name"},
+		{"self by name", "remote_access: {id: studio}\nremote_servers: [" + server + "]", "this board"},
+		{"self by ID", "remote_access: {id: here}\nremote_servers: [{name: studio, id: here, url: https://studio, token_file: /token}]", "this board"},
+		{"no board ID", "remote_access: {clients: [" + client + "]}", "remote_access.id"},
+		{"empty access", "remote_access: {}", "remote_access.id"},
+		{"non-string board ID", "remote_access: {id: false}", "remote_access.id"},
+		{"bad board ID", "remote_access: {id: host/board}", "remote_access.id"},
+		{"clients mapping", "remote_access: {id: studio, clients: " + client + "}", "remote_access.clients"},
+		{"null client", "remote_access: {id: studio, clients: [null]}", "clients"},
+		{"missing client name", "remote_access: {id: studio, clients: [{token_file: /token}]}", "name"},
+		{"duplicate client", "remote_access: {id: studio, clients: [" + client + ", " + client + "]}", "duplicate name"},
+		{"missing client token", "remote_access: {id: studio, clients: [{name: laptop}]}", "token_file"},
+		{"relative client token", "remote_access: {id: studio, clients: [{name: laptop, token_file: ./private-value}]}", "token_file"},
+		{"inline client token", "remote_access: {id: studio, clients: [{name: laptop, token: private-value}]}", "field token"},
+		{"inline access token", "remote_access: {id: studio, token: private-value}", "field token"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := LoadReader(strings.NewReader(remoteBase + tc.input))
+			require.ErrorContains(t, err, tc.want)
+			assert.NotContains(t, err.Error(), "private-value")
+		})
+	}
+}
+
+func TestLoadRemoteServerURL(t *testing.T) {
+	for _, tc := range []struct {
+		url string
+		ok  bool
+	}{
+		{"https://studio.example.test", true}, {"https://studio:8443", true}, {"https://[2001:db8::1]", true},
+		{"http://localhost", true}, {"http://127.0.0.1:8080", true}, {"http://127.0.0.2", true}, {"http://[::1]", true},
+		{"http://studio.example.test", false}, {"http://localhost.example.test", false}, {"http://192.168.1.1", false},
+		{"http://0.0.0.0", false}, {"http://[::]", false}, {"http://[localhost]", false}, {"ws://localhost", false},
+		{"studio", false}, {"https://", false}, {"https://:443", false}, {"https://studio:", false},
+		{"https://studio:0", false}, {"https://studio:65536", false}, {"https://studio:private-value", false},
+		{"https://private-value@studio", false}, {"https://user:private-value@studio", false},
+		{"https://studio/", false}, {"https://studio/private-value", false}, {"https://studio/%2f", false},
+		{"https://studio?", false}, {"https://studio?private-value", false}, {"https://studio#", false}, {"https://studio#private-value", false},
+	} {
+		t.Run(tc.url, func(t *testing.T) {
+			input := fmt.Sprintf("remote_servers: [{name: studio, url: %q, token_file: ~/token}]", tc.url)
+			_, err := LoadReader(strings.NewReader(remoteBase + input))
+			if tc.ok {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, "remote_servers[0].url")
+			assert.NotContains(t, err.Error(), "private-value")
+		})
+	}
+}

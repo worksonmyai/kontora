@@ -492,13 +492,18 @@ func TestPocketIDWebSocketAdmission(t *testing.T) {
 	p := &PocketID{host: testBoardHost, origin: testBoardOrigin, now: time.Now,
 		sessions: map[string]time.Time{"session": time.Now().Add(time.Hour)}}
 	srv := pocketTestServer(t, svc, p)
+	owner := pocketTestServer(t, svc, p)
+	owner.boardID, owner.peerTokens = "studio", []string{"secret-peer"}
+	studio := httptest.NewServer(owner.httpSrv.Handler)
+	t.Cleanup(studio.Close)
+	srv.peers = peerBoard(t, studio.URL, &mockService{}).peers
 	board := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Host = testBoardHost
 		srv.httpSrv.Handler.ServeHTTP(w, r)
 	}))
 	t.Cleanup(board.Close)
 	session := pocketIDSessionCookie + "=session"
-	for _, path := range []string{"/ws/terminal/t?stream=pane", "/ws/automations/a/1"} {
+	for _, path := range []string{"/ws/terminal/t?stream=pane", "/ws/automations/a/1", "/api/servers/server-studio/tickets/t/terminal?stream=pane"} {
 		for _, tc := range []struct {
 			name, proto, cookie, origin string
 			status                      int

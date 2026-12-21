@@ -74,6 +74,141 @@ func TestBoardQueryInProgressWaitingOrder(t *testing.T) {
 	}
 }
 
+func TestBoardQueryServerActivity(t *testing.T) {
+	d := boardQueryFixture(1, 0)
+	d.installTicketLocked("local", &ticketState{ticket: &ticket.Ticket{ID: "local", Status: ticket.StatusInProgress, Agent: "pi", Kontora: true}})
+	d.running["local"] = nil
+	source := web.TicketSourceInfo{ID: "server-build", Kind: "server", Name: "Studio", Available: true}
+	question := web.TicketInfo{ID: "question", Source: source.ID, Status: "building", Project: "api", Agent: "pi",
+		Kontora: true, ExecutionActive: true, WaitingForInput: true}
+	run := question
+	run.ID, run.WaitingForInput = "run", false
+	wait := question
+	wait.ID, wait.Status = "wait", "in_progress"
+	d.publishRemote(source, map[string]web.TicketInfo{
+		question.ID: question, run.ID: run, wait.ID: wait,
+		"draft": {ID: "draft", Source: source.ID, Status: "open"},
+	})
+
+	activity := d.BoardActivity()
+	assert.Equal(t, web.BoardActivity{
+		StatusCounts:     map[string]int{"in_progress": 4, "needsInput": 2, "done": 0, "paused": 0, "todo": 0},
+		RunningAgents:    1,
+		AgentRunning:     map[string]int{"pi": 1},
+		GlobalNeedsInput: 2,
+	}, activity)
+	q := web.BoardQueryRequest{View: "desktop", Machine: []web.BoardToken{{Value: "studio", Exact: true}},
+		Windows: []web.BoardWindow{{Column: "building", Limit: 5}, {Column: "in_progress", Limit: 1}}}
+	res := d.QueryBoard(t.Context(), q)
+	assert.Equal(t, activity, res.BoardActivity)
+	assert.Equal(t, []string{"building"}, res.Statuses)
+	assert.Equal(t, 2, res.Columns["open"].Total, "machine filters leave all drafts visible")
+	assert.Equal(t, 1, res.Columns["in_progress"].Total)
+	assert.Equal(t, map[string]int{"waiting": 1}, res.Columns["in_progress"].States)
+	assert.Equal(t, 2, res.NeedsInput)
+	assert.Equal(t, 2, res.Facets["is"]["needs-input"])
+	assert.Equal(t, 4, res.Facets["machine"]["studio"])
+	assert.Equal(t, web.BoardProjectStatus{HasRunning: true, Running: 3}, res.ProjectStatus["api"])
+	assert.ElementsMatch(t, []web.TicketInfo{question, run}, res.Windows[0].Tickets)
+	assert.Equal(t, []web.TicketInfo{wait}, res.Windows[1].Tickets)
+
+	q.Flags = []string{"needs-input"}
+	res = d.QueryBoard(t.Context(), q)
+	assert.Equal(t, 2, res.Total)
+	assert.Equal(t, []web.TicketInfo{question}, res.Windows[0].Tickets)
+	q = web.BoardQueryRequest{View: "phone-home", Source: source.ID, Windows: []web.BoardWindow{
+		{Column: ":input", Limit: 5}, {Column: ":progress", Limit: 5}, {Column: ":results", Limit: 5},
+	}}
+	phone := d.QueryBoard(t.Context(), q)
+	assert.Equal(t, activity, phone.BoardActivity)
+	assert.ElementsMatch(t, []web.TicketInfo{question, wait}, phone.Windows[0].Tickets)
+	assert.Equal(t, []web.TicketInfo{run}, phone.Windows[1].Tickets)
+	q.NeedsInput = true
+	filtered := d.QueryBoard(t.Context(), q)
+	assert.Equal(t, 2, filtered.Total)
+	assert.ElementsMatch(t, []web.TicketInfo{question, wait}, filtered.Windows[2].Tickets)
+
+	source.Available = false
+	d.publishRemote(source, nil)
+	offline := d.QueryBoard(t.Context(), q)
+	assert.Zero(t, offline.Total)
+	assert.Empty(t, offline.Statuses)
+	assert.Equal(t, d.BoardActivity(), offline.BoardActivity)
+	assert.Equal(t, 1, offline.StatusCounts["in_progress"])
+	assert.Zero(t, offline.GlobalNeedsInput)
+}
+
+func TestBoardQueryRunningAcrossServers(t *testing.T) {
+	d := boardQueryFixture(0, 0)
+	d.installTicketLocked("local", &ticketState{ticket: &ticket.Ticket{ID: "local", Status: ticket.StatusInProgress, Kontora: true}})
+	d.running["local"] = nil
+	d.secondary["team"].board["folder"] = web.TicketInfo{ID: "folder", Source: "team", Status: "in_progress", Kontora: true, ExecutionActive: true}
+	source := web.TicketSourceInfo{ID: "server-studio", Kind: "server", Available: true}
+	d.publishRemote(source, map[string]web.TicketInfo{
+		"remote":   {ID: "remote", Source: source.ID, Status: "in_progress", Kontora: true, ExecutionActive: true},
+		"question": {ID: "question", Source: source.ID, Status: "building", Kontora: true, ExecutionActive: true, WaitingForInput: true},
+		"idle":     {ID: "idle", Source: source.ID, Status: "in_progress", Kontora: true},
+		"external": {ID: "external", Source: source.ID, Status: "in_progress", ExecutionActive: true},
+	})
+
+	q := web.BoardQueryRequest{View: "desktop", Flags: []string{"running"}, Windows: []web.BoardWindow{{Column: ":results", Limit: 10}}}
+	board := d.QueryBoard(t.Context(), q)
+	require.Len(t, board.Windows, 1)
+	var ids []string
+	for _, row := range board.Windows[0].Tickets {
+		ids = append(ids, row.ID)
+	}
+	assert.ElementsMatch(t, []string{"local", "remote", "question"}, ids)
+	assert.Equal(t, d.BoardActivity().StatusCounts["in_progress"], board.Total)
+	assert.Equal(t, board.Total, board.Facets["is"]["running"])
+	lookup, err := d.LookupTickets(t.Context(), web.TicketLookupRequest{Mode: "search", Scope: "all", Limit: 10,
+		Filters: web.TicketLookupFilters{Is: q.Flags}})
+	require.NoError(t, err)
+	assert.Equal(t, board.Total, *lookup.Total)
+
+	q.Source = source.ID
+	assert.Equal(t, 2, d.QueryBoard(t.Context(), q).Total)
+	source.Available = false
+	d.publishRemote(source, nil)
+	assert.Zero(t, d.QueryBoard(t.Context(), q).Total)
+}
+
+func TestBoardQueryServerRetry(t *testing.T) {
+	d := &Daemon{}
+	d.cfg.Store(&config.Config{})
+	for _, name := range []string{"studio", "linux"} {
+		d.publishRemote(web.TicketSourceInfo{ID: "server-" + name, Kind: "server", Name: name}, nil)
+	}
+	for _, source := range []string{"primary", "server-studio", ""} {
+		d.QueryBoard(t.Context(), web.BoardQueryRequest{View: "desktop", Source: source, Retry: true})
+		for _, b := range d.remoteBoards() {
+			var requested bool
+			select {
+			case <-b.retry:
+				requested = true
+			default:
+			}
+			assert.Equal(t, source == "" || source == b.source.ID, requested, "source %q, server %q", source, b.source.ID)
+		}
+	}
+}
+
+func TestBoardQueryServerCannotSatisfyLocalDependency(t *testing.T) {
+	h := newHarness(t)
+	h.writeTicket("dep-a.md", h.depTaskMD("dep-a", "todo", "2026-01-02T00:00:00Z", "dep-b"))
+	d := h.newDaemon(h.cfg)
+	require.NoError(t, d.initialScan(h.tasksDir))
+	source := web.TicketSourceInfo{ID: "server-studio", Kind: "server", Name: "Studio", Available: true}
+	d.publishRemote(source, map[string]web.TicketInfo{"dep-b": {ID: "dep-b", Source: source.ID, Status: "done", Kontora: true}})
+	d.reconcileSecondaryDependencies()
+	res := d.QueryBoard(t.Context(), web.BoardQueryRequest{View: "desktop", Windows: []web.BoardWindow{{Column: "in_progress", Limit: 5}}})
+	assert.Equal(t, 1, res.Columns["done"].Total)
+	require.Len(t, res.Windows[0].Tickets, 1)
+	assert.False(t, res.Windows[0].Tickets[0].Ready)
+	assert.Equal(t, []string{"dep-b"}, res.Windows[0].Tickets[0].Blockers)
+	assert.Empty(t, d.queuedIDs())
+}
+
 func TestBoardColumnOrderWaitingTimestampFallback(t *testing.T) {
 	epoch := time.UnixMilli(0)
 	for _, tc := range []struct {

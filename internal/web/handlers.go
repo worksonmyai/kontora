@@ -106,7 +106,9 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSkip(w http.ResponseWriter, r *http.Request) {
-	s.handleStageChange(w, r, nil)
+	handleStageChange(w, r, func(id, expectedKind string) (TicketInfo, error) {
+		return s.svc.ChangeTicketStage(id, nil, expectedKind)
+	})
 }
 
 func (s *Server) handleSetStage(w http.ResponseWriter, r *http.Request) {
@@ -122,16 +124,18 @@ func (s *Server) handleSetStage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.handleStageChange(w, r, &body.Stage)
+	handleStageChange(w, r, func(id, expectedKind string) (TicketInfo, error) {
+		return s.svc.ChangeTicketStage(id, &body.Stage, expectedKind)
+	})
 }
 
-func (s *Server) handleStageChange(w http.ResponseWriter, r *http.Request, target *string) {
+func handleStageChange(w http.ResponseWriter, r *http.Request, change func(id, expectedKind string) (TicketInfo, error)) {
 	expectedKind := r.URL.Query().Get(ExpectedStagePipelineKind)
 	if expectedKind != "" && expectedKind != StagePipelineGraph && expectedKind != StagePipelineLegacy {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "expected_pipeline_kind must be graph or legacy"})
 		return
 	}
-	tkt, err := s.svc.ChangeTicketStage(r.PathValue("id"), target, expectedKind)
+	tkt, err := change(r.PathValue("id"), expectedKind)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -298,8 +302,10 @@ func (s *Server) handleSetSummary(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleMove(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
+	s.handleStatusChange(w, r, s.svc.MoveTicket)
+}
 
+func (s *Server) handleStatusChange(w http.ResponseWriter, r *http.Request, move func(id, status string) error) {
 	var body struct {
 		Status string `json:"status"`
 	}
@@ -312,16 +318,7 @@ func (s *Server) handleMove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.svc.MoveTicket(id, body.Status); err != nil {
-		writeServiceError(w, err)
-		return
-	}
-	tkt, err := s.svc.GetTicket(id)
-	if err != nil {
-		writeServiceError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, tkt)
+	s.handleAction(w, r, func(id string) error { return move(id, body.Status) })
 }
 
 func (s *Server) handleListArchived(w http.ResponseWriter, _ *http.Request) {

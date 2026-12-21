@@ -537,6 +537,9 @@ type Daemon struct {
 	configWatch *configWatcher
 	scriptPaths []string
 
+	remoteMu sync.Mutex
+	remote   map[string]remoteBoard
+
 	secondaryMu     sync.Mutex
 	secondary       map[string]*secondaryCatalog
 	transferBlocked map[string]bool

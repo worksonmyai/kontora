@@ -22,6 +22,7 @@ export function kontoraSources() {
   const slots = new Map();
   const sourceSlots = new Map();
   const snapshots = new Set();
+  const configReads = new Map();
   let sourceSnapshot = null;
   let includedSources = new Set();
   let moveRunSequence = 0;
@@ -30,6 +31,7 @@ export function kontoraSources() {
 
   return {
     ticketSources: [],
+    _ownerConfigs: {},
     ticketSourcesLoaded: false,
     _machineCounts: Object.create(null),
     secondaryTickets: [],
@@ -61,6 +63,14 @@ export function kontoraSources() {
       return !!ticket?.source && ticket.source !== 'primary';
     },
 
+    isServer(ticket) {
+      return ticket?.source?.startsWith('server-') === true;
+    },
+
+    isFolder(ticket) {
+      return this.isSecondary(ticket) && !this.isServer(ticket);
+    },
+
     ticketKey(ticket) {
       if (typeof ticket === 'string') return ticket;
       return this.isSecondary(ticket) ? encodeURIComponent(ticket.source) + '/' + encodeURIComponent(ticket.id) : ticket?.id;
@@ -76,17 +86,109 @@ export function kontoraSources() {
       return !!a && !!b && this.ticketKey(a) === this.ticketKey(b);
     },
 
+    serverAPI(source) {
+      if (!source || source === 'primary') return '/api';
+      if (!this.isServer({ source })) throw new Error('Invalid ticket server');
+      return '/api/servers/' + encodeURIComponent(source);
+    },
+
+    ticketResponseMatches(ticket, data) {
+      const target = this.ticketIdentity(ticket);
+      return !!target?.id && data?.id === target.id && this.sameTicket(target, data);
+    },
+
+    ownerConfig(ticket) {
+      return this.isServer(ticket) ? this._ownerConfigs[ticket.source] || null : this.configCache;
+    },
+
+    // A reconnect can miss a settings change on any server. Reload open
+    // forms and tickets now. Other servers can wait until the next read.
+    async invalidateOwnerConfig(source) {
+      if (source === undefined) {
+        const sources = new Set([...Object.keys(this._ownerConfigs), ...configReads.keys(), this.createSource,
+          this.selectedTicket?.source, this.initForm?.source, this.runConfirmBoardTicket?.source]);
+        return Promise.all([...sources].filter(id => this.isServer({ source: id })).map(id => this.invalidateOwnerConfig(id)));
+      }
+      const ticket = { source };
+      if (!this.isServer(ticket)) return;
+      configReads.delete(source);
+      delete this._ownerConfigs[source];
+      this.syncOwnerForms?.(source);
+      if (this._appDestroyed || this.needsAuth || this.serverOffline(ticket)) return;
+      const active = () => this.createSource === source || this.selectedTicket?.source === source ||
+        (this.initModal && this.initForm.source === source) || this.runConfirmBoardTicket?.source === source;
+      if (!active()) return;
+      try {
+        await this.loadOwnerConfig(ticket);
+      } catch (e) {
+        if (!active() || this._appDestroyed || this.needsAuth) return;
+        if (this.createSource === source) this.createError = this.createUnconfirmed || e.message;
+        else if (this.initModal && this.initForm.source === source) this.initError = e.message;
+        else this.error = e.message;
+      }
+    },
+
+    async loadOwnerConfig(ticket, { fresh = false } = {}) {
+      if (!this.isServer(ticket)) return this.configCache;
+      if (this.serverOffline(ticket)) throw new Error(this.sourceName(ticket) + ' is offline.');
+      const { source } = ticket;
+      if (!fresh && configReads.has(source)) return configReads.get(source);
+      if (!fresh && this._ownerConfigs[source]) return this._ownerConfigs[source];
+      // A null entry means the form is waiting for its first settings read.
+      this._ownerConfigs[source] ??= null;
+      const current = () => configReads.get(source) === read && !this._appDestroyed && !this.needsAuth;
+      const replacement = () => this._appDestroyed || this.needsAuth ? null : configReads.get(source) || this.ownerConfig(ticket);
+      const read = this.ticketRead(signal => this.readTicketJSON(this.serverAPI(source) + '/config', signal,
+        'Could not load settings from ' + this.sourceName(ticket), current, { cache: 'no-store' }))
+        .then(config => {
+          if (!current()) return replacement();
+          const previous = this.ownerConfig(ticket);
+          this._ownerConfigs[source] = config;
+          if (!previous || previous.revision !== config.revision) this.syncOwnerForms?.(source);
+          return config;
+        }, error => {
+          if (!current()) return replacement();
+          delete this._ownerConfigs[source];
+          throw error;
+        }).finally(() => {
+          if (configReads.get(source) === read) configReads.delete(source);
+        });
+      configReads.set(source, read);
+      return read;
+    },
+
     ticketURL(ticket, suffix = '', method = 'GET') {
       var t = this.ticketIdentity(ticket);
       if (!this.isSecondary(t) && t.id === 'archived' && !suffix && method === 'GET') return '/api/ticket/archived';
-      return (this.isSecondary(t) ? '/api/sources/' + encodeURIComponent(t.source) : '/api')
+      return (this.isFolder(t) ? '/api/sources/' + encodeURIComponent(t.source) : this.serverAPI(t.source))
         + '/tickets/' + encodeURIComponent(t.id) + suffix;
     },
 
     sourceLabel(ticket, source) {
       if (!this.isSecondary(ticket)) return 'primary';
       if (source === undefined) source = this.ticketSources.find(s => s.id === ticket.source);
-      return source?.path || ticket.source;
+      return this.isServer(ticket) ? source?.name || ticket.source : source?.path || ticket.source;
+    },
+
+    hasServerSources() {
+      return this.ticketSources.some(source => source.kind === 'server');
+    },
+
+    sourceFailureMessage(source) {
+      if (source.kind !== 'server') return (source.path || source.id) + ': ' + (source.error || 'Folder unavailable');
+      const name = source.name || source.id;
+      if (source.error === 'Connecting') return `Connecting to ${name}…`;
+      return `${name} is offline. Cached cards are read-only.` + (source.error ? ' ' + source.error : '');
+    },
+
+    serverOffline(ticket) {
+      return this.isServer(ticket) && (!!ticket._boardStale || !this.sourceAvailable(ticket));
+    },
+
+    liveTicketCount(tickets = []) {
+      let count = 0;
+      for (const ticket of tickets) if (!this.serverOffline(ticket)) count++;
+      return count;
     },
 
     localMachineName(fallback = 'this machine') {
@@ -111,7 +213,7 @@ export function kontoraSources() {
     },
 
     remoteRunOwner(ticket) {
-      if (this._runOwnerIdentityStale || !this.executionActive(ticket)) return '';
+      if (this.isServer(ticket) || this._runOwnerIdentityStale || !this.executionActive(ticket)) return '';
       const local = this.localMachineName('');
       const owner = ticket.claimed_by;
       return local.trim() && owner?.trim() && owner !== local ? owner : '';
@@ -177,19 +279,20 @@ export function kontoraSources() {
 
     ticketCanEdit(ticket) {
       if (this.currentView === 'archive' && ticket?.status === 'archived') return false;
-      return !!ticket && this.sourceAvailable(ticket) && (this.isSecondary(ticket) ? ticket.can_edit === true : ticket.can_edit !== false);
+      return !!ticket && !ticket._boardStale && this.sourceAvailable(ticket) && (this.isSecondary(ticket) ? ticket.can_edit === true : ticket.can_edit !== false);
     },
 
     ticketCanControl(ticket) {
+      if (this.isServer(ticket)) return !this.serverOffline(ticket) && ticket.can_control === true;
       return !!ticket && !this.isSecondary(ticket) && ticket.can_control !== false;
     },
 
     secondaryMoveStatuses(ticket) {
-      return this.sourceAvailable(ticket) ? (ticket.move_statuses || []) : [];
+      return this.isFolder(ticket) && this.sourceAvailable(ticket) ? (ticket.move_statuses || []) : [];
     },
 
     ticketCanClaim(ticket) {
-      return this.isSecondary(ticket) && this.sourceAvailable(ticket) && !this.sourceRelationSubmitting &&
+      return this.isFolder(ticket) && this.sourceAvailable(ticket) && !this.sourceRelationSubmitting &&
         !this.lifecycleBusy(ticket) && !this.lifecycleNeedsReconciliation(ticket) && ticket.can_claim === true;
     },
 
@@ -198,7 +301,7 @@ export function kontoraSources() {
     },
 
     editorCanEdit(ticket = this.selectedTicket) {
-      return this.ticketCanEdit(ticket) && (this.isSecondary(ticket) || (!this.executionActive(ticket) && ['open', 'todo', 'paused'].concat(this.configCache?.custom_statuses || []).includes(ticket.status)));
+      return this.ticketCanEdit(ticket) && (this.isFolder(ticket) || (!this.executionActive(ticket) && ['open', 'todo', 'paused'].concat(this.ownerConfig(ticket)?.custom_statuses || []).includes(ticket.status)));
     },
 
     allBoardTickets() {
@@ -282,19 +385,19 @@ export function kontoraSources() {
       sourceSnapshot = snapshot;
       const current = () => sourceSnapshot === snapshot && !this._appDestroyed && !this.needsAuth;
       try {
-        const catalog = await this.ticketRead(signal => this.readTicketJSON('/api/ticket-sources', signal, 'Failed to load ticket folders', current));
+        const catalog = await this.ticketRead(signal => this.readTicketJSON('/api/ticket-sources', signal, 'Failed to load ticket sources', current));
         if (!current()) return;
         const secondary = catalog.filter(source => source.id !== 'primary');
         this.ticketSources = catalog;
         this.sourcesError = null;
-        // Names can update while a folder read is pending. Keep the last ticket
-        // list visible until the new list snapshot is ready to reconcile.
+        // Machine names can change before the new ticket lists arrive.
         this.scheduleBoardFlush();
-        const folders = await Promise.all(secondary.map(async source => {
+        const lists = await Promise.all(secondary.map(async source => {
           if (!source.available) return { source, rows: null };
           try {
-            const list = await this.ticketRead(signal => this.readTicketJSON('/api/sources/' + encodeURIComponent(source.id) + '/tickets?archived=' + archived,
-              signal, 'Failed to load folder tickets', current));
+            const id = encodeURIComponent(source.id);
+            const url = source.kind === 'server' ? `/api/servers/${id}/tickets` : `/api/sources/${id}/tickets?archived=${archived}`;
+            const list = await this.ticketRead(signal => this.readTicketJSON(url, signal, 'Failed to load tickets', current));
             snapshot.replies.add(source.id);
             return { source, count: list.archived_count, rows: list.tickets.map(t => this.boardEntry({ ...t, source: source.id })) };
           } catch (e) {
@@ -308,13 +411,13 @@ export function kontoraSources() {
         if (!current()) return;
         this.ticketSourcesLoaded = true;
         const selected = this.selectedTicket;
-        const failed = new Set(folders.filter(folder => folder.rows === null).map(folder => folder.source.id));
+        const failed = new Set(lists.filter(list => list.rows === null).map(list => list.source.id));
         const retained = this.secondaryTickets.filter(t => this.sourceInCatalog(t) &&
           (!exclude || t.status !== 'archived' || failed.has(t.source)));
         const counts = Object.create(null);
         const included = new Set();
-        for (const { source, rows, count } of folders) {
-          if (rows && exclude) {
+        for (const { source, rows, count } of lists) {
+          if (rows && exclude && source.kind !== 'server') {
             // The count misses archive moves from rows the response still lists.
             // It also misses moves from rows reported as non-archived after the response.
             counts[source.id] = count;
@@ -335,8 +438,8 @@ export function kontoraSources() {
         for (const ticket of snapshot.archivedUpdates.values()) {
           if (this.sourceInCatalog(ticket) && !failed.has(ticket.source)) retained.push(ticket);
         }
-        this.secondaryTickets = this._mergeSnapshot(folders.flatMap(folder => folder.rows || [])
-          .concat(retained.filter(t => failed.has(t.source))), retained, touched);
+        const stale = retained.filter(t => failed.has(t.source)).map(t => this.isServer(t) ? { ...t, _boardStale: true } : t);
+        this.secondaryTickets = this._mergeSnapshot(lists.flatMap(list => list.rows || []).concat(stale), retained, touched);
         if (this.sourceFilter && this.sourceFilter !== 'primary' && !this.ticketSources.some(source => source.id === this.sourceFilter)) this.sourceFilter = '';
         this._indexSecondary();
         if (this.isSecondary(selected) && !this.sourceInCatalog(selected)) this.closeDetail();
@@ -354,9 +457,9 @@ export function kontoraSources() {
       }
     },
 
-    applySecondaryUpdate(ticket) {
+    applySecondaryUpdate(ticket, { cardOnly = false } = {}) {
       if (!this.isSecondary(ticket)) return;
-      this._noteReconcileTicket?.(ticket);
+      if (!cardOnly) this._noteReconcileTicket?.(ticket);
       this._touchTicket(ticket);
       const key = this.ticketKey(ticket);
       const idx = this.secondarySlot(ticket);
@@ -388,13 +491,14 @@ export function kontoraSources() {
         } else this.secondaryTickets[idx] = this.boardEntry(ticket);
       }
       if (this.sameTicket(this.selectedTicket, ticket)) {
+        this._selectedTicketUpdateSeq++;
+        if (cardOnly) return;
         if (this.editing && this.sourceAvailable(ticket) && !this.editorCanEdit(ticket)) {
           this.closeAgentPickerHost('edit');
           this.flushEditSave();
           this.editing = false;
           this.editingBody = false;
         }
-        this._selectedTicketUpdateSeq++;
         this.selectedTicket = this._mergeDetailProjection(this.selectedTicket, ticket);
       }
     },
@@ -430,7 +534,7 @@ export function kontoraSources() {
 
     async saveSourceRelation() {
       var ticket = this.selectedTicket;
-      if (!this.isSecondary(ticket) || !this.ticketCanEdit(ticket) || this.sourceRelationSubmitting) return false;
+      if (!this.isFolder(ticket) || !this.ticketCanEdit(ticket) || this.sourceRelationSubmitting) return false;
       var draft = this.sourceRelationDraft(ticket);
       var ids = draft.targets.split(/[\s,]+/).filter(Boolean);
       var action = draft.action;

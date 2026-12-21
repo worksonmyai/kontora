@@ -171,6 +171,7 @@ function drainTerminalFrames(term, queue) {
 
 const terminalRendererKey = 'kontora-terminal-renderer';
 const terminalSuspendDelay = 60000;
+const terminalDisconnected = 'Terminal disconnected. Retry to reconnect.';
 
 function storedTerminalRenderer() {
   try { return localStorage.getItem(terminalRendererKey) === 'dom' ? 'dom' : 'auto'; } catch (e) { return 'auto'; }
@@ -282,6 +283,7 @@ export function kontoraTerminal() {
     },
 
     terminalVisibilityChanged() {
+      if (!document.hidden) this.resumeSuspendedOutput?.();
       if (this.outputTab() !== 'session') return;
       if (document.hidden) {
         this.scheduleTerminalSuspend();
@@ -337,7 +339,8 @@ export function kontoraTerminal() {
     },
 
     terminalCurrentActivityAvailable() {
-      return !!this.outputSubject() && this.outputSubject().kind !== 'automation' && !!this.runningRun();
+      const subject = this.outputSubject();
+      return !!subject && subject.kind !== 'automation' && !this.serverOffline(subject) && !!this.runningRun();
     },
 
     openCurrentTerminalActivity() {
@@ -357,7 +360,7 @@ export function kontoraTerminal() {
 
     _syncTerminalHistory(term) {
       if (termState.term !== term || !termState.historyReady || !this.terminalOpen || this._appDestroyed
-        || this.terminalSubjectKey !== this.outputSubjectKey()) return;
+        || !this._terminalOwnerCurrent()) return;
       var state = terminalHistoryState(term);
       termState.historyPublished = state.key;
       this.terminalBufferType = state.type;
@@ -412,7 +415,7 @@ export function kontoraTerminal() {
           rendered.dispose();
           if (termState.term !== term || termState.resetRenderDisposable !== rendered) return;
           termState.resetRenderDisposable = null;
-          if (this.terminalOpen && this._terminalSeq === terminalSeq) term.element.style.visibility = '';
+          if (this.terminalOpen && this._terminalSeq === terminalSeq && this._terminalOwnerCurrent(subjectKey)) term.element.style.visibility = '';
         });
         termState.resetRenderDisposable = rendered;
       });
@@ -542,9 +545,14 @@ export function kontoraTerminal() {
       termState.historyHost = container;
     },
 
-    outputSubjectKey() {
-      const subject = this.outputSubject();
+    outputSubjectKey(subject = this.outputSubject()) {
       return subject ? (subject.kind === 'automation' ? 'automation:' + subject.id + ':' + subject.n : (subject.source || 'primary') + ':' + subject.id) : null;
+    },
+
+    // Keep the draft key while a server is offline, but stop using its socket.
+    _terminalOwnerCurrent(key = this.terminalSubjectKey) {
+      const subject = this.outputSubject();
+      return !!key && key === this.terminalSubjectKey && key === this.outputSubjectKey(subject) && !this.serverOffline(subject);
     },
 
     terminalKeys: [
@@ -583,11 +591,14 @@ export function kontoraTerminal() {
       var term = termState.term;
       var ws = termState.ws;
       var inputSeq = termState.inputSeq;
-      term.paste(clean);
+      const subjectKey = this.terminalSubjectKey;
+      const current = () => termState.term === term && termState.ws === ws && termState.inputSeq === inputSeq
+        && ws.readyState === WebSocket.OPEN && this._terminalOwnerCurrent(subjectKey);
+      if (queueGuardedTerminalInput(term, ws, current, () => term.paste(clean)) !== 'queued') return false;
       pendingComposeEnters.set(ws, (pendingComposeEnters.get(ws) || 0) + 1);
       setTimeout(() => {
         try {
-          if (termState.term === term && termState.ws === ws && termState.inputSeq === inputSeq) this.sendTerminalKey('\r');
+          if (current()) this.sendTerminalKey('\r');
         } finally {
           var remaining = pendingComposeEnters.get(ws) - 1;
           if (remaining) pendingComposeEnters.set(ws, remaining);
@@ -610,7 +621,7 @@ export function kontoraTerminal() {
       const navigation = this._navigationSeq;
       const current = () => !this._appDestroyed && this.terminalOpen && this.terminalWanted()
         && this._terminalSeq === terminalSeq && this._ticketDetailSeq === detailSeq && this._navigationSeq === navigation
-        && this.terminalSubjectKey === subjectKey && this.outputSubjectKey() === subjectKey
+        && this._terminalOwnerCurrent(subjectKey)
         && termState.term === term && termState.ws === ws && termState.streamSeq === streamSeq && termState.inputSeq === inputSeq
         && this.terminalRW && this.terminalConnected && ws.readyState === WebSocket.OPEN && isCurrent() === true;
 
@@ -632,7 +643,7 @@ export function kontoraTerminal() {
     outputSubject() {
       if (this.currentView === 'automations') return this.automationsOutputSubject();
       var subject = this.selectedTicket || this.selectedEpic;
-      return subject && !this.isSecondary(subject) && (subject.kind !== 'epic' || this.epicIsAgent(subject)) ? subject : null;
+      return subject && !this.isFolder(subject) && (subject.kind !== 'epic' || this.epicIsAgent(subject)) ? subject : null;
     },
 
     outputTab() {
@@ -665,10 +676,10 @@ export function kontoraTerminal() {
       if (backgroundSession && document.hidden && backgroundSession === this.outputSubjectKey()) return;
       backgroundSession = null;
       var seq = ++this._terminalSeq;
-      var ticketId = this.outputSubjectKey();
+      const subjectKey = this.outputSubjectKey();
       const mobile = this.isMobile;
-      const wanted = () => !this._appDestroyed && this.isMobile === mobile && this.terminalWanted() && this.outputSubjectKey() === ticketId;
-      this.terminalSubjectKey = ticketId;
+      const wanted = () => !this._appDestroyed && this.isMobile === mobile && this.terminalWanted() && this._terminalOwnerCurrent(subjectKey);
+      this.terminalSubjectKey = subjectKey;
       this.terminalError = null;
       this.terminalOpen = true;
       this._terminalOpening = true;
@@ -891,6 +902,8 @@ export function kontoraTerminal() {
 
     _connectWs(seq) {
       if (this._terminalSeq !== seq || !this.terminalOpen || !termState.term) return;
+      const subject = this.outputSubject();
+      if (!this._terminalOwnerCurrent() || !this.executionActive(subject)) return this.closeTerminal();
       this.cancelTerminalSuspend();
       var streamSeq = ++termState.streamSeq;
       termState.moreHistory = false;
@@ -901,7 +914,6 @@ export function kontoraTerminal() {
         termState.inputDisposable.dispose();
         termState.inputDisposable = null;
       }
-      if (!this.executionActive(this.outputSubject())) return;
       // Whoever asked for a stream gets exactly one. Without this, a read-write
       // toggle landing before _connectTerminal's requestAnimationFrame orphans
       // the socket it opened, and its kontora-view session outlives the page.
@@ -913,15 +925,13 @@ export function kontoraTerminal() {
       var self = this;
       var term = termState.term;
       var rw = this.terminalRW;
+      const server = this.isServer(subject);
+      const subjectKey = this.terminalSubjectKey;
       // Received frames survive socket closure, but not a new stream or navigation.
-      var ownsOutput = function() {
-        return self._terminalSeq === seq && self.terminalOpen && termState.streamSeq === streamSeq && termState.term === term;
-      };
-      var current = function() {
-        return ownsOutput() && termState.ws === ws;
-      };
-      var subject = self.outputSubject();
-      var subjectKey = self.outputSubjectKey();
+      const ownsStream = () => self._terminalSeq === seq && self.terminalOpen
+        && termState.streamSeq === streamSeq && termState.term === term;
+      const ownsOutput = () => ownsStream() && self._terminalOwnerCurrent(subjectKey);
+      const current = () => termState.ws === ws && ownsOutput();
       var paneStream = subject.kind !== 'automation';
       // A retained pane grid can belong to a peer. Ask for this host's size so
       // the server does not snapshot once for the URL and again on open.
@@ -930,7 +940,9 @@ export function kontoraTerminal() {
       var rows = host ? host.rows : term.rows;
       termState.requestedDimensions = { cols: cols, rows: rows };
       var proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-      var path = paneStream ? '/ws/terminal/' + encodeURIComponent(subject.id) : '/ws/automations/' + encodeURIComponent(subject.id) + '/' + subject.n;
+      const path = server ? this.ticketURL(subject, '/terminal')
+        : paneStream ? '/ws/terminal/' + encodeURIComponent(subject.id)
+        : '/ws/automations/' + encodeURIComponent(subject.id) + '/' + subject.n;
       var url = proto + '//' + location.host + path
         + '?cols=' + cols + '&rows=' + rows + (paneStream ? '&stream=pane' : '') + (rw ? '&rw=1' : '');
       var ws = new WebSocket(url);
@@ -939,10 +951,7 @@ export function kontoraTerminal() {
       let pendingReset = null;
       let offset = 0;
       ws.onmessage = function(e) {
-        if (!current() || self.outputSubjectKey() !== subjectKey) {
-          ws.close();
-          return;
-        }
+        if (!current()) return ws.close();
         if (typeof e.data === 'string') {
           var frame;
           try { frame = JSON.parse(e.data); } catch (err) { return; }
@@ -972,7 +981,8 @@ export function kontoraTerminal() {
         }
       };
       ws.onopen = function() {
-        if (!current() || ws.readyState !== WebSocket.OPEN) return;
+        if (!current()) return ws.close();
+        if (ws.readyState !== WebSocket.OPEN) return;
         self.terminalConnected = true;
         self.terminalError = null;
         if (!paneStream) termState.fit.fit();
@@ -988,16 +998,15 @@ export function kontoraTerminal() {
         if (globalThis.document?.hidden) self.scheduleTerminalSuspend();
       };
       var disconnected = function() {
-        if (!current()) return;
+        if (!ownsStream() || termState.ws !== ws) return;
+        if (self.outputSubjectKey() !== subjectKey) return self.closeTerminal();
         self.cancelTerminalSuspend();
         termState.ws = null;
         self._cancelTerminalHistoryGesture();
         self.terminalConnected = false;
-        self.terminalError = 'Terminal disconnected. Retry to reconnect.';
-        if (self.isMobile || termState.mobile) {
-          self.mobileResetTerminalInput();
-          self.terminalRW = false;
-        }
+        self.terminalError = terminalDisconnected;
+        if (self.isMobile || termState.mobile) self.mobileResetTerminalInput();
+        if (self.isMobile || termState.mobile || server) self.terminalRW = false;
         self._setTerminalInput(false);
         if (termState.inputDisposable) {
           termState.inputDisposable.dispose();
@@ -1016,8 +1025,7 @@ export function kontoraTerminal() {
             ws.send(frame);
             return;
           }
-          if (attempt.term !== term || attempt.ws !== ws || attempt.result !== 'blocked'
-            || self.outputSubjectKey() !== subjectKey || !attempt.current()) return;
+          if (attempt.term !== term || attempt.ws !== ws || attempt.result !== 'blocked' || !attempt.current()) return;
           if (attempt.bracketedPaste !== null && data !== attempt.bracketedPaste) {
             attempt.result = 'multiline-unavailable';
             return;
@@ -1096,6 +1104,12 @@ export function kontoraTerminal() {
     },
 
     closeTerminal() {
+      // The board can report an offline server before the socket closes. Keep
+      // Retry available when the server returns, even if onclose never runs.
+      if (this.terminalOpen && !this._terminalOwnerCurrent()) {
+        if (this.terminalSubjectKey === this.outputSubjectKey()) this.terminalError = terminalDisconnected;
+        this.terminalRW = false;
+      }
       backgroundSession = null;
       this._terminalSeq++;
       this._terminalOpening = false;
@@ -1115,6 +1129,8 @@ export function kontoraTerminal() {
     },
 
     setTerminalRW(enabled) {
+      if (this.terminalOpen && !this._terminalOwnerCurrent()) return this.closeTerminal();
+      if (enabled && this.serverOffline(this.outputSubject())) return;
       this._cancelTerminalHistoryGesture();
       if (!enabled && (this.isMobile || termState.mobile)) this.mobileResetTerminalInput();
       if (this.terminalRW === enabled) return;
@@ -1142,7 +1158,7 @@ export function kontoraTerminal() {
     },
 
     refitTerminal() {
-      if (!termState.term || !termState.fit || !this.terminalOpen) return;
+      if (!termState.term || !termState.fit || !this.terminalOpen || !this._terminalOwnerCurrent()) return;
       var dimensions = this._terminalHostDimensions();
       if (!dimensions) return;
       var automation = this.outputSubject()?.kind === 'automation';

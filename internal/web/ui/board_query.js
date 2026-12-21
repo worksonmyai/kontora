@@ -97,7 +97,7 @@ export function kontoraBoardQuery() {
       if (this.boardQueryDirty || key !== accepted?.key) this.invalidateBoardQuery({ navigation });
     },
 
-    invalidateBoardQuery({ navigation = false } = {}) {
+    invalidateBoardQuery({ navigation = false, sourcesChanged = false } = {}) {
       revision++;
       this.boardQueryDirty = true;
       const plan = this.scopedBoardPlan();
@@ -137,7 +137,8 @@ export function kontoraBoardQuery() {
         firstRead = null;
         return;
       }
-      if (firstRead && firstRead.key !== plan?.key) firstRead.controller.abort(new Error('Board changed'));
+      // A first page from before a disconnect would discard the cards on later pages before we can mark them stale.
+      if (firstRead && (sourcesChanged || firstRead.key !== plan?.key)) firstRead.controller.abort(new Error('Board changed'));
       this._queueScopedBoardRefresh();
     },
 

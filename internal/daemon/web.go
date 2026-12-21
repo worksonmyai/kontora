@@ -64,6 +64,8 @@ func (d *Daemon) startWebServer(cfg config.Web, pocketID *web.PocketID) (func(),
 	if pocketID != nil {
 		options = append(options, web.WithPocketID(pocketID))
 	}
+	startup := d.config()
+	options = append(options, web.WithPeers(startup.RemoteAccess, startup.RemoteServers))
 	srv, err := web.New(d, d.broker, cfg.Host, cfg.Port, d.webListenerToken(), cfg.AllowedHosts, d.tmuxSession, d.log, options...)
 	if err != nil {
 		// Not transient: the UI baked into this binary does not compile,
@@ -76,6 +78,7 @@ func (d *Daemon) startWebServer(cfg config.Web, pocketID *web.PocketID) (func(),
 		d.log.Warn("web server failed to listen, continuing without it", "err", err)
 		return func() {}, nil
 	}
+	stopRemote := d.startRemoteServers(srv, startup.RemoteServers)
 	addr := srv.Addr()
 	d.webAddr.Store(&addr)
 	for _, bound := range srv.Addrs() {
@@ -83,6 +86,7 @@ func (d *Daemon) startWebServer(cfg config.Web, pocketID *web.PocketID) (func(),
 	}
 	return func() {
 		d.webAddr.Store(nil)
+		stopRemote()
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(ctx)

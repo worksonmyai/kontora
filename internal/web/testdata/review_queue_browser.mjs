@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { expect } from 'playwright/test';
-import { deferred, detailPath, source, stamp, ticket } from './browser_fixture.mjs';
+import { deferred, detailPath, openTicket, source, stamp, ticket } from './browser_fixture.mjs';
 
 const view = { plugin: 'example', id: 'review', kind: 'human_review_queue', label: 'Review outcomes' };
 const chooserName = 'Review views';
@@ -50,6 +50,42 @@ async function open(page) {
 
 export function registerReviewQueueTests(test, withPage) {
   for (const [platform, width] of layouts) {
+    test(`individual server review on ${platform} requires a new decision after an edit`, async t => {
+      const server = { id: 'server-studio', kind: 'server', name: 'Studio', available: true };
+      const local = review('kon-shared', 'Local ticket');
+      const studio = review(local.id, 'Studio ticket', { source: server.id, final_summary: 'First result', review_revision: 'first' });
+      const path = detailPath(server.id, studio.id) + '/review-complete';
+      const phone = platform === 'phone';
+      await withPage(t, width, 'light', async (page, fixture) => {
+        await openTicket(page, studio.id, server.id);
+        const header = phone ? page.locator('.mobile-ticket-status-line') : page.getByRole('banner');
+        await header.getByRole('button', { name: /Set status$/ }).click();
+        const picker = phone ? dialogFor(page, 'Set status') : page.getByRole('menu', { name: 'Move to' });
+        await expect(picker).toBeVisible();
+        await expect(picker.getByText('Done', { exact: true })).toHaveCount(0);
+        await page.keyboard.press('Escape');
+        await button(page, 'Review outcome').click();
+        const dialog = dialogFor(page, 'Review on Studio');
+        await expect(dialog).toBeInViewport({ ratio: 1 });
+        await expect(button(dialog, 'Skip')).toHaveCount(0);
+        await expect(outcome(dialog, studio)).toBeVisible();
+        Object.assign(fixture.records.get(`${server.id}/${studio.id}`), { final_summary: 'Updated result', review_revision: 'updated' });
+        await markDone(dialog).click();
+        await expect(dialog.getByRole('alert')).toHaveText(/stale/);
+        await expect(markDone(dialog)).toHaveCount(0);
+        await button(dialog, 'Review again').click();
+        await expect(dialog.getByText('Updated result')).toBeVisible();
+        assert.deepEqual(fixture.reviewCompletions, [{ path, body: { review_revision: 'first' } }]);
+        fixture.behavior.reviewTransportFailures.set(path, 'after-write');
+        await markDone(dialog).click();
+        await expect(dialog).toBeHidden();
+        await expect.poll(() => page.evaluate(() => Alpine.$data(document.body).selectedTicket.status)).toBe('done');
+        assert.deepEqual(fixture.reviewCompletions, ['first', 'updated'].map(review_revision => ({ path, body: { review_revision } })));
+        assert.deepEqual(fixture.mutations.map(m => m.path), [path]);
+        assert.equal(fixture.records.get(`primary/${local.id}`).status, column);
+      }, { ...options([local, studio], []), ticketSources: [server] });
+    });
+
     test(`review queue keeps the filtered ${platform} scope in one ID snapshot and reviews a fixed list`, async t => {
       const phone = platform === 'phone';
       // The queue must include tickets beyond the largest board window.

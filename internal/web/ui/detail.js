@@ -76,7 +76,8 @@ export function kontoraDetail() {
     sessionFocus: sessionPreference(SESSION_FOCUS_PREF),
 
     desktopSessionActive() {
-      return !this.isMobile && this.boardDetailOpen() && this.activeTab === 'session' && !this.isSecondary(this.selectedTicket);
+      return !this.isMobile && this.boardDetailOpen() && this.activeTab === 'session' &&
+        !this.isFolder(this.selectedTicket) && !this.serverOffline(this.selectedTicket);
     },
     sessionFocused() {
       return this.sessionFocus && this.desktopSessionActive();
@@ -138,7 +139,7 @@ export function kontoraDetail() {
       const url = this.ticketURL(identity) + (view ? '?view=' + view : '');
       if (view) options.priority = 'high';
       const full = await this.readTicketJSON(url, signal, message, current, options);
-      if (full?.id !== identity.id || !this.sameTicket(full, identity)) {
+      if (!this.ticketResponseMatches(identity, full)) {
         throw new Error('The ticket lookup returned a different ticket.');
       }
       if (view && !full.document_deferred && typeof full.body !== 'string' &&
@@ -275,7 +276,9 @@ export function kontoraDetail() {
       // then dropping it, keeps a pending debounce or a later flush from writing
       // that body onto the ticket being opened. startEditing re-arms it below.
       var releasedEditor = this.ticketKey(this.selectedTicket);
+      this.closeAgentPickerHost?.('edit');
       this.flushEditSave();
+      this.editSubmitting = false;
       this.editing = false;
       this.editingBody = false;
       this._releaseEditorBody();
@@ -288,6 +291,7 @@ export function kontoraDetail() {
       this._resetTicketCost();
       this.setStageOpen = false;
       this.scheduleEditing = false;
+      this.scheduleSubmitting = this.lifecyclePending?.[this.ticketKey(ticket)] === 'schedule';
       this.scheduleError = null;
       // The draft holds the previous ticket's statuses, and the editor saves on
       // every click, so leaving it open would write them onto the new one.
@@ -298,6 +302,7 @@ export function kontoraDetail() {
       this.closeRunSettings?.();
       this.resetChanges();
       this.detailMenuOpen = false;
+      this.deleteModal = false;
       if (this.runConfirmOpen) this.closeRunConfirm(false);
       if (this.moveRunTicket) this.closeMoveRun(false);
       this.collapsedStages = {};
@@ -315,7 +320,7 @@ export function kontoraDetail() {
       // Do not inherit a previous ticket's Terminal while the new one is
       // hydrating. restoreDetailView still takes precedence over the default.
       const phoneTicketDefault = this.isMobile && ticket.kind !== 'epic';
-      if (phoneTicketDefault) {
+      if (phoneTicketDefault || this.isServer(ticket) || this.isServer(this.selectedTicket)) {
         this.activeTab = 'ticket';
         this.detailTab = 'ticket';
       }
@@ -336,18 +341,27 @@ export function kontoraDetail() {
       hydration = opening;
       try {
         const loading = this.ticketRead(async signal => {
+          if (this.serverOffline(ticket)) {
+            this.ticketDetailRefreshError = `${this.sourceName(ticket)} is offline. This ticket is read-only.`;
+            return;
+          }
           if (waitForEditor) await this._waitEditorSaves(key);
           const waitForNotes = this._noteHasTail?.(key);
           if (waitForNotes) await this._noteWaitForTail(key);
           // Capture after the accepted tail: it may have adopted a newer snapshot
           // during close/reopen. Leaving never waits for conversation writes.
+          let settings;
           while (mine() && !signal.aborted) {
             const updateSeq = this._selectedTicketUpdateSeq;
             let full;
             try {
-              full = lookup ? ticket :
-                await this.readExactTicket(ticket, signal, 'Failed to load ticket details',
+              const read = lookup && opening.update === updateSeq ? ticket :
+                this.readExactTicket(ticket, signal, 'Failed to load ticket details',
                   () => mine() && updateSeq === this._selectedTicketUpdateSeq, { view: this.ticketOpeningView?.(ticket) });
+              // A card can invalidate the document while owner settings are still loading.
+              if (this.isServer(ticket)) settings ||= this._loadDetailSettings(ticket);
+              full = await read;
+              if (settings) await settings;
             } catch (e) {
               if (!signal.aborted && mine()) {
                 if (updateSeq !== this._selectedTicketUpdateSeq) continue;
@@ -396,7 +410,7 @@ export function kontoraDetail() {
           this.fetchChain(ticket.id, opening.controller.signal, lookup?.chain);
           opening.chainSeq = this._chainSeq;
           if (this.canCompareChanges()) {
-            this.fetchChanges(ticket.id, opening.controller.signal, lookup?.changes);
+            this.fetchChanges(key, opening.controller.signal, lookup?.changes);
             opening.changesSeq = this._ticketChangesSeq;
           }
         }
@@ -415,11 +429,12 @@ export function kontoraDetail() {
         this.resetChanges();
         return;
       }
-      if (this.runSettingsShown?.()) this._activateTicketPane('run-settings');
-      if (this.isSecondary(this.selectedTicket)) {
+      const edit = !this.isServer(ticket) || (!!this.ownerConfig(ticket) && !this.ticketDetailRefreshError);
+      if (this.runSettingsShown?.()) this._activateTicketPane('run-settings', { edit });
+      if (this.isFolder(this.selectedTicket) || (this.isServer(ticket) && this.ticketDetailRefreshError)) {
         this.activeTab = 'ticket';
         this.detailTab = 'ticket';
-        if (!this.pauseMessage) await this._activateTicketPane('ticket');
+        if (!this.pauseMessage) await this._activateTicketPane('ticket', { edit });
         if (!mine()) return;
         await this.restoreDetailView();
         if (!mine()) return;
@@ -429,17 +444,17 @@ export function kontoraDetail() {
       // An event or a full refresh can overtake the opening reads. Keep any newer
       // request that the event or an explicit tab switch already started.
       const stale = opening.controller.signal.aborted || opening.update !== this._selectedTicketUpdateSeq;
-      if (pendingWrite || (stale && opening.costSeq === this._ticketCostSeq)) this.fetchTicketCost(this.selectedTicket.id);
-      if (this.selectedTicket.id && (opening.chainSeq === undefined || (stale && opening.chainSeq === this._chainSeq))) {
-        this.fetchChain(this.selectedTicket.id);
+      if (!this.isSecondary(ticket)) {
+        if (pendingWrite || (stale && opening.costSeq === this._ticketCostSeq)) this.fetchTicketCost(ticket.id);
+        if (ticket.id && (opening.chainSeq === undefined || (stale && opening.chainSeq === this._chainSeq))) {
+          this.fetchChain(ticket.id);
+        }
       }
       if (stale && opening.changesSeq === this._ticketChangesSeq) this.resetChanges();
-      if (this.selectedTicket.id && this.canCompareChanges() && !this.ticketChangesOwner) {
-        this.fetchChanges(this.selectedTicket.id);
-      }
+      if (key && this.canCompareChanges() && !this.ticketChangesOwner) this.fetchChanges(key);
       const explicitPane = this._notesDetailSeq === detailSeq || this._descriptionDetailSeq === detailSeq ||
         (phoneTicketDefault && this.isMobile && this.detailTab !== 'ticket' && this.executionActive(this.selectedTicket));
-      if (explicitPane) this._activateTicketPane(this.detailMode());
+      if (explicitPane) this._activateTicketPane(this.detailMode(), { edit });
       // Both tab handlers normally refresh Changes. Restoration uses the sidebar's
       // opening read, even if it already finished or failed.
       const restore = () => {
@@ -472,7 +487,7 @@ export function kontoraDetail() {
         this.activeTab = 'ticket';
         this.detailTab = 'ticket';
       }
-      this._activateTicketPane(this.detailMode());
+      this._activateTicketPane(this.detailMode(), { edit });
       this.writeHash();
     },
 
@@ -676,11 +691,11 @@ export function kontoraDetail() {
     },
 
     canCompareChanges(ticket = this.selectedTicket) {
-      return !this.isSecondary(ticket) && !!ticket?.path && !!ticket.branch;
+      return !!ticket?.path && !!ticket.branch && !this.isFolder(ticket) && !this.serverOffline(ticket);
     },
 
     changesOwner(ticket) {
-      if (!ticket || this.isSecondary(ticket)) return null;
+      if (!ticket || this.isFolder(ticket) || this.serverOffline(ticket)) return null;
       return JSON.stringify([this.ticketKey(ticket), ticket.path || '', ticket.branch || '', ticket.base_branch || '']);
     },
 
@@ -688,18 +703,19 @@ export function kontoraDetail() {
       const owner = this.changesOwner(this.selectedTicket);
       const changed = owner !== previousOwner || (this.ticketChangesOwner !== null && this.ticketChangesOwner !== owner);
       if (changed) this.resetChanges();
-      if ((changed || refresh) && !this.detailLoading && !this.archiveDetailLoading && this.canCompareChanges()) {
-        this.fetchChanges(this.selectedTicket.id);
+      const missing = this.isServer(this.selectedTicket) && !this.ticketChangesOwner;
+      if ((changed || refresh || missing) && !this.detailLoading && !this.archiveDetailLoading && this.canCompareChanges()) {
+        this.fetchChanges(this.ticketKey(this.selectedTicket));
       }
     },
 
     // A slow read may not complete a newer read's loading state,
     // even for the same ticket or after close/reopen.
-    async fetchChanges(id, signal, openingResponse) {
+    async fetchChanges(key, signal, openingResponse) {
       var t = this.selectedTicket;
-      if (!t || t.id !== id || this.isSecondary(t) || this.needsAuth || this._appDestroyed) return false;
+      if (!this.sameTicket(t, key) || this.isFolder(t) || this.serverOffline(t) || this.needsAuth || this._appDestroyed) return false;
       if (restoringDetail === this._ticketDetailSeq) return false;
-      if (t.status === 'human_review' && !this.canCompareChanges(t)) {
+      if ((this.isServer(t) || t.status === 'human_review') && !this.canCompareChanges(t)) {
         this.resetChanges();
         return false;
       }
@@ -714,7 +730,7 @@ export function kontoraDetail() {
       this.ticketChangesLoading = true;
       this.ticketChangesError = null;
       try {
-        const res = await (openingResponse ?? fetch('/api/tickets/' + encodeURIComponent(id) + '/changes', { signal }));
+        const res = await (openingResponse ?? fetch(this.ticketURL(t, '/changes'), { signal }));
         if (!mine()) return false;
         if (res?.status === 401) {
           this.requireBoardSignIn(res);
@@ -727,7 +743,9 @@ export function kontoraDetail() {
         }
         var changes = await res.json();
         if (!mine()) return false;
-        if (openingResponse && this.changesOwner(changes) !== owner) {
+        if ((openingResponse && this.changesOwner(changes) !== owner) ||
+            (this.isServer(t) && changes.branch && changes.branch !== t.branch)) {
+          this.ticketChanges = null;
           this.ticketChangesError = 'The ticket changed. Refresh the ticket to compare its branches.';
           return false;
         }
@@ -783,7 +801,7 @@ export function kontoraDetail() {
 
     currentTicketCost() {
       var cost = this.ticketCost;
-      return cost && cost.id === this.selectedTicket?.id ? cost : null;
+      return cost && this.sameTicket(cost, this.selectedTicket) ? cost : null;
     },
 
     costLabel(cost) {
@@ -851,7 +869,8 @@ export function kontoraDetail() {
     },
 
     switchTab(tab) {
-      if (this.isSecondary(this.selectedTicket) && !['ticket', 'summary', 'notes', 'workflow'].includes(tab)) return;
+      if ((this.isFolder(this.selectedTicket) || this.serverOffline(this.selectedTicket)) &&
+          !['ticket', 'summary', 'notes', 'workflow'].includes(tab)) return;
       // The tab content uses x-show, so leaving it would otherwise keep a
       // focused textarea mounted and bring it back with stale geometry.
       if (tab !== 'ticket' && this.editingBody) {
@@ -905,7 +924,7 @@ export function kontoraDetail() {
       // A running ticket keeps committing, so the commit list is re-read every
       // time a tab that shows it is opened rather than only once on select.
       if ((tab === 'summary' || tab === 'diff') && this.selectedTicket) {
-        this.fetchChanges(this.selectedTicket.id);
+        this.fetchChanges(this.ticketKey(this.selectedTicket));
       }
       if (changed) this.restoreDetailScroll();
     },
@@ -1642,7 +1661,7 @@ export function kontoraDetail() {
     },
 
     openDeleteModal() {
-      if (!this.ticketCanControl(this.selectedTicket) || this.deleteSubmitting) return;
+      if (this.isSecondary(this.selectedTicket) || !this.ticketCanControl(this.selectedTicket) || this.deleteSubmitting) return;
       this._lifecycleDeleteCommand = this.lifecycleCommand(this.selectedTicket, { id: 'delete', confirmed: true });
       this.deleteModal = true;
     },
@@ -1654,7 +1673,7 @@ export function kontoraDetail() {
 
     async deleteSelectedTicket() {
       const key = this.ticketKey(this.selectedTicket);
-      if (!key || this.deleteSubmitting) return { outcome: 'refused' };
+      if (!key || this.isSecondary(this.selectedTicket) || this.deleteSubmitting) return { outcome: 'refused' };
       this.deleteSubmitting = true;
       try {
         const result = await this.dispatchLifecycle(key, this._lifecycleDeleteCommand || { id: 'delete', confirmed: true });
@@ -1707,6 +1726,7 @@ export function kontoraDetail() {
       var t = ticket || this.selectedTicket;
       if (!this.canSchedule(t)) return;
       this.scheduleDraft = isoToLocalInput(t.scheduled_at);
+      this.scheduleSubmitting = this.lifecyclePending?.[this.ticketKey(t)] === 'schedule';
       this.scheduleError = null;
       this.scheduleEditing = true;
     },
@@ -1745,16 +1765,19 @@ export function kontoraDetail() {
     async _postSchedule(ticket, body) {
       var t = ticket || this.selectedTicket;
       if (!this.ticketCanControl(t)) return { outcome: 'refused' };
-      if (this.scheduleSubmitting) return { outcome: 'busy' };
+      const key = this.ticketKey(t);
+      if (this.lifecycleBusy(key)) return { outcome: 'busy' };
+      const current = () => this.ticketKey(this.sheet?.type === 'schedule' ? this.sheet.ticket : this.selectedTicket);
       this.scheduleSubmitting = true;
       this.scheduleError = null;
       try {
-        const result = await this.dispatchLifecycle(this.ticketKey(t), { id: 'schedule', body });
+        const result = await this.dispatchLifecycle(key, { id: 'schedule', body });
+        if (current() !== key) return result;
         if (result.outcome === 'success') this.scheduleEditing = false;
         else this.scheduleError = result.error || 'Schedule not completed (' + result.outcome + ').';
         return result;
       } finally {
-        this.scheduleSubmitting = false;
+        this.scheduleSubmitting = this.lifecyclePending?.[current()] === 'schedule';
       }
     },
 
@@ -1764,8 +1787,9 @@ export function kontoraDetail() {
     _applyScheduled(updated) {
       if (!updated || !updated.id) return;
       this._noteReconcileTicket?.(updated);
-      var idx = this.tickets.findIndex(t => t.id === updated.id);
-      if (idx >= 0) this.tickets[idx] = this.boardEntry(updated);
+      const entries = this.isSecondary(updated) ? this.secondaryTickets : this.tickets;
+      const idx = entries.findIndex(t => this.sameTicket(t, updated));
+      if (idx >= 0) entries[idx] = this.boardEntry(updated);
       // The schedule route answers with the detail projection, body included,
       // so the open ticket can be replaced whole.
       if (this.sameTicket(this.selectedTicket, updated)) {
@@ -1894,6 +1918,26 @@ export function kontoraDetail() {
       return { outcome, ...(failure ? { error: failure } : {}) };
     },
 
+    editSettingsScope() {
+      const app = this;
+      return {
+        get configCache() { return app.ownerConfig(app.selectedTicket); },
+        agentRunningCount(name) { return app.isServer(app.selectedTicket) ? 0 : app.agentRunningCount(name); },
+      };
+    },
+
+    async _loadDetailSettings(ticket) {
+      const detail = this._ticketDetailSeq;
+      const current = () => !this._appDestroyed && !this.needsAuth && detail === this._ticketDetailSeq && this.sameTicket(ticket, this.selectedTicket);
+      try {
+        await this.loadOwnerConfig(ticket);
+        return current() && !!this.ownerConfig(ticket);
+      } catch (error) {
+        if (current()) this.error = error.message;
+        return false;
+      }
+    },
+
     async startEditing() {
       if (this.detailLoading) return;
       if (!this.ticketDescriptionLoaded()) {
@@ -1902,8 +1946,10 @@ export function kontoraDetail() {
         if (!await this.ensureTicketDocument() || detail !== this._ticketDetailSeq || navigation !== this._navigationSeq ||
             this.editing || !this.ticketDocumentReady()) return;
       }
+      const ticket = this.selectedTicket;
+      if (this.isServer(ticket) && !this.ownerConfig(ticket) && !await this._loadDetailSettings(ticket)) return;
       if (!this.editorCanEdit()) return;
-      const id = this.ticketKey(this.selectedTicket);
+      const id = this.ticketKey(ticket);
       if (this.editing && this._editorTicketKey === id) {
         this.reconcileCleanEditor(this.selectedTicket);
         return;
@@ -1916,7 +1962,7 @@ export function kontoraDetail() {
       this.editing = true;
       this.editSubmitting = false;
       this.editSaved = false;
-      if (!this.configCache) {
+      if (!this.isServer(ticket) && !this.configCache) {
         try {
           const res = await fetch('/api/config');
           if (res.ok) {
@@ -1929,7 +1975,7 @@ export function kontoraDetail() {
         }
       }
       if (generation !== this._editorGeneration || this.ticketKey(this.selectedTicket) !== id) return;
-      this._editInherited = this.projectDefaultsFor(this.editForm.path);
+      this._editInherited = this.projectDefaultsFor(this.editForm.path, false, this.ownerConfig(ticket));
     },
 
     _editorSnapshot(ticket) {
@@ -1951,7 +1997,7 @@ export function kontoraDetail() {
       this._bodyLead = lead;
       this.editForm = { ...fields, body: description.slice(lead.length) };
       this._editAgentFollowsProject = !fields.agent;
-      this._editInherited = this.projectDefaultsFor(fields.path);
+      this._editInherited = this.projectDefaultsFor(fields.path, false, this.ownerConfig(this.selectedTicket));
       this.editSaved = false;
     },
 
@@ -1985,12 +2031,12 @@ export function kontoraDetail() {
     },
 
     // Membership is a preview snapshot. The backend resolves defaults again on submit.
-    projectDefaultsFor(path, epicChild = false) {
-      var project = this.projectForPath(path) || {};
+    projectDefaultsFor(path, epicChild = false, config = this.configCache) {
+      var project = this.projectForPath(path, config) || {};
       var source = epicChild && project.epic_child_pipeline ? 'epic_child_pipeline'
-        : project.pipeline ? 'pipeline' : this.configCache?.default_pipeline ? 'default_pipeline' : '';
+        : project.pipeline ? 'pipeline' : config?.default_pipeline ? 'default_pipeline' : '';
       return {
-        pipeline: source === 'default_pipeline' ? this.configCache.default_pipeline : (project[source] || ''),
+        pipeline: source === 'default_pipeline' ? config.default_pipeline : (project[source] || ''),
         pipelineSource: source,
         agent: project.agent || '',
       };
@@ -1998,7 +2044,7 @@ export function kontoraDetail() {
 
     // Path edits preserve the stored workflow. Only the inherited agent follows the project.
     onEditPathChange() {
-      var next = this.projectDefaultsFor(this.editForm.path);
+      var next = this.projectDefaultsFor(this.editForm.path, false, this.ownerConfig(this.selectedTicket));
       if (this._editAgentFollowsProject) this.editForm.agent = next.agent;
       this._editInherited = next;
 
@@ -2017,7 +2063,7 @@ export function kontoraDetail() {
       var id = this.ticketKey(this.selectedTicket);
       if (id !== this._editorTicketKey) return false;
       var submitted = this._ordinaryEditorDraft();
-      if (this.editorComposing || !this.ticketCanEdit(this.selectedTicket)) {
+      if (this.editorComposing || (!this.isServer(this.selectedTicket) && !this.ticketCanEdit(this.selectedTicket))) {
         if (this._editorSaves[id]) this._editorSaves[id].draft = { ...submitted };
         return false;
       }
@@ -2151,7 +2197,7 @@ export function kontoraDetail() {
     },
 
     _validEditorTicket(id, full) {
-      return !!full && typeof full.id === 'string' && this.ticketKey(full) === id && this.ticketDescriptionLoaded(full) &&
+      return this.ticketResponseMatches(id, full) && this.ticketDescriptionLoaded(full) &&
         typeof full.edit_revision === 'string' && !!full.edit_revision.trim();
     },
 
@@ -2168,6 +2214,7 @@ export function kontoraDetail() {
       const entries = this.isSecondary(full) ? this.secondaryTickets : this.tickets;
       const idx = entries.findIndex(t => this.ticketKey(t) === id);
       if (idx >= 0 && update === this._selectedTicketUpdateSeq && epicUpdate === this._epicUpdateSeq) {
+        this._touchTicket(full);
         entries[idx] = this.boardEntry(full);
         this.recomputeBoard();
       }
@@ -2180,6 +2227,9 @@ export function kontoraDetail() {
       if (state.blockReason) return Promise.resolve(false);
       if (!state.failed && this._sameEditorDraft(state.draft, state.target)) return state.tail;
       var submitted = { ...state.draft };
+      const owner = this.ticketIdentity(id);
+      // A reconnect while an earlier save finishes must not submit an offline draft.
+      const blocked = this.isServer(owner) && !this.editorCanEdit(this.selectedTicket);
       var sequence = ++state.sequence;
       state.pending++;
       state.target = submitted;
@@ -2196,6 +2246,13 @@ export function kontoraDetail() {
             if (typeof state.revision !== 'string' || !state.revision.trim()) {
               failure = 'The editor has no version to check. Review the current version before saving.';
               throw new Error(failure);
+            }
+            if (this.isServer(owner)) {
+              const current = this.sameTicket(owner, this.selectedTicket) ? this.selectedTicket : this.sourceTicketById(owner.id, owner);
+              if (blocked || this.serverOffline(owner) || (current && !this.editorCanEdit(current))) {
+                failure = `Cannot save on ${this.sourceName(owner)}. Check the current version before saving again.`;
+                throw new Error(failure);
+              }
             }
             var update = this._selectedTicketUpdateSeq;
             var epicUpdate = this._epicUpdateSeq;
@@ -2243,7 +2300,7 @@ export function kontoraDetail() {
           if (!invalid) state.blockReason = failure;
           state.attempted = Object.keys(body);
           state.draft = { ...state.draft, ...this._liveEditorDraft(id) };
-          this.error = failure;
+          if (this.ticketKey(this.selectedTicket || this.selectedEpic) === id) this.error = failure;
           return false;
         } finally {
           state.pending--;
@@ -2402,7 +2459,7 @@ export function kontoraDetail() {
     },
 
     clickStage(stage) {
-      if (!this.selectedTicket) return;
+      if (!this.selectedTicket || !this.activityTicketKey()) return;
       if (stage === this.selectedTicket.stage && this.executionActive(this.selectedTicket)) {
         if (!this.hasLiveTerminal(this.selectedTicket)) return this.mobileSwitchTab('terminal');
         this._invalidateStageLogs();
@@ -2416,7 +2473,7 @@ export function kontoraDetail() {
       if (!this.isStageClickable(stage, this.selectedTicket)) return;
       this.detailTab = 'logs';
       this.closeTerminal();
-      this.fetchStageLogs(this.selectedTicket.id, stage);
+      this.fetchStageLogs(this.ticketKey(this.selectedTicket), stage);
     },
 
     // Active agents and reviews own the stage until they stop. A queued ticket
@@ -2424,13 +2481,15 @@ export function kontoraDetail() {
     canSetStage(ticket = this.selectedTicket) {
       const status = ticket?.status;
       if (ticket?.graph_definition || ticket?.graph_execution) return false;
-      if (!this.ticketCanControl(ticket) || this.executionActive(ticket) || !status || ticket.kind === 'epic' || this.plannotatorInFlight?.[ticket.id]) return false;
+      if (!this.ticketCanControl(ticket) || this.executionActive(ticket) || !status || ticket.kind === 'epic') return false;
+      if (!this.isSecondary(ticket) && this.plannotatorInFlight?.[ticket.id]) return false;
       return ['open', 'todo', 'paused', 'human_review', 'done', 'cancelled']
-        .concat(this.configCache?.custom_statuses || [])
+        .concat(this.ownerConfig(ticket)?.custom_statuses || [])
         .includes(status);
     },
 
     canSkipStage(ticket = this.selectedTicket) {
+      if (this.isServer(ticket) && ticket.status === 'human_review' && ticket.stage === ticket.stages?.at(-1)) return false;
       return !!(ticket?.kontora && !ticket.graph_definition && !ticket.graph_execution && ticket.stage && ticket.stages?.length && this.canSetStage(ticket));
     },
 
@@ -2454,21 +2513,22 @@ export function kontoraDetail() {
       this.logViewLoading = false;
     },
 
-    async fetchStageLogs(ticketId, stage) {
-      if (!this.selectedTicket || this.selectedTicket.id !== ticketId || this.isSecondary(this.selectedTicket) || this.currentView !== 'board') return;
-      const key = this.ticketKey(this.selectedTicket);
+    async fetchStageLogs(key, stage) {
+      const ticket = this.selectedTicket;
+      if (!this.sameTicket(ticket, key) || this.isFolder(ticket) || this.serverOffline(ticket) ||
+          this.currentView !== 'board' || this._appDestroyed || this.needsAuth) return;
       const sequence = ++this._stageLogSeq;
       this._invalidateRawLog();
       const epoch = this._rawLogEpoch;
       const detail = this._ticketDetailSeq;
       const mine = () => sequence === this._stageLogSeq && epoch === this._rawLogEpoch &&
         detail === this._ticketDetailSeq && this.logViewStage === stage && !this._appDestroyed &&
-        this.currentView === 'board' && this.ticketKey(this.selectedTicket) === key;
+        this.currentView === 'board' && !this.needsAuth && !this.serverOffline(this.selectedTicket) && this.sameTicket(this.selectedTicket, key);
       this.logViewStage = stage;
       this.logViewLoading = true;
       this.logViewContent = null;
       try {
-        var url = '/api/tickets/' + ticketId + '/logs';
+        var url = this.ticketURL(ticket, '/logs');
         if (stage) url += '?stage=' + encodeURIComponent(stage);
         var res = await fetch(url);
         if (!res.ok) {
@@ -2528,7 +2588,7 @@ export function kontoraDetail() {
     },
 
     detailStatusBlocked(ticket) {
-      return !ticket || this.lifecycleBusy(ticket) || this.editorClaimLocked() || this.lifecycleNeedsReconciliation(ticket);
+      return !ticket || this.serverOffline(ticket) || this.lifecycleBusy(ticket) || this.editorClaimLocked() || this.lifecycleNeedsReconciliation(ticket);
     },
 
     detailStatusMenu() {
@@ -2638,9 +2698,8 @@ export function kontoraDetail() {
     },
 
     async openRawLog(latest = false) {
-      const subject = this.outputSubject();
-      if (!subject || this._appDestroyed || this.isSecondary(subject)) return;
-      const key = this.ticketKey(subject);
+      const key = this.activityTicketKey();
+      if (!key) return;
       const generation = this._rawLogEpoch;
       const stage = this.activityStage;
       const run = this.activityRun;
@@ -2667,7 +2726,7 @@ export function kontoraDetail() {
         let content;
         if (!unavailable) {
           try {
-            const url = this.ticketURL(subject, '/logs') + '?stage=' + encodeURIComponent(stage) +
+            const url = this.ticketURL(key, '/logs') + '?stage=' + encodeURIComponent(stage) +
               (latest ? '&stage_only=true' : '&run=' + run);
             const res = await fetch(url);
             unavailable = res.status === 404;
@@ -2675,7 +2734,7 @@ export function kontoraDetail() {
           } catch (e) {}
         }
         if (this._appDestroyed || generation !== this._rawLogEpoch || request !== this._rawLogRequest ||
-            key !== this.ticketKey(this.outputSubject()) || stage !== this.activityStage || run !== this.activityRun) return;
+            key !== this.activityTicketKey() || stage !== this.activityStage || run !== this.activityRun) return;
         if (!latest && this.importedRun(stage, run)) unavailable = true;
         if (unavailable) {
           this.rawLogError = latest ? 'Latest stage output is unavailable.' : 'Exact output is unavailable for the selected run.';

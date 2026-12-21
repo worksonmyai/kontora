@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { kontoraLifecycle } from '../ui/lifecycle.js';
+import { kontoraReviewQueue } from '../ui/review_queue.js';
 import { kontoraSources } from '../ui/sources.js';
 import { kontoraDetail } from '../ui/detail.js';
 import { kontoraTickets } from '../ui/tickets.js';
@@ -89,6 +90,266 @@ test('secondary status moves update only the source-qualified ticket', async () 
     assert.equal(a.secondaryTickets[0].status, 'done');
     assert.equal(a.tickets[0].status, 'paused');
   } finally { globalThis.fetch = oldFetch; }
+});
+
+function serverApp(fields = {}) {
+  const server = { id: 'server-studio', kind: 'server', name: 'Studio', available: true };
+  const ticket = { id: 'a', source: server.id, status: 'open', kontora: true, can_control: true, ...fields };
+  const a = app({ ticketSources: [server], secondaryTickets: [ticket],
+    _ownerConfigs: { [server.id]: { custom_statuses: ['studio_only'] } },
+    applyTicketUpdate: kontoraTickets().applyTicketUpdate,
+  });
+  a.selectedTicket = a.tickets[0];
+  return { a, ticket, server };
+}
+
+test('server actions and pending commands leave the selected local namesake alone', async t => {
+  const { a, ticket } = serverApp({ status: 'in_progress' });
+  const local = a.selectedTicket;
+  const wait = deferred();
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    requests.push([url, options.body]);
+    await wait.promise;
+    const status = url.endsWith('/pause') ? 'paused' : url.endsWith('/retry') ? 'todo' : JSON.parse(options.body).status;
+    return Response.json({ ...ticket, status });
+  });
+  const pending = a.dispatchLifecycle(ticket, 'pause');
+  assert.equal(a.lifecycleBusy('server-studio/a'), true);
+  assert.equal(a.lifecycleBusy('a'), false);
+  wait.resolve();
+  assert.equal((await pending).outcome, 'success');
+  assert.equal(a.secondaryTickets[0].status, 'paused');
+  a.plannotatorInFlight.a = 'local review';
+  assert.equal((await a.dispatchLifecycle('server-studio/a', 'retry')).outcome, 'success');
+  assert.equal((await a.moveTask('server-studio/a', 'waiting_external')).outcome, 'refused');
+  assert.equal((await a.moveTask('server-studio/a', 'studio_only')).outcome, 'success');
+  assert.deepEqual(requests, [
+    ['/api/servers/server-studio/tickets/a/pause', undefined],
+    ['/api/servers/server-studio/tickets/a/retry', undefined],
+    ['/api/servers/server-studio/tickets/a/move', '{"status":"studio_only"}'],
+  ]);
+  assert.equal(a.secondaryTickets[0].status, 'studio_only');
+  assert.equal(a.tickets[0], local);
+  assert.equal(a.selectedTicket, local);
+  assert.equal(local.status, 'paused');
+});
+
+test('palette drill-down and scheduling keep the server key through submission', async t => {
+  const { a, ticket } = serverApp({ scheduled_at: '2098-01-02T03:04:05Z' });
+  Object.assign(a, kontoraPalette(), { closePalette() {}, scheduleChip() { return null; }, scheduleLabel() { return ''; } });
+  const rows = [a._paletteDrillRow(ticket), a._paletteScheduleDrillRow(ticket),
+    a._paletteScheduleRow(ticket, { key: 'later' }), ...a._paletteScheduleAlsoRows(ticket)];
+  for (const row of rows) assert.equal(row.ticketId, 'server-studio/a', row.id);
+  const request = t.mock.method(globalThis, 'fetch', async () => Response.json({ ...ticket, scheduled_at: '' }));
+  await a._paletteRunSchedule(rows.find(row => row.kind === 'scheduleclear'));
+  assert.deepEqual(request.mock.calls.map(call => call.arguments[0]), ['/api/servers/server-studio/tickets/a/schedule']);
+});
+
+test('server commands exclude local tools, bulk actions and offline writes', async t => {
+  const { a, ticket, server } = serverApp({ status: 'human_review', can_annotate: true, review_revision: 'review', stage: 'code', stages: ['code'] });
+  assert.equal(a.canSkipStage({ ...ticket, stages: ['code', 'publish'] }), true);
+  const requests = t.mock.method(globalThis, 'fetch', async () => Response.json(ticket));
+  for (const id of ['delete', 'review', 'annotate', 'workflow-restart', 'workflow-restart-from', 'move:done', 'skip', 'archive']) {
+    const subject = { ...ticket, status: id === 'archive' ? 'done' : ticket.status };
+    assert.equal(a._lifecycleAllowed(subject, a.lifecycleCommand(subject, { id, body: { review_revision: 'review' } })), false, id);
+  }
+  assert.equal((await a.dispatchLifecycle(ticket, 'move:done', { isOwner: () => true })).outcome, 'refused');
+  a.lifecycleDraftBarrier = async () => { server.available = false; return true; };
+  assert.equal((await a.dispatchLifecycle(ticket, 'retry')).outcome, 'obsolete');
+  assert.deepEqual(a.lifecycleDestinations(ticket), []);
+  assert.deepEqual(a.lifecycleActions(ticket), []);
+  assert.equal((await a.dispatchLifecycle(ticket, 'move:done')).outcome, 'refused');
+  assert.equal(requests.mock.callCount(), 0);
+});
+
+const studioPath = '/api/servers/server-studio/tickets/a';
+const studioOutcome = { source: 'server-studio', id: 'a', status: 'human_review', can_control: true,
+  title: 'Review on Studio', final_summary: 'First outcome', review_revision: 'first' };
+
+function studioReview() {
+  const { a, ticket, server } = serverApp({ ...studioOutcome, review_revision: 'detail' });
+  Object.assign(a, kontoraReviewQueue(), { currentView: 'board', selectedTicket: { ...ticket },
+    rememberDialogTrigger() {}, reconcileOutput() {}, readBoardQuery() { assert.fail('Individual review must not load a queue'); } });
+  return { a, ticket, server };
+}
+
+test('server review excludes Done from status changes, drag, palette and bulk', async t => {
+  const { a, ticket } = studioReview();
+  const request = t.mock.method(globalThis, 'fetch', async () => Response.json(ticket));
+  const key = a.ticketKey(ticket);
+  const command = { id: 'review-complete', body: { review_revision: ticket.review_revision } };
+  assert.ok(a.lifecycleDestinations(ticket).some(c => c.status === 'open'));
+  assert.ok(!a.ticketMoves(ticket).some(c => c.status === 'done'));
+  assert.equal((await a.moveTask(key, 'done')).outcome, 'refused');
+  assert.equal((await a.dispatchLifecycle(key, command)).outcome, 'refused');
+  assert.equal((await a.dispatchLifecycle(key, command, { reviewedTicket: ticket, isOwner: () => true })).outcome, 'refused');
+  assert.equal((await a.dispatchLifecycle(key, command, { reviewedTicket: studioOutcome })).outcome, 'refused');
+  // The card can lag behind a more recent detail read.
+  ticket.status = 'open';
+  assert.equal((await a.moveTask(key, 'done')).outcome, 'refused');
+  assert.equal(request.mock.callCount(), 0);
+});
+
+test('individual review posts only the inspected server revision and requires another review after a conflict', async t => {
+  const { a, ticket } = studioReview();
+  const local = a.tickets[0];
+  let outcome = studioOutcome;
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    requests.push([url, options.body ? JSON.parse(options.body) : options.cache]);
+    if (!options.method) return Response.json(outcome);
+    if (JSON.parse(options.body).review_revision !== outcome.review_revision) return Response.json({ error: 'Changed' }, { status: 409 });
+    return Response.json({ ...ticket, status: 'done' });
+  });
+  await a.openServerReview();
+  assert.equal(a.reviewQueueTitle(), 'Review on Studio');
+  assert.equal(a.reviewQueueOutcome(), 'First outcome');
+  assert.equal(a.reviewQueueCount, 0);
+  assert.equal(a.reviewQueueCanComplete(), true);
+  await a.reviewQueueSkip();
+  await a.reviewQueueOpenTicket();
+  outcome = { ...studioOutcome, final_summary: 'Second outcome', review_revision: 'second' };
+  a.applyTicketUpdate({ ...ticket, ...outcome });
+  await a.reviewQueueRecheck();
+  assert.equal(a.reviewQueueOutcome(), 'First outcome');
+  await a.reviewQueueComplete();
+  assert.match(a.reviewQueueErrorMessage(), /stale/i);
+  assert.equal(a.reviewQueueCanComplete(), false);
+  assert.equal(a.reviewQueueCanRefresh(), true);
+  await a.reviewQueueComplete();
+  await a.reviewQueueRefresh();
+  assert.equal(a.reviewQueueOutcome(), 'Second outcome');
+  assert.equal(a.reviewQueueCanComplete(), true);
+  assert.equal(requests.length, 3);
+  await a.reviewQueueComplete();
+  assert.deepEqual(requests, [
+    [studioPath + '/review-outcome', 'no-store'], [studioPath + '/review-complete', { review_revision: 'first' }],
+    [studioPath + '/review-outcome', 'no-store'], [studioPath + '/review-complete', { review_revision: 'second' }],
+  ]);
+  assert.equal(a.reviewQueueOpen, false);
+  assert.equal(a.selectedTicket.status, 'done');
+  assert.equal(a.tickets[0], local);
+  assert.equal(a.error, undefined);
+});
+
+test('uncertain server completion checks only the exact ticket and never replays', async t => {
+  for (const mode of ['confirmed', 'unchanged', 'wrong source', 'lost acknowledgement']) await t.test(mode, async t => {
+    const { a, ticket } = studioReview();
+    const requests = [];
+    let verified = mode !== 'wrong source';
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+      requests.push([options.method || 'GET', url]);
+      if (url.endsWith('/review-outcome')) return Response.json(studioOutcome);
+      if (options.method === 'POST') {
+        if (mode === 'lost acknowledgement') throw new Error('Connection lost');
+        return Response.json({ id: ticket.id, status: 'done' }); // The local namesake cannot confirm the write.
+      }
+      return Response.json({ ...ticket, source: verified ? ticket.source : 'server-linux',
+        status: mode === 'unchanged' ? 'human_review' : 'done' });
+    });
+    await a.openServerReview();
+    await a.reviewQueueComplete();
+    assert.deepEqual(requests, [['GET', studioPath + '/review-outcome'], ['POST', studioPath + '/review-complete'], ['GET', studioPath]]);
+    assert.equal(a.lifecycleNeedsReconciliation(ticket), !verified);
+    assert.equal(a.lifecycleNeedsReconciliation('a'), false);
+    assert.equal(a.reviewQueueCanComplete(), false);
+    if (!verified || mode === 'unchanged') {
+      assert.match(a.reviewQueueErrorMessage(), /unconfirmed/i);
+      await a.reviewQueueComplete();
+      verified = true;
+      await a.reviewQueueRefresh();
+      assert.deepEqual(requests.slice(3), [['GET', mode === 'unchanged' ? studioPath + '/review-outcome' : studioPath]]);
+    }
+    assert.equal(a.reviewQueueOpen, mode === 'unchanged');
+    assert.equal(a.selectedTicket.status, mode === 'unchanged' ? 'human_review' : 'done');
+    assert.equal(a.tickets[0].status, 'paused');
+    assert.equal(a.error, undefined);
+  });
+});
+
+test('an individual review ignores late responses and stops unsent writes when the detail owner changes', async t => {
+  for (const phase of ['reading', 'saving', 'writing']) await t.test(phase, async t => {
+    const { a } = studioReview();
+    const wait = deferred();
+    let writes = 0;
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+      if (options.method === 'POST') {
+        writes++;
+        await wait.promise;
+        return Response.json({ error: 'Changed' }, { status: 409 });
+      }
+      if (phase === 'reading') await wait.promise;
+      return Response.json(studioOutcome);
+    });
+    const opening = a.openServerReview();
+    let pending = opening;
+    if (phase !== 'reading') {
+      await opening;
+      if (phase === 'saving') a.lifecycleDraftBarrier = () => wait.promise;
+      pending = a.reviewQueueComplete();
+      if (phase === 'writing') await until(() => writes === 1);
+    }
+    a.selectedTicket = a.tickets[0];
+    a.reviewQueueSync();
+    a.error = 'Local error';
+    wait.resolve(true);
+    await pending;
+    assert.equal(a.reviewQueueOpen, false);
+    assert.equal(a.reviewQueueTicket, null);
+    assert.equal(a.error, 'Local error');
+    assert.equal(writes, phase === 'writing' ? 1 : 0);
+  });
+});
+
+test('server review rejects invalid outcomes and changes in availability', async t => {
+  for (const fields of [{ source: undefined }, { source: 'server-linux' }, { id: 'b' }, { can_control: false },
+    { review_revision: ' ' }, { final_summary: '' }, { status: 'done' }]) {
+    const { a } = studioReview();
+    a.readTicketJSON = async () => ({ ...studioOutcome, ...fields });
+    await a.openServerReview();
+    assert.equal(a.reviewQueueCanComplete(), false, JSON.stringify(fields));
+    if ('source' in fields || 'id' in fields) assert.equal(a.reviewQueueTicket, null);
+  }
+  const { a, server } = studioReview();
+  const request = t.mock.method(globalThis, 'fetch', async () => Response.json(studioOutcome));
+  await a.openServerReview();
+  a.lifecycleDraftBarrier = async () => { server.available = false; return true; };
+  await a.reviewQueueComplete();
+  assert.equal(a.reviewQueueCanComplete(), false);
+  assert.match(a.reviewQueueErrorMessage(), /offline/);
+  assert.equal(request.mock.callCount(), 1);
+});
+
+test('an uncertain server run reads only the owner and never repeats the write', async t => {
+  for (const mode of ['lost', 'gateway', 'local acknowledgement', 'wrong ticket', 'wrong owner on refresh']) await t.test(mode, async t => {
+    const { a, ticket } = serverApp();
+    const local = a.selectedTicket;
+    const calls = [];
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+      calls.push([options.method || 'GET', url]);
+      if (options.method === 'POST') {
+        if (mode === 'gateway') return Response.json({ error: 'Connection lost' }, { status: 502 });
+        if (mode === 'local acknowledgement') return Response.json({ ...local, status: 'done' });
+        if (mode === 'wrong ticket') return Response.json({ ...ticket, id: 'b', status: 'done' });
+        throw new Error('Connection lost');
+      }
+      assert.equal(options.cache, 'no-store');
+      return Response.json({ ...ticket, status: 'todo', source: mode === 'wrong owner on refresh' ? 'server-linux' : ticket.source });
+    });
+    const result = await a.dispatchLifecycle(ticket, 'queue-saved');
+    assert.equal(result.outcome, 'uncertain');
+    const blocked = mode === 'wrong owner on refresh';
+    assert.equal(result.resolution, blocked ? 'refresh-required' : 'review-required');
+    assert.equal(a.lifecycleNeedsReconciliation(ticket), blocked);
+    if (blocked) assert.equal((await a.dispatchLifecycle(ticket, 'queue-saved')).outcome, 'blocked');
+    assert.deepEqual(calls, [['POST', '/api/servers/server-studio/tickets/a/run'], ['GET', '/api/servers/server-studio/tickets/a']]);
+    assert.equal(a.lifecycleNeedsReconciliation(local), false);
+    assert.equal(a.selectedTicket, local);
+    assert.equal(a.tickets[0], local);
+    assert.equal(a.secondaryTickets[0].status, blocked ? 'open' : 'todo');
+    assert.equal(a.secondaryTickets.length, 1);
+  });
 });
 
 test('lifecycle labels distinguish immediate runs, setup, and the retry stage', () => {

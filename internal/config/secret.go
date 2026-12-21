@@ -46,7 +46,7 @@ func (s *WebTokenSource) UnmarshalYAML(node *yaml.Node) error {
 		key, path := unalias(node.Content[0]), unalias(node.Content[1])
 		if key.Kind != yaml.ScalarNode || key.ShortTag() != "!!str" || key.Value != "file" ||
 			path.Kind != yaml.ScalarNode || path.ShortTag() != "!!str" ||
-			(!filepath.IsAbs(path.Value) && !strings.HasPrefix(path.Value, "~/")) || strings.ContainsRune(path.Value, 0) {
+			!validTokenFilePath(path.Value) {
 			return invalidWebTokenSource()
 		}
 		*s = WebTokenSource{File: path.Value}
@@ -90,6 +90,15 @@ func (w Web) ResolveToken(override string) (string, error) {
 		return "", fmt.Errorf("web.token file %q: %w", w.Token.File, err)
 	}
 	return value, nil
+}
+
+func validTokenFilePath(path string) bool {
+	return (filepath.IsAbs(path) || strings.HasPrefix(path, "~/")) && !strings.ContainsRune(path, 0)
+}
+
+// ReadPeerToken reads only the configured file. A web login override must never supply a peer credential.
+func ReadPeerToken(path string) (string, error) {
+	return readWebTokenFile(ExpandTilde(path))
 }
 
 const maxWebTokenFileSize = 8 * 1024

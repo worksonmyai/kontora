@@ -176,6 +176,63 @@ func TestBoardQueryMixedSourcePagingAndInvalidation(t *testing.T) {
 	assert.True(t, stale(cursors[0]), "a removed primary ticket reorders identities")
 }
 
+func TestBoardQueryServerPagingAndRecovery(t *testing.T) {
+	d := boardQueryFixture(1, 0)
+	source := web.TicketSourceInfo{ID: "server-studio", Kind: "server", Name: "Studio", InstanceColor: "mauve", Available: true}
+	const id = "kon-000000"
+	card := d.buildTicketInfo(d.config(), d.tickets[id], false)
+	card.Source = "team"
+	d.secondary["team"].board[id] = card
+	card.Source = source.ID
+	d.publishRemote(source, map[string]web.TicketInfo{id: card})
+
+	q := web.BoardQueryRequest{View: "phone-column", Column: "open", GroupBy: "project",
+		Windows: []web.BoardWindow{{Column: "open", Limit: 1}, {Column: ":eligible", Limit: 10}}}
+	var cursor string
+	for i, want := range []string{"", source.ID, "team"} {
+		require.NoError(t, q.Validate())
+		res := d.QueryBoard(t.Context(), q)
+		require.False(t, res.Stale)
+		assert.Contains(t, res.Sources, source)
+		assert.Equal(t, map[string]int{"primary": 1, "team": 1, source.ID: 1}, res.SourceCounts)
+		require.Len(t, res.Windows, 2)
+		page := res.Windows[0]
+		assert.Equal(t, 3, page.Total)
+		require.Len(t, page.Tickets, 1)
+		assert.Equal(t, id, page.Tickets[0].ID)
+		assert.Equal(t, want, page.Tickets[0].Source)
+		require.Len(t, res.Windows[1].Tickets, 1)
+		assert.Empty(t, res.Windows[1].Tickets[0].Source, "bulk actions stay local")
+		if i == 0 {
+			cursor = page.Continue
+			require.NotEmpty(t, cursor)
+		}
+		q.Windows[0].Continue = page.Continue
+	}
+	assert.Empty(t, q.Windows[0].Continue)
+
+	source.Available, source.Error = false, "Disconnected"
+	d.publishRemote(source, nil)
+	q.Windows[0].Continue = cursor
+	assert.True(t, d.QueryBoard(t.Context(), q).Stale)
+	q.Windows[0].Continue = ""
+	offline := d.QueryBoard(t.Context(), q)
+	assert.Contains(t, offline.Sources, source)
+	assert.Equal(t, 2, offline.Total)
+	assert.Zero(t, offline.SourceCounts[source.ID])
+	assert.NotContains(t, offline.Facets["machine"], "studio")
+
+	source.Available, source.Error = true, ""
+	card.Title = "After reconnect"
+	d.publishRemote(source, map[string]web.TicketInfo{id: card})
+	q.Source = source.ID
+	recovered := d.QueryBoard(t.Context(), q)
+	assert.Equal(t, 1, recovered.Columns["open"].Unfiltered)
+	assert.Equal(t, []web.TicketInfo{card}, recovered.Windows[0].Tickets)
+	assert.Zero(t, recovered.Eligible)
+	assert.Equal(t, []web.TicketSourceInfo{d.secondary["team"].source}, d.ListTicketSources())
+}
+
 func TestBoardRowStorageIgnoresArchive(t *testing.T) {
 	for _, archived := range []int{0, 400} {
 		d := boardQueryFixture(100, archived)

@@ -158,6 +158,108 @@ test('managed Open uses the popover, restores focus, and posts bodyless /run fro
   }
 });
 
+function studioTicket(app, fields = {}) {
+  const server = { id: 'server-studio', kind: 'server', name: 'Studio', available: true };
+  app.ticketSources = [server];
+  const ticket = { ...app.tickets[0], source: server.id, can_control: true, can_annotate: true, ...fields };
+  app.secondaryTickets = [ticket];
+  app._ownerConfigs[server.id] = { custom_statuses: ['studio_only'] };
+  return ticket;
+}
+
+test('dragging a server card reviews the owner without selecting or moving a local namesake', async t => {
+  for (const status of ['open', 'cancelled']) await t.test(status, async t => {
+    const app = setup();
+    const local = app.selectedTicket;
+    const ticket = studioTicket(app, { status, run_preview: status === 'open' ? savedPreview : undefined });
+    const calls = [];
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+      calls.push([options.method || 'GET', url]);
+      return Response.json(options.method === 'POST' ? { ...ticket, status: 'todo' } : ticket);
+    });
+    const original = globalThis.Sortable;
+    let drag;
+    globalThis.Sortable = class { constructor(el, options) { drag = options; } };
+    t.after(() => { globalThis.Sortable = original; });
+    t.mock.method(document, 'getElementById', () => null);
+    document.querySelectorAll = () => [];
+    t.after(() => { delete document.querySelectorAll; });
+    const item = { dataset: { ticketId: app.ticketKey(ticket), server: '' } };
+    const from = { dataset: { dropStatus: status }, children: [item], closest: () => null };
+    app.initSortable(from);
+    drag.onStart({ from, item });
+    const accepts = dropStatus => drag.group.put({ el: { dataset: { dropStatus } } }, { el: from }, item);
+    assert.equal(accepts('todo'), true);
+    assert.equal(accepts('studio_only'), true);
+    assert.equal(accepts('other_machine_only'), false);
+    await drag.onEnd({ item, from, to: { dataset: { dropStatus: 'todo' } } });
+    const url = '/api/servers/server-studio/tickets/subject';
+    assert.deepEqual(calls, [['GET', url]]);
+    assert.equal(app.runConfirmOpen, true);
+    assert.equal(app.runConfirmView().label, 'Run on Studio');
+    assert.equal(app.moveRunTicket, null);
+    assert.equal(app.secondaryTickets[0].status, status);
+    assert.equal((await app.confirmRun()).outcome, 'success');
+    assert.deepEqual(calls, [['GET', url], ['GET', url], ['POST', url + (status === 'open' ? '/run' : '/retry')]]);
+    assert.equal(app.secondaryTickets[0].status, 'todo');
+    assert.equal(app.selectedTicket, local);
+    assert.equal(app.tickets[0].status, 'open');
+    assert.equal(app.runConfirmOpen, false);
+  });
+});
+
+test('a server preview never starts a local namesake or its blocker', async t => {
+  for (const mode of ['wrong preview', 'wrong recheck', 'switch detail', 'offline']) await t.test(mode, async t => {
+    const app = setup({}, { tickets: [{ id: 'prereq', status: 'open', kontora: true }] });
+    const ticket = studioTicket(app, { blockers: ['prereq'], deps: [{ id: 'prereq', source: 'primary', status: 'open' }] });
+    app.selectedTicket = ticket;
+    const calls = [];
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+      calls.push([options.method || 'GET', url]);
+      const wrong = mode === 'wrong preview' || mode === 'wrong recheck' && calls.length === 2;
+      return Response.json(wrong ? app.tickets[0] : ticket);
+    });
+    await app.openRunConfirm(ticket);
+    if (mode === 'wrong preview') assert.match(app.runConfirmView().error, /ticket/i);
+    else {
+      assert.equal(app.runConfirmView().blocker.action, '');
+      assert.equal(app.ticketKey(app.runConfirmPreview.blocker.ref), 'server-studio/prereq');
+    }
+    if (mode === 'switch detail') app.selectedTicket = app.tickets[0];
+    if (mode === 'offline') app.ticketSources[0].available = false;
+    await app.confirmRun();
+    assert.ok(calls.every(([method, url]) => method === 'GET' && url === '/api/servers/server-studio/tickets/subject'));
+  });
+});
+
+test('phone server actions use a run sheet, exclude bulk selection and keep review local', async t => {
+  const app = setup();
+  const ticket = studioTicket(app);
+  app.isMobile = true;
+  app.mobileColumnKey = 'open';
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push([options.method || 'GET', url]);
+    return Response.json(ticket);
+  });
+  assert.equal(app.mobileSelectionAllowed(ticket), false);
+  assert.equal(app.mobileSheetActions(ticket).filter(row => row.label === 'Set status').length, 1);
+  await app.mobileQueueSaved(app.ticketKey(ticket));
+  assert.equal(app.sheet.type, 'run');
+  assert.equal(app.runConfirmView().label, 'Run on Studio');
+  assert.deepEqual(calls, [['GET', '/api/servers/server-studio/tickets/subject']]);
+  app.closeSheet();
+  ticket.status = 'human_review';
+  app.mobileColumnKey = 'human_review';
+  assert.equal(app.mobileSelectionAllowed(ticket), false);
+  assert.deepEqual(app.mobileReviewCommands(ticket), []);
+  assert.equal(app.mobilePrimaryAction(ticket).label, 'Run again');
+  assert.equal(app.detailPrimaryAction(ticket).id, 'retry');
+  assert.equal(app.detailMenuActions(ticket).some(item => item.id === 'annotate'), false);
+  ticket.status = 'done';
+  assert.doesNotMatch(app._cardMenuHTML(ticket), /Archive|Plannotator/);
+});
+
 test('Confirm waits for pending changes and reports why a reviewed run was not sent', async t => {
   for (const [name, change] of [
     ['stage', { stage: 'plan' }],

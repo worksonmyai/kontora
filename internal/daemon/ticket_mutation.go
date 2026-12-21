@@ -15,6 +15,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
 	"github.com/worksonmyai/kontora/internal/ticket/store"
+	"github.com/worksonmyai/kontora/internal/web"
 )
 
 func lockWithContext(ctx context.Context, mu *sync.Mutex) error {
@@ -66,6 +67,16 @@ func (d *Daemon) lockTicketAdmission(ctx context.Context) (func(), error) {
 		d.mu.Unlock()
 		unlockBot()
 	}, nil
+}
+
+type peerTransitionKey struct{}
+
+func (d *Daemon) MovePeerTicket(ctx context.Context, id, status string) error {
+	return d.moveTicket(context.WithValue(ctx, peerTransitionKey{}, id), id, status)
+}
+
+func (d *Daemon) SkipPeerStage(ctx context.Context, id, expectedKind string) (web.TicketInfo, error) {
+	return d.changeTicketStage(context.WithValue(ctx, peerTransitionKey{}, id), id, nil, expectedKind)
 }
 
 // Move chooses Run or Retry from disk, even when the watcher has not caught up.
@@ -273,6 +284,14 @@ func (d *Daemon) guardParentChangeLocked(t *ticket.Ticket) error {
 	return nil
 }
 
+func (r *daemonMutationRepository) checkReviewTransition(current *ticket.Ticket, proposed *app.StoredTicket) error {
+	// Move and Skip can both finish a review. Only review-complete checks the revision the peer inspected.
+	if current.Status == ticket.StatusHumanReview && proposed.Ticket.Status == ticket.StatusDone && r.ctx.Value(peerTransitionKey{}) == current.ID {
+		return fmt.Errorf("%w: inspect the Final Outcome and use review-complete to finish Human review", app.ErrInvalidState)
+	}
+	return proposed.CheckReviewPrecondition(current)
+}
+
 func (r *daemonMutationRepository) Save(st *app.StoredTicket) error {
 	if st == nil || st.Ticket == nil {
 		return fmt.Errorf("missing ticket")
@@ -290,7 +309,7 @@ func (r *daemonMutationRepository) Save(st *app.StoredTicket) error {
 	if err := st.CheckFilePrecondition(current); err != nil {
 		return err
 	}
-	if err := st.CheckReviewPrecondition(current.Ticket); err != nil {
+	if err := r.checkReviewTransition(current.Ticket, st); err != nil {
 		return err
 	}
 	if cached, ok := r.d.tickets[st.Ticket.ID]; ok && filepath.Clean(cached.filePath) != filepath.Clean(st.FilePath) {

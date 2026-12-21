@@ -189,6 +189,29 @@ board protections still apply. Edit names in YAML; Settings only edits paths and
 keeps names for unchanged paths. Changes require a restart. See
 [Claim](tickets.md#claim-from-a-secondary-folder) for transfer rules.
 
+## Remote servers
+
+Set `remote_servers` on the board you open and `remote_access` on the ticket
+owner. See [Use one board for several servers](remote.md#use-one-board-for-several-servers)
+for setup and shell access requirements.
+
+- `remote_access.id` identifies the owner. Each entry in `remote_access.clients`
+  needs a `name` and a `token_file`. An empty or omitted list grants no access.
+- Each `remote_servers` entry needs a display `name`, `url` and `token_file`.
+  The board expects `name` to match the owner's ID exactly. Set `id` explicitly
+  to use a different display name. Optional `color` accepts the same values as
+  `instance_color`.
+- Board IDs must match `[A-Za-z0-9][A-Za-z0-9_-]{0,63}`. Do not repeat an ID or
+  list the local board as a server. Names must be unique within each list,
+  ignoring case.
+- Set `url` to an HTTPS origin such as `https://studio.example.com:8443`.
+  Omit credentials, paths, trailing slashes, queries and fragments. Kontora
+  verifies the certificate and refuses redirects. HTTP works only on loopback.
+- Use an absolute or `~/` path for `token_file`. Follow the [web token file](#web-token-file)
+  size and content rules. Kontora rejects inline peer tokens.
+- Both ends must use the same token for one direction. Use a different token
+  for each direction of each connection. Never reuse a web login token.
+
 ## Bots
 
 Open **Bots** on the board to create a specialist. On a phone, find **Bots** under **More**.
@@ -410,6 +433,8 @@ pipelines:
 |-------|----------|---------|-------------|
 | `tickets_dir` | no | `~/.kontora/tickets` | Directory containing ticket markdown files. Overridden by `$TICKETS_DIR`, then `$KONTORA_TICKETS_DIR`, then `--tickets-dir` (see [environment variables](cli.md#environment-variables)). |
 | `secondary_tickets_dirs` | no | `[]` | Additional folders for browsing, editing, and changing idle tickets to non-running statuses. Each entry is a path string or a mapping with `path` and optional `name` and `color` strings. Kontora ignores entries that match the primary folder. Requires restart. See [secondary folders](#secondary-ticket-folders). |
+| `remote_servers` | no | `[]` | [Servers](#remote-servers) whose tickets this board can display and control. Requires restart. |
+| `remote_access` | no | unset | This board's ID and the [clients](#remote-servers) allowed to control its primary tickets. Requires restart. |
 | `branch_prefix` | no | `kontora` | Git branch prefix. A project can override it (see [projects](#projects)). |
 | `branch_naming` | no | `mode: slug` | How the daemon names a ticket with an empty `branch` field (see [branch naming](#branch-naming)). |
 | `worktrees_dir` | no | `~/.kontora/worktrees` | Where git worktrees are created. |
@@ -3237,6 +3262,10 @@ fixed lets running agents find pending review and annotation feedback.
 A reload keeps the running value and logs one warning per field that differs
 on disk. The warning names the field, the running value and the ignored value.
 The `web.token` and `metrics.headers` values are never logged.
+
+Kontora rejects the entire reload or Raw Settings save if `remote_servers` or
+`remote_access` changes. Edit these sections on disk and restart the daemon.
+A reload does not reread peer token files.
 
 A reload resolves `tickets_dir` from the environment before that check, the same
 way startup does. So a daemon started with `$KONTORA_TICKETS_DIR` or

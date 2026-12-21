@@ -11,6 +11,8 @@ With native Pocket ID, the HTTPS board hostname requires a browser session.
 Kontora accepts a daemon bearer token only over a real loopback connection
 with a loopback `Host`. The static UI and `GET /health` remain public.
 
+The [peer API](#peer-api) under `/api/peer/` requires a separate token.
+
 API responses are JSON unless noted otherwise. Send `Content-Type: application/json` for JSON request bodies; ticket uploads use `multipart/form-data`.
 Host and origin checks apply independently of authentication, including when no token is configured.
 See [Remote access](remote.md) and [Host and origin checks](configuration.md#host-and-origin-checks) for setup and restrictions.
@@ -32,7 +34,7 @@ When the web server is enabled, the following endpoints are exposed:
 | `GET /api/ticket/{id}` | Get one primary ticket, including a ticket with the ID `archived`. |
 | `POST /api/bootstrap` | Read the first board windows and global activity counts for the applied config revision. See [Board startup](#board-startup). |
 | `POST /api/board/query` | Read card pages and counts. See [Board query](#board-query). |
-| `GET /api/board/activity` | Read primary activity counts without card pages. |
+| `GET /api/board/activity` | Read [board activity counts](#board-query) without card pages. |
 | `POST /api/tickets/lookup` | Search for tickets, resolve source-qualified references, or read epic and Settings counts. See [Ticket lookup](#ticket-lookup). |
 | `GET /api/tickets/{id}/cost` | Estimate the cost of finished tracked runs from their activity sidecars and the bundled model-price catalog. |
 | `GET /api/tickets/{id}/activity` | Get a run's structured activity, with a plaintext log fallback. Accepts `stage`, `run`, `limit`, `before`, `results`, `log_tail_bytes`, and `after` (for live activity); supports `ETag`/`If-None-Match` revalidation. |
@@ -401,7 +403,8 @@ Treat the response as sensitive.
 
 PUT validates a single YAML document before saving and reloading it. Invalid configuration returns `400`; success returns `204`.
 There is no check-only mode: a `check` field or query parameter does not prevent saving.
-[Restart-only settings](configuration.md#what-needs-a-restart) keep their running values until restart.
+PUT rejects changes to `remote_access` or `remote_servers` before saving. Edit them on disk and restart the daemon.
+Other [restart-only settings](configuration.md#what-needs-a-restart) keep their running values until restart.
 If reload fails after saving, PUT returns `500` with this response:
 
 ```json
@@ -726,14 +729,67 @@ or custom tab stops from tmux.
 With tmux before 3.7, snapshots also reset bracketed paste and synchronized output
 because tmux does not expose those modes.
 
+### Remote servers
+
+Use the current board's credentials and origin. `GET /api/ticket-sources` lists
+[configured servers](remote.md#use-one-board-for-several-servers) with
+`kind: "server"` and an `id` of `server-<board ID>`. Use that ID as `{source}`.
+For example, `GET /api/servers/server-studio/tickets/abc` reads Studio's `abc`.
+`GET /api/tickets/abc` always reads the local ticket. Match ticket responses by
+`(source, id)` before applying them. Check `can_edit` and `can_control` before
+offering actions.
+
+Prefix these paths with `/api/servers/{source}/`. Use the same request bodies
+and query parameters as on the owner's board. The owner checks each operation.
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| `GET` | `tickets` | Read the latest snapshot of the owner's primary cards as `{"tickets": [...], "archived_count": 0}`. |
+| `GET` | `config`, `pr-lookup`, `branch-lookup` | Load the owner's choices and validate inputs. |
+| `POST` | `attachments`, `templates/preview`, `templates/create`, `tickets` | Stage files, preview a template or create a ticket. |
+| `GET` | `tickets/{id}`, `tickets/{id}/files/{attachment}` | Read ticket details or an attachment. |
+| `PUT` | `tickets/{id}/edit` | Save a [guarded edit](#guarded-ticket-edits). |
+| `POST` | `tickets/{id}/{action}` | Use `init`, `run`, `pause`, `retry`, `move`, `schedule`, `skip`, `set-stage`, `note` or `summary`. |
+| `GET` | `tickets/{id}/activity`, `tickets/{id}/logs`, `tickets/{id}/changes` | Read output and changes. Keep activity cursors and ETags separate for each source, ticket and run. |
+| `GET` | `tickets/{id}/terminal` | Upgrade to a WebSocket using the [ticket terminal protocol](#terminal-streams). Disconnecting closes only the viewer. |
+| `GET` | `tickets/{id}/review-outcome` | Inspect the owner's current outcome and `review_revision`. |
+| `POST` | `tickets/{id}/review-complete` | Send the inspected revision for [review completion](#review-completion). On `409`, inspect the new outcome. |
+
+[Note edits and reactions](#notes) also use the same paths relative to this
+prefix. Folder routes, Claim and bulk actions are unavailable here.
+Only `review-complete` can finish Human review on a server. The owner rejects
+`move` to Done and `skip` on the last stage while the ticket is in Human review.
+
+An unknown source returns `404`. An offline server returns `503`. If the owner
+rejects the peer credentials during a request, the board returns `502` instead
+of asking the browser to sign in again. `X-Kontora-Not-Sent: 1` means the board
+or peer authentication refused the request before the operation started.
+If a write loses its reply, read the same source and ticket before acting again.
+Never replay a write or terminal input.
+
+#### Peer API
+
+Only daemons use `/api/peer/v1/`. Each request, including a terminal upgrade,
+requires `Authorization: Bearer <peer token>` and `X-Kontora-Board: <owner ID>`.
+The owner echoes its ID in `X-Kontora-Board`. The client does not forward browser
+cookies or follow redirects. An invalid token returns `401`, a wrong board ID
+returns `403` and an unsupported version returns `404`.
+
+The peer API uses the relative paths above except for `GET tickets`.
+Subscribe to `GET /api/peer/v1/events` before reading `GET /api/peer/v1/cards`.
+The cards endpoint returns an array of primary cards only. Read it again after
+reconnecting and on each event. For example, `data: {"tickets":{"abc":true,"def":false},"config":true}`
+means `abc` and `def` changed, the terminal for `abc` is ready and the owner
+reloaded its settings. Refresh open details even when the cards look unchanged.
+
 ### Secondary ticket sources
 
-Existing `/api/tickets` routes remain primary-only. Secondary operations use the
-configured source ID, never a client-supplied filesystem path.
+Use `/api/sources/{source}/` only for secondary folders. Supply the configured
+source ID, never a filesystem path.
 
 | Endpoint | Description |
 |----------|-------------|
-| `GET /api/ticket-sources` | Secondary sources with `id`, `path`, resolved `name`, `available`, and `error`. If a folder entry sets `color`, the response includes it as `instance_color`. The primary source is not listed. |
+| `GET /api/ticket-sources` | Secondary folders and [servers](#remote-servers) with `id`, `path`, `name`, `available`, `error` and optional `instance_color`. Servers have an empty `path`. The list excludes the primary source. |
 | `GET /api/sources/{source}/tickets` | Secondary tickets across all statuses. |
 | `GET /api/sources/{source}/tickets/{id}` | Source-local detail, relations, revision, and capabilities. |
 | `PUT /api/sources/{source}/tickets/{id}` | Existing editable fields, regardless of status. Rejects unknown or lifecycle fields. |
@@ -770,13 +826,8 @@ Imported history rows expose `imported: true`; activity lookup refuses those run
 and cost/statistics enrichment excludes them without reusing their run indexes.
 
 See [secondary ticket folders](configuration.md#secondary-ticket-folders) for
-how Kontora resolves `name`. On `ticket_sources_changed`, refetch
-`GET /api/ticket-sources`. The daemon emits this event when a source’s `name`,
-`available`, or `error` changes.
-
-Secondary ticket updates use `secondary_ticket_updated` and `secondary_ticket_deleted`
-SSE events. Their ticket payload includes both `source` and `id`. Clients must not
-replace a primary namesake on receipt of a secondary event.
+how Kontora resolves `name` and the [ticket event stream](#ticket-event-stream)
+for updates.
 
 Assistant message requests naming a secondary `source` are refused before agent
 admission. Secondary-context assistant workflows are unsupported.
@@ -1718,9 +1769,14 @@ Both views retain the full run history in its original order, permissions and `b
 
 `GET /api/events` reports changes over SSE. It is not an initial snapshot or a durable
 change log. `ticket_updated` carries the changed ticket's projection;
-`ticket_deleted` removes that ticket. Secondary ticket events include `source`
-and must be keyed by `(source, id)`, independently of primary tickets. An
-unchanged secondary observation emits no secondary ticket updates.
+`ticket_deleted` removes that ticket. Both folders and servers use
+`secondary_ticket_updated` and `secondary_ticket_deleted`. Key these events by
+`(source, id)`. An unchanged folder observation emits no ticket updates.
+When a source's `name`, `available` or `error` changes, the daemon emits
+`ticket_sources_changed`. Refresh `GET /api/ticket-sources` on this event.
+`server_config_reloaded` names the `source` whose settings changed or whose
+connection reopened. Discard its cached settings and previews. Match
+`terminal_ready` by `(source, id)` before reconnecting a viewer.
 `activity_updated` sends only `{"id":"..."}` when the daemon detects a change
 in a running ticket's output. Refresh the visible Activity page for that primary
 ticket. The event is a hint. Keep polling while the run is live because the
@@ -1731,9 +1787,9 @@ refetch `GET /api/plugins` for status. `config_reloaded` signals a new config
 snapshot. Refresh `GET /api/config` and `GET /api/plugins/catalog`.
 
 Ticket update events omit `body`, `description`, and `description_tail`.
-Fetch `GET /api/tickets/{id}` for primary detail or
-`GET /api/sources/{source}/tickets/{id}` for secondary detail rather than
-replacing a loaded document with an event. An omitted body field does not
+Fetch `GET /api/tickets/{id}` for primary detail, `GET /api/sources/{source}/tickets/{id}`
+for folders or `GET /api/servers/{source}/tickets/{id}` for servers.
+Do not replace a loaded document with an event. An omitted body field does not
 mean the description was cleared.
 
 By default each subscriber has a 64-event queue. Overflow disconnects that
@@ -1794,16 +1850,17 @@ Kontora checks the revision when it rereads the file to save the change. The
 board lock only protects writers that take it. A direct file edit after that
 read can still race the write.
 
-If the POST result is unknown, read the same ticket with `GET /api/ticket/{id}`
-to check its current status. The original request may have succeeded. Do not
+If the POST result is unknown, check the status on the same board. Read
+`GET /api/ticket/{id}` locally or `GET /api/servers/{source}/tickets/{id}`
+for a [remote server](#remote-servers). The original request may have succeeded. Do not
 replay the POST automatically or fall back to `/move`. Require a fresh inspection
 before offering another completion.
 
 ## Guarded ticket edits
 
-Read the ticket before editing. Use `GET /api/ticket/{id}` or `GET /api/tickets/{id}` on the primary board. For a secondary board, use `GET /api/sources/{source}/tickets/{id}`. If `document_deferred` is true, fetch `?view=compact` first. Keep the opaque `edit_revision` from the detail response.
+Read the ticket before editing. Use `GET /api/ticket/{id}` or `GET /api/tickets/{id}` on the primary board. For folders, use `GET /api/sources/{source}/tickets/{id}`. For servers, use `GET /api/servers/{source}/tickets/{id}`. If `document_deferred` is true, fetch `?view=compact` first. Keep the opaque `edit_revision` from the detail response.
 
-Send `PUT /api/tickets/{id}/edit` or `PUT /api/sources/{source}/tickets/{id}/edit` to the same board. Copy `edit_revision` into `expected_edit_revision` and include only the fields you changed. For example, replace the revision below with the value you received:
+Send `PUT /api/tickets/{id}/edit`, `PUT /api/sources/{source}/tickets/{id}/edit` or `PUT /api/servers/{source}/tickets/{id}/edit` to the same source. Copy `edit_revision` into `expected_edit_revision` and include only the fields you changed. For example, replace the revision below with the value you received:
 
 ```json
 {
@@ -2147,13 +2204,13 @@ The response can include `first_outcome` for `review_ids[0]`, with the same fiel
 
 Each window accepts a limit from 1 to 100. Send its `continue` value with the same window column and group. Keep the query fields unchanged, including `day`, `time_zone`, and `group_by`. `retry` and `excluded` can change. The API returns 409 if the window's ordered ticket identities changed. Start over at the first page. The API does not keep a fixed snapshot across requests.
 
-The response reports column, source, and facet counts before limiting rows. Column `unfiltered` counts respect only the source selection. Facet counts omit the filter for that facet. `statuses` lists additional columns discovered in ticket folders. Check `sources[].available` before treating counts as complete. If a folder is unavailable, the response excludes its rows and counts. Set `retry: true` to request a fresh observation of the selected folders.
+The response reports column, source, and facet counts before limiting rows. Column `unfiltered` counts respect only the source selection. Facet counts omit the filter for that facet. `statuses` lists additional columns from folders and servers. Check `sources[].available` before treating counts as complete. The response excludes rows and counts from unavailable sources. Set `retry: true` to request a refresh of the selected sources. The query does not wait for servers to reconnect.
 
 Paused cards can include `pause_hint`. It previews the current blocked or waiting run's next step, then falls back to the reason or `last_error`. Open the ticket for the full text.
 
 For `desktop`, `columns.<column>.states` counts matching cards by display state across all pages of `open`, `in_progress`, `human_review`, and `done`. The API omits zero counts. For example, `in_progress` lists cards in this order: `waiting`, `running`, `queued`, `paused`, `idle`. A ticket with status `in_progress` and no active execution counts as `idle`. A review becomes `stale` after seven days.
 
-For `desktop`, `project_status` breaks down the project facet totals into `running`, `open`, and `human_review`. `has_running` reports whether the project has any running tickets in available folders, regardless of board filters. The API omits zero counts and false flags.
+For `desktop`, `project_status` breaks down the project facet totals into `running`, `open`, and `human_review`. `has_running` reports whether the project has any running tickets in available sources, regardless of board filters. The API omits zero counts and false flags.
 
 `phone-home` reports `:progress` and `:input` totals even without preview windows. Each status column includes `states` counts across all matching pages, including custom statuses. The `:input` preview lists tickets that need a reply. The `:progress` preview groups the remaining tickets by state: running, paused, queued, then idle. To filter the whole list, set `state_pick` to `running`, `paused`, `queued`, `idle`, `scheduled`, `stale`, or `unmerged` and request the `:results` window. `running` excludes tickets that need a reply.
 
@@ -2163,7 +2220,7 @@ For a `phone-column` window that requests the full column without `group`,
 `ticket_groups` lists the group key for each entry in `tickets`, in the same
 order. If a matching ticket changes groups between pages, the continuation expires.
 
-`GET /api/board/activity` returns `status_counts`, `running_agents`, `agent_running`, and `global_needs_input` for the primary folder without reading board pages.
+`GET /api/board/activity` counts primary tickets and tickets on available servers in `status_counts` and `global_needs_input`. `running_agents` and `agent_running` count only local workers.
 
 ## Ticket lookup
 
@@ -2172,12 +2229,12 @@ order. If a matching ticket changes groups between pages, the continuation expir
 | Mode | Request and response |
 | --- | --- |
 | `search` | Send `query`, a `limit` from 1 to 40, and `scope`: `all`, `primary`, or `epic_candidates`. The last scope also needs `epic_id`. Returns `tickets` and the matching `total`. |
-| `refs` | Send `refs` with up to 64 `{source, id}` pairs. The source for a local ticket is `primary`. Returns found `tickets` in request order. The API does not look in another folder for a missing ID. |
+| `refs` | Send `refs` with up to 64 `{source, id}` pairs. The source for a local ticket is `primary`. Returns found `tickets` in request order. The API does not look in another source for a missing ID. |
 | `aggregates` | Returns counts by status for managed primary tickets. For each configured project, returns total and running primary tickets. Returns running managed primary tickets by agent. |
 | `epics` | Returns primary epic summaries in `epics`. The meter lists up to 14 child statuses in order. `next` and `holder` include only IDs. |
 | `epic` | Send `epic_id`. Returns one `epic` with child membership and the stored child order. |
 
-Search and reference results omit ticket bodies and Claim revisions. Unavailable folders are omitted from results and totals. A missing reference does not prove that the ticket was deleted. Read the exact ticket for detail and before reviewing a Claim.
+Search with `scope: "all"` and reference lookups include server cards. Results omit ticket bodies and Claim revisions. Results and totals exclude unavailable sources. A missing reference does not prove that the ticket was deleted. Read the exact ticket for detail and before reviewing a Claim.
 
 ## Archive
 

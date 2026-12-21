@@ -60,7 +60,7 @@ export function applyPRResult(field, { status, pr, error, matches, blocker } = {
   field.status = status;
 }
 
-export async function lookupPR(field, url, ticket = '') {
+export async function lookupPR(field, url, ticket = '', api = '/api') {
   url = String(url ?? '');
   const request = ++field._lookup;
   const current = () => field._lookup === request && field.url === url;
@@ -74,7 +74,7 @@ export async function lookupPR(field, url, ticket = '') {
   field.status = query ? 'looking' : url.trim() ? 'invalid' : 'empty';
   if (!query) return;
   try {
-    const res = await fetch('/api/pr-lookup?' + query);
+    const res = await fetch(api + '/pr-lookup?' + query);
     const data = await res.json();
     if (current()) applyPRResult(field, data);
   } catch {

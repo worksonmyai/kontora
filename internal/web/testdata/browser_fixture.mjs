@@ -216,28 +216,32 @@ export function deferred() {
 
 export function detailPath(folder, id) {
   if (folder === 'primary' && id === 'archived') return '/api/ticket/archived';
-  return (folder === 'primary' ? '/api' : `/api/sources/${encodeURIComponent(folder)}`) + `/tickets/${encodeURIComponent(id)}`;
+  const group = folder.startsWith('server-') ? 'servers' : 'sources';
+  return (folder === 'primary' ? '/api' : `/api/${group}/${encodeURIComponent(folder)}`) + `/tickets/${encodeURIComponent(id)}`;
 }
 
-export function boardActivityFixture(records, config = {}) {
+export function boardActivityFixture(records, config = {}, sources = []) {
   const status_counts = { in_progress: 0, todo: 0, paused: 0, done: 0, needsInput: 0 };
   const agent_running = Object.create(null);
   const statuses = new Set(['open', 'todo', 'in_progress', 'paused', 'human_review', 'done', 'cancelled', ...(config.custom_statuses || [])]);
-  let global_needs_input = 0;
+  const servers = new Set(sources.filter(s => s.kind === 'server' && s.available).map(s => s.id));
+  let global_needs_input = 0, running_agents = 0;
   for (const t of records.values()) {
-    if ((t.source && t.source !== 'primary') || !t.kontora || (t.kind === 'epic' && t.epic_execution !== 'agent')) continue;
+    const local = !t.source || t.source === 'primary';
+    if ((!local && !servers.has(t.source)) || !t.kontora || (t.kind === 'epic' && t.epic_execution !== 'agent')) continue;
     const running = t.execution_active ?? (t.status === 'in_progress');
     if (!running && (!statuses.has(t.status) || isArchived(t))) continue;
     if (running) {
       status_counts.in_progress++;
-      if (t.agent) agent_running[t.agent] = (agent_running[t.agent] || 0) + 1;
+      if (local) running_agents++;
+      if (local && t.agent) agent_running[t.agent] = (agent_running[t.agent] || 0) + 1;
     } else if (['todo', 'paused', 'done'].includes(t.status)) status_counts[t.status]++;
     if (t.waiting_for_input) {
       status_counts.needsInput++;
       if (running) global_needs_input++;
     }
   }
-  return { status_counts, agent_running, global_needs_input, running_agents: status_counts.in_progress };
+  return { status_counts, agent_running, global_needs_input, running_agents };
 }
 
 export function editRevision(record) {
@@ -521,6 +525,9 @@ export function fixtures({ base, assets, engine }, options = {}) {
   const scoped = scopedQueries({ records, sources, config, projectForPath: configuredProject, projectTicket: listProjection,
     projectName: t => configuredProject(t.path)?.name || posix.basename(t.path || '') });
   const active = record => record.execution_active ?? (record.status === 'in_progress');
+  const serverFor = id => sources().find(s => s.id === id && s.kind === 'server' && s.available);
+  // Preserve the local fixture keys, but never let a server read a namesake's artifacts.
+  const artifactKey = record => record.source === 'primary' ? record.id : key(record.source, record.id);
   const json = (route, value, status = 200) => route.fulfill({ status, headers: authHeaders, contentType: 'application/json', body: JSON.stringify(value) });
   const heldReads = [], readQueues = new Map();
   function chatEventPage(events, offset, limit) {
@@ -532,8 +539,8 @@ export function fixtures({ base, assets, engine }, options = {}) {
     }
     return page;
   }
-  const reviewOutcome = ({ id, title, status, can_control, final_summary, review_revision }) =>
-    ({ id, title, status, can_control, final_summary, review_revision });
+  const reviewOutcome = ({ source, id, title, status, can_control, final_summary, review_revision }) =>
+    ({ ...(source !== 'primary' && { source }), id, title, status, can_control, final_summary, review_revision });
   function holdRead(path, { delayBody = false, method = 'GET' } = {}) {
     const started = deferred(), response = deferred(), done = deferred(), body = deferred(), decoding = deferred();
     const held = { path, method, started: started.promise, done: done.promise, decoding: decoding.promise, claimed: false,
@@ -583,11 +590,13 @@ export function fixtures({ base, assets, engine }, options = {}) {
 
   async function api(route, url) {
     const request = route.request(), method = request.method(), path = url.pathname;
-    const openingChanges = method === 'GET' && /^\/api\/tickets\/[^/]+\/changes$/.test(path) && url.searchParams.get('view') === 'opening';
+    const serverTicket = path.match(/^\/api\/servers\/(server-[^/]+)\/tickets\/([^/]+)(?:\/(changes|logs|activity|review-outcome|review-complete|run))?$/);
+    const openingChanges = method === 'GET' && url.searchParams.get('view') === 'opening' &&
+      (serverTicket?.[3] === 'changes' || /^\/api\/tickets\/[^/]+\/changes$/.test(path));
     requests.push(`${method} ${path}${openingChanges ? url.search : ''}`);
     const allowedQuery = options.bootstrap && path === '/api/events' ? ['after', 'startup']
       : /\/reactions(?:\/[^/]+)?$/.test(path) ? ['actor']
-      : method === 'GET' && /^\/api\/tickets?\/[^/]+$/.test(path) ? ['view']
+      : method === 'GET' && ((serverTicket && !serverTicket[3]) || /^\/api\/tickets?\/[^/]+$/.test(path)) ? ['view']
       : openingChanges ? ['view']
       : path === '/api/stats' ? ['range', 'project', 'pipeline']
       : ['/api/today', '/api/today/briefing'].includes(path) ? ['project']
@@ -625,7 +634,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
       const { config_revision, board } = request.postDataJSON();
       assert.equal(config_revision, config.revision);
       boardQueries.push(board);
-      return readResponse(route, path, { config_revision, board: { ...scoped.board(board, options.boardNow), ...boardActivityFixture(records, config) } });
+      return readResponse(route, path, { config_revision, board: { ...scoped.board(board, options.boardNow), ...boardActivityFixture(records, config, sources()) } });
     }
     if (method === 'POST' && path === boardQueryPath) {
       if (pocketID) assert.equal(await request.headerValue('origin'), base);
@@ -646,7 +655,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
       }
       return readResponse(route, path, result);
     }
-    if (method === 'GET' && path === boardActivityPath) return readResponse(route, path, boardActivityFixture(records, config));
+    if (method === 'GET' && path === boardActivityPath) return readResponse(route, path, boardActivityFixture(records, config, sources()));
     if (method === 'POST' && path === archiveQueryPath) {
       const query = request.postDataJSON();
       archiveQueries.push(query);
@@ -1325,14 +1334,25 @@ export function fixtures({ base, assets, engine }, options = {}) {
       }
       return json(route, snapshot);
     }
+    const serverConfig = method === 'GET' && path.match(/^\/api\/servers\/(server-[^/]+)\/config$/);
+    if (serverConfig) {
+      const server = serverFor(serverConfig[1]);
+      assert.ok(server, `Unknown or offline server: ${path}`);
+      return readResponse(route, path, { ...config, instance_name: server.name });
+    }
     const exactPrimary = method === 'GET' && path.match(/^\/api\/ticket\/([^/]+)$/);
-    const match = exactPrimary ? [path, undefined, exactPrimary[1]] :
+    const match = exactPrimary ? [path, undefined, exactPrimary[1]] : serverTicket ||
       path.match(/^\/api(?:\/sources\/([^/]+))?\/tickets\/([^/]+)(?:\/(cost|chain|changes|logs|activity|claim|move|pause|retry|init|run|schedule|set-stage|review-outcome|review-complete|edit))?$/);
     if (match) {
       const folder = match[1] ? decodeURIComponent(match[1]) : 'primary';
       const id = decodeURIComponent(match[2]), action = match[3];
       const record = records.get(key(folder, id));
-      if (folder === 'primary' && method === 'GET' && action === 'review-outcome' && record) {
+      if (serverTicket) {
+        assert.ok(serverFor(folder), `Unknown or offline server: ${path}`);
+        assert.equal(method, ['run', 'review-complete'].includes(action) ? 'POST' : 'GET');
+      } else assert.ok(!folder.startsWith('server-'), `Server cannot use folder routes: ${path}`);
+      const owner = folder === 'primary' || !!serverTicket;
+      if (owner && method === 'GET' && action === 'review-outcome' && record) {
         return readResponse(route, path, reviewOutcome(record));
       }
       const missingRoute = id === 'kon-deleted' && (!action || action === 'cost' || action === 'chain' || openingChanges);
@@ -1355,9 +1375,9 @@ export function fixtures({ base, assets, engine }, options = {}) {
         } else if (view && typeof detail.description === 'string' && typeof detail.description_tail === 'string') {
           delete detail.body;
         }
-        if (folder !== 'primary') delete detail.review_revision;
-        const moving = folder !== 'primary' && record.can_claim;
-        if (record.kontora && (moving || (folder === 'primary' && record.status === 'open' && !record.scheduled_at))) {
+        if (!owner) delete detail.review_revision;
+        const moving = !owner && record.can_claim;
+        if (record.kontora && (moving || (owner && record.status === 'open' && !record.scheduled_at))) {
           detail.run_preview ??= runPreview(record, moving);
         }
         if (!detail.document_deferred) detail.edit_revision = editRevision(record);
@@ -1425,7 +1445,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
         mutations.push({ method, path, body, ticket: structuredClone(record) });
         return json(route, record);
       }
-      assert.equal(folder, 'primary', 'Secondary tickets cannot use control/output endpoints');
+      assert.ok(owner, 'Folder tickets cannot use control/output endpoints');
       if (method === 'GET') {
         switch (action) {
           case 'cost': if (options.costs?.[id]) return readResponse(route, path, options.costs[id]);
@@ -1445,7 +1465,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
               expectedHTTPFailures.push(url.href);
               return json(route, { error: failure }, 503);
             }
-            const changes = options.changes?.[id] || { base: 'main', branch: record.branch || '', files: [], commits: [] };
+            const changes = options.changes?.[artifactKey(record)] || { base: 'main', branch: record.branch || '', files: [], commits: [] };
             return readResponse(route, path, { ...changes, ...refs });
           }
           case 'logs': {
@@ -1457,7 +1477,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
             assert.ok(runText === null || /^(0|[1-9]\d*)$/.test(runText), 'Raw run must be a nonnegative occurrence');
             const occurrences = (record.history || []).filter(h => h.stage === stage);
             const latest = active(record) && record.stage === stage ? occurrences.length : occurrences.length - 1;
-            const run = runText === null ? latest : Number(runText), outputKey = `${id}/${stage}/${run}`;
+            const run = runText === null ? latest : Number(runText), outputKey = `${artifactKey(record)}/${stage}/${run}`;
             const failure = behavior.rawFailures.get(outputKey);
             artifactReads.push({ id, stage, run, raw: true, stageOnly });
             if (failure || occurrences[run]?.imported || !rawOutputs.has(outputKey)) {
@@ -1471,7 +1491,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
             artifactReads.push({ id, stage, run });
             const occurrences = (record.history || []).filter(h => h.stage === stage);
             if (occurrences[run]?.imported) throw new Error(`Imported history has no local artifact: ${id}/${stage}/${run}`);
-            const events = options.artifacts?.[`${id}/${stage}/${run}`] || behavior.activityEvents || [{ kind: 'text', text: `Fixture activity revision ${behavior.outputRevision}` }];
+            const events = options.artifacts?.[`${artifactKey(record)}/${stage}/${run}`] || behavior.activityEvents || [{ kind: 'text', text: `Fixture activity revision ${behavior.outputRevision}` }];
             const limit = Number(url.searchParams.get('limit'));
             const before = Number(url.searchParams.get('before')) || events.length;
             if (limit && (events.length > 200 || events.some(e => e.result?.length > 256)) && !readQueues.get(path)?.length) {
@@ -1737,9 +1757,10 @@ export function fixtures({ base, assets, engine }, options = {}) {
       try {
         const url = new URL(ws.url());
         assert.equal(url.origin, base.replace('http:', 'ws:'));
-        assert.ok([...records.values()].some(record => record.source === 'primary' && active(record) &&
-          url.pathname === '/ws/terminal/' + encodeURIComponent(record.id))
-          || /^\/ws\/automations\/[^/]+\/\d+$/.test(url.pathname), `Unknown socket: ${url}`);
+        const subject = [...records.values()].find(record => active(record) && (record.source === 'primary'
+          ? url.pathname === '/ws/terminal/' + encodeURIComponent(record.id)
+          : serverFor(record.source) && url.pathname === detailPath(record.source, record.id) + '/terminal'));
+        assert.ok(subject || /^\/ws\/automations\/[^/]+\/\d+$/.test(url.pathname), `Unknown socket: ${url}`);
         const paneStream = !url.pathname.startsWith('/ws/automations/');
         if (!paneStream) {
           const [, , , id, n] = url.pathname.split('/');
@@ -1752,7 +1773,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
         sockets.push(url);
         socketRoutes.push(ws);
         // Do not call connectToServer(): there is no terminal server at all.
-        const ticketID = paneStream ? decodeURIComponent(url.pathname.split('/').at(-1)) : null;
+        const ticketID = paneStream ? artifactKey(subject) : null;
         const snapshots = options.terminalSnapshots;
         const transcript = ticketID !== null && snapshots && Object.hasOwn(snapshots, ticketID) ? snapshots[ticketID] : undefined;
         let writable = url.searchParams.get('rw') === '1';

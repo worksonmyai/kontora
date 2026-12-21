@@ -14,6 +14,9 @@ func (v *vm) admit(k *glua.LTable, desc pluginwire.Descriptor, packaged bool) er
 	if err := desc.ValidateFieldSchemas(); err != nil {
 		return err
 	}
+	if err := desc.ValidateWorkflowDeclarations(); err != nil {
+		return err
+	}
 	if !packaged {
 		if desc.APIVersion == 2 {
 			return errors.New("api_version must be the Lua number 1 or nil for path; API 2 requires package")
@@ -39,12 +42,13 @@ func (d *declaration) workflowInputs(api2 bool, keys ...string) []string {
 		d.checkKeys(keys...)
 		return nil
 	}
-	d.checkKeys(append(keys, "inputs")...)
-	inputs := stringList(d, "inputs")
-	if d.err == nil {
-		d.err = pluginwire.CheckList("inputs", inputs, pluginwire.ValidWorkflowInput)
+	// The wire descriptor cannot distinguish needs = {} from an omitted key.
+	if d.err == nil && d.table.RawGetString("needs") != glua.LNil {
+		d.err = pluginwire.ErrLegacyNeeds
+		return nil
 	}
-	return inputs
+	d.checkKeys(append(keys, "inputs")...)
+	return stringList(d, "inputs")
 }
 
 func (v *vm) describePackage(d *declaration, desc *pluginwire.Descriptor, names map[string]bool) error {
@@ -111,19 +115,47 @@ func (v *vm) describePackage(d *declaration, desc *pluginwire.Descriptor, names 
 			if err := item.describeCallback(desc, group.kind, id, timeout, commands); err != nil {
 				return fmt.Errorf("%s (%s): %w", path, id, err)
 			}
-			v.callbacks[callbackKey{group.kind, id}] = callback{fn: fn, timeout: limit}
+			handler := callback{fn: fn, timeout: limit}
+			if group.kind == "command" {
+				handler.refusals = desc.Commands[len(desc.Commands)-1].Refusals
+			}
+			v.callbacks[callbackKey{group.kind, id}] = handler
 		}
 	}
 	return nil
 }
 
+func stringMap(d *declaration, key string) map[string]string {
+	t := field[*glua.LTable](d, key)
+	if t == nil {
+		return nil
+	}
+	out := make(map[string]string)
+	t.ForEach(func(k, v glua.LValue) {
+		if d.err != nil {
+			return
+		}
+		if d.err = d.ctx.Err(); d.err != nil {
+			return
+		}
+		name, keyOK := k.(glua.LString)
+		value, valueOK := v.(glua.LString)
+		if !keyOK || !valueOK {
+			d.err = fmt.Errorf("%s must have string keys and string values; got %s and %s", key, k.Type(), v.Type())
+			return
+		}
+		out[string(name)] = string(value)
+	})
+	return out
+}
+
 func (d *declaration) describeCallback(desc *pluginwire.Descriptor, kind, id, timeout string, commands map[string]bool) error {
 	switch kind {
 	case "command":
-		d.checkKeys("id", "label", "scope", "confirmation", "timeout", "effects", "fields", "result", "run")
+		d.checkKeys("id", "label", "scope", "confirmation", "timeout", "effects", "fields", "result", "refusals", "run")
 		c := pluginwire.CommandDescriptor{
 			ID: id, Label: d.text("label"), Scope: d.text("scope"), Confirmation: d.text("confirmation"),
-			Timeout: timeout, Effects: stringList(d, "effects"),
+			Timeout: timeout, Effects: stringList(d, "effects"), Refusals: stringMap(d, "refusals"),
 		}
 		if d.err != nil {
 			return d.err

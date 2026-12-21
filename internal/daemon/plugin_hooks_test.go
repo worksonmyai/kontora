@@ -46,6 +46,7 @@ return k.plugin{name='first', api_version=2, permissions={'tickets.read','ticket
    k.state.set('prepared',i.worktree)
  end},
  {id='z', event='stage_start', on_failure='warn', run=function() error('private-message') end},
+ {id='policy',event='stage_start',on_failure='warn',run=function() return k.json.decode('{"allowed":null}').allowed end},
  {id='a', event='stage_start', run=function(i) return i.worktree==k.state.get('prepared') end},
  {id='cleanup', event='stage_end', run=function() return false end},
  {id='verify', event='stage_end', on_failure='pause', run=function(i)
@@ -78,8 +79,9 @@ projects:
 		require.Len(t, fields, 5)
 		names = append(names, fields[3])
 	}
-	require.Equal(t, []string{"alpha/setup", "global", "project", "alpha/z", "alpha/a", "zeta/start", "alpha/cleanup", "alpha/verify"}, names)
+	require.Equal(t, []string{"alpha/setup", "global", "project", "alpha/z", "alpha/policy", "alpha/a", "zeta/start", "alpha/cleanup", "alpha/verify"}, names)
 	require.Contains(t, h.logBuf.String(), "hook alpha/z")
+	require.Contains(t, h.logBuf.String(), "hook alpha/policy")
 	require.Contains(t, h.logBuf.String(), "hook alpha/cleanup")
 	require.NotContains(t, h.logBuf.String(), "private-message")
 }
@@ -89,6 +91,7 @@ func TestPluginHooksRefuseBeforeLaunch(t *testing.T) {
 		{"refused", "5s", "return false", "plugin refused"},
 		{"failed", "5s", "error('private-message')", "plugin callback failed"},
 		{"invalid", "5s", "return 'yes'", "plugin hook must return nil or a boolean"},
+		{"null", "5s", `return k.json.decode('{"allowed":null}').allowed`, "plugin hook must return nil or a boolean"},
 		{"timeout", "300ms", "while true do end", "timed out after 300ms"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

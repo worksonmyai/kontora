@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/worksonmyai/kontora/internal/plugin/lua"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
@@ -103,7 +104,9 @@ func (r *Registry) Project(ctx context.Context, id, generation string, input jso
 	stop := context.AfterFunc(e.life, cancel)
 	defer stop()
 	start := time.Now()
+	var attempted bool
+	ctx = lua.WithCallbackAttempt(ctx, func() { attempted = true })
 	out, err = e.Runtime.Invoke(ctx, "view", id, input)
-	r.metrics.PluginCall(ctx, name, "view", callOutcome(e.counts, "view", err), time.Since(start))
+	r.metrics.PluginCall(ctx, name, "view", callOutcome(e.counts, "view", attempted, err), time.Since(start))
 	return out, err
 }

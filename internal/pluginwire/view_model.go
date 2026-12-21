@@ -2,6 +2,7 @@ package pluginwire
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
@@ -10,6 +11,7 @@ import (
 	"io"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -25,7 +27,31 @@ const (
 	maxViewRows       = 200
 )
 
-var displayMarkup = regexp.MustCompile(`(?i)<[a-z!?/]|\b(?:javascript|vbscript)\s*:|\bdata:\s*(?:text/html|image/svg\+xml|application/xhtml\+xml)`)
+var displayMarkup = regexp.MustCompile(DisplayMarkupPattern())
+
+// JSON Schema patterns have no flags. Spell out case variants so the same
+// pattern works in the loader and in validators without inline flags.
+func DisplayMarkupPattern() string {
+	fold := func(text string) string {
+		var b strings.Builder
+		for _, r := range text {
+			if !unicode.IsLetter(r) {
+				b.WriteString(regexp.QuoteMeta(string(r)))
+				continue
+			}
+			b.WriteRune('[')
+			b.WriteRune(r)
+			for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+				b.WriteRune(next)
+			}
+			b.WriteRune(']')
+		}
+		return b.String()
+	}
+	const space = `[\t\n\f\r ]*`
+	return `<[a-zA-ZſK!?/]|\b(?:` + fold("javascript") + `|` + fold("vbscript") + `)` + space + `:|\b` + fold("data:") + space +
+		`(?:` + fold("text/html") + `|` + fold("image/svg+xml") + `|` + fold("application/xhtml+xml") + `)`
+}
 
 func plainDisplayText(s string) bool {
 	return utf8.ValidString(s) && !strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsGraphic(r) }) && !displayMarkup.MatchString(s)
@@ -33,12 +59,12 @@ func plainDisplayText(s string) bool {
 
 // ValidateDisplayJSON checks command result keys and values before clients display them.
 func ValidateDisplayJSON(data json.RawMessage) error {
-	return checkDisplayJSON(data, false)
+	return checkDisplayJSON(data, false, maxDisplayBytes)
 }
 
-func checkDisplayJSON(data json.RawMessage, view bool) error {
-	if len(data) > maxDisplayBytes {
-		return fmt.Errorf("display JSON exceeds %d bytes", maxDisplayBytes)
+func checkDisplayJSON(data json.RawMessage, view bool, limit int) error {
+	if len(data) > limit {
+		return fmt.Errorf("display JSON exceeds %d bytes", limit)
 	}
 	dec := jsontext.NewDecoder(bytes.NewReader(data))
 	components := 0
@@ -80,7 +106,11 @@ func checkDisplayJSON(data json.RawMessage, view bool) error {
 
 // DecodeView resolves control names against the applied view and limits ticket references to its snapshot.
 func DecodeView(data json.RawMessage, desc ViewDescriptor, tickets map[string]bool) (ViewModel, error) {
-	if err := checkDisplayJSON(data, true); err != nil {
+	return decodeView(data, desc, tickets, maxDisplayBytes)
+}
+
+func decodeView(data json.RawMessage, desc ViewDescriptor, tickets map[string]bool, limit int) (ViewModel, error) {
+	if err := checkDisplayJSON(data, true, limit); err != nil {
 		return ViewModel{}, err
 	}
 	var model ViewModel
@@ -107,6 +137,93 @@ func DecodeView(data json.RawMessage, desc ViewDescriptor, tickets map[string]bo
 		return ViewModel{}, err
 	}
 	return model, nil
+}
+
+// RevalidateView checks a daemon response against the client's snapshot. Only
+// command qualification and inherited ticket IDs can extend the Lua byte budget.
+func RevalidateView(response ViewResponse, desc ViewDescriptor, commands []CommandDescriptor, detail string, tickets map[string]bool) (ViewResponse, error) {
+	data, err := json.Marshal(ViewModel{Components: response.Components})
+	if err != nil {
+		return ViewResponse{}, err
+	}
+	limit := maxDisplayBytes
+	if len(data) > limit {
+		plugin, _, _ := strings.Cut(desc.ID, "/")
+		prefix := plugin + "/"
+		encoded, _ := json.Marshal(prefix)
+		ticketCommands := viewTicketCommands(desc, commands)
+		walkView(response.Components, detail, 1, func(c *Component, parent string) {
+			if strings.HasPrefix(c.Command, prefix) {
+				limit += len(encoded) - 2 // The command already had JSON quotes.
+			}
+			if ticketCommands[c.Command] && c.Ticket != "" && c.Ticket == parent {
+				id, _ := json.Marshal(c.Ticket)
+				limit += len(`,"ticket":`) + len(id)
+			}
+		})
+	}
+	model, err := decodeView(data, desc, tickets, limit)
+	if err != nil {
+		return ViewResponse{}, err
+	}
+	return BindView(model, desc, commands, detail, response.TargetRevisions), nil
+}
+
+func viewTicketCommands(desc ViewDescriptor, commands []CommandDescriptor) map[string]bool {
+	ticketCommands := make(map[string]bool)
+	for _, c := range commands {
+		if c.Scope == "ticket" && slices.Contains(desc.Commands, c.ID) {
+			ticketCommands[c.ID] = true
+		}
+	}
+	return ticketCommands
+}
+
+func walkView(items []Component, parent string, depth int, visit func(*Component, string)) {
+	if depth > maxViewDepth {
+		return // Revalidation walks the response before decodeView rejects deeper trees.
+	}
+	for i := range items {
+		c := &items[i]
+		id := cmp.Or(c.Ticket, parent)
+		visit(c, parent)
+		walkView(c.Children, id, depth+1, visit)
+	}
+}
+
+// BindView resolves controls in a validated model. Queue clients must also
+// match the selected list entry before enabling a ticket command.
+func BindView(model ViewModel, desc ViewDescriptor, commands []CommandDescriptor, detail string, revisions map[string]string) ViewResponse {
+	out := ViewResponse{Components: model.Components}
+	ticketCommands := viewTicketCommands(desc, commands)
+	bind := func(id string) {
+		if id != "" && revisions[id] != "" && len(ticketCommands) != 0 {
+			if out.TargetRevisions == nil {
+				out.TargetRevisions = make(map[string]string)
+			}
+			out.TargetRevisions[id] = revisions[id]
+		}
+	}
+	bind(detail)
+	walkView(out.Components, detail, 1, func(c *Component, parent string) {
+		switch {
+		case ticketCommands[c.Command]:
+			c.Ticket = cmp.Or(c.Ticket, parent)
+			if desc.Kind != "queue" {
+				bind(c.Ticket)
+			}
+		case desc.Kind == "card_badge":
+			// Even a board button needs its placement ID. The card menu can
+			// also offer an implicit ticket action without a control.
+			bind(c.Ticket)
+		case c.Command != "":
+			c.Ticket = ""
+		}
+		for _, listed := range c.Tickets {
+			bind(listed)
+		}
+	})
+	return out
 }
 
 type viewValidator struct {

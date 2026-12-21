@@ -69,6 +69,7 @@ func classifyPlugin(args []string) Decision {
 	case "run", "redeliver":
 		return DecisionWrite
 	default:
+		// Keep resolve-delivery out of auto writes. Only a person can confirm reconciliation.
 		return DecisionUnknown
 	}
 }

@@ -167,7 +167,7 @@ func (r *pluginTestRunner) hook(ctx context.Context, step fixture.Step) error {
 		case "false":
 			err = errors.New("plugin refused")
 		default:
-			err = errors.New("plugin hook must return nil or a boolean")
+			err = pluginwire.ErrHookDecision
 		}
 	}
 	return r.seq.CheckStep(ctx, step, out, err)

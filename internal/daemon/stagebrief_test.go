@@ -22,7 +22,7 @@ func TestStageBrief(t *testing.T) {
 		assert.Contains(t, got, "kon-q88f")
 		assert.Contains(t, got, `stage "commit"`)
 		assert.Contains(t, got, "cannot replace a required result")
-		for _, verb := range []string{"done", "cancel", "move", "pause", "retry", "skip", "set-stage", "schedule", "workflow-restart", "release", "archive", "plugin run", "plugin redeliver"} {
+		for _, verb := range []string{"done", "cancel", "move", "pause", "retry", "skip", "set-stage", "schedule", "workflow-restart", "release", "archive", "plugin run", "plugin redeliver", "plugin resolve-delivery"} {
 			assert.Contains(t, got, verb, "the brief must name the refused commands")
 		}
 		assert.Contains(t, got, "shared handoff instructions in the run prompt")

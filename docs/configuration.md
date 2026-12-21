@@ -547,7 +547,7 @@ in `config.yaml`, then restart the daemon.
 
 In legacy shared-token mode, most `/api/*` and `/ws/*` routes need no credentials
 if no token is set. [Plugin commands](api.md#plugin-commands), request lookup,
-diagnostics, [delivery inspection and redelivery](api.md#plugin-deliveries) require
+diagnostics, [delivery inspection, redelivery and resolution](api.md#plugin-deliveries) require
 authentication even on loopback. Catalog and view requests follow normal board
 access rules. Host and origin checks still apply. With a token, those routes
 require `Authorization: Bearer`, a `kontora_token` cookie, or a `token` query
@@ -1157,7 +1157,7 @@ Kontora appends a short brief to the system prompt of Claude and Pi stage agents
 
 Kontora decides the ticket's next status. Exit zero alone cannot replace a required result. Graph agents require a result by default. Supervised runs also require a result and final validation. If an agent changes its own status, the daemon treats the change as a human override. It stops the run and discards the exit. The step's `on_success` never applies and no final summary is written. An owned supervised run may still record a failed cancellation history entry.
 
-With `KONTORA_TICKET_ID` set, the CLI refuses `done`, `cancel`, `move`, `pause`, `retry`, `skip`, `set-stage`, `schedule`, `workflow-restart` and `release` on that ticket. A matching prefix also counts. The CLI refuses `archive`, deployment receipts, `plugin run` and `plugin redeliver` from stage agents regardless of target. Agents can still use `note` and `summary`.
+With `KONTORA_TICKET_ID` set, the CLI refuses `done`, `cancel`, `move`, `pause`, `retry`, `skip`, `set-stage`, `schedule`, `workflow-restart` and `release` on that ticket. A matching prefix also counts. The CLI refuses `archive`, deployment receipts, `plugin run`, `plugin redeliver` and `plugin resolve-delivery` from stage agents regardless of target. Agents can still use `note` and `summary`.
 
 Set `system_prompt:` to replace the whole built-in brief. Kontora uses the replacement as literal text, not a template. A replacement that needs the ticket ID must state the rule without naming it. Only `claude` and `pi` agents take the flag; every other agent receives no brief either way. An empty or whitespace-only value keeps the built-in brief.
 
@@ -2871,11 +2871,18 @@ failure or six failed attempts stop retries. A crash before acknowledgement can
 repeat an effect. Deduplicate by subscription and event ID, not attempt number.
 Inspect [deliveries](api.md#plugin-deliveries) before redelivering a failed event.
 A changed or removed subscription or an ambiguous write can leave quarantined
-work. Compare ticket and provider state instead of replaying it blindly.
+work. Compare ticket and provider state. After reconciliation, an operator can
+use `kontora plugin resolve-delivery` to cancel the delivery without replay.
+For `automation_completed`, use the config path that started the run. The daemon
+must find the matching terminal run and invocation in its automation store and
+verify that the completion is no longer pending.
 
-The journal prunes completed records, not failures. At 4,096 deliveries in
-unfinished records it refuses new durable work, which can block matching ticket
-writes. Resolve failures before the backlog fills. If journal storage fails,
+The journal allows 4,096 pending deliveries, including delayed and in-flight
+attempts. During a reload, the journal reserves slots for pending deliveries
+that it might need to restore if the reload fails. It also limits unfinished
+records to 8,192 rows in total, including failed, quarantined and completed rows in those records. The daemon refuses
+new work that would exceed either limit. This can block matching ticket writes.
+The journal prunes only completed records. If journal storage fails,
 repair storage and restart the daemon. Keep the journal and the board's
 `.plugin-requests` and `.plugin-schedules` directories private and intact.
 
@@ -2900,6 +2907,8 @@ previous verified package path, grants and settings and reload. This does not
 undo external effects or restore plugin state. Before downgrading the binary,
 finish workflows that depend on API 2 and restore a compatible config without
 API 2 packages, grants, node inputs or references to their modes and channels.
+Older daemons refuse to open a journal with more than 4,096 rows in unfinished
+records. Drain work and reconcile quarantines before downgrading.
 Do not discard receipts or edit a parked wait to force a downgrade.
 
 ## notifications
@@ -3207,10 +3216,12 @@ partial figure. On `kontora.notifications.sent`, `result` has four possible valu
 On `kontora.lifecycle.events`, `result` is `ok` for a successful delivery,
 `error` when the consumer failed, and `dropped` when its queue was full.
 
-For plugin calls, `method` is `probe`, `deliver`, `doctor`, `action`, or
-`on.<event>` (for example, `on.status_changed`). `result` is `ok`, `error`,
-`timeout`, or `unavailable`. Call duration includes time spent waiting
-for the plugin. Plugin reloads count runtime installs (`ok`) and failures (`error`) per plugin.
+For plugin calls, `method` is `probe`, `deliver`, `doctor`, `action`, `command`,
+`view`, `hook`, `subscription`, `schedule` or `on.<event>` (for example,
+`on.status_changed`). `result` is `ok`, `refused`, `error`, `timeout` or
+`unavailable`. A command that returns a declared refusal before any possible
+effect counts as `refused`. Call duration includes time spent waiting for the
+plugin. Plugin reloads count runtime installs (`ok`) and failures (`error`) per plugin.
 
 A ticket that runs without a pipeline reports `pipeline=""` and `stage=default`,
 which is the same key its log and its history rows already use.

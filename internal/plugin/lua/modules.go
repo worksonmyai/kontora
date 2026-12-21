@@ -45,6 +45,18 @@ func (v *vm) registerBaseModules(k *glua.LTable) {
 	v.L.SetGlobal("print", v.callOnly("print", v.print))
 }
 
+func refuse(state *glua.LState) int {
+	command, _ := state.Context().Value(commandKey{}).(*commandCall)
+	id, ok := state.Get(1).(glua.LString)
+	if command == nil || !ok || state.GetTop() != 1 || command.refusals[string(id)] == "" {
+		state.RaiseError("k.refuse expects a refusal ID declared on the current command")
+	}
+	value := state.NewUserData()
+	value.Value = refusalID(id)
+	state.Push(value)
+	return 1
+}
+
 func pushError(state *glua.LState, e raisedError) int {
 	value := state.NewUserData()
 	value.Value = e
@@ -86,6 +98,7 @@ func (v *vm) logModule() *glua.LTable {
 		mod.RawSetString(name, v.callOnly("k.log."+name, func(L *glua.LState) int {
 			msg := L.CheckString(1)
 			attrs := v.logAttrs(L)
+			markLogAttempt(L.Context())
 			v.log(L, level, msg, attrs)
 			return 0
 		}))
@@ -111,6 +124,13 @@ func (v *vm) logAttrs(state *glua.LState) []slog.Attr {
 		attrs = append(attrs, slog.Any(key, object[key]))
 	}
 	return attrs
+}
+
+// Disabled or oversized logs may never reach the parent.
+func markLogAttempt(ctx context.Context) {
+	if command, ok := ctx.Value(commandKey{}).(*commandCall); ok {
+		command.logged = true
+	}
 }
 
 func (v *vm) log(state *glua.LState, level slog.Level, msg string, attrs []slog.Attr) {
@@ -146,6 +166,7 @@ func (v *vm) log(state *glua.LState, level slog.Level, msg string, attrs []slog.
 }
 
 func (v *vm) print(state *glua.LState) int {
+	markLogAttempt(state.Context())
 	if v.logger != nil {
 		values := make([]string, state.GetTop())
 		for i := range values {

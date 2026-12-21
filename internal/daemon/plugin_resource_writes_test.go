@@ -143,6 +143,12 @@ func TestPluginWriteRefusals(t *testing.T) {
 		{"tickets.update", string(pluginWriteInput(id, rev, "duplicate", `"body":"a","body":"b"`)), "invalid"},
 		{"tickets.parent", string(pluginWriteInput(id, rev, "null", `"parent":null`)), "invalid"},
 		{"tickets.note", string(pluginWriteInput(id, rev, "spoof", `"text":"hello","author":"someone"`)), "invalid"},
+		{"tickets.note", `{"id":"tst-target","source":"primary","text":"ok","request_id":"missing-revision"}`, "invalid"},
+		{"tickets.note", string(pluginWriteInput(id, rev, "neither", "")), "invalid"},
+		{"tickets.note", string(pluginWriteInput(id, rev, "blank", `"body":" "`)), "invalid"},
+		{"tickets.note", string(pluginWriteInput(id, rev, "both", `"body":"","text":"ok"`)), "invalid"},
+		{"tickets.note", string(pluginWriteInput(id, rev, "null-text", `"text":null`)), "invalid"},
+		{"tickets.note", string(pluginWriteInput(id, "old", "stale-note", `"body":"old"`)), "conflict"},
 		{"tickets.run", string(pluginWriteInput(id, rev, "override", `"status":"done"`)), "invalid"},
 		{"tickets.complete_review", string(pluginWriteInput(id, rev, "not_review", "")), "conflict"},
 	} {

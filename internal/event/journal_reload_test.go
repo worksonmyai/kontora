@@ -24,15 +24,15 @@ func TestJournalPrepareReconcileRollback(t *testing.T) {
 	before, err := j.Snapshot()
 	require.NoError(t, err)
 
-	undo, err := j.PrepareReconcile(map[string]string{retained.Subscription: retained.Identity})
+	finish, err := j.PrepareReconcile(map[string]string{retained.Subscription: retained.Identity})
 	require.NoError(t, err)
-	require.NotNil(t, undo)
+	require.NotNil(t, finish)
 	item, ok, err = j.Claim(now)
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, retained.Route, item.Route)
 	require.NoError(t, j.Finish(item, now, Outcome{}))
-	require.NoError(t, undo())
+	require.NoError(t, finish(false))
 
 	j, err = OpenJournal(dir, board)
 	require.NoError(t, err)

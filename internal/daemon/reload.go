@@ -213,15 +213,13 @@ func (d *Daemon) publishReloadConfig(next *config.Config, specs map[string]regis
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if installPlugins != nil {
-		undo, prepareErr := d.prepareSubscriptionReload(specs)
+		finish, prepareErr := d.prepareSubscriptionReload(specs)
 		if prepareErr != nil {
 			return fmt.Errorf("reconciling plugin subscriptions; repair storage and restart: %w", prepareErr)
 		}
-		defer func() {
-			if err != nil && undo != nil {
-				err = errors.Join(err, undo())
-			}
-		}()
+		if finish != nil {
+			defer func() { err = errors.Join(err, finish(err == nil)) }()
+		}
 	}
 	if d.automationStore != nil && d.automationErr == nil {
 		if err := d.reconcileAutomationConfigLocked(next); err != nil {

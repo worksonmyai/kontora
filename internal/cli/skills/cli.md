@@ -115,6 +115,7 @@ current stage. On your own ticket, `done`, `cancel`, `move`, `pause`, `retry`,
 `skip`, `set-stage`, `schedule`, `workflow-restart`, and `release` are refused.
 Kontora also refuses `archive` and deployment `release` from stage agents.
 `plugin run` and `plugin redeliver` are unavailable even for another ticket.
+Only an operator can use `plugin resolve-delivery`.
 Do not work around the restrictions. Kontora owns the next status.
 
 Follow the run prompt. For unsupervised legacy stages, exit 0 on success and
@@ -491,7 +492,7 @@ Supported: `ls`, `view`, `new`, `init`, `update`, `delete`, `run`, `schedule`,
 `stats`, `workflow-restart`, `release`, all `ticket` and `automation` children,
 `review`, `annotate`, `config`, `attach`. For `plugin`, the daemon commands are
 `list`, `reload`, `catalog`, `run`, `request`, `inspect`, `permissions`, `logs`,
-`deliveries` and `redeliver`. Other `plugin` commands run locally.
+`deliveries`, `redeliver` and `resolve-delivery`. Other `plugin` commands run locally.
 
 Rejected, because they act on local files: `edit`, `search`, `archive`,
 `estimate-compaction`, `sessions`, `doctor`, `start`, `setup`.
@@ -1756,14 +1757,18 @@ For commands and views, use `kontora plugin catalog [--ticket ID]` or press
 `x` in the connected TUI. `plugin run PLUGIN/COMMAND` can change tickets or
 contact an external service. Inspect the target, effects and confirmation
 first. Keep the request ID and any revisions `run` prints to stderr.
-After a disconnect, check `plugin request REQUEST_ID` first. For an identical
+After a disconnect, check `plugin request REQUEST_ID` first. Code `refused`
+means the command declined before any possible effect. For an identical
 retry, reuse the original `--request-id`, `--revision` and, for ticket commands,
 `--target-revision`. See `kontora skills show plugins 'Run a command'`.
 
-Stage agents cannot invoke `plugin run` or `plugin redeliver`.
+Stage agents cannot invoke `plugin run`, `plugin redeliver` or `plugin resolve-delivery`.
 Use `plugin inspect [NAME]`, `plugin permissions NAME` and `plugin logs NAME`
 for live diagnostics. Inspect `plugin deliveries` before considering
 `plugin redeliver PLUGIN/SUBSCRIPTION EVENT_ID`. Redelivery can repeat effects.
+After reconciling a quarantine, an operator can record cancellation without replay:
+`plugin resolve-delivery PLUGIN/SUBSCRIPTION EVENT_ID --identity ID --confirm`.
+Copy the stored `identity` from `plugin deliveries`. Assistant requires human approval even in auto mode.
 
 These subcommands run locally. For new Lua code, read
 `kontora skills show plugins 'Build an API 2 package'` and

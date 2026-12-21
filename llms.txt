@@ -33,7 +33,7 @@ kontora skills show plugins 'Test a workflow action'
 The last section includes Lua, a fixture, a complete graph and a scenario. Use a scratch directory outside any watched package. Do not edit the live config to test a change.
 
 1. For new plugins, read `kontora plugin schema` for the installed Lua API 2 signatures and permissions. Use `package` in YAML. `plugin new` generates a legacy script. A plain `.lua` path selects the legacy loader for `check`, `describe` and `call`. Use `package:./example.lua` for a single API 2 file.
-2. Test the callback with `kontora plugin test PACKAGE FILE.json`. Supply synthetic credentials and only the grants you expect the operator to approve. Do not use a live `plugin call`, `plugin run` or `plugin redeliver` to inspect behavior.
+2. Test the callback with `kontora plugin test PACKAGE FILE.json`. Supply synthetic credentials and only the grants you expect the operator to approve. Do not use a live `plugin call`, `plugin run`, `plugin redeliver` or `plugin resolve-delivery` to inspect behavior.
 3. Test the graph separately with `kontora workflow-simulate --config FILE --pipeline NAME --preflight`. Use `--scenario FILE.json` instead of `--preflight` to check a path. Read `Final:` even on exit zero. The simulator loads plugin declarations but never calls handlers.
 4. Check `kontora skills show pipelines 'Plugin workflow inputs'` before connecting steps. A Lua declaration lists supported bindings. The graph node selects them. A report, verdict or wait release does not authorize publication.
 5. Before enabling a plugin, review its source, requested permissions and possible effects with the operator. Inspect the running daemon with `kontora plugin list` and `kontora plugin catalog`. Local `plugin describe` does not show the applied version.
@@ -108,7 +108,7 @@ Follow the current run's instructions and authority limits. The daemon controls 
 - Confirm saves before continuing dependent work. If a submission lacks acknowledgement, read the ticket before retrying. Report unresolved failures and stop dependent work.
 - Read `kontora skills show cli "kontora result"` for required reports. Graph agents report by default. Activated epic supervisors and their children always report. Notes and final chat text cannot replace a required result.
 - For a supervisor turn, follow `kontora skills show tickets 'Epic supervision'`. Use `yield` to wait for an operator decision. A chat answer cannot authorize publication.
-- Stage agents cannot run `plugin run` or `plugin redeliver`, even against another ticket.
+- Stage agents cannot run `plugin run`, `plugin redeliver` or `plugin resolve-delivery`, even against another ticket.
 
 These are agent instructions, not automatic answer capture or enforced filesystem restrictions.
 

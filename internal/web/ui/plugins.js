@@ -1,8 +1,7 @@
 import { pluginRequest } from './plugin_commands.js';
-import { badgeMarkup, pluginProjection, projectionMarkup, viewCommand } from './plugin_views.js';
+import { badgeMarkup, pluginProjection, projectionMarkup, ticketKinds, viewCommand } from './plugin_views.js';
 
 const pages = ['page', 'queue', 'board_filter', 'command_menu'];
-const ticketKinds = ['ticket_tab', 'ticket_panel', 'workflow_evidence'];
 const viewKey = job => JSON.stringify([job.view.id, job.tickets]);
 
 export function kontoraPlugins() {
@@ -13,6 +12,7 @@ export function kontoraPlugins() {
   let active = new Map();
   let timer;
   let lastKey;
+  let snapshot = 0;
   const selections = new Map();
 
   function cancelViews() {
@@ -46,6 +46,7 @@ export function kontoraPlugins() {
         if (!current()) return;
         for (const row of refs) model.refs[row.id] = row;
       }
+      model.snapshot = ++snapshot;
       job.model = model;
       cache.set(id, job);
       if (cache.size > 64) cache.delete(cache.keys().next().value);
@@ -301,19 +302,21 @@ export function kontoraPlugins() {
           : model.error ? `<p role="alert" class="text-err">${esc(model.error)}</p><button type="button" class="min-h-11 text-accent" data-plugin-retry>Try again</button>`
           : projectionMarkup(this, view, model);
         const heading = slot === 'page' ? '' : `<h2 class="font-semibold text-tx-hi">${esc(view.label)}</h2>`;
-        return `<section data-plugin-view="${esc(view.id)}" aria-label="${esc(view.label)}" class="min-w-0 space-y-2 text-sm [overflow-wrap:anywhere]">${heading}${content}</section>`;
+        return `<section data-plugin-view="${esc(view.id)}" data-plugin-snapshot="${model?.snapshot || ''}" aria-label="${esc(view.label)}" class="min-w-0 space-y-2 text-sm [overflow-wrap:anywhere]">${heading}${content}</section>`;
       }).join('');
     },
 
     pluginViewClick(event) {
       const button = event.target.closest('button');
-      const id = button?.closest('[data-plugin-view]')?.dataset.pluginView;
+      const section = button?.closest('[data-plugin-view]');
+      const id = section?.dataset.pluginView;
       const view = this.pluginCatalog?.views?.find(view => view.id === id);
       const model = this.pluginModels[id];
       if (!view || !model || !button) return;
       const data = button.dataset;
       if ('pluginRetry' in data) return this.pluginLoadCatalog();
-      if (model.error) return;
+      // Alpine can still show the old controls while it applies a refreshed view.
+      if (model.error || section.dataset.pluginSnapshot !== String(model.snapshot)) return;
       if (data.pluginTicket && model.tickets.includes(data.pluginTicket)) {
         return this.navigateDestination({ view: 'board', ticketId: data.pluginTicket, source: 'primary' });
       }
@@ -325,7 +328,8 @@ export function kontoraPlugins() {
       }
       if (data.pluginCommand) {
         const binding = viewCommand(this, view, model, data.pluginCommand, data.target);
-        if (binding) return this.pluginOpenCommand(binding.command.id, binding.target, button);
+        if (!binding || data.target !== (binding.target?.id || '')) return;
+        return this.pluginOpenCommand(binding.command.id, binding.target, button, binding);
       }
     },
   };

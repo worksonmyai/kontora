@@ -92,6 +92,10 @@ func IsNotFound(err error) bool {
 	return isHTTPStatus(err, http.StatusNotFound)
 }
 
+func IsConflict(err error) bool {
+	return isHTTPStatus(err, http.StatusConflict)
+}
+
 func isHTTPStatus(err error, status int) bool {
 	var target *httpError
 	return errors.As(err, &target) && target.status == status

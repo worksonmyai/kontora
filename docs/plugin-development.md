@@ -213,6 +213,10 @@ A workflow action returns a port. A command runs only on user request and return
 - Keep arguments and results within 32 KiB each. Return plain display text, not markup or terminal escapes. Sensitive result fields are withheld from clients. Do not return secrets.
 - Repeating the same request returns its recorded outcome. Reusing the ID with different input conflicts. Pass a stable key to external services that support deduplication. A timeout or lost acknowledgement does not prove that no effect occurred. See [command recovery](plugins.md#use-commands-and-views).
 
+A command can declare public reasons for declining a request, for example `refusals = { no_report = "This ticket has no reported CI commit" }`. Use a local ID and a plain text message. Return `k.refuse("no_report")` directly from `run`. Do not raise it with `error` or put it inside the result object.
+
+The host records `failed` with code `refused` only after a clean return with no host calls except known resource reads. A refusal after a write, HTTP request, exec, log, state access or other host call leaves the outcome `uncertain`, even if `pcall` caught an error. A permanent error stops retries where applicable. It does not prove that the command had no effect.
+
 A view declares `id`, `kind`, `label`, `render` and optionally `commands`, a list of its own plugin's command IDs. `render(input)` gets `input.tickets`, **not** plugin settings or a live daemon client. With `state.read`, it can also use `k.state.get` on a snapshot. Even with other grants, a view cannot call resource methods, write state, read credentials or environment values, execute programs or make HTTP requests. Fetch external data in a command, subscription or schedule and cache it in state.
 
 | View kind | Ticket snapshot |
@@ -234,6 +238,8 @@ Return `{ components = ... }`. For an empty view use `k.json.array({})` as the l
 | `ticket_list` | `tickets`, up to 200 unique ticket IDs. |
 | `link` | An absolute HTTPS `url` without credentials or a query string. |
 | `button`, `form` | A `command` listed by this view. The host collects arguments and confirmation. |
+
+A ticket command uses the control's `ticket`, then the nearest ancestor's `ticket`, then the requested detail ticket. In a queue, the selected ID must appear in a `ticket_list` and match any fixed target. Board commands ignore ticket IDs. Only the host adds `target_revisions` to the response.
 
 Use `children` for nesting. Stay within four component levels, 256 components, 4 KiB per string and 256 KiB for the model. The older `web_views` key below has a separate, fixed schema.
 
@@ -450,7 +456,7 @@ By default, delivery is best effort. With `durable = true`, the daemon records d
 
 Return normally to acknowledge. Raise an error to fail; returning `false` does not request a retry. Temporary failures retry with exponential delay starting at one second, up to six attempts. `k.retry_after` can extend the delay; `k.permanent` stops retries. Pending retries hold up later deliveries for that subscription. Failed deliveries remain available for inspection and explicit redelivery. Ambiguous writes and changed subscriptions can be quarantined. See [migration and rollback](plugins.md#migrate-one-plugin-at-a-time) before changing a durable subscriber.
 
-**Hooks.** Global and project shell hooks run first, then packages in configured key order, then hooks in declaration order. Use `worktree_created`, `stage_start` or `stage_end`. The input includes `id`, `event`, `source`, `ticket_id`, `worktree`, `repo_path`, `branch`, `stage`, `agent`, `project` and `run_outcome`, plus `exit_code` or automation identifiers when available. Return `nil` or `true` to allow, `false` to refuse. An error or malformed decision fails the hook. `on_failure` defaults to `pause` before launch and `warn` for `stage_end`. A background subscription cannot veto a launch.
+**Hooks.** Global and project shell hooks run first, then packages in configured key order, then hooks in declaration order. Use `worktree_created`, `stage_start` or `stage_end`. The input includes `id`, `event`, `source`, `ticket_id`, `worktree`, `repo_path`, `branch`, `stage`, `agent`, `project` and `run_outcome`, plus `exit_code` or automation identifiers when available. Return `nil` or `true` to allow, `false` to refuse. An error or malformed decision fails the hook. A missing field returns Lua `nil`, but an explicit JSON `null` fails the hook. `on_failure` defaults to `pause` before launch and `warn` for `stage_end`. A background subscription cannot veto a launch.
 
 **Schedules.** Use a positive whole-minute interval or a numeric five-field cron expression and an optional IANA `timezone` (default `UTC`). `run` gets `id`, `source`, `scheduled_for` and `request_id`. No agent starts. The daemon records admission before dispatch. It does not retry accepted slots after a crash, even if the callback never began. It skips overlapping slots and those more than a minute late rather than building a backlog.
 
@@ -586,7 +592,7 @@ end,
 - Except for creation, pass `id`, `source = "primary"`, `revision` (a string from the inspected resource) and `request_id`. Secondary sources are read-only. Ownership and workflow controls still apply. Probes, actions and hooks cannot control their own ticket; notes are an exception.
 - `k.tickets.create { title = "Investigate", path = repo }` makes an unscheduled `open` draft. It returns an ID, source, status and revision. Supply your own `request_id` if creation might be retried; otherwise the host generates one. Schedule the draft separately with `scheduled_at`, or call `k.tickets.run` explicitly.
 - Use `related = { other_id }` for a dependency or link, `parent = ""` to clear a parent, and `complete_review` for an inspected review. There is no API 2 `move`.
-- `tickets.note` takes `text` or `body`, never both. Set `parent` to reply to a note. The result includes `id`, `source` and the new `revision`. A second write cannot reuse the original revision.
+- `tickets.note` requires exactly one nonblank `text` or `body`. The daemon and fixture reject unknown note fields. Set `parent` to reply to a note. The result includes `id`, `source` and the new `revision`. A second write cannot reuse the original revision.
 - Give each distinct resource write a distinct, stable `request_id` (1–128 bytes) within the configured plugin. Reuse it only with the same operation and input, including revision. The daemon records both successes and errors. If the daemon writes a ticket but cannot confirm the save, it returns `uncertain`. A duplicate with no recorded outcome also returns `uncertain` instead of repeating the write. Check the target before deciding what to do next.
 - Use `pcall` to catch a resource error. Read `err.code`, `err.message` and, when present, `err.retry_after`. For `conflict`, inspect the changed resource before making a new decision. Do not retry with a fresh revision just to bypass the check.
 
@@ -647,7 +653,7 @@ Kontora can call a probe more than once. Put ticket writes in an action or event
 1. Copy the script to `plugin.lua` in a clean directory, set `api_version = 2` and check its local IDs. Keep the old source unchanged for rollback. The loader chooses the runtime from the source, not by inspecting the version after running Lua.
 2. Move top-level host calls into handlers. Replace globals used across calls with `k.state`. Request only the permissions each integration needs. Replace inherited environment and `PATH` assumptions with named lookups and explicit executable paths.
 3. Convert positional writes to the revision-checked requests above. Keep `on` for best-effort handling or convert to `subscriptions` and read `input.event`. Design for duplicates before setting `durable = true`.
-4. Replace wait `needs` with supported `inputs` and bind them on each consuming graph node. For example, a legacy wait needing both the path and HEAD uses `inputs = { "worktree", "commit" }` in Lua and `inputs: [worktree, commit]` in YAML. Leave the bundled GitHub wait's `with.commit_source` intact; it does not require migrating existing graphs.
+4. API 2 rejects `needs` even when the list is empty. Replace wait `needs` with supported `inputs` and bind them on each consuming graph node. For example, a legacy wait needing both the path and HEAD uses `inputs = { "worktree", "commit" }` in Lua and `inputs: [worktree, commit]` in YAML. Leave the bundled GitHub wait's `with.commit_source` intact; it does not require migrating existing graphs.
 5. Test successful and denied calls, missing reports and repeated requests. Validate the candidate config and simulate the affected routes before [switching sources](plugins.md#migrate-one-plugin-at-a-time). Do not change the graph under a parked wait to test a migration.
 
 ## Test a callback offline

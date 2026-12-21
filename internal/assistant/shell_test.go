@@ -39,6 +39,7 @@ func TestClassifyShell(t *testing.T) {
 		{"plugin delivery inspection", `kontora plugin deliveries`, DecisionRead},
 		{"plugin redelivery", `kontora plugin redeliver ci/index evt-1`, DecisionWrite},
 		{"plugin redelivery help", `kontora plugin redeliver --help`, DecisionRead},
+		{"plugin resolution help", `kontora plugin resolve-delivery --help`, DecisionRead},
 		{"plugin command help", `kontora plugin run -h`, DecisionRead},
 		{"plugin command", `kontora plugin run ci/check --ticket kon-1 --args '{"force":true}' --confirm`, DecisionWrite},
 		{"plugin command chain", `kontora plugin catalog && kontora plugin run ci/check`, DecisionWrite},
@@ -128,6 +129,23 @@ func TestClassifyShell(t *testing.T) {
 	}
 }
 
+func TestPluginDeliveryResolutionRequiresApproval(t *testing.T) {
+	const resolve = `kontora plugin resolve-delivery ci/index evt-1 --identity old-v1 --confirm`
+	for _, command := range []string{
+		resolve,
+		`kontora plugin deliveries && ` + resolve,
+		`kontora plugin 'resolve-delivery' ci/index evt-1 --identity=old-v1 --confirm > out`,
+		resolve + `; kontora plugin redeliver ci/index evt-2`,
+	} {
+		t.Run(command, func(t *testing.T) {
+			decision := Classify("Bash", cmd(command))
+			assert.Equal(t, VerdictPark, Resolve(config.AutonomyAuto, decision))
+			assert.Equal(t, VerdictPark, Resolve(config.AutonomyAsk, decision))
+			assert.Equal(t, VerdictDeny, Resolve(config.AutonomyRead, decision))
+		})
+	}
+}
+
 func TestBugHuntAssistantUsesDaemonConnection(t *testing.T) {
 	for _, tc := range []struct {
 		command string
@@ -143,6 +161,7 @@ func TestBugHuntAssistantUsesDaemonConnection(t *testing.T) {
 		{`kontora plugin request req-1 -token=other`, DecisionConnectionOverride},
 		{`kontora plugin deliveries --url=http://localhost:9000`, DecisionConnectionOverride},
 		{`kontora plugin redeliver ci/index evt-1 --token other`, DecisionConnectionOverride},
+		{`kontora plugin resolve-delivery ci/index evt-1 --identity old --confirm --token other`, DecisionConnectionOverride},
 		{`kontora plugin run ci/check --url="$other"`, DecisionConnectionOverride},
 		{`kontora ls --tui --token other`, DecisionConnectionOverride},
 	} {

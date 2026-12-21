@@ -38,7 +38,7 @@ func TestInteractivePluginClient(t *testing.T) {
 		case "GET /api/plugins/diagnostics":
 			_, _ = io.WriteString(w, `{"plugins":[{"name":"ci","api_version":2,"grants":["tickets.read"],"worker_resets":3,"logs":[{"at":"2026-12-01T00:00:00Z","message":"worker reset"}]}]}`)
 		case "GET /api/plugins/deliveries":
-			_, _ = io.WriteString(w, `[{"subscription":"ci/index","event_id":"evt-1","kind":"ticket_created","state":"pending","attempts":1,"created":"2026-12-01T00:00:00Z","next":"2026-12-01T00:01:00Z"}]`)
+			_, _ = io.WriteString(w, `[{"subscription":"ci/index","identity":"current","event_id":"evt-1","kind":"ticket_created","state":"pending","attempts":1,"created":"2026-12-01T00:00:00Z","next":"2026-12-01T00:01:00Z"}]`)
 		case "GET /api/plugins/catalog":
 			_, _ = io.WriteString(w, `{"board":"board","revision":"generation","views":[{"id":"ci/badge","commands":["ci/check"]}]}`)
 		case "GET /api/plugins/catalog?ticket=test+1%2B2%26source%3Dsecondary":
@@ -73,6 +73,7 @@ func TestInteractivePluginClient(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, "evt-1", rows[0].EventID)
+	require.Equal(t, "current", rows[0].Identity)
 	require.Equal(t, time.Minute, rows[0].Next.Sub(rows[0].Created))
 	catalog, err := client.PluginCatalog("")
 	require.NoError(t, err)
@@ -163,6 +164,19 @@ func TestInteractivePluginNoReplay(t *testing.T) {
 }
 
 func TestPluginRedeliveryNoReplay(t *testing.T) {
+	testDeliveryNoReplay(t, "redeliver", func(c *Client) error {
+		return c.RedeliverPlugin("ci/index", "evt-1")
+	})
+}
+
+func TestPluginResolutionNoReplay(t *testing.T) {
+	testDeliveryNoReplay(t, "resolve-delivery", func(c *Client) error {
+		return c.ResolvePluginDelivery(web.PluginResolutionRequest{Subscription: "ci/index", EventID: "evt-1", Identity: "old-v1", Confirmed: true})
+	})
+}
+
+func testDeliveryNoReplay(t *testing.T, path string, send func(*Client) error) {
+	t.Helper()
 	for _, tc := range []struct {
 		status int
 		want   string
@@ -179,7 +193,7 @@ func TestPluginRedeliveryNoReplay(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
 				assert.Equal(t, "operator", r.Header.Get(web.OperatorTokenHeader))
-				assert.Equal(t, "POST /api/plugins/redeliver", r.Method+" "+r.URL.RequestURI())
+				assert.Equal(t, "POST /api/plugins/"+path, r.Method+" "+r.URL.RequestURI())
 				if tc.status == 0 {
 					panic(http.ErrAbortHandler)
 				}
@@ -188,7 +202,7 @@ func TestPluginRedeliveryNoReplay(t *testing.T) {
 				_, _ = io.WriteString(w, `{"error":"rejected"}`)
 			}))
 			defer srv.Close()
-			err := New(srv.URL, "").WithOperatorToken("operator").RedeliverPlugin("ci/index", "evt-1")
+			err := send(New(srv.URL, "").WithOperatorToken("operator"))
 			require.ErrorContains(t, err, tc.want)
 			if tc.want == "outcome unknown" {
 				require.ErrorContains(t, err, "kontora plugin deliveries")
@@ -217,6 +231,8 @@ func TestInteractivePluginRedirectPolicy(t *testing.T) {
 		_, err = client.PluginDeliveries()
 		require.Error(t, err)
 		require.ErrorContains(t, client.RedeliverPlugin("ci/index", "evt-1"), "outcome unknown")
+		req := web.PluginResolutionRequest{Subscription: "ci/index", EventID: "evt-1", Identity: "old-v1", Confirmed: true}
+		require.ErrorContains(t, client.ResolvePluginDelivery(req), "outcome unknown")
 		_, err = client.RunPlugin(pluginwire.CommandRequest{RequestID: "r"})
 		require.ErrorContains(t, err, "outcome unknown")
 	}
@@ -256,4 +272,8 @@ func TestInteractivePluginMutationGuard(t *testing.T) {
 	require.NoError(t, err)
 	_, err = client.RunPlugin(pluginwire.CommandRequest{RequestID: "r"})
 	require.ErrorIs(t, err, refused)
+	req := web.PluginResolutionRequest{Subscription: "ci/index", EventID: "evt-1", Identity: "old-v1"}
+	require.ErrorContains(t, client.ResolvePluginDelivery(req), "confirmed")
+	req.Confirmed = true
+	require.ErrorIs(t, client.ResolvePluginDelivery(req), refused)
 }

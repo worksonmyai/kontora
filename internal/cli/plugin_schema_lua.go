@@ -15,14 +15,19 @@ import (
 )
 
 type pluginCall struct {
-	Signature  string `json:"signature"`
-	Permission string `json:"permission,omitempty"`
-	Mutation   bool   `json:"mutation,omitempty"`
+	Signature   string `json:"signature"`
+	Description string `json:"description,omitempty"`
+	Permission  string `json:"permission,omitempty"`
+	Mutation    bool   `json:"mutation,omitempty"`
 }
 
 func pluginHostCalls() map[string]pluginCall {
 	calls := map[string]pluginCall{
-		"plugin":          {Signature: "fun(declaration: Kontora.Descriptor): Kontora.Descriptor"},
+		"plugin": {Signature: "fun(declaration: Kontora.Descriptor): Kontora.Descriptor"},
+		"refuse": {
+			Signature:   "fun(id: string): userdata",
+			Description: "API 2 commands only. Return this opaque refusal instead of a result table, before any possible effect. The ID must be declared in the command's refusals.",
+		},
 		"permanent":       {Signature: "fun(message: string): userdata"},
 		"retry_after":     {Signature: "fun(delay: string, message: string): userdata"},
 		"duration":        {Signature: "fun(duration: string): number"},
@@ -136,9 +141,9 @@ func (s pluginSchema) luaClasses() pluginDefs {
 			}
 			class, name = classes["Kontora."+module], method
 		}
-		field := &pluginType{Lua: call.Signature}
+		field := &pluginType{Lua: call.Signature, Description: call.Description}
 		if call.Permission != "" {
-			field.Description = "Requires " + call.Permission
+			field.Description = strings.TrimSpace(field.Description + " Requires " + call.Permission)
 		}
 		class.Properties[name] = field
 		class.Required = append(class.Required, name)

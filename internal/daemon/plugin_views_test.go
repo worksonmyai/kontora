@@ -30,13 +30,13 @@ return k.plugin{
  settings={{name='key',type='string',sensitive=true,default='not-public'}},
  commands={{id='refresh',label='Refresh',scope='ticket',run=function() end}},
  views={
-  {id='cards',kind='card_badge',label='Cards',render=function(i)
+  {id='cards',kind='card_badge',label='Cards',commands={'refresh'},render=function(i)
     assert(i.plugin==nil and i.settings==nil)
     assert(not pcall(k.tickets.get,'a') and not pcall(k.state.set,'view','changed'))
     assert(not pcall(k.state.get,'view'))
     local cards={}
     for _,t in ipairs(i.tickets) do
-      assert(t.source=='primary' and t.body==nil and t.history==nil and t.graph_execution==nil)
+      assert(t.source=='primary' and t.body==nil and t.history==nil and t.graph_execution==nil and t.revision==nil)
       table.insert(cards,{type='badge',ticket=t.id,text=t.status})
     end
     return {components=cards}
@@ -54,11 +54,11 @@ return k.plugin{
       assert(w.command==nil and w.output==nil and w.log_path==nil and w.probe_error==nil)
       execution=t.graph_execution.execution_id
     end
-    return one{type='button',command='refresh',ticket=t.id,label=sha..' '..execution}
+    return one{type='button',command='refresh',label=sha..' '..execution}
   end},
-  {id='queue',kind='queue',label='Failed',render=function(i)
+  {id='queue',kind='queue',label='Failed',commands={'refresh'},render=function(i)
     local ids=k.json.array({})
-    for _,t in ipairs(i.tickets) do table.insert(ids,1,t.id) end
+    for _,t in ipairs(i.tickets) do assert(t.revision==nil) table.insert(ids,1,t.id) end
     return one{type='ticket_list',tickets=ids}
   end},
   {id='page',kind='page',label='Page',render=function(i)
@@ -136,7 +136,7 @@ func TestPluginViewBatchesCardsAndInvalidatesCache(t *testing.T) {
 
 func TestPluginViewTicketEventsKeepUnrelatedResults(t *testing.T) {
 	d, req := newViewDaemon(t, "tickets.read")
-	load := func(view string, ids ...string) pluginwire.ViewModel {
+	load := func(view string, ids ...string) pluginwire.ViewResponse {
 		t.Helper()
 		req.View, req.Tickets = "ci/"+view, ids
 		model, err := d.PluginView(t.Context(), req)
@@ -145,7 +145,15 @@ func TestPluginViewTicketEventsKeepUnrelatedResults(t *testing.T) {
 	}
 	panel := load("panel", "a")
 	cards := load("cards", "b", "a")
-	load("queue")
+	require.Equal(t, map[string]string{
+		"a": pluginTicketRevision(d.tickets["a"].ticket),
+		"b": pluginTicketRevision(d.tickets["b"].ticket),
+	}, cards.TargetRevisions)
+	queue := load("queue")
+	require.Equal(t, pluginTicketRevision(d.tickets["c"].ticket), queue.TargetRevisions["c"])
+	require.NotContains(t, queue.TargetRevisions, "hidden")
+	delete(queue.TargetRevisions, "c")
+	require.Contains(t, load("queue").TargetRevisions, "c")
 	d.mu.Lock()
 	d.tickets["c"].ticket.Status = ticket.StatusPaused
 	d.installTicketLocked("c", d.tickets["c"])
@@ -286,11 +294,11 @@ func TestPluginViewCacheTicketInvalidation(t *testing.T) {
 			var cache pluginViewCache
 			key := tc.key
 			calls := 0
-			render := func() (pluginwire.ViewModel, error) {
+			render := func() (pluginwire.ViewResponse, error) {
 				calls++
-				return pluginwire.ViewModel{}, nil
+				return pluginwire.ViewResponse{}, nil
 			}
-			_, err := cache.load(t.Context(), key, func() (pluginwire.ViewModel, error) {
+			_, err := cache.load(t.Context(), key, func() (pluginwire.ViewResponse, error) {
 				cache.invalidateTicket("a")
 				return render()
 			})
@@ -320,9 +328,9 @@ func TestPluginViewCacheCoalescesTicketRefreshes(t *testing.T) {
 		release := make(chan struct{})
 		first := make(chan error, 1)
 		go func() {
-			_, err := cache.load(t.Context(), key, func() (pluginwire.ViewModel, error) {
+			_, err := cache.load(t.Context(), key, func() (pluginwire.ViewResponse, error) {
 				<-release
-				return pluginwire.ViewModel{}, nil
+				return pluginwire.ViewResponse{}, nil
 			})
 			first <- err
 		}()
@@ -332,9 +340,9 @@ func TestPluginViewCacheCoalescesTicketRefreshes(t *testing.T) {
 		for range cap(refreshes) {
 			cache.invalidateTicket("a")
 			go func() {
-				_, err := cache.load(t.Context(), key, func() (pluginwire.ViewModel, error) {
+				_, err := cache.load(t.Context(), key, func() (pluginwire.ViewResponse, error) {
 					renders <- struct{}{}
-					return pluginwire.ViewModel{}, nil
+					return pluginwire.ViewResponse{}, nil
 				})
 				refreshes <- err
 			}()
@@ -356,28 +364,28 @@ func TestPluginViewCacheDropsLateResults(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		_, err := c.load(t.Context(), key, func() (pluginwire.ViewModel, error) {
+		_, err := c.load(t.Context(), key, func() (pluginwire.ViewResponse, error) {
 			close(started)
 			select {
 			case <-release:
 			case <-t.Context().Done():
 			}
-			return pluginwire.ViewModel{}, nil
+			return pluginwire.ViewResponse{}, nil
 		})
 		done <- err
 	}()
 	<-started
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Millisecond)
 	defer cancel()
-	unused := func() (pluginwire.ViewModel, error) {
+	unused := func() (pluginwire.ViewResponse, error) {
 		t.Fatal("unexpected duplicate render")
-		return pluginwire.ViewModel{}, nil
+		return pluginwire.ViewResponse{}, nil
 	}
 	_, err := c.load(ctx, key, unused)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	c.invalidate()
-	newer := pluginwire.ViewModel{Components: []pluginwire.Component{{Type: "text", Text: "fresh"}}}
-	_, err = c.load(t.Context(), key, func() (pluginwire.ViewModel, error) { return newer, nil })
+	newer := pluginwire.ViewResponse{Components: []pluginwire.Component{{Type: "text", Text: "fresh"}}}
+	_, err = c.load(t.Context(), key, func() (pluginwire.ViewResponse, error) { return newer, nil })
 	require.NoError(t, err)
 	close(release)
 	require.ErrorContains(t, <-done, "conflict")
@@ -394,17 +402,17 @@ func TestPluginViewRefreshAfterDisconnect(t *testing.T) {
 		defer cancel()
 		first := make(chan error, 1)
 		go func() {
-			_, err := cache.load(ctx, key, func() (pluginwire.ViewModel, error) {
+			_, err := cache.load(ctx, key, func() (pluginwire.ViewResponse, error) {
 				<-ctx.Done()
-				return pluginwire.ViewModel{}, ctx.Err()
+				return pluginwire.ViewResponse{}, ctx.Err()
 			})
 			first <- err
 		}()
 		synctest.Wait()
 		refresh := make(chan error, 1)
 		go func() {
-			_, err := cache.load(t.Context(), key, func() (pluginwire.ViewModel, error) {
-				return pluginwire.ViewModel{}, nil
+			_, err := cache.load(t.Context(), key, func() (pluginwire.ViewResponse, error) {
+				return pluginwire.ViewResponse{}, nil
 			})
 			refresh <- err
 		}()
@@ -420,9 +428,9 @@ func TestPluginViewCacheEviction(t *testing.T) {
 	calls := 0
 	load := func(id int) {
 		t.Helper()
-		_, err := c.load(t.Context(), pluginViewKey{tickets: strconv.Itoa(id)}, func() (pluginwire.ViewModel, error) {
+		_, err := c.load(t.Context(), pluginViewKey{tickets: strconv.Itoa(id)}, func() (pluginwire.ViewResponse, error) {
 			calls++
-			return pluginwire.ViewModel{}, nil
+			return pluginwire.ViewResponse{}, nil
 		})
 		require.NoError(t, err)
 	}

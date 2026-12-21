@@ -76,7 +76,7 @@ func (d *Daemon) installedSubscriptions() *pluginSubscriptions {
 
 // Only a subscription that keeps its package identity can own work from the current journal.
 // A new runtime gets its generation when the registry installs it.
-func (d *Daemon) prepareSubscriptionReload(specs map[string]registry.Spec) (func() error, error) {
+func (d *Daemon) prepareSubscriptionReload(specs map[string]registry.Spec) (func(commit bool) error, error) {
 	if d.pluginJournal == nil {
 		return nil, nil
 	}
@@ -292,9 +292,35 @@ func (d *Daemon) PluginDeliveries(_ context.Context) ([]pluginwire.DeliveryStatu
 	}
 	out := make([]pluginwire.DeliveryStatus, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, pluginwire.DeliveryStatus{Subscription: row.Subscription, EventID: row.Event.ID, Kind: string(row.Event.Kind), State: row.State, Reason: row.Reason, Attempts: row.Attempts, Created: row.Event.At, Next: row.Next})
+		out = append(out, pluginwire.DeliveryStatus{
+			Subscription: row.Subscription, Identity: row.Identity, EventID: row.Event.ID, Kind: string(row.Event.Kind),
+			State: row.State, Reason: row.Reason, Attempts: row.Attempts, Created: row.Event.At, Next: row.Next,
+			ResolvedAt: row.ResolvedAt, Resolution: row.Resolution,
+		})
 	}
 	return out, nil
+}
+
+func (d *Daemon) ResolvePluginDelivery(ctx context.Context, subscription, eventID, identity string) error {
+	// Reload holds automationMu from preparation through rollback. Never
+	// acknowledge a quarantine that rollback can turn back into pending work.
+	if err := lockWithContext(ctx, &d.automationMu); err != nil {
+		return err
+	}
+	defer d.automationMu.Unlock()
+	if d.pluginJournal == nil {
+		return registry.ErrUnavailable
+	}
+	route := event.Route{Subscription: subscription, Identity: identity}
+	cleared := d.completionClearedLocked(route, eventID)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	err := d.pluginJournal.Resolve(route, eventID, time.Now().UTC(), cleared)
+	if errors.Is(err, event.ErrNotResolvable) {
+		return &pluginwire.ResourceError{Code: "conflict", Message: err.Error()}
+	}
+	return err
 }
 
 func (d *Daemon) RedeliverPlugin(ctx context.Context, subscription, eventID string) error {
@@ -307,7 +333,7 @@ func (d *Daemon) RedeliverPlugin(ctx context.Context, subscription, eventID stri
 	}
 	s := routes.byID[subscription]
 	err := d.pluginJournal.Redeliver(s.Route, eventID)
-	if errors.Is(err, event.ErrNotRedeliverable) {
+	if errors.Is(err, event.ErrNotRedeliverable) || errors.Is(err, event.ErrDeliveryCapacity) {
 		return &pluginwire.ResourceError{Code: "conflict", Message: err.Error()}
 	}
 	return err

@@ -14,6 +14,49 @@ import (
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
+func TestPluginCommandRefusal(t *testing.T) {
+	h := newReloadHarness(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ci.lua")
+	require.NoError(t, os.WriteFile(path, []byte(`
+local k=require('kontora')
+return k.plugin{name='ci',api_version=2,permissions={'state.write'},
+ commands={{id='check',label='Check',scope='board',timeout='1s',refusals={no_report='No report'},
+ run=function(i)
+   local op=i.request_id
+   if op=='write' then k.state.set('key',true)
+   elseif op=='denied' then assert(not pcall(k.tickets.create,{title='draft'}))
+   elseif op=='state' then assert(not pcall(k.state.get,'key'))
+   elseif op=='log' then k.log.info('private detail')
+   elseif op=='http' then assert(not pcall(k.http.request,{url='https://example.invalid/'}))
+   elseif op=='exec' then assert(not pcall(k.exec,{cmd={'/not-a-command'}}))
+   elseif op=='permanent' then error(k.permanent('private detail'))
+   elseif op=='raised' then error(k.refuse('no_report'))
+   elseif op=='unknown' then return k.refuse('not_declared')
+   elseif op=='timeout' then while true do end end
+   return k.refuse('no_report')
+ end}}}`), 0o600))
+	d := h.newDaemonWithConfig(t, h.yaml(configOpts{extra: fmt.Sprintf("auto_pick_up: false\nplugins_dir: %q\nplugins: {sample: {package: %q, grants: [state.write]}}\n", dir, path)}))
+	startPluginHostTestDaemon(t, h, d)
+	catalog, err := d.PluginCatalog(t.Context(), "")
+	require.NoError(t, err)
+	for _, id := range []string{"clean", "write", "denied", "state", "log", "http", "exec", "permanent", "raised", "unknown", "timeout"} {
+		t.Run(id, func(t *testing.T) {
+			req := pluginwire.CommandRequest{Command: "sample/check", Board: catalog.Board, Source: "primary", Revision: catalog.Revision, RequestID: id}
+			out, err := d.RunPlugin(t.Context(), req)
+			require.NoError(t, err)
+			require.Empty(t, out.Result)
+			if id == "clean" {
+				require.Equal(t, "failed", out.Status)
+				require.Equal(t, &pluginwire.ResourceError{Code: "refused", Message: "No report"}, out.Error)
+			} else {
+				require.Equal(t, "uncertain", out.Status)
+				require.Equal(t, &pluginwire.ResourceError{Code: "uncertain", Message: "command did not return a usable response; inspect its effects"}, out.Error)
+			}
+		})
+	}
+}
+
 func TestInteractivePluginCommands(t *testing.T) {
 	h := newReloadHarness(t)
 	h.writeTicket("tst-check.md", h.taskMD("tst-check", "open", "one-stage"))
@@ -70,14 +113,16 @@ return k.plugin{name='ci',api_version=2,permissions={'state.read','state.write',
 			require.ErrorContains(t, err, tc.code)
 		})
 	}
-	view := func(want string) {
+	view := func(want string) string {
 		t.Helper()
 		resp, err := d.PluginView(ctx, pluginwire.ViewRequest{Board: req.Board, Source: req.Source, Revision: req.Revision, View: "sample/panel", Tickets: []string{req.Ticket}})
 		require.NoError(t, err)
 		require.Len(t, resp.Components, 1)
 		require.Equal(t, want, resp.Components[0].Text)
+		return resp.TargetRevisions[req.Ticket]
 	}
-	view("0")
+	req.TargetRevision = view("0")
+	require.Equal(t, catalog.TargetRevision, req.TargetRevision)
 	res, err := d.RunPlugin(ctx, req)
 	require.NoError(t, err)
 	require.Equal(t, "complete", res.Status, "%v", res.Error)
@@ -140,6 +185,10 @@ return k.plugin{name='ci',api_version=2,permissions={'state.read','state.write',
 	updated, err := d.PluginCatalog(ctx, req.Ticket)
 	require.NoError(t, err)
 	require.NotEqual(t, req.TargetRevision, updated.TargetRevision)
+	stale := req
+	stale.RequestID = "after-edit"
+	_, err = d.RunPlugin(ctx, stale)
+	require.ErrorContains(t, err, "conflict")
 	replayed, err = d.RunPlugin(ctx, req)
 	require.NoError(t, err)
 	require.Equal(t, res, replayed)

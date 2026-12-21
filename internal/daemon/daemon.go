@@ -97,7 +97,8 @@ Do not set the status yourself. Kontora refuses done, cancel, move, pause,
 retry, skip, set-stage, schedule, workflow-restart and release on {{ .Ticket }}.
 Do not edit the ticket file by hand unless this run explicitly asks you to
 revise its body. The daemon owns the frontmatter. Stage agents cannot run
-archive, publish deployment receipts, or use plugin run or plugin redeliver.
+archive, publish deployment receipts, or use plugin run, plugin redeliver or
+plugin resolve-delivery.
 
 Record what you did using the shared handoff instructions in the run prompt.
 Use "kontora skills list" for topics and "kontora skills show <topic> [SECTION]"

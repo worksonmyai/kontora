@@ -253,6 +253,9 @@ func (d *Daemon) executeCommand(ctx context.Context, req pluginwire.CommandReque
 			}
 			return nil, resourceFailure(commandConflict())
 		}
+		if refusal, ok := err.(*pluginwire.CommandRefusal); ok && ctx.Err() == nil {
+			return nil, refusal.Public(c)
+		}
 		return nil, &pluginwire.ResourceError{Code: "uncertain", Message: "command did not return a usable response; inspect its effects"}
 	}
 	validated, err := pluginwire.ValidateFields(c.Result, result)

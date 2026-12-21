@@ -55,6 +55,9 @@ func (r *pluginTestRunner) command(ctx context.Context, step fixture.Step) error
 		"source": "primary", "board": input.Board,
 	})
 	if err != nil {
+		if refusal, ok := err.(*pluginwire.CommandRefusal); ok {
+			err = refusal.Public(desc)
+		}
 		return r.seq.CheckStep(ctx, step, nil, err)
 	}
 	validated, err := pluginwire.ValidateFields(desc.Result, out)

@@ -34,6 +34,12 @@ func WithCallbackAttempt(ctx context.Context, mark func()) context.Context {
 	return context.WithValue(ctx, callbackAttemptKey{}, mark)
 }
 
+func MarkCallbackAttempt(ctx context.Context) {
+	if mark, ok := ctx.Value(callbackAttemptKey{}).(func()); ok {
+		mark()
+	}
+}
+
 type raisedError struct {
 	message    string
 	permanent  bool
@@ -372,9 +378,10 @@ func (v *vm) invoke(fn *glua.LFunction, args []any, returns int, read func(glua.
 		}
 		L.Push(value)
 	}
-	if mark, ok := ctx.Value(callbackAttemptKey{}).(func()); ok {
-		mark()
+	if err := ctx.Err(); err != nil {
+		return err
 	}
+	MarkCallbackAttempt(ctx)
 	if err := L.PCall(len(args), returns, nil); err != nil {
 		return err
 	}

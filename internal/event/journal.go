@@ -15,13 +15,18 @@ import (
 )
 
 const (
-	maxDeliveries   = 4096
-	maxRecordBytes  = 1 << 20
-	retainedRecords = 128
-	maxAttempts     = 6
+	maxDeliveries     = 4096
+	maxUnfinishedRows = 8192
+	maxRecordBytes    = 1 << 20
+	retainedRecords   = 128
+	maxAttempts       = 6
 )
 
-var ErrNotRedeliverable = errors.New("delivery is not an exhausted failure of the current subscription")
+var (
+	ErrDeliveryCapacity = errors.New("plugin delivery backlog full")
+	ErrNotRedeliverable = errors.New("delivery is not an exhausted failure of the current subscription")
+	ErrNotResolvable    = errors.New("delivery is not eligible for resolution")
+)
 
 type Route struct {
 	Subscription string `json:"subscription"`
@@ -30,13 +35,15 @@ type Route struct {
 
 type Delivery struct {
 	Route
-	Event    Event     `json:"event"`
-	State    string    `json:"state"`
-	Attempts int       `json:"attempts"`
-	Next     time.Time `json:"next,omitzero"`
-	Reason   string    `json:"reason,omitempty"`
-	Writer   string    `json:"writer,omitempty"`
-	Chain    []string  `json:"chain,omitempty"`
+	Event      Event     `json:"event"`
+	State      string    `json:"state"`
+	Attempts   int       `json:"attempts"`
+	Next       time.Time `json:"next,omitzero"`
+	Reason     string    `json:"reason,omitempty"`
+	ResolvedAt time.Time `json:"resolved_at,omitzero"`
+	Resolution string    `json:"resolution,omitempty"`
+	Writer     string    `json:"writer,omitempty"`
+	Chain      []string  `json:"chain,omitempty"`
 }
 
 type replacement struct {
@@ -59,6 +66,7 @@ type Journal struct {
 	mu         sync.Mutex
 	dir, board string
 	sequence   uint64
+	reserved   int // Pending slots needed if a reload rolls back.
 	records    []record
 	active     map[string]string
 	wake       chan struct{}
@@ -102,12 +110,13 @@ func OpenJournal(dir, board string) (*Journal, error) {
 		j.sequence = r.Sequence
 		j.records = append(j.records, r)
 	}
-	return j, j.prune(0)
+	return j, j.prune()
 }
 
 // PrepareReconcile quarantines work before a reload retires any callbacks.
-// If another store rejects the reload, undo restores only the affected deliveries.
-func (j *Journal) PrepareReconcile(routes map[string]string) (undo func() error, err error) {
+// Call a non-nil finish once with the reload outcome. Until then, concurrent
+// observations and redeliveries cannot use slots that rollback would need.
+func (j *Journal) PrepareReconcile(routes map[string]string) (finish func(commit bool) error, err error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.failure != nil {
@@ -124,11 +133,15 @@ func (j *Journal) PrepareReconcile(routes map[string]string) (undo func() error,
 		index int
 		prior Delivery
 	}
+	reserved := 0
 	changed := make(map[uint64][]change)
 	for i, r := range j.records {
 		for k, d := range r.Deliveries {
 			if d.State != next.records[i].Deliveries[k].State {
 				changed[r.Sequence] = append(changed[r.Sequence], change{k, d})
+				if d.State == "pending" {
+					reserved++
+				}
 			}
 		}
 	}
@@ -136,9 +149,14 @@ func (j *Journal) PrepareReconcile(routes map[string]string) (undo func() error,
 		return nil, nil
 	}
 	j.records = next.records
-	return func() error {
+	j.reserved += reserved
+	return func(commit bool) error {
 		j.mu.Lock()
 		defer j.mu.Unlock()
+		j.reserved -= reserved
+		if commit {
+			return nil
+		}
 		// Other subscriptions can acknowledge deliveries in the same record during reload.
 		for i, r := range j.records {
 			for _, c := range changed[r.Sequence] {
@@ -290,27 +308,49 @@ func (j *Journal) save(r record, phase string) (err error) {
 	return j.check("after-" + phase)
 }
 
-func (j *Journal) prune(add int) error {
-	pending, done := add, 0
-	complete := func(r record) bool {
-		return !slices.ContainsFunc(r.Deliveries, func(d Delivery) bool { return d.State != "acked" && d.State != "cancelled" })
-	}
-	for _, r := range j.records {
-		if complete(r) {
-			done++
-		} else {
-			pending += len(r.Deliveries)
+func (r record) complete() bool {
+	for i := range r.Deliveries {
+		state := r.Deliveries[i].State
+		if state != "acked" && state != "cancelled" {
+			return false
 		}
 	}
-	if pending > maxDeliveries {
-		return errors.New("plugin delivery backlog full")
+	return true
+}
+
+// A retry or an active attempt stays pending. The journal must also keep
+// every sibling until all deliveries in the record finish.
+func (j *Journal) checkCapacity(pending, rows int) error {
+	for _, r := range j.records {
+		if r.complete() {
+			continue
+		}
+		rows += len(r.Deliveries)
+		for i := range r.Deliveries {
+			if r.Deliveries[i].State == "pending" {
+				pending++
+			}
+		}
+	}
+	if pending+j.reserved > maxDeliveries || rows > maxUnfinishedRows {
+		return ErrDeliveryCapacity
+	}
+	return nil
+}
+
+func (j *Journal) prune() error {
+	done := 0
+	for _, r := range j.records {
+		if r.complete() {
+			done++
+		}
 	}
 	if done <= retainedRecords {
 		return nil
 	}
 	for i := 0; done > retainedRecords; {
 		r := j.records[i]
-		if !complete(r) {
+		if !r.complete() {
 			i++
 			continue
 		}
@@ -362,7 +402,10 @@ func (j *Journal) append(deliveries []Delivery, x *replacement, write func() err
 	if j.failure != nil {
 		return j.failure
 	}
-	if err := j.prune(len(deliveries)); err != nil {
+	if err := j.checkCapacity(len(deliveries), len(deliveries)); err != nil {
+		return err
+	}
+	if err := j.prune(); err != nil {
 		return err
 	}
 	j.sequence++
@@ -370,6 +413,7 @@ func (j *Journal) append(deliveries []Delivery, x *replacement, write func() err
 	for i := range r.Deliveries {
 		d := &r.Deliveries[i]
 		d.State, d.Writer, d.Chain = "pending", d.Event.Plugin, slices.Clone(d.Event.TriggerChain)
+		d.ResolvedAt, d.Resolution = time.Time{}, ""
 	}
 	// Leave room for retry timestamps and failure reasons in every delivery.
 	// Reject oversized observations without disabling unrelated subscriptions.

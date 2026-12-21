@@ -73,6 +73,7 @@ When the web server is enabled, the following endpoints are exposed:
 | `GET /api/plugins/diagnostics` | Inspect applied versions, permissions, grants and counters. Requires authentication. |
 | `GET /api/plugins/deliveries` | Inspect [durable subscription deliveries](#plugin-deliveries). Requires authentication. |
 | `POST /api/plugins/redeliver` | Requeue one [failed delivery](#plugin-deliveries). Requires authentication. |
+| `POST /api/plugins/resolve-delivery` | Record [operator reconciliation](#plugin-deliveries) without replay. Requires authentication. |
 | `POST /api/plugins/{name}/reload` | Reload the config and scripts for the running daemon. See [Plugins](#plugins). |
 | `GET /api/tickets/{id}/logs` | Get uncapped raw logs, optionally by `stage` or by exact `stage` and `run`. |
 | `GET /api/tickets/{id}/activity` | Get structured stage activity or plaintext fallback. Supports `stage`, `run`, `limit`, `before`, `results`, `after`, and `log_tail_bytes`. |
@@ -228,7 +229,7 @@ without the plugin name as a prefix.
 | `active_runtime` | The runtime selected for new calls. Contains an opaque `install_id`, the script's declared `name` and `version`, the hex `source_sha256` of the script or package, and `api_version` if declared. The install ID changes when Kontora replaces the runtime. An unchanged or failed reload or a Lua VM reset keeps the ID. A callback can still be running on the previous runtime. A failed install with no prior runtime omits this field. |
 | `reload_error` | The last reload failure affecting this entry, with `message` and `scope`. The scope is `plugin` for a named candidate or `config` for a config-wide failure. A config-wide failure does not add a row when no plugin is installed. A successful reload clears the error. A draft rejected before saving does not set it. |
 | `calls`, `errors`, `timeouts` | Registry attempts and their errors or deadlines, including timeouts while waiting for a slot. Unavailable calls do not increment these counters. |
-| `callback_failures` | Calls that reached the Lua handler and returned an error. This includes invalid callback results and deadlines after the handler starts. |
+| `callback_failures` | Calls that reached the Lua handler and returned an error. This includes invalid callback results and deadlines after entry, but excludes declared refusals, load errors and queue timeouts. |
 | `state_resets` | Lua VM resets. |
 | `last_registry_queue_delay_ms` | Time spent waiting for a busy registry slot, including waits that end in cancellation or timeout. If a notification switches plugins while waiting, each wait belongs to the plugin the notification waited for. |
 | `last_event_queue_delay_ms` | Time from accepted enqueue to worker dequeue, in milliseconds. This includes events rejected as stale after dequeue. Events dropped or discarded before handling do not produce samples. |
@@ -284,12 +285,12 @@ identifiers unchanged into requests. Refetch the catalog after a reload or
 reconnect. A rejected reload leaves the previous catalog active.
 
 The catalog and view routes follow normal board access rules. The run, request
-lookup, diagnostics, deliveries and redeliver routes return `401` on a legacy
+lookup, diagnostics, deliveries, redeliver and resolve-delivery routes return `401` on a legacy
 board with no token. Configure authentication first. Bot, supervisor and worker
 credentials do not grant operator access. With Pocket ID, browser POSTs need
 the board's exact `Origin`.
 
-These routes send `Cache-Control: no-store`. The `run`, `view` and `redeliver`
+These routes send `Cache-Control: no-store`. The `run`, `view`, `redeliver` and `resolve-delivery`
 POSTs accept up to 512 KiB of JSON (`413` above that). Unknown fields, duplicate
 keys and unexpected parameters return `400`. Commands and views require
 `source: "primary"` (`403` for another source).
@@ -335,7 +336,7 @@ Both `run` and `GET /api/plugins/requests/{id}` return `200` with `request_id`
 and `status`. Check `status` even on HTTP success:
 
 - `complete`: `result` contains the validated public result fields.
-- `failed`: `error` includes `code` and `message`. Inspect effects before retrying.
+- `failed`: `error` includes `code` and `message`. With `code: "refused"`, the command returned a declared refusal before any possible effect. The public message comes from the command's `refusals` map. For other errors, inspect effects before retrying.
 - `uncertain`: no reliable result yet. The operation may still be running or
   may have taken effect. Check the receipt again and inspect the target and
   provider before doing anything that might repeat the effect.
@@ -359,7 +360,12 @@ with changed input returns `409`. Never issue a new ID just to recover a respons
 | `ticket_panel`, `ticket_tab`, `workflow_evidence` | Exactly one primary ticket ID. |
 | `page`, `board_filter`, `queue`, `today_widget`, `settings`, `command_menu` | Omit. |
 
-The response is `{"components":[...]}`. Render `text`, `badge`, `stat`,
+The response contains `components` and, for ticket commands, a `target_revisions` map keyed by ticket ID.
+Use the revision from that response for `target_revision`. Never replace it with a newer catalog value.
+If the revision is missing or stale, refresh the view and ask for confirmation again.
+Queue actions require a listed selection. Board commands omit both target fields.
+
+Render `text`, `badge`, `stat`,
 `key_value`, `table`, `ticket_list`, `progress`, `link`, `button` and `form`
 with client controls. Treat strings as text, never HTML or terminal commands.
 A button or form names a command; rendering it does not invoke that command.
@@ -371,7 +377,7 @@ view the user has left.
 
 `GET /api/plugins/deliveries` returns one row per retained durable subscription
 delivery, not one per attempt. It excludes notification sends. Each row has `subscription`
-(`PLUGIN/SUBSCRIPTION`), `event_id`, `kind`, `state`, `attempts`, `created` and
+(`PLUGIN/SUBSCRIPTION`), stored subscription `identity`, `event_id`, `kind`, `state`, `attempts`, `created` and
 optional `reason` and `next` (retry time). Times use RFC 3339. The event payload
 is not included. `pending` includes in-flight attempts and scheduled retries.
 `acked` means the daemon recorded success. `failed` means automatic retries
@@ -385,9 +391,21 @@ exact pair from a `failed` row to `POST /api/plugins/redeliver`:
 ```
 
 `204` means requeued, not delivered. The attempt count resets and the event ID
-stays the same. `409` means the pair is not failed under the same subscription
-identity. Refetch the list after a conflict or disconnect. Quarantined rows
-cannot be requeued this way. See [delivery recovery](configuration.md#plugin-event-delivery).
+stays the same. `409` means the subscription identity or state no longer matches,
+or the journal cannot admit another attempt. Refetch the list after a conflict or disconnect.
+
+For a quarantine, first reconcile the ticket and any external effect. Only then
+send the stored identity to `POST /api/plugins/resolve-delivery`, even if the
+plugin is no longer installed:
+
+```json
+{"subscription":"ci/index","event_id":"evt-1","identity":"<stored identity>","confirmed":true}
+```
+
+`204` records `state: cancelled`, `resolution: operator reconciled` and
+`resolved_at` until the journal prunes the completed record. No callback runs.
+`409` means the request did not identify one inactive quarantine or the daemon
+could not rule out pending automation recovery. See [delivery recovery](configuration.md#plugin-event-delivery).
 
 ### Raw configuration
 

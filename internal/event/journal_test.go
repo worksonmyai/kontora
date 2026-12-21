@@ -58,10 +58,12 @@ func TestJournalCrashAtReplacement(t *testing.T) {
 				if ok {
 					require.Equal(t, d.Event, got.Event)
 				}
+				rows, err := j.Snapshot()
+				require.NoError(t, err)
 				if tc.state == "quarantined" {
-					rows, err := j.Snapshot()
-					require.NoError(t, err)
 					require.Equal(t, tc.state, rows[0].State)
+				} else if !ok {
+					require.Empty(t, rows)
 				}
 			})
 		}
@@ -178,7 +180,11 @@ func TestJournalLimits(t *testing.T) {
 	j, err := OpenJournal(dir, board)
 	require.NoError(t, err)
 	err = j.Replace(filepath.Join(board, "foo.md"), nil, []byte("new"), make([]Delivery, maxDeliveries+1), func() error { t.Fatal("overload wrote ticket"); return nil })
-	require.ErrorContains(t, err, "backlog full")
+	require.ErrorIs(t, err, ErrDeliveryCapacity)
+	old := journalDelivery("old")
+	require.NoError(t, j.Record([]Delivery{old}))
+	require.NoError(t, j.Reconcile(nil))
+	require.NoError(t, j.Resolve(old.Route, old.Event.ID, time.Now(), false))
 	for i := range retainedRecords + 3 {
 		require.NoError(t, j.Record([]Delivery{journalDelivery(fmt.Sprint(i))}))
 		d, ok, err := j.Claim(time.Now())
@@ -191,6 +197,7 @@ func TestJournalLimits(t *testing.T) {
 	rows, err := j.Snapshot()
 	require.NoError(t, err)
 	require.Len(t, rows, retainedRecords)
+	require.Equal(t, "3", rows[0].Event.ID)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "corrupt.json"), []byte("{"), 0600))
 	_, err = OpenJournal(dir, board)
 	require.ErrorContains(t, err, "invalid plugin journal")

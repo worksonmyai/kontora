@@ -43,14 +43,18 @@ func storeRun(st *snapshotUpdate, run Run, prepare CompletionFunc) {
 	st.Pending = append(st.Pending, pending)
 }
 
+func matchesTerminalRun(st snapshot, e event.Event) bool {
+	n, err := strconv.ParseUint(e.RunID, 10, 64)
+	run := st.Runs[runKey(e.AutomationID, n)]
+	return err == nil && e.Kind == event.AutomationCompleted && e.ID != "" && run.Phase == "terminal" &&
+		run.InvocationID == e.InvocationID && run.Outcome == e.RunOutcome
+}
+
 func validateCompletions(st snapshot) error {
 	seen := make(map[string]bool, len(st.Pending))
 	for _, pending := range st.Pending {
 		e := pending.Event
-		n, err := strconv.ParseUint(e.RunID, 10, 64)
-		run := st.Runs[runKey(e.AutomationID, n)]
-		if err != nil || run.Phase != "terminal" || run.InvocationID != e.InvocationID || run.Outcome != e.RunOutcome ||
-			e.Kind != event.AutomationCompleted || e.ID == "" || seen[e.ID] || len(pending.Routes) == 0 {
+		if !matchesTerminalRun(st, e) || seen[e.ID] || len(pending.Routes) == 0 {
 			return errors.New("invalid pending automation completion")
 		}
 		seen[e.ID] = true
@@ -61,6 +65,19 @@ func validateCompletions(st snapshot) error {
 		}
 	}
 	return nil
+}
+
+// Config paths can share a journal but use different stores. Before the journal
+// can prune an event, verify the run and its pending state against disk.
+func (s *Store) CompletionCleared(e event.Event) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.checkSnapshot(true); err != nil {
+		return false, err
+	}
+	return matchesTerminalRun(s.state, e) && !slices.ContainsFunc(s.state.Pending, func(c pendingCompletion) bool {
+		return c.Event.ID == e.ID || c.Event.InvocationID == e.InvocationID
+	}), nil
 }
 
 // FlushCompletions calls record in commit order under the store lock.

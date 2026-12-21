@@ -27,6 +27,8 @@ type pluginScreen struct {
 	prev      *pluginScreen
 	title     string
 	ticket    string
+	revisions map[string]string
+	notice    string
 	catalog   pluginwire.PluginCatalog
 	view      pluginwire.ViewDescriptor
 	rows      []pluginRow
@@ -42,7 +44,7 @@ type pluginScreen struct {
 type pluginScreenMsg struct {
 	screen   *pluginScreen
 	catalog  pluginwire.PluginCatalog
-	view     pluginwire.ViewModel
+	view     pluginwire.ViewResponse
 	opened   web.TicketInfo
 	response pluginwire.CommandResponse
 	err      error
@@ -71,15 +73,11 @@ func (m *model) openPlugins() tea.Cmd {
 		id = t.ID
 	}
 	m.plugins.started = true
-	return m.pluginMenu(source.client, id, nil)
-}
-
-func (m *model) pluginMenu(client *remote.Client, id string, from *pluginScreen) tea.Cmd {
-	s := &pluginScreen{prev: from, title: "Plugins", ticket: id, loading: true}
+	s := &pluginScreen{title: "Plugins", ticket: id, loading: true}
 	m.plugins.screen = s
 	board := m.plugins.board
 	return func() tea.Msg {
-		catalog, err := discoverPlugins(client, id, board)
+		catalog, err := discoverPlugins(source.client, id, board)
 		return pluginScreenMsg{screen: s, catalog: catalog, err: err}
 	}
 }
@@ -111,7 +109,7 @@ func (m *model) finishPluginScreen(msg pluginScreenMsg) tea.Cmd {
 	}
 	switch {
 	case msg.catalog.Board != "":
-		if p.board != "" && p.board != msg.catalog.Board || s.prev != nil && s.prev.catalog.Revision != msg.catalog.Revision {
+		if p.board != "" && p.board != msg.catalog.Board {
 			m.stalePlugin("The board or catalog changed.")
 			return nil
 		}
@@ -120,8 +118,11 @@ func (m *model) finishPluginScreen(msg pluginScreenMsg) tea.Cmd {
 		}
 		p.board, p.catalog = msg.catalog.Board, msg.catalog
 		s.catalog = msg.catalog
+		// Only direct commands use the catalog revision for the highlighted ticket.
+		s.revisions = map[string]string{s.ticket: msg.catalog.TargetRevision}
 		s.menuRows()
 	case s.view.ID != "":
+		s.revisions = msg.view.TargetRevisions
 		s.rows = componentRows(msg.view.Components)
 		if len(s.rows) == 0 {
 			s.rows = append(s.rows, pluginRow{text: "No data"})
@@ -146,10 +147,10 @@ func (s *pluginScreen) menuRows() {
 		if s.prev != nil && !slices.Contains(s.prev.view.Commands, c.ID) {
 			continue
 		}
-		if c.Scope == "ticket" && s.ticket == "" {
+		if c.Scope == "ticket" && (s.ticket == "" || s.prev != nil && !s.prev.allowsTicketAction(c.ID, s.ticket)) {
 			continue
 		}
-		s.rows = append(s.rows, pluginRow{text: joinPluginText(c.Label, c.ID, c.Scope+" command"), command: c.ID})
+		s.rows = append(s.rows, pluginRow{text: joinPluginText(c.Label, c.ID, c.Scope+" command"), command: c.ID, ticket: s.ticket})
 	}
 	if s.prev != nil {
 		return
@@ -165,13 +166,29 @@ func (s *pluginScreen) menuRows() {
 	}
 }
 
+// A ticket list can offer a declared command without a button. If the view
+// supplies controls, the ticket menu must respect their targets too.
+func (s *pluginScreen) allowsTicketAction(command, id string) bool {
+	found := false
+	for _, row := range s.rows {
+		if row.command != command {
+			continue
+		}
+		found = true
+		if row.ticket == id || s.view.Kind == "queue" && row.ticket == "" {
+			return true
+		}
+	}
+	return !found
+}
+
 func (s *pluginScreen) viewActions() {
 	for _, c := range s.catalog.Commands {
 		if !slices.Contains(s.view.Commands, c.ID) || c.Scope == "ticket" && s.ticket == "" {
 			continue
 		}
 		if !slices.ContainsFunc(s.rows, func(r pluginRow) bool { return r.command == c.ID }) {
-			s.rows = append(s.rows, pluginRow{text: joinPluginText(c.Label, c.ID), command: c.ID})
+			s.rows = append(s.rows, pluginRow{text: joinPluginText(c.Label, c.ID), command: c.ID, ticket: s.ticket})
 		}
 	}
 }
@@ -186,9 +203,6 @@ func (m *model) openPluginView(client *remote.Client, v pluginwire.ViewDescripto
 		ids = []string{s.ticket}
 		snapshot = ids
 	} else {
-		if v.Kind == "command_menu" {
-			s.ticket = prev.ticket
-		}
 		for _, t := range m.list.tickets {
 			if t.Source == "" {
 				snapshot = append(snapshot, t.ID)
@@ -244,7 +258,7 @@ func (m *model) pluginKey(key tea.KeyMsg) tea.Cmd {
 		s.cursor = 0
 	case isKey(key, "G", "end"):
 		s.cursor = len(lines) - 1
-	case isKey(key, "enter") && !s.confirm:
+	case isKey(key, "enter") && !s.confirm && s.requestID == "":
 		return m.pickPlugin(source.client, lines[s.cursor])
 	}
 	return nil
@@ -252,6 +266,7 @@ func (m *model) pluginKey(key tea.KeyMsg) tea.Cmd {
 
 func (m *model) pickPlugin(client *remote.Client, row pluginRow) tea.Cmd {
 	s := m.plugins.screen
+	s.notice = ""
 	switch {
 	case row.open:
 		id, source := s.ticket, m.source
@@ -272,25 +287,50 @@ func (m *model) pickPlugin(client *remote.Client, row pluginRow) tea.Cmd {
 			if c.ID != row.command {
 				continue
 			}
-			if c.Scope == "ticket" && row.ticket != "" && row.ticket != s.ticket {
-				return m.pluginMenu(client, row.ticket, s)
-			}
-			if c.Scope == "ticket" && (s.ticket == "" || s.catalog.TargetRevision == "") {
-				m.stalePlugin("Select a ticket with a current revision.")
-				return nil
-			}
-			if err := c.Validate(); err != nil {
-				m.stalePlugin(err.Error())
-				return nil
-			}
-			m.plugins.screen = newPluginForm(s, c, pluginHost(client), m.width)
+			m.openPluginForm(client, c, row.ticket)
 			return nil
 		}
 		m.stalePlugin("Command unavailable.")
 	case row.ticket != "":
-		return m.pluginMenu(client, row.ticket, s)
+		if s.view.Kind == "queue" {
+			s.ticket = row.ticket
+		}
+		next := &pluginScreen{prev: s, title: "Plugins", ticket: row.ticket, catalog: s.catalog, revisions: s.revisions}
+		next.menuRows()
+		m.plugins.screen = next
 	}
 	return nil
+}
+
+func (m *model) openPluginForm(client *remote.Client, c pluginwire.CommandDescriptor, target string) {
+	s := m.plugins.screen
+	if err := c.Validate(); err != nil {
+		m.stalePlugin(err.Error())
+		return
+	}
+	if c.Scope == "ticket" {
+		if s.view.Kind == "queue" {
+			if s.ticket == "" || target != "" && target != s.ticket {
+				s.notice = "Select a matching ticket in this queue first."
+				return
+			}
+			target = s.ticket
+		}
+		if target == "" {
+			s.notice = "This command has no ticket target."
+			return
+		}
+		if s.prev != nil && !m.hasPluginTicket(target) {
+			m.stalePlugin("The ticket is no longer on the board.")
+			return
+		}
+		revision := s.revisions[target]
+		if revision == "" || strings.TrimSpace(revision) != revision || pluginText(revision) != revision {
+			m.stalePlugin("Select a ticket with a current revision.")
+			return
+		}
+	}
+	m.plugins.screen = newPluginForm(s, c, target, pluginHost(client), m.width)
 }
 
 func (m *model) runPlugin(source *apiSource) tea.Cmd {
@@ -301,7 +341,7 @@ func (m *model) runPlugin(source *apiSource) tea.Cmd {
 		RequestID: rand.Text(), Confirmed: true, Args: s.form.args,
 	}
 	if s.form.command.Scope == "ticket" {
-		req.Ticket, req.TargetRevision = s.ticket, s.catalog.TargetRevision
+		req.Ticket, req.TargetRevision = s.ticket, s.form.revision
 	}
 	p.lastID, p.lastCommand, p.lastTarget = req.RequestID, s.form.command, req.Ticket
 	next := &pluginScreen{title: "Running " + req.Command, ticket: req.Ticket, requestID: req.RequestID, loading: true}
@@ -327,11 +367,15 @@ func (m *model) pluginOutcome(msg pluginScreenMsg) tea.Cmd {
 	s := msg.screen
 	s.title = m.plugins.lastCommand.ID
 	s.rows = []pluginRow{{text: "Request: " + s.requestID}}
+	r := msg.response
+	conflict := remote.IsConflict(msg.err) || msg.err == nil && r.Status == "failed" && r.Error != nil && r.Error.Code == "conflict"
+	if s.ticket != "" && conflict {
+		s.notice = "If the ticket changed, reload and confirm the command again."
+	}
 	if msg.err != nil {
 		s.rows = append(s.rows, pluginRow{text: msg.err.Error()})
 		return nil
 	}
-	r := msg.response
 	s.rows = append(s.rows, pluginRow{text: "Status: " + r.Status})
 	if r.Error != nil {
 		s.rows = append(s.rows, pluginRow{text: r.Error.Error()})
@@ -412,6 +456,6 @@ func (s *pluginScreen) render(width, height int, lastID string) string {
 			hints = append(hints, "j/k navigate")
 		}
 	}
-	body = append(body, "", styledHints(hints))
+	body = append(body, styleError.Render(truncateStr(s.notice, width)), styledHints(hints))
 	return strings.Join(body, "\n")
 }

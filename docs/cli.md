@@ -35,7 +35,7 @@ See [Shell completions](configuration.md#shell-completions) for ticket ID sugges
 | `TICKETS_DIR` | the same commands | Compatibility alias for the standalone `ticket` CLI. Read only when `KONTORA_TICKETS_DIR` is unset or blank. |
 | `KONTORA_AGENT` | `kontora note` | The configured name of the agent the run belongs to. The daemon exports it to the agents it spawns, so an agent's own note is signed with the name it runs as. `--author` outranks it. |
 | `KONTORA_STAGE` | agents and hooks | The stage the run belongs to. |
-| `KONTORA_TICKET_ID` | stage agents and lifecycle commands | Current ticket; blocks `done`, `cancel`, `move`, `pause`, `retry`, `skip`, `set-stage`, `schedule`, `workflow-restart`, and `release` on that ticket. Stage agents also cannot run `archive`, `plugin run`, `plugin redeliver` or publish deployment receipts with `release`. |
+| `KONTORA_TICKET_ID` | stage agents and lifecycle commands | Current ticket; blocks `done`, `cancel`, `move`, `pause`, `retry`, `skip`, `set-stage`, `schedule`, `workflow-restart`, and `release` on that ticket. Stage agents also cannot run `archive`, `plugin run`, `plugin redeliver`, `plugin resolve-delivery` or publish deployment receipts with `release`. |
 | `KONTORA_RESULT_VERSION` | `result`, `wait` | Bound protocol: `1` for legacy supervised runs, `2` for graph agents, `3` for wake-enabled graph agents. |
 | `KONTORA_WAKE_MAX` | `result`, `wait` | Captured positive wake allowance for version 3. |
 | `KONTORA_CHECK_TIMEOUT` | `result`, `wait` | Captured positive probe timeout as a Go duration for version 3. |
@@ -1657,12 +1657,13 @@ Use `--url` and `--token` or a local daemon connection for `list`, `reload` and 
 | `kontora plugin logs NAME` | Show recent host diagnostics. These omit Lua output and raw callback errors. |
 | `kontora plugin deliveries` | List durable events with attempt counts and delivery states. |
 | `kontora plugin redeliver PLUGIN/SUBSCRIPTION EVENT_ID` | Retry an exhausted delivery. Check external effects first. |
+| `kontora plugin resolve-delivery PLUGIN/SUBSCRIPTION EVENT_ID --identity ID --confirm` | After reconciling a quarantine, copy its `identity` from `plugin deliveries`. Records cancellation without invoking the plugin. |
 
-Stage agents cannot invoke `plugin run` or `plugin redeliver`, even for another ticket.
+Stage agents cannot invoke `plugin run`, `plugin redeliver` or `plugin resolve-delivery`, even for another ticket. Assistant requires human approval for resolution even in auto mode.
 
 Use `--revision` and `--target-revision` to require the catalog and ticket revisions you inspected. Omit `--target-revision` for board commands. To supply your own request ID, pass `--request-id ID`. Before dispatch, `run` prints the request ID and any revisions you omitted to stderr.
 
-After a disconnect, use `kontora plugin request REQUEST_ID` first. An `uncertain` result means the provider might already have applied the effect. Check the provider before issuing a new request.
+After a disconnect, use `kontora plugin request REQUEST_ID` first. A `failed` receipt with `error.code: "refused"` gives the command's public reason for declining before any possible effect. An `uncertain` result means the provider might already have applied the effect. Check the provider before issuing a new request.
 
 For an identical retry, pass the original `--request-id`, `--revision` and, for ticket commands, `--target-revision`. Keep the command, ticket, arguments and confirmation unchanged. The daemon returns the saved outcome even after a ticket edit or plugin removal. If the daemon has no receipt, it rejects stale revisions. Inspect the catalog and ticket again before starting a new request.
 

@@ -16,11 +16,12 @@ import (
 func TestAutomationCompletionRecovery(t *testing.T) {
 	for _, tc := range []struct {
 		name, identity, state string
-		acked                 bool
+		acked, resolve        bool
 	}{
 		{name: "journal write failed", identity: "v1", state: "pending"},
 		{name: "journal already acknowledged", identity: "v1", state: "acked", acked: true},
 		{name: "subscriber replaced", identity: "v2", state: "quarantined"},
+		{name: "resolve after recovery", identity: "v2", state: "quarantined", resolve: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, d, def, _ := automationFixture(t)
@@ -58,6 +59,10 @@ func TestAutomationCompletionRecovery(t *testing.T) {
 			err = d.automationStore.FlushCompletions(func(rows []event.Delivery) error {
 				require.Len(t, rows, 1)
 				original = rows[0].Event
+				if tc.resolve {
+					require.NoError(t, journal.Record(rows))
+					require.NoError(t, journal.Reconcile(nil))
+				}
 				if tc.acked {
 					require.NoError(t, journal.Record(rows))
 					item, ok, err := journal.Claim(time.Now())
@@ -72,7 +77,25 @@ func TestAutomationCompletionRecovery(t *testing.T) {
 			require.Equal(t, "stopper", original.Plugin)
 			require.Equal(t, []string{"plugin:starter", def.ID}, original.TriggerChain)
 			require.Equal(t, strconv.FormatUint(saved.Revision, 10), original.Revision)
+			if tc.resolve {
+				d.pluginJournal = journal
+				resolve := func() error { return d.ResolvePluginDelivery(t.Context(), "audit/done", original.ID, "v1") }
+				require.ErrorContains(t, resolve(), "conflict")
+				d.automationErr = automation.ErrUnavailable
+				require.ErrorContains(t, resolve(), "conflict")
+			}
 			automationClose(t, d)
+
+			if tc.resolve {
+				other := h.newDaemon(h.cfg, WithConfigPath(filepath.Join(filepath.Dir(d.configPath), "other.yaml")))
+				other.pluginJournal, err = event.OpenJournal(path, h.tasksDir)
+				require.NoError(t, err)
+				closeOther := other.startAutomations(h.tasksDir)
+				require.NoError(t, other.automationErr)
+				err = other.ResolvePluginDelivery(t.Context(), "audit/done", original.ID, "v1")
+				closeOther()
+				require.ErrorContains(t, err, "conflict")
+			}
 
 			h.cfg.Automations = nil
 			restarted := h.newDaemon(h.cfg, WithConfigPath(d.configPath))
@@ -90,6 +113,14 @@ func TestAutomationCompletionRecovery(t *testing.T) {
 			require.Equal(t, tc.state, rows[0].State)
 			require.Equal(t, original, rows[0].Event)
 			require.Empty(t, restarted.automationJobs)
+			if tc.resolve {
+				require.NoError(t, restarted.ResolvePluginDelivery(t.Context(), "audit/done", original.ID, "v1"))
+				require.NoError(t, restarted.recoverAutomationCompletions())
+				rows, err = restarted.pluginJournal.Snapshot()
+				require.NoError(t, err)
+				require.Len(t, rows, 1)
+				require.Equal(t, "cancelled", rows[0].State)
+			}
 			require.NoError(t, restarted.automationStore.FlushCompletions(func([]event.Delivery) error { return interrupted }))
 		})
 	}

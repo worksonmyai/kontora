@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "grants": ["http:http://127.0.0.1:8081", "state.read", "state.write", "tickets.read", "workflows.read"],
+  "grants": ["http:http://127.0.0.1:8081", "state.read", "state.write", "tickets.read", "workflows.read", "runs.read"],
   "steps": [
     {
       "method": "probe",
@@ -40,6 +40,16 @@
       "method": "view", "id": "failures",
       "input": {"tickets": [{"id": "ci-1"}]},
       "result": {"components": []}
+    },
+    {
+      "method": "command", "id": "refresh",
+      "input": {"request_id": "refresh-2", "ticket_id": "ci-2", "revision": "rev-2"},
+      "expect": [
+        {"op": "workflows.get", "request": {"id": "ci-2"}, "result": {}},
+        {"op": "workflows.history", "request": {"id": "ci-2"}, "result": {}},
+        {"op": "runs.list", "request": {"id": "ci-2"}, "result": []}
+      ],
+      "error": {"contains": "refused: This ticket has no reported CI commit"}
     }
   ]
 }

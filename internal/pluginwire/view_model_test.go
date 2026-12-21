@@ -3,6 +3,7 @@ package pluginwire
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -37,10 +38,64 @@ func TestDecodeView(t *testing.T) {
 	require.Equal(t, []Component{}, model.Components)
 }
 
+func TestBindView(t *testing.T) {
+	data, err := os.ReadFile("testdata/view_targets.json")
+	require.NoError(t, err)
+	var cases []struct {
+		Name, Kind, Detail, Selection, Target string
+		Missing                               bool
+		Components                            []Component
+	}
+	require.NoError(t, json.Unmarshal(data, &cases))
+	commands := []CommandDescriptor{{ID: "ci/refresh", Scope: "ticket"}, {ID: "ci/board", Scope: "board"}}
+	for _, tc := range cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			desc := ViewDescriptor{ID: "ci/test", Kind: tc.Kind, Commands: []string{"ci/refresh", "ci/board"}}
+			revisions := map[string]string{"one": "hash-one", "two": "hash-two"}
+			if tc.Missing {
+				revisions = nil
+			}
+			out := BindView(ViewModel{Components: tc.Components}, desc, commands, tc.Detail, revisions)
+			control := out.Components[len(out.Components)-1]
+			for len(control.Children) > 0 {
+				control = control.Children[0]
+			}
+			if tc.Kind == "queue" {
+				require.Equal(t, map[string]string{"two": "hash-two"}, out.TargetRevisions)
+				require.Equal(t, tc.Target != "", out.TargetRevisions[tc.Selection] != "")
+			} else if tc.Missing {
+				require.Empty(t, out.TargetRevisions)
+			} else {
+				require.Equal(t, tc.Target, control.Ticket)
+				require.Equal(t, revisions[tc.Target], out.TargetRevisions[control.Ticket])
+			}
+		})
+	}
+}
+
+func TestBindViewCardPlacement(t *testing.T) {
+	desc := ViewDescriptor{ID: "ci/cards", Kind: "card_badge", Commands: []string{"ci/board"}}
+	commands := []CommandDescriptor{{ID: "ci/board", Scope: "board"}, {ID: "ci/refresh", Scope: "ticket"}}
+	model := ViewModel{Components: []Component{
+		{Type: "button", Command: "ci/board", Ticket: "one"},
+		{Type: "badge", Ticket: "two", Text: "Failed"},
+	}}
+	revisions := map[string]string{"one": "hash-one", "two": "hash-two", "three": "hash-three"}
+	board := BindView(model, desc, commands, "", revisions)
+	require.Equal(t, "one", board.Components[0].Ticket)
+	require.Empty(t, board.TargetRevisions)
+
+	desc.Commands = append(desc.Commands, "ci/refresh")
+	cards := BindView(model, desc, commands, "", revisions)
+	require.Equal(t, "one", cards.Components[0].Ticket)
+	require.Equal(t, map[string]string{"one": "hash-one", "two": "hash-two"}, cards.TargetRevisions)
+}
+
 func TestDecodeViewRejectsInvalidModels(t *testing.T) {
 	desc := ViewDescriptor{ID: "ci/panel", Commands: []string{"ci/refresh"}}
 	for _, data := range []string{
 		``, `[]`, `{}`, `{"Components":[]}`, `{"components":null}`, `{"components":[null]}`,
+		`{"components":[],"target_revisions":{"a":"forged"}}`,
 		`{"components":[],"script":"run()"}`, `{"components":[],"components":[]}`, `{"components":[]} {}`,
 		`{"components":[{"type":"text","text":"x","children":[{"type":"text","text":"y","onClick":"run()"}]}]}`,
 		`{"components":[{"type":"text","\u0074ype":"button","command":"refresh"}]}`,

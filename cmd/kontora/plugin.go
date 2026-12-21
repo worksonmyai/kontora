@@ -11,6 +11,7 @@ import (
 
 	"github.com/worksonmyai/kontora/internal/cli"
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/web"
 )
 
 func cmdPlugin() {
@@ -99,7 +100,7 @@ func cmdDaemonPlugin(fs *flag.FlagSet, sub string) error {
 	switch sub {
 	case "list", "catalog", "deliveries":
 		arity = 0
-	case "redeliver":
+	case "redeliver", "resolve-delivery":
 		arity = 2
 	}
 	var opts cli.PluginRunOptions
@@ -111,6 +112,11 @@ func cmdDaemonPlugin(fs *flag.FlagSet, sub string) error {
 			*dest = s
 			return nil
 		})
+	}
+	var resolution web.PluginResolutionRequest
+	if sub == "resolve-delivery" {
+		value(&resolution.Identity, "identity", "stored subscription identity from plugin deliveries")
+		fs.BoolVar(&resolution.Confirmed, "confirm", false, "confirm you reconciled the ticket and any external effects")
 	}
 	if sub == "run" || sub == "catalog" {
 		value(&opts.Ticket, "ticket", "exact primary ticket ID")
@@ -127,9 +133,17 @@ func cmdDaemonPlugin(fs *flag.FlagSet, sub string) error {
 		fs.Usage()
 		os.Exit(1)
 	}
-	// Both commands and event callbacks can write other tickets through the plugin's grants.
-	if running := os.Getenv(config.TicketEnvVar); (sub == "run" || sub == "redeliver") && running != "" {
-		return fmt.Errorf("plugin %s is refused: a stage agent cannot trigger plugin effects while working on %q", sub, running)
+	if running := os.Getenv(config.TicketEnvVar); running != "" {
+		switch sub {
+		case "run", "redeliver", "resolve-delivery":
+			return fmt.Errorf("plugin %s is refused: a stage agent cannot run plugin commands or manage deliveries while working on %q", sub, running)
+		}
+	}
+	if sub == "resolve-delivery" {
+		resolution.Subscription, resolution.EventID = args[0], args[1]
+		if err := resolution.Validate(); err != nil {
+			return fmt.Errorf("%w; use --identity ID from plugin deliveries and --confirm after reconciliation", err)
+		}
 	}
 	client := remoteClient(*url, *token)
 	if client == nil {
@@ -158,6 +172,8 @@ func cmdDaemonPlugin(fs *flag.FlagSet, sub string) error {
 		return cli.PluginDeliveries(client, os.Stdout)
 	case "redeliver":
 		return client.RedeliverPlugin(args[0], args[1])
+	case "resolve-delivery":
+		return client.ResolvePluginDelivery(resolution)
 	case "reload":
 		return client.ReloadPlugin(args[0])
 	}

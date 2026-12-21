@@ -20,7 +20,7 @@ Use synthetic data. Scripted results do not update a real board or exercise the 
 kontora plugin test docs/examples/plugins/forge-ci docs/examples/plugins/forge-ci/tests/checks.json
 ```
 
-The [example](examples/plugins/forge-ci/tests/checks.json) probes a commit, checks the failed queue, refreshes the same commit, then checks that the queue is empty. No service needs to listen on the example URL. A fixture cannot use the daemon, live environment, network or executables. `grants` enables only the requested operations on the fixture hosts.
+The [example](examples/plugins/forge-ci/tests/checks.json) probes a commit, checks the failed queue, refreshes the same commit and checks that the queue is empty. The last step expects a refusal for a ticket with no CI report. No service needs to listen on the example URL. A fixture cannot use the daemon, live environment, network or executables. `grants` enables only the requested operations on the fixture hosts.
 
 Set `version` to `2` and supply `steps` (1 to 256). Optional fields are `plugin_with`, `state`, `grants`, `env` and `clock`. The clock starts at the Unix epoch unless you give an RFC 3339 timestamp. Each step runs in a fresh worker with the same in-memory state. `advance` moves the UTC clock forward before a callback, for example `"5s"`. It does not fire schedules automatically.
 
@@ -33,7 +33,7 @@ Set `version` to `2` and supply `steps` (1 to 256). Optional fields are `plugin_
 | `subscription` | Supply the subscription `id` and event in `input`. Use an event ID to check duplicate attempts. |
 | `retry` | Use the same subscription `id` and `advance` to the retry time. A permanent failure has no retry. |
 
-Give each step its own ordered `expect` array. Use `result` for an exact JSON comparison or `error` for an expected callback failure, for example `{"contains":"retry later","retry_after":"5s","permanent":false}`. A transcript mismatch still fails the test. Use `state` to check selected keys after the callback and `absent` to check deleted keys. The runner reports the failing step without printing actual host arguments.
+Give each step its own ordered `expect` array. Use `result` for an exact JSON comparison or `error` for an expected callback failure, for example `{"contains":"retry later","retry_after":"5s","permanent":false}`. A transcript mismatch still fails the test. For a declared command refusal, match `"error": {"contains": "refused: This ticket has no reported CI commit"}`. The runner uses the declared public message only if the command returned before any possible effect. Use `state` to check selected keys after the callback and `absent` to check deleted keys. The runner reports the failing step without printing actual host arguments.
 
 API 2 resource operations such as `tickets.query`, `runs.outputs` and `workflows.history` take the Lua options object directly as `request`. Supply the JSON value returned by the host or a structured error, for example `{"code":"conflict","message":"revision changed"}`. See `kontora plugin schema` for the operations and fields. For `tickets.create`, omit `request_id` from the expectation if Lua also omits it. The fixture generates `fixture-N`, where `N` is the expectation number across all steps, starting at 1. The live daemon uses random IDs.
 
@@ -54,7 +54,7 @@ For the [ticket note callback](plugin-development.md#api-2-permissions-and-resou
 ]
 ```
 
-The fixture does not change a ticket or check revisions. To model a conflict, replace `result` with `"error": {"code":"conflict","message":"revision changed"}`. Check how the callback handles it. To test permission denial, remove the grant and omit the expectation. The worker refuses the call before it reaches the scripted host.
+Except for creation, the fixture requires `id`, `source: "primary"`, `revision` and `request_id` on writes. A note accepts exactly one nonblank `text` or `body` and an optional `parent`. The fixture rejects unknown note fields. It does not change a ticket or compare the revision with a live board. To model a conflict, replace `result` with `"error": {"code":"conflict","message":"revision changed"}`. Check how the callback handles it. To test permission denial, remove the grant and omit the expectation. The worker refuses the call before it reaches the scripted host.
 
 The table below describes the legacy call shapes.
 

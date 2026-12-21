@@ -238,8 +238,12 @@ var Commands = []Command{
 			{Name: "request-id", Desc: "Request ID (generated if omitted). Reuse only for the same request.", Value: "id"},
 		}},
 		{Name: "request", Desc: "Print a saved command result as JSON without running the command again", Args: "REQUEST_ID", Config: true, Remote: true},
-		{Name: "deliveries", Desc: "Print durable plugin event delivery status and failures as JSON", Config: true, Remote: true},
+		{Name: "deliveries", Desc: "Print durable delivery status, stored identities, failures and resolutions as JSON", Config: true, Remote: true},
 		{Name: "redeliver", Desc: "Requeue one exhausted event for the same subscription. This can repeat external effects.", Args: "PLUGIN/SUBSCRIPTION EVENT_ID", Config: true, Remote: true},
+		{Name: "resolve-delivery", Desc: "Cancel one quarantined delivery without replay after checking the ticket and any external effects.", Args: "PLUGIN/SUBSCRIPTION EVENT_ID --identity ID --confirm", Config: true, Remote: true, Flags: []Flag{
+			{Name: "identity", Desc: "Stored subscription identity from plugin deliveries", Value: "id"},
+			{Name: "confirm", Desc: "Confirm you reconciled the ticket and any external effects"},
+		}},
 		{Name: "inspect", Desc: "Show applied versions, grants, callback and delivery counters as JSON", Args: "[NAME]", Config: true, Remote: true},
 		{Name: "logs", Desc: "Show recent host diagnostics for a configured plugin", Args: "NAME", Config: true, Remote: true},
 		{Name: "permissions", Desc: "Compare requested permissions with applied grants", Args: "NAME", Config: true, Remote: true},

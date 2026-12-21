@@ -143,13 +143,14 @@ func TestTUIPluginInspectOutcomeWithoutReplay(t *testing.T) {
 		status string
 		code   int
 		want   string
+		scope  string
 	}{
-		{"denied", 403, "access denied"},
-		{"conflict", 409, "ticket changed"},
-		{"failed", 200, "Status: failed"},
-		{"uncertain", 200, "Status: uncertain"},
-		{"lost", 502, "outcome unknown"},
-		{"bad result", 200, "Cannot display"},
+		{"denied", 403, "access denied", "ticket"},
+		{"conflict", 409, "ticket changed", "board"},
+		{"failed", 200, "Status: failed", "board"},
+		{"uncertain", 200, "Status: uncertain", "ticket"},
+		{"lost", 502, "outcome unknown", "ticket"},
+		{"bad result", 200, "Cannot display", "board"},
 	} {
 		t.Run(tc.status, func(t *testing.T) {
 			var runs, checks atomic.Int32
@@ -157,7 +158,9 @@ func TestTUIPluginInspectOutcomeWithoutReplay(t *testing.T) {
 			m := pluginModel(t, func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/plugins/catalog":
-					_, _ = w.Write([]byte(`{"board":"b","revision":"gen","target_revision":"rev","commands":[{"id":"ci/board","scope":"board","label":"Load CI"}]}`))
+					_ = json.NewEncoder(w).Encode(pluginwire.PluginCatalog{Board: "b", Revision: "gen", TargetRevision: "rev", Commands: []pluginwire.CommandDescriptor{
+						{ID: "ci/load", Scope: tc.scope, Label: "Load CI"},
+					}})
 				case "/api/plugins/run":
 					runs.Add(1)
 					var req pluginwire.CommandRequest
@@ -184,9 +187,15 @@ func TestTUIPluginInspectOutcomeWithoutReplay(t *testing.T) {
 			pluginKeys(&m, "enter", "y", "y", "enter")
 			require.EqualValues(t, 1, runs.Load())
 			req := <-reqs
-			require.Empty(t, req.Ticket)
-			require.Empty(t, req.TargetRevision)
+			if tc.scope == "ticket" {
+				require.Equal(t, "one", req.Ticket)
+				require.Equal(t, "rev", req.TargetRevision)
+			} else {
+				require.Empty(t, req.Ticket)
+				require.Empty(t, req.TargetRevision)
+			}
 			require.Contains(t, m.View(), tc.want)
+			require.NotContains(t, m.View(), "reload and confirm")
 			require.NotContains(t, m.View(), "\x1b[5m")
 			require.NotContains(t, m.View(), "unsafe")
 			require.Contains(t, m.View(), req.RequestID)
@@ -205,15 +214,15 @@ func TestTUIPluginQueueUsesItsOwnSelectionAndAllowedCommands(t *testing.T) {
 	m := pluginModel(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/plugins/catalog":
-			id := r.URL.Query().Get("ticket")
-			_ = json.NewEncoder(w).Encode(pluginwire.PluginCatalog{Board: "b", Revision: "gen", TargetRevision: "hash-" + id, Commands: []pluginwire.CommandDescriptor{
+			assert.Equal(t, "one", r.URL.Query().Get("ticket"))
+			_ = json.NewEncoder(w).Encode(pluginwire.PluginCatalog{Board: "b", Revision: "gen", TargetRevision: "catalog-one", Commands: []pluginwire.CommandDescriptor{
 				{ID: "ci/refresh", Label: "Refresh", Scope: "ticket"}, {ID: "ci/delete", Label: "Delete results", Scope: "ticket"},
 			}, Views: []pluginwire.ViewDescriptor{{ID: "ci/failures", Label: "Failed checks", Kind: "queue", Commands: []string{"ci/refresh"}}}})
 		case "/api/plugins/view":
 			var req pluginwire.ViewRequest
 			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 			assert.Equal(t, pluginwire.ViewRequest{Board: "b", Revision: "gen", View: "ci/failures", Source: "primary"}, req)
-			_ = json.NewEncoder(w).Encode(pluginwire.ViewModel{Components: []pluginwire.Component{
+			_ = json.NewEncoder(w).Encode(pluginwire.ViewResponse{TargetRevisions: map[string]string{"one": "hash-one", "two": "hash-two"}, Components: []pluginwire.Component{
 				{Type: "ticket_list", Tickets: []string{"two", "one"}},
 				{Type: "table", Columns: []string{"Job", "Status"}, Rows: [][]string{{"test", "failed"}}},
 				{Type: "text", Text: "Recent failures", Children: []pluginwire.Component{{Type: "link", Label: "Details", URL: "https://example.com/log"}}},
@@ -277,11 +286,12 @@ func TestTUIPluginViewsFollowVisibleTickets(t *testing.T) {
 				assert.Equal(t, []string{"one"}, req.Tickets)
 				components = []pluginwire.Component{{Type: "text", Text: state}, {Type: "button", Label: "Recheck", Command: "ci/refresh"}, {Type: "form", Command: "ci/refresh"}}
 			}
-			_ = json.NewEncoder(w).Encode(pluginwire.ViewModel{Components: components})
+			_ = json.NewEncoder(w).Encode(pluginwire.ViewResponse{Components: components, TargetRevisions: map[string]string{"one": "panel-revision"}})
 		case "/api/plugins/run":
 			var req pluginwire.CommandRequest
 			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 			assert.Equal(t, "one", req.Ticket)
+			assert.Equal(t, "panel-revision", req.TargetRevision)
 			refreshed.Store(true)
 			_ = json.NewEncoder(w).Encode(pluginwire.CommandResponse{RequestID: req.RequestID, Status: "complete", Result: json.RawMessage(`{"status":"passed 91a"}`)})
 		default:

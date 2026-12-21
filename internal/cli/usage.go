@@ -114,7 +114,7 @@ func WriteUsage(fs *flag.FlagSet) {
 		refuseOwnTicket = true
 	case "release":
 		fmt.Fprintln(w, "\nA stage agent cannot release its own wait or publish deployment receipts.")
-	case "archive", "plugin run", "plugin redeliver":
+	case "archive", "plugin run", "plugin redeliver", "plugin resolve-delivery":
 		fmt.Fprintln(w, "\nThis command is not available to stage agents.")
 	}
 	if refuseOwnTicket {

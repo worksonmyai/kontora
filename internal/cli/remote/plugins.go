@@ -25,8 +25,8 @@ func (c *Client) PluginCatalog(ticket string) (pluginwire.PluginCatalog, error) 
 	return catalog, err
 }
 
-func (c *Client) PluginView(req pluginwire.ViewRequest) (pluginwire.ViewModel, error) {
-	var model pluginwire.ViewModel
+func (c *Client) PluginView(req pluginwire.ViewRequest) (pluginwire.ViewResponse, error) {
+	var model pluginwire.ViewResponse
 	err := c.doJSON(http.MethodPost, "/api/plugins/view", req, &model)
 	return model, err
 }
@@ -74,6 +74,14 @@ func pluginRead[T any](c *Client, path string) (T, error) {
 
 func (c *Client) RedeliverPlugin(subscription, eventID string) error {
 	req := web.PluginRedeliveryRequest{Subscription: subscription, EventID: eventID}
+	return c.changePluginDelivery("/api/plugins/redeliver", "redelivery", req)
+}
+
+func (c *Client) ResolvePluginDelivery(req web.PluginResolutionRequest) error {
+	return c.changePluginDelivery("/api/plugins/resolve-delivery", "delivery resolution", req)
+}
+
+func (c *Client) changePluginDelivery(path, operation string, req interface{ Validate() error }) error {
 	if err := req.Validate(); err != nil {
 		return err
 	}
@@ -83,7 +91,7 @@ func (c *Client) RedeliverPlugin(subscription, eventID string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), unaryRequestTimeout)
 	defer cancel()
-	r, err := c.newRequest(ctx, http.MethodPost, "/api/plugins/redeliver", bytes.NewReader(body))
+	r, err := c.newRequest(ctx, http.MethodPost, path, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -99,7 +107,7 @@ func (c *Client) RedeliverPlugin(subscription, eventID string) error {
 			return err
 		}
 	}
-	return fmt.Errorf("plugin redelivery outcome unknown; inspect kontora plugin deliveries before retrying: %w", err)
+	return fmt.Errorf("plugin %s outcome unknown; inspect kontora plugin deliveries before retrying: %w", operation, err)
 }
 
 // Keep credentials on the selected daemon and never replay a plugin mutation.

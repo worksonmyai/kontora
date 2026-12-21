@@ -47,6 +47,7 @@ type request struct {
 type message struct {
 	Type       string
 	Op         string                    `json:",omitempty"`
+	Refusal    string                    `json:",omitempty"`
 	Data       json.RawMessage           `json:",omitempty"`
 	Error      string                    `json:",omitempty"`
 	Code       string                    `json:",omitempty"`
@@ -71,6 +72,8 @@ func response(value any, err error) message {
 		m.Code = "timeout"
 	case errors.Is(err, context.Canceled):
 		m.Code = "canceled"
+	case errors.Is(err, pluginwire.ErrHookDecision):
+		m.Code = "hook_decision"
 	case errors.Is(err, lua.ErrInvalidDescriptor):
 		m.Code = "descriptor"
 	case errors.Is(err, lua.ErrStateChanged):
@@ -82,6 +85,28 @@ func response(value any, err error) message {
 		m.Permanent, m.RetryAfter = call.Permanent, call.RetryAfter
 	}
 	return m
+}
+
+func hostMayHaveEffect(op string) bool {
+	grant, write := pluginwire.ResourcePermissions(op)
+	return grant == "" || write
+}
+
+func refusalResult(id string, possibleEffect bool) message {
+	if possibleEffect {
+		return response(nil, errors.New("uncertain: command refused after a possible effect"))
+	}
+	return message{Type: "result", Refusal: id}
+}
+
+func (m message) callbackResult(req request, entered, possibleEffect bool) (message, error) {
+	if m.Refusal == "" {
+		return m, nil
+	}
+	if !entered || req.Method != "invoke" || req.Kind != "command" || m.Code != "" || m.Error != "" || m.Resource != nil || m.Reset || m.Data != nil || m.Permanent || m.RetryAfter != 0 {
+		return message{}, errors.New("unexpected worker refusal")
+	}
+	return refusalResult(m.Refusal, possibleEffect), nil
 }
 
 func (m message) result(output any) error {
@@ -98,6 +123,8 @@ func (m message) result(output any) error {
 			cause = context.DeadlineExceeded
 		case "canceled":
 			cause = context.Canceled
+		case "hook_decision":
+			return pluginwire.ErrHookDecision
 		case "descriptor":
 			cause = lua.ErrInvalidDescriptor
 		case "state_changed":

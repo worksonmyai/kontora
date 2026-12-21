@@ -84,31 +84,33 @@ type pluginSchema struct {
 type pluginDefs map[string]*pluginType
 
 type pluginType struct {
-	Ref         string      `json:"$ref,omitempty"`
-	Type        string      `json:"type,omitempty"`
-	Description string      `json:"description,omitempty"`
-	Properties  pluginDefs  `json:"properties,omitempty"`
-	Additional  *bool       `json:"additionalProperties,omitempty"`
-	Required    []string    `json:"required,omitempty"`
-	Items       *pluginType `json:"items,omitempty"`
-	Enum        []string    `json:"enum,omitempty"`
-	Const       int         `json:"const,omitempty"`
-	Lua         string      `json:"x-lua,omitempty"`
-	Default     any         `json:"default,omitempty"`
-	Sensitive   bool        `json:"writeOnly,omitempty"`
-	Min         *int        `json:"minimum,omitempty"`
-	Max         *int        `json:"maximum,omitempty"`
-	MinLength   *int        `json:"minLength,omitempty"`
-	MaxLength   *int        `json:"maxLength,omitempty"`
-	MinItems    *int        `json:"minItems,omitempty"`
-	MaxItems    *int        `json:"maxItems,omitempty"`
-	Pattern     string      `json:"pattern,omitempty"`
+	Ref           string      `json:"$ref,omitempty"`
+	Type          string      `json:"type,omitempty"`
+	Description   string      `json:"description,omitempty"`
+	Properties    pluginDefs  `json:"properties,omitempty"`
+	PropertyNames *pluginType `json:"propertyNames,omitempty"`
+	Additional    any         `json:"additionalProperties,omitempty"` // bool or *pluginType
+	Required      []string    `json:"required,omitempty"`
+	Items         *pluginType `json:"items,omitempty"`
+	Enum          []string    `json:"enum,omitempty"`
+	Const         int         `json:"const,omitempty"`
+	Lua           string      `json:"x-lua,omitempty"`
+	Default       any         `json:"default,omitempty"`
+	Sensitive     bool        `json:"writeOnly,omitempty"`
+	Min           *int        `json:"minimum,omitempty"`
+	Max           *int        `json:"maximum,omitempty"`
+	MinLength     *int        `json:"minLength,omitempty"`
+	MaxLength     *int        `json:"maxLength,omitempty"`
+	MinItems      *int        `json:"minItems,omitempty"`
+	MaxItems      *int        `json:"maxItems,omitempty"`
+	Pattern       string      `json:"pattern,omitempty"`
+	Not           *pluginType `json:"not,omitempty"`
 }
 
 func schemaRef(name string) *pluginType { return &pluginType{Ref: "#/$defs/" + name} }
 
 func schemaObject(required ...string) *pluginType {
-	d := &pluginType{Type: "object", Properties: make(pluginDefs), Additional: new(false), Required: required}
+	d := &pluginType{Type: "object", Properties: make(pluginDefs), Additional: false, Required: required}
 	for _, key := range required {
 		d.Properties[key] = &pluginType{Type: "string"}
 	}
@@ -196,7 +198,7 @@ func (defs pluginDefs) declarations() {
 	p["channels"].Description = "Deliver a routed notification. Return no values on success, not even nil."
 	p["waits"].Description = "Return nil to keep polling. To finish, return a table with a declared port."
 	p["actions"].Description = "Return a table with one declared port. A retry can repeat an effect."
-	p["commands"].Description = "Run on request from a client. Return an object matching the command's result fields."
+	p["commands"].Description = "Run on request from a client. Return an object matching the command's result fields or return k.refuse(id) before any possible effect."
 	p["views"].Description = "Render components from a ticket snapshot and granted state. No live requests or writes."
 	p["hooks"].Description = "Make a synchronous decision. Return true or nil to allow, false to refuse."
 	p["subscriptions"].Description = "Observe events. For durable delivery, deduplicate effects by subscription and event ID."
@@ -221,7 +223,18 @@ func (defs pluginDefs) declarations() {
 	}
 	delete(defs["WaitModeDescriptor"].Properties, "needs")
 	defs["Field"].Properties["type"].Enum = []string{"string", "int", "bool", "duration", "string_list", "credential", "object", "list"}
-	defs["CommandDescriptor"].Properties["scope"].Enum = []string{"ticket", "board"}
+	command := defs["CommandDescriptor"].Properties
+	command["scope"].Enum = []string{"ticket", "board"}
+	refusals := command["refusals"]
+	refusals.Lua = "table<string,string>"
+	refusals.Description = "Map local refusal IDs to public plain-text messages without surrounding whitespace. Return k.refuse(id) to select a message."
+	refusals.PropertyNames = &pluginType{Pattern: pluginwire.LocalIDPattern, MaxLength: new(pluginwire.MaxLocalIDLength)}
+	const nonSpace = `[\p{L}\p{M}\p{N}\p{P}\p{S}]`
+	refusals.Additional = &pluginType{
+		Type: "string", MinLength: new(1), MaxLength: new(pluginwire.MaxCommandTextRunes),
+		Pattern: `^` + nonSpace + `(?:[\p{L}\p{M}\p{N}\p{P}\p{S}\p{Zs}]*` + nonSpace + `)?$`,
+		Not:     &pluginType{Pattern: pluginwire.DisplayMarkupPattern()},
+	}
 	defs["WebViewDescriptor"].Properties["kind"].Enum = []string{pluginwire.WebViewKindHumanReviewQueue}
 	defs["ViewDescriptor"].Properties["kind"].Enum = []string{"page", "board_filter", "queue", "card_badge", "ticket_panel", "ticket_tab", "workflow_evidence", "today_widget", "settings", "command_menu"}
 	defs["Component"].Properties["type"].Enum = []string{"text", "badge", "stat", "table", "ticket_list", "key_value", "progress", "link", "button", "form"}
@@ -246,7 +259,7 @@ func (defs pluginDefs) callbacks() {
 	callback("WaitMode", "probe", "fun(input: Kontora.ProbeInput): Kontora.ProbeResult?", "mode", "default_poll")
 	callback("Action", "run", "fun(input: Kontora.ActionInput): Kontora.ActionResult", "name", "ports")
 	callback("ChannelType", "deliver", "fun(channel: Kontora.Channel, event: Kontora.Event)", "type")
-	callback("Command", "run", "fun(input: Kontora.CommandInput): table", "id", "label", "scope")
+	callback("Command", "run", "fun(input: Kontora.CommandInput): table|userdata", "id", "label", "scope")
 	callback("View", "render", "fun(input: Kontora.ViewInput): Kontora.ViewModel", "id", "label", "kind")
 	callback("Hook", "run", "fun(input: Kontora.HookInput): boolean?", "id", "event")
 	callback("Schedule", "run", "fun(input: Kontora.ScheduleInput)", "id", "schedule")

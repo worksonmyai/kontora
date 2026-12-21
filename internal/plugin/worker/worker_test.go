@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -103,6 +104,49 @@ return k.plugin{name='example', api_version=2, permissions={'env:APPROVED','env:
 	require.NoError(t, err)
 	require.JSONEq(t, `{"hidden":true}`, string(out))
 	require.Equal(t, []string{"APPROVED"}, lookups)
+}
+
+func TestWorkerCommandRefusal(t *testing.T) {
+	s := source(`return k.plugin{name='example',api_version=2,permissions={'tickets.read'},
+ commands={{id='run',label='Run',scope='board',refusals={missing='Missing report'},run=function(i)
+   for n=1,i.calls do k.tickets.get('target') end
+   if i.log then k.log.info('log without a sink') end
+   if i.print then print('print without a sink') end
+   if i.state then
+     local huge = string.rep('x', 4*1024*1024)
+     local ok, err = pcall(k.state[i.state], huge, true)
+     assert(not ok and string.find(err, 'frame size'))
+   end
+   return k.refuse('missing')
+ end}},
+ views={{id='view',kind='card_badge',label='Badge',render=function() return k.refuse('missing') end}}
+}`)
+	p, _, err := Load(t.Context(), s, lua.Options{Host: scopedHost{}}, []string{"tickets.read"})
+	require.NoError(t, err)
+	defer p.Close(t.Context())
+	for _, tc := range []struct {
+		kind, id, input, want string
+	}{
+		{"command", "run", fmt.Sprintf(`{"calls":%d}`, maxHostCalls), ""},
+		{"command", "run", fmt.Sprintf(`{"calls":%d}`, maxHostCalls+1), "excessive"},
+		{"command", "run", `{"calls":0,"log":true}`, "uncertain"},
+		{"command", "run", `{"calls":0,"print":true}`, "uncertain"},
+		{"command", "run", `{"calls":0,"state":"get"}`, "uncertain"},
+		{"command", "run", `{"calls":0,"state":"set"}`, "uncertain"},
+		{"view", "view", `{}`, "current command"},
+	} {
+		t.Run(tc.kind+"/"+tc.input, func(t *testing.T) {
+			entries := 0
+			ctx := lua.WithCallbackAttempt(t.Context(), func() { entries++ })
+			_, err := p.Invoke(ctx, tc.kind, tc.id, json.RawMessage(tc.input))
+			require.Equal(t, 1, entries)
+			if tc.want == "" {
+				require.Equal(t, &pluginwire.CommandRefusal{ID: "missing"}, err)
+			} else {
+				require.ErrorContains(t, err, tc.want)
+			}
+		})
+	}
 }
 
 func TestWorkerFailureRecovery(t *testing.T) {

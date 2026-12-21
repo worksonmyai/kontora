@@ -58,6 +58,12 @@ type checkpointSetup struct {
 
 func (c checkpointSetup) enabled() bool { return c.threshold > 0 && c.sidecar != "" }
 
+func (c checkpointSetup) attach(params *RunnerParams) {
+	if c.enabled() {
+		params.OnIdle = newCheckpointController(c, params.Env, params.SessionID, params.TerminalReported).onIdle
+	}
+}
+
 // checkpointController decides what a Claude run does each time its agent goes
 // idle. The agent signals a phase boundary by appending a phase_complete record
 // to the sidecar; the controller measures the context, asks the runner to
@@ -70,11 +76,12 @@ func (c checkpointSetup) enabled() bool { return c.threshold > 0 && c.sidecar !=
 // The runner calls onIdle from one goroutine at a time, so the state below
 // needs no lock.
 type checkpointController struct {
-	log       *slog.Logger
-	sidecar   string
-	threshold int
-	env       map[string]string
-	sessionID string
+	log              *slog.Logger
+	sidecar          string
+	threshold        int
+	env              map[string]string
+	sessionID        string
+	terminalReported func() bool
 
 	poll        time.Duration
 	quiet       time.Duration
@@ -106,17 +113,18 @@ type pendingCompaction struct {
 	manualBefore int
 }
 
-func newCheckpointController(setup checkpointSetup, env map[string]string, sessionID string) *checkpointController {
+func newCheckpointController(setup checkpointSetup, env map[string]string, sessionID string, terminalReported func() bool) *checkpointController {
 	c := &checkpointController{
-		log:         setup.log,
-		sidecar:     setup.sidecar,
-		threshold:   setup.threshold,
-		env:         env,
-		sessionID:   sessionID,
-		poll:        checkpointPoll,
-		quiet:       checkpointQuiet,
-		stuckQuiet:  checkpointStuckQuiet,
-		staleWindow: checkpointStaleWindow,
+		log:              setup.log,
+		sidecar:          setup.sidecar,
+		threshold:        setup.threshold,
+		env:              env,
+		sessionID:        sessionID,
+		terminalReported: terminalReported,
+		poll:             checkpointPoll,
+		quiet:            checkpointQuiet,
+		stuckQuiet:       checkpointStuckQuiet,
+		staleWindow:      checkpointStaleWindow,
 	}
 	c.consumed = countAccepted(c.sidecar)
 	return c
@@ -126,7 +134,7 @@ func newCheckpointController(setup checkpointSetup, env map[string]string, sessi
 // as soon as ctx is cancelled: the runner is inside this call, so a wait that
 // ignored ctx would hold up a shutdown or a stage timeout.
 func (c *checkpointController) onIdle(ctx context.Context, ev tmux.IdleEvent) tmux.IdleDecision {
-	if terminalReported(c.env["KONTORA_RESULT_FILE"]) {
+	if c.terminalReported != nil && c.terminalReported() {
 		return tmux.IdleDecision{Action: tmux.IdleFinish}
 	}
 	compacted := c.settlePending(ev.CompactErr)
@@ -135,7 +143,7 @@ func (c *checkpointController) onIdle(ctx context.Context, ev tmux.IdleEvent) tm
 	if !ok && c.suspectStaleWake(compacted) {
 		rec, ok = c.awaitCheckpoint(ctx)
 	}
-	if !ok || terminalReported(c.env["KONTORA_RESULT_FILE"]) {
+	if !ok || c.terminalReported != nil && c.terminalReported() {
 		return tmux.IdleDecision{Action: tmux.IdleFinish}
 	}
 

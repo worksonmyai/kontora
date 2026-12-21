@@ -282,6 +282,35 @@ func TestInspectResultAbsence(t *testing.T) {
 	}
 }
 
+func TestCloseAbsentResult(t *testing.T) {
+	for _, reportFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reportFirst=%t", reportFirst), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "invocation", "result.json")
+			report := Result{Outcome: "complete", Summary: "Done."}
+			if reportFirst {
+				_, err := PublishResult(path, report)
+				require.NoError(t, err)
+			}
+			closed, err := CloseAbsentResult(path)
+			require.NoError(t, err)
+			require.Equal(t, !reportFirst, closed)
+			duplicate, err := PublishResult(path, report)
+			got, absent, readErr := InspectResult(path)
+			require.False(t, absent)
+			if reportFirst {
+				require.NoError(t, err)
+				require.True(t, duplicate)
+				require.NoError(t, readErr)
+				require.Equal(t, report, got)
+			} else {
+				require.ErrorIs(t, err, errResultClosed)
+				require.False(t, duplicate)
+				require.ErrorIs(t, readErr, errResultClosed)
+			}
+		})
+	}
+}
+
 func TestPublishResultConcurrent(t *testing.T) {
 	for _, conflict := range []bool{false, true} {
 		t.Run(fmt.Sprint(conflict), func(t *testing.T) {

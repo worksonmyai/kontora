@@ -541,7 +541,7 @@ func TestSkills(t *testing.T) {
 			want: []string{
 				"require invocation-bound results by default", "`completion: exit_code`",
 				"confirmed normal stop of a live run", "previously observed report prevents fallback",
-				"`blocked` report follows the\nstep's `on_failure` policy",
+				"later disappeared, the stage pauses regardless of exit code", "legacy step's `on_failure`",
 				"decision, access,\nor evidence you need", "within the stage deadline",
 				"If no live reply is possible or the obstacle remains", "work resume in `next_step`",
 			},

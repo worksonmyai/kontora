@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/worksonmyai/kontora/internal/cli"
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/configload"
 	"github.com/worksonmyai/kontora/internal/notify"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/session"
@@ -1102,6 +1103,230 @@ func TestWorkflowExitCodeCompletion(t *testing.T) {
 			if tc.wantStage == "work" {
 				require.Empty(t, got.GraphState.Transitions)
 			}
+		})
+	}
+}
+
+func TestWorkflowClaudeDroppedStream(t *testing.T) {
+	for _, tc := range []struct {
+		name, completion                                      string
+		retrySucceeds, noEdge, replay, rejectHook, supervised bool
+		lateReport, missingActionInputs                       bool
+	}{
+		{name: "required report retries then succeeds", retrySucceeds: true},
+		{name: "publication closes before stage_end", lateReport: true},
+		{name: "failed edge to action with missing inputs", missingActionInputs: true},
+		{name: "exit_code retries then exhausts", completion: config.WorkflowCompletionExitCode},
+		{name: "no failed edge", noEdge: true},
+		{name: "saved repeat replay then exhaustion", replay: true},
+		{name: "stage_end rejects the transition", rejectHook: true},
+		{name: "supervised child retries then succeeds", supervised: true, retrySucceeds: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			const id, file = "tst-dropped-stream", "tst-dropped-stream.md"
+			edge := func(from, port, to string) config.WorkflowEdge {
+				return config.WorkflowEdge{From: config.WorkflowPort{Node: from, Port: port}, To: to}
+			}
+			graph := &config.WorkflowGraph{Version: 2, Entry: "work",
+				Nodes: []config.WorkflowNode{
+					{ID: "work", Type: "agent", Stage: "step1", Agent: "agent1", Completion: tc.completion},
+					{ID: "finish", Type: "end", Status: "human_review"},
+				},
+				Edges: []config.WorkflowEdge{edge("work", "complete", "finish")},
+			}
+			if tc.missingActionInputs {
+				h.cfg.PluginsDir = t.TempDir()
+				h.cfg.Plugins = map[string]config.Plugin{"ci": {Package: "ci"}}
+				pluginDir := filepath.Join(h.cfg.PluginsDir, "ci")
+				require.NoError(t, os.Mkdir(pluginDir, 0o700))
+				require.NoError(t, os.WriteFile(filepath.Join(pluginDir, "plugin.lua"), []byte(`return require('kontora').plugin {
+  name = 'ci', version = '1', api_version = 2,
+  actions = {{name = 'consume', ports = {'ok'}, inputs = {'previous.outputs'}, run = function() error('missing inputs') end}}
+}`), 0o600))
+				graph.Nodes = append(graph.Nodes, config.WorkflowNode{ID: "consume", Type: "action", Mode: "ci/consume", Inputs: []string{"previous.outputs"}, Timeout: config.Duration{Duration: time.Second}})
+				graph.Edges = append(graph.Edges, edge("work", "failed", "consume"), edge("consume", "ok", "finish"))
+			} else if !tc.noEdge {
+				graph.Nodes = append(graph.Nodes, config.WorkflowNode{ID: "retry", Type: "loop", Max: 1}, config.WorkflowNode{ID: "stop", Type: "end", Status: "paused"})
+				graph.Edges = append(graph.Edges, edge("work", "failed", "retry"), edge("retry", "repeat", "work"), edge("retry", "exhausted", "stop"))
+			}
+			h.cfg.Pipelines["graph"] = config.PipelineDefinition{Graph: graph}
+			h.cfg.Agents["agent1"] = config.Agent{Binary: "claude"}
+			claudeDir := t.TempDir()
+			h.cfg.Environment = map[string]string{"CLAUDE_CONFIG_DIR": claudeDir}
+			transcriptDir := filepath.Join(claudeDir, "projects", "graph-worktree")
+			require.NoError(t, os.MkdirAll(transcriptDir, 0o700))
+
+			hookRuns := filepath.Join(t.TempDir(), "hook-runs")
+			hook := fmt.Sprintf(`printf '%%s\n' "$KONTORA_RUN_OUTCOME" >> %s`, shellQuote(hookRuns))
+			if tc.replay {
+				// Let the first stage_end finish and the transition journal be saved, but block the ticket write.
+				hook = fmt.Sprintf(`if [ ! -e %s ]; then chmod 444 "$KONTORA_TICKET_FILE"; fi; `, shellQuote(hookRuns)) + hook
+			}
+			var setHookReportPath func(string)
+			if tc.lateReport {
+				var script string
+				script, setHookReportPath = lateResultHook(t)
+				hook += "; " + script
+			} else if tc.rejectHook {
+				hook += "; exit 7"
+			}
+			h.cfg.Hooks = config.Hooks{config.HookStageEnd: {{Run: hook, OnFailure: "pause"}}}
+			var cfg *config.Config
+			var opts []Option
+			if tc.missingActionInputs {
+				h.cfg.TmuxSession = "kontora-test-" + newSessionID()
+				path := filepath.Join(t.TempDir(), "config.yaml")
+				data, err := yaml.Marshal(h.cfg)
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(path, data, 0o600))
+				loaded, plugins, err := (configload.Loader{}).LoadPlugins(t.Context(), path)
+				require.NoError(t, err)
+				cfg, opts = loaded, append(opts, WithLoadedPlugins(plugins))
+			} else {
+				cfg = loadWorkflowTestConfig(t, h.cfg)
+			}
+
+			var launches []RunnerParams
+			d, collect := h.newMetricsDaemon(cfg, append(opts, WithRunner(func(_ context.Context, p RunnerParams) (process.Result, error) {
+				launches = append(launches, p)
+				inv, err := session.InvocationFromEnv(func(key string) string { return p.Env[key] })
+				require.NoError(t, err)
+				require.Equal(t, tc.completion == config.WorkflowCompletionExitCode, inv.ExitCodeCompletion)
+				if inv.ExitCodeCompletion {
+					require.True(t, p.RequireTermination)
+					require.True(t, p.ObservePayloadExit)
+				}
+				if tc.supervised {
+					require.True(t, p.RequireTermination)
+					require.Contains(t, renderedPrompt(p), "## Supervised local delivery")
+				}
+				now := time.Now()
+				result := process.Result{ExitCode: 0, NormalExit: true, StartedAt: now.Add(-time.Second), ExitedAt: now, Termination: process.TerminationProcessGroupGone}
+				if setHookReportPath != nil {
+					setHookReportPath(inv.ResultPath)
+				}
+				if tc.retrySucceeds && len(launches) == 2 {
+					_, err := session.PublishResult(inv.ResultPath, session.Result{Outcome: "complete", Summary: "retry finished"}, inv.Version)
+					return result, err
+				}
+				require.NotEmpty(t, p.SessionID)
+				return result, os.WriteFile(filepath.Join(transcriptDir, p.SessionID+".jsonl"), []byte(claudeDroppedStream(now)), 0o600)
+			}), WithFinalSummarySpawner(func(context.Context, FinalSummaryParams) (string, error) { return "workflow summary", nil }))...)
+			md := h.taskMD(id, "todo", "graph")
+			if tc.supervised {
+				h.writeTicket(supEpic+".md", h.agentEpicMD(supEpic, "paused", id))
+				md = strings.Replace(h.epicChildMD(id, "todo", supEpic, "2026-01-02T00:00:00Z"), "pipeline: one-stage", "pipeline: graph", 1)
+			}
+			path := h.writeTicket(file, md)
+			if tc.replay {
+				t.Cleanup(func() { require.NoError(t, os.Chmod(path, 0o644)) })
+			}
+			require.NoError(t, d.initialScan(h.tasksDir))
+			runQueuedVisit := func() {
+				// Step the queue synchronously so we can inspect state before the next visit.
+				require.Equal(t, []string{id}, d.queuedIDs())
+				d.mu.Lock()
+				d.removeQueuedLocked(id)
+				d.mu.Unlock()
+				d.runTicket(t.Context(), id)
+			}
+			runQueuedVisit()
+			require.Len(t, launches, 1)
+			if tc.replay {
+				require.Equal(t, ticket.StatusInProgress, h.readTask(file).Status)
+				journal, err := loadExecution(cfg, id)
+				require.NoError(t, err)
+				require.Equal(t, "transition", journal.Phase)
+				require.NotNil(t, journal.Transition)
+				require.NotContains(t, collect(), "kontora.stage.runs", "the ticket write has not committed")
+				require.NoError(t, os.Remove(filepath.Join(transcriptDir, launches[0].SessionID+".jsonl")))
+				require.NoError(t, os.Chmod(path, 0o644))
+				for range 3 {
+					d.handleFileChanged(path)
+					d.background.Wait()
+				}
+				require.Equal(t, journal.Transition.GraphState, h.readTask(file).GraphState)
+				require.NoFileExists(t, executionPath(cfg, id))
+				require.Len(t, launches, 1, "replaying the saved transition must not relaunch the failed visit")
+			}
+
+			first := h.readTask(file)
+			require.Len(t, first.History, 1)
+			require.Equal(t, ticket.RunOutcomeFailed, first.History[0].RunOutcome)
+			require.Zero(t, first.History[0].ExitCode)
+			require.Equal(t, launches[0].Env[session.InvocationIDEnvVar], first.History[0].InvocationID)
+			require.Contains(t, first.History[0].OutcomeReason, claudeDroppedStreamReason)
+			require.Empty(t, first.InvocationID)
+			wantOutcomes := map[string]int64{"failure": 1}
+			wantHooks := "failed\n"
+			if tc.missingActionInputs {
+				require.Equal(t, "consume", first.Stage)
+				require.Equal(t, ticket.StatusPaused, first.Status)
+				require.Contains(t, first.LastError, `freeze inputs for action "consume": previous.outputs`)
+				require.Contains(t, first.LastError, claudeDroppedStreamReason)
+			} else if tc.noEdge || tc.rejectHook {
+				require.Equal(t, "work", first.Stage)
+				require.Equal(t, ticket.StatusPaused, first.Status)
+				require.Equal(t, first.History[0].NodeVisitID, first.GraphState.VisitID)
+				require.Empty(t, first.GraphState.Transitions)
+				require.Empty(t, first.GraphState.LoopCounts)
+				if tc.noEdge {
+					require.Contains(t, first.LastError, "no failed edge")
+					require.Contains(t, first.LastError, claudeDroppedStreamReason)
+				} else {
+					require.Contains(t, first.LastError, "stage_end")
+					require.Contains(t, first.LastError, "exited with code 7")
+				}
+			} else {
+				require.Equal(t, "work", first.Stage)
+				require.Equal(t, ticket.StatusTodo, first.Status)
+				require.Equal(t, map[string]int{"retry": 1}, first.GraphState.LoopCounts)
+				require.Len(t, first.GraphState.Transitions, 2)
+				for i, want := range [][3]string{{"work", "failed", "retry"}, {"retry", "repeat", "work"}} {
+					got := first.GraphState.Transitions[i]
+					require.Equal(t, want, [3]string{got.From, got.Port, got.To})
+				}
+				runQueuedVisit()
+				require.Len(t, launches, 2)
+				require.Equal(t, launches[0].Dir, launches[1].Dir)
+				got := h.readTask(file)
+				require.Len(t, got.History, 2)
+				require.Equal(t, first.History[0], got.History[0])
+				second := got.History[1]
+				require.NotEqual(t, first.History[0].InvocationID, second.InvocationID)
+				require.Equal(t, launches[1].Env[session.InvocationIDEnvVar], second.InvocationID)
+				require.NotEqual(t, first.History[0].NodeVisitID, second.NodeVisitID)
+				require.Equal(t, first.GraphState.VisitID, second.NodeVisitID)
+				require.Equal(t, first.GraphState.LoopCounts, got.GraphState.LoopCounts)
+				if tc.retrySucceeds {
+					require.Equal(t, ticket.StatusHumanReview, got.Status)
+					require.Equal(t, "finish", got.Stage)
+					require.Equal(t, ticket.RunOutcomeComplete, second.RunOutcome)
+					wantOutcomes["success"]++
+					wantHooks += "complete\n"
+				} else {
+					require.Equal(t, ticket.StatusPaused, got.Status)
+					require.Equal(t, "stop", got.Stage)
+					require.Contains(t, got.LastError, "loop retry exhausted")
+					require.Contains(t, got.LastError, claudeDroppedStreamReason)
+					require.Equal(t, ticket.RunOutcomeFailed, second.RunOutcome)
+					require.Contains(t, second.OutcomeReason, claudeDroppedStreamReason)
+					require.Zero(t, second.ExitCode)
+					require.Len(t, got.GraphState.Transitions, 4)
+					exhausted := got.GraphState.Transitions[3]
+					require.Equal(t, [3]string{"retry", "exhausted", "stop"}, [3]string{exhausted.From, exhausted.Port, exhausted.To})
+					wantOutcomes["failure"]++
+					wantHooks += "failed\n"
+				}
+			}
+			require.Empty(t, d.queuedIDs(), "no further visit should be queued after the workflow stops")
+			hooks, err := os.ReadFile(hookRuns)
+			require.NoError(t, err)
+			require.Equal(t, wantHooks, string(hooks), "stage_end must run once per invocation, not during replay")
+			d.background.Wait()
+			requireWorkflowRunMetrics(t, collect(), wantOutcomes,
+				map[string]int64{"work": int64(len(launches))}, map[string]int64{"agent1": int64(len(launches))})
 		})
 	}
 }

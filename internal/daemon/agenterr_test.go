@@ -16,17 +16,52 @@ import (
 	"github.com/worksonmyai/kontora/internal/process"
 )
 
+const claudeDroppedStreamReason = "API Error: Connection lost mid-response. The response above may be incomplete."
+
+// The synthetic assistant entry from issue #239.
+func claudeDroppedStream(at time.Time) string {
+	return fmt.Sprintf(`{"type":"assistant","timestamp":%q,"message":{"model":"<synthetic>","content":[{"type":"text","text":%q}]},"apiError":"connection_failed","error":"server_error","truncatedAfterOutput":true,"isApiErrorMessage":true,"streamCutCause":"stale_connection","apiErrorParams":{"connection":"network"},"failedResponseHadNoToolCall":true}`+"\n", at.UTC().Format(time.RFC3339Nano), claudeDroppedStreamReason)
+}
+
+func writeDaemonClaudeSession(t *testing.T, p RunnerParams, transcript string) {
+	t.Helper()
+	path := filepath.Join(p.Env["CLAUDE_CONFIG_DIR"], "projects", "repo", p.SessionID+".jsonl")
+	require.NotEmpty(t, p.Env["CLAUDE_CONFIG_DIR"])
+	require.NotEmpty(t, p.SessionID)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte(transcript), 0o600))
+}
+
 func TestScanClaudeSessionError(t *testing.T) {
 	// A normal assistant turn followed by trailing bookkeeping lines.
 	okSession := `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}
 {"type":"system","subtype":"init"}
 `
+	startedAt := time.Date(2026, 12, 20, 18, 24, 0, 0, time.UTC)
+	dropped := claudeDroppedStream(time.Date(2026, 12, 20, 18, 25, 16, 299_000_000, time.UTC))
+	without := func(content, fields string) string { return strings.Replace(content, fields, "", 1) }
+	ambiguous := without(dropped, `"streamCutCause":"stale_connection","apiErrorParams":{"connection":"network"},`)
 	tests := []struct {
 		name       string
 		content    string
 		wantReason string
 		wantFound  bool
+		wantPolicy bool
 	}{
+		{name: "issue trace", content: dropped, wantReason: claudeDroppedStreamReason, wantFound: true, wantPolicy: true},
+		{name: "network parameter alone", content: without(dropped, `"streamCutCause":"stale_connection",`), wantReason: claudeDroppedStreamReason, wantFound: true, wantPolicy: true},
+		{name: "cut cause with malformed params", content: strings.Replace(dropped, `{"connection":"network"}`, `[]`, 1), wantReason: claudeDroppedStreamReason, wantFound: true, wantPolicy: true},
+		{name: "malformed cut cause with network parameter", content: strings.Replace(dropped, `"stale_connection"`, `[]`, 1), wantReason: claudeDroppedStreamReason, wantFound: true, wantPolicy: true},
+		{name: "no network evidence", content: ambiguous, wantReason: claudeDroppedStreamReason, wantFound: true},
+		{name: "malformed api error", content: strings.Replace(dropped, `"connection_failed"`, `{}`, 1), wantReason: claudeDroppedStreamReason, wantFound: true},
+		{name: "network evidence with different api error", content: strings.Replace(dropped, "connection_failed", "rate_limit", 1), wantReason: claudeDroppedStreamReason, wantFound: true},
+		{name: "no api error flag", content: without(dropped, `"isApiErrorMessage":true,`)},
+		{name: "earlier invocation", content: claudeDroppedStream(startedAt.Add(-time.Second))},
+		{name: "undated evidence", content: without(dropped, `"timestamp":"2026-12-20T18:25:16.299Z",`), wantReason: claudeDroppedStreamReason, wantFound: true},
+		{name: "malformed timestamp", content: strings.Replace(dropped, `"2026-12-20T18:25:16.299Z"`, `42`, 1), wantReason: claudeDroppedStreamReason, wantFound: true},
+		{name: "turn recovers", content: dropped + okSession},
+		{name: "malformed reply timestamp does not clear error", content: dropped + `{"type":"assistant","timestamp":"bad","message":{}}` + "\n", wantReason: claudeDroppedStreamReason, wantFound: true, wantPolicy: true},
+		{name: "later ambiguous error wins", content: dropped + ambiguous, wantReason: claudeDroppedStreamReason, wantFound: true},
 		{
 			name:      "clean session",
 			content:   okSession,
@@ -83,16 +118,17 @@ func TestScanClaudeSessionError(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "session.jsonl")
 			require.NoError(t, os.WriteFile(path, []byte(tt.content), 0o644))
 
-			reason, found := scanClaudeSessionError(path, time.Time{})
-			assert.Equal(t, tt.wantFound, found)
+			reason, disposition := scanClaudeSessionError(path, startedAt)
+			assert.Equal(t, tt.wantFound, disposition != agentErrorNone)
+			assert.Equal(t, tt.wantPolicy, disposition == agentErrorStageFailure)
 			assert.Equal(t, tt.wantReason, reason)
 		})
 	}
 }
 
 func TestScanClaudeSessionErrorMissingFile(t *testing.T) {
-	reason, found := scanClaudeSessionError(filepath.Join(t.TempDir(), "nope.jsonl"), time.Time{})
-	assert.False(t, found)
+	reason, disposition := scanClaudeSessionError(filepath.Join(t.TempDir(), "nope.jsonl"), time.Time{})
+	assert.Equal(t, agentErrorNone, disposition)
 	assert.Empty(t, reason)
 }
 
@@ -115,8 +151,8 @@ func TestBugHuntClaudeInvocationErrorsAndSummary(t *testing.T) {
 			require.NoError(t, os.WriteFile(path, []byte(tc.lines), 0o644))
 			params := RunnerParams{SessionID: "sess", Env: map[string]string{"CLAUDE_CONFIG_DIR": dir}}
 			agent := config.Agent{FailurePatterns: config.DefaultFailurePatterns}
-			reason, kind, found := (&Daemon{}).detectAgentError(agent, params, 0, startedAt, process.Result{})
-			assert.Equal(t, tc.wantError != "", found)
+			reason, kind, disposition := (&Daemon{}).detectAgentError(agent, params, 0, startedAt, process.Result{})
+			assert.Equal(t, tc.wantError != "", disposition != agentErrorNone)
 			assert.Equal(t, tc.wantError, reason)
 			if tc.wantError != "" {
 				assert.Equal(t, metrics.ErrorKindSessionAPI, kind)
@@ -222,6 +258,7 @@ const piLoginAssistantText = `{"type":"message","message":{"role":"assistant","c
 func TestDetectAgentError(t *testing.T) {
 	startedAt := time.Now()
 	staleTime := startedAt.Add(-time.Minute)
+	dropped := claudeDroppedStream(startedAt.Add(time.Second))
 
 	tests := []struct {
 		name       string
@@ -235,6 +272,7 @@ func TestDetectAgentError(t *testing.T) {
 		wantReason string
 		wantKind   string
 		wantFound  bool
+		wantPolicy bool
 	}{
 		{
 			name:     "old session is ignored",
@@ -293,6 +331,25 @@ func TestDetectAgentError(t *testing.T) {
 			wantFound:  true,
 		},
 		{
+			name:       "Claude network failure does not match patterns in synthetic text",
+			session:    dropped,
+			claude:     true,
+			patterns:   []string{"Connection lost mid-response"},
+			wantReason: claudeDroppedStreamReason,
+			wantKind:   metrics.ErrorKindSessionAPI,
+			wantFound:  true,
+			wantPolicy: true,
+		},
+		{
+			name:       "separate Claude assistant text prevents routing a network failure",
+			session:    `{"type":"assistant","message":{"content":[{"type":"text","text":"Please run /login"}]}}` + "\n" + dropped,
+			claude:     true,
+			patterns:   []string{"Please run /login"},
+			wantReason: claudeDroppedStreamReason,
+			wantKind:   metrics.ErrorKindSessionAPI,
+			wantFound:  true,
+		},
+		{
 			name: "Claude tool result is ignored",
 			session: `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call-1","name":"Bash","input":{"command":"kontora config"}}]}}
 {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call-1","content":"(?i)Please run /login"}]}}`,
@@ -329,17 +386,20 @@ func TestDetectAgentError(t *testing.T) {
 					require.NoError(t, materializeSessionLog(sessionPath, !tt.claude, logFile))
 					data, err := os.ReadFile(logFile)
 					require.NoError(t, err)
-					require.Contains(t, string(data), "Please run /login")
+					if strings.Contains(tt.session, "Please run /login") {
+						require.Contains(t, string(data), "Please run /login")
+					}
 				}
 			}
-			reason, kind, found := d.detectAgentError(
+			reason, kind, disposition := d.detectAgentError(
 				config.Agent{Binary: binary, FailurePatterns: tt.patterns},
 				params,
 				int64(len(tt.priorLog)),
 				startedAt,
 				tt.result,
 			)
-			assert.Equal(t, tt.wantFound, found)
+			assert.Equal(t, tt.wantFound, disposition != agentErrorNone)
+			assert.Equal(t, tt.wantPolicy, disposition == agentErrorStageFailure)
 			assert.Equal(t, tt.wantReason, reason)
 			assert.Equal(t, tt.wantKind, kind)
 		})
@@ -409,14 +469,14 @@ func TestDetectSessionFailurePatterns(t *testing.T) {
 					}
 					require.NoError(t, os.WriteFile(path, []byte(tt.jsonl), 0o644))
 					d := &Daemon{}
-					reason, kind, found := d.detectAgentError(config.Agent{Binary: agent.binary, FailurePatterns: tt.patterns}, params, 0, startedAt, process.Result{})
+					reason, kind, disposition := d.detectAgentError(config.Agent{Binary: agent.binary, FailurePatterns: tt.patterns}, params, 0, startedAt, process.Result{})
 					if tt.want == "" {
-						assert.False(t, found)
+						assert.Equal(t, agentErrorNone, disposition)
 						assert.Empty(t, reason)
 						assert.Empty(t, kind)
 						return
 					}
-					assert.True(t, found)
+					assert.Equal(t, agentErrorPause, disposition)
 					assert.Equal(t, metrics.ErrorKindFailurePattern, kind)
 					assert.Equal(t, fmt.Sprintf("output matched failure pattern %q", tt.want), reason)
 				})

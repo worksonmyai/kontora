@@ -793,7 +793,7 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 			h.Check = capture
 		}
 		appendRunHistory(current, run, p.agentName, node.ID, p.run)
-		if err := d.finishStageAdvance(current, after, run); err != nil {
+		if err := d.finishStageAdvance(current, after, &run); err != nil {
 			return err
 		}
 		_ = current.SetField("attempt", 0)
@@ -822,8 +822,13 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 	d.completeFinalization(rec, saved)
 }
 
-func (d *Daemon) finishStageAdvance(current *ticket.Ticket, after pipeline.GraphAdvance, run agentRun) error {
-	err := d.finishControlAdvance(current, after)
+func (d *Daemon) finishStageAdvance(current *ticket.Ticket, after pipeline.GraphAdvance, run *agentRun) error {
+	reason := after.Reason
+	prepareActionAdvance(d.config(), current, &after, false)
+	if after.Reason != reason {
+		applyGraphPauseReason(&after, run)
+	}
+	err := d.installControlAdvance(current, after)
 	if _, ok := errors.AsType[*waitArmingError](err); !ok || after.Wait == nil || after.Wait.Mode != "deployment" {
 		return err
 	}
@@ -839,14 +844,19 @@ func (d *Daemon) finishStageAdvance(current *ticket.Ticket, after pipeline.Graph
 }
 
 func applyGraphPauseReason(after *pipeline.GraphAdvance, run *agentRun) {
-	if after.PausedInPlace {
+	if after.PausedInPlace && (run.OutcomeReason == "" || run.OutcomeReason == fmt.Sprintf("agent exited with code %d", run.Result.ExitCode)) {
 		if run.OutcomeReason == "" {
 			run.OutcomeReason = after.Reason
 		}
 		return
 	}
-	if after.Reason != "" && run.OutcomeReason != "" && (run.Outcome != "complete" || run.ForcePause) {
+	if run.OutcomeReason == "" || (run.Outcome == "complete" && !run.ForcePause) {
+		return
+	}
+	if after.Reason != "" {
 		after.Reason += ": " + run.OutcomeReason
+	} else if run.Outcome == "failed" && after.Status != "" && after.Status != ticket.StatusDone {
+		after.Reason = run.OutcomeReason
 	}
 }
 
@@ -858,7 +868,11 @@ func applyGraphEndHookError(log *slog.Logger, node config.WorkflowNode, run *age
 		log.Warn("stage_end hooks failed after a failed action", "stage", node.ID, "err", err)
 		return
 	}
-	run.ForcePause, run.Outcome, run.OutcomeReason = true, "failed", err.Error()
+	reason := err.Error()
+	if node.Type == "agent" && run.Outcome == "failed" && run.OutcomeReason != "" {
+		reason = run.OutcomeReason + "; " + reason
+	}
+	run.ForcePause, run.Outcome, run.OutcomeReason = true, "failed", reason
 }
 
 func setGraphExitSummary(t *ticket.Ticket, node config.WorkflowNode, run agentRun) error {

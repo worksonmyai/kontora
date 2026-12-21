@@ -3037,6 +3037,173 @@ func TestPipelinePausesOnClaudeAPIError(t *testing.T) {
 	require.NoError(t, <-errCh)
 }
 
+func TestPipelineClaudeDroppedStream(t *testing.T) {
+	type launch struct {
+		stage   string
+		attempt int
+		dropped bool
+	}
+	for _, tc := range []struct {
+		name, onFailure string
+		wantStatus      ticket.Status
+		wantStage       string
+		wantAttempt     int
+		wantLaunches    []launch
+	}{
+		{
+			name: "retry succeeds and advances", onFailure: "retry",
+			wantStatus: ticket.StatusDone, wantStage: "step2",
+			wantLaunches: []launch{{"step1", 0, true}, {"step1", 1, false}, {"step2", 0, false}},
+		},
+		{
+			name: "retry exhausted", onFailure: "retry",
+			wantStatus: ticket.StatusPaused, wantStage: "step1", wantAttempt: 1,
+			wantLaunches: []launch{{"step1", 0, true}, {"step1", 1, true}},
+		},
+		{
+			name: "pause", onFailure: "pause",
+			wantStatus: ticket.StatusPaused, wantStage: "step1",
+			wantLaunches: []launch{{"step1", 0, true}},
+		},
+		{
+			name: "back", onFailure: "back",
+			wantStatus: ticket.StatusDone, wantStage: "step2",
+			wantLaunches: []launch{{"step1", 0, false}, {"step2", 0, true}, {"step1", 0, false}, {"step2", 0, false}},
+		},
+		{
+			name: "review", onFailure: "human_review",
+			wantStatus: ticket.StatusHumanReview, wantStage: "step1",
+			wantLaunches: []launch{{"step1", 0, true}},
+		},
+		{
+			name: "standalone pauses", wantStatus: ticket.StatusPaused,
+			wantLaunches: []launch{{simpleStageName, 0, true}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			const id = "tst-stream"
+			const filename = id + ".md"
+			claudeConfigDir := t.TempDir()
+			projectsDir := filepath.Join(claudeConfigDir, "projects", "encoded-path")
+			require.NoError(t, os.MkdirAll(projectsDir, 0o755))
+			eventLog := filepath.Join(t.TempDir(), "events.log")
+
+			cfg := h.defaultConfig("claude", "claude")
+			cfg.Environment = map[string]string{"CLAUDE_CONFIG_DIR": claudeConfigDir}
+			cfg.Hooks = config.Hooks{
+				config.HookWorktreeCreated: {appendHook("setup", eventLog, "$KONTORA_EVENT")},
+				config.HookStageEnd:        {appendHook("after", eventLog, "$KONTORA_EVENT $KONTORA_STAGE $KONTORA_EXIT_CODE")},
+			}
+			standalone := tc.onFailure == ""
+			md := simpleTaskMD(id, "todo", h.repoDir)
+			if !standalone {
+				steps := cfg.Pipelines["two-stage"].Legacy
+				if tc.onFailure == "back" {
+					steps[1].OnFailure = "back"
+				} else {
+					steps[0].OnFailure = tc.onFailure
+					if tc.onFailure == "retry" {
+						steps[0].MaxRetries = 1
+					}
+				}
+				md = h.taskMD(id, "todo", "two-stage")
+			}
+			path := h.writeTicket(filename, md)
+
+			type observedLaunch struct {
+				stage    string
+				attempt  int
+				worktree string
+			}
+			var mu sync.Mutex
+			var launches []observedLaunch
+			runner := func(_ context.Context, p RunnerParams) (process.Result, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				current, err := ticket.ParseFile(path)
+				if err != nil {
+					return process.Result{}, err
+				}
+				i := len(launches)
+				launches = append(launches, observedLaunch{p.Env[config.StageEnvVar], current.Attempt, p.Dir})
+				if i >= len(tc.wantLaunches) || p.SessionID == "" {
+					return process.Result{}, fmt.Errorf("unexpected Claude launch %d (session %q)", i, p.SessionID)
+				}
+				now := time.Now()
+				jsonl := `{"type":"assistant","message":{"content":[{"type":"text","text":"Work completed."}]}}` + "\n"
+				if tc.wantLaunches[i].dropped {
+					jsonl = claudeDroppedStream(now)
+				}
+				sessionFile := filepath.Join(projectsDir, p.SessionID+".jsonl")
+				if err := os.WriteFile(sessionFile, []byte(jsonl), 0o644); err != nil {
+					return process.Result{}, err
+				}
+				return process.Result{
+					ExitCode: 0, NormalExit: true, StartedAt: now, ExitedAt: time.Now(),
+					Termination: process.TerminationWindowGone,
+				}, nil
+			}
+
+			d, collect := h.newMetricsDaemon(cfg, WithRunner(runner), WithFinalSummarySpawner(
+				func(context.Context, FinalSummaryParams) (string, error) { return "Work completed.", nil },
+			))
+			stop := startDaemon(t, d)
+			h.waitForStatus(filename, tc.wantStatus, 30*time.Second)
+			waitForAgentsDone(t, d, 5*time.Second)
+			stop()
+
+			got := h.readTask(filename)
+			assert.Equal(t, tc.wantStatus, got.Status)
+			assert.Equal(t, tc.wantStage, got.Stage)
+			assert.Equal(t, tc.wantAttempt, got.Attempt)
+			reason := "agent error: " + claudeDroppedStreamReason
+			if tc.wantStatus == ticket.StatusDone {
+				assert.Empty(t, got.LastError)
+			} else {
+				assert.Equal(t, reason, got.LastError)
+			}
+			if standalone {
+				assert.Empty(t, got.History, "standalone provider errors still pause before recording a run")
+			} else {
+				require.Len(t, got.History, len(tc.wantLaunches))
+			}
+
+			require.Len(t, launches, len(tc.wantLaunches))
+			require.NotEmpty(t, launches[0].worktree)
+			wantHooks := []string{"worktree_created"}
+			wantOutcomes := map[string]int64{}
+			for i, want := range tc.wantLaunches {
+				assert.Equal(t, want.stage, launches[i].stage, "launch %d", i)
+				assert.Equal(t, want.attempt, launches[i].attempt, "launch %d", i)
+				assert.Equal(t, launches[0].worktree, launches[i].worktree, "launch %d must reuse the worktree", i)
+				wantHooks = append(wantHooks, "stage_end "+want.stage+" 0")
+				if want.dropped {
+					wantOutcomes["failure"]++
+				} else {
+					wantOutcomes["success"]++
+				}
+				if !standalone {
+					entry := got.History[i]
+					assert.Equal(t, want.stage, entry.Stage, "history %d", i)
+					assert.Zero(t, entry.ExitCode, "history %d retains the original exit code", i)
+					if want.dropped {
+						assert.Equal(t, ticket.RunOutcomeFailed, entry.RunOutcome, "history %d", i)
+						assert.Equal(t, reason, entry.OutcomeReason, "history %d", i)
+					} else {
+						assert.NotEqual(t, ticket.RunOutcomeFailed, entry.RunOutcome, "history %d", i)
+					}
+				}
+			}
+			assert.Equal(t, wantHooks, readLines(t, eventLog), "one stage_end hook per launch")
+			metrics := collect()
+			assert.Equal(t, wantOutcomes, sumByAttr(t, metrics["kontora.stage.runs"], "outcome"))
+			assert.Equal(t, map[string]int64{"session_api_error": wantOutcomes["failure"]},
+				sumByAttr(t, metrics["kontora.agent.errors"], "kind"))
+		})
+	}
+}
+
 func TestPipelinePausesOnPiProviderError(t *testing.T) {
 	h := newHarness(t)
 	eventLog := filepath.Join(t.TempDir(), "events.log")

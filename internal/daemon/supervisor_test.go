@@ -633,6 +633,30 @@ func TestSupervisorCompletionEvidence(t *testing.T) {
 	}
 }
 
+func TestSupervisorClaudeDroppedStreamPauses(t *testing.T) {
+	f := newSupervisorFixture(t, func(_ int, p RunnerParams) {
+		writeDaemonClaudeSession(t, p, claudeDroppedStream(time.Now()))
+	})
+	f.h.cfg.Agents["agent1"] = config.Agent{Binary: "claude", Environment: map[string]string{"CLAUDE_CONFIG_DIR": t.TempDir()}}
+	f.h.writeTicket("epc-c1.md", f.h.epicChildMD("epc-c1", "done", supEpic, "2026-01-02T00:00:00Z"))
+	f.h.writeTicket(supEpic+".md", f.h.agentEpicMD(supEpic, "open", "epc-c1"))
+	d := f.newDaemon(WithRunner(func(ctx context.Context, p RunnerParams) (process.Result, error) {
+		result, err := f.runner(ctx, p)
+		result.Termination = process.TerminationWindowGone
+		return result, err
+	}))
+	stop := startDaemon(t, d)
+	defer stop()
+	require.NoError(t, d.RunTicket(supEpic))
+	got := f.h.waitForStatus(supEpic+".md", ticket.StatusPaused, 5*time.Second)
+	require.Len(t, got.History, 1)
+	assert.Equal(t, ticket.RunOutcomeFailed, got.History[0].RunOutcome)
+	assert.Contains(t, got.LastError, claudeDroppedStreamReason)
+	assert.Empty(t, got.Pipeline)
+	assert.Nil(t, got.SupervisorState.Wait)
+	f.assertIdle(1)
+}
+
 type fakePullRequests struct {
 	mu            sync.Mutex
 	finds, opened int

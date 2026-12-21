@@ -17,6 +17,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/web"
@@ -39,6 +40,185 @@ func connectRemote(t *testing.T, from, to *testHarness, url string) {
 	require.NoError(t, os.WriteFile(token, []byte(from.cfg.InstanceName+"-to-"+to.cfg.InstanceName), 0600))
 	from.cfg.RemoteServers = append(from.cfg.RemoteServers, config.RemoteServer{Name: to.cfg.InstanceName, URL: url, TokenFile: token})
 	to.cfg.RemoteAccess.Clients = append(to.cfg.RemoteAccess.Clients, config.RemoteClient{Name: from.cfg.InstanceName, TokenFile: token})
+}
+
+func expectRemotePluginEvent(t *testing.T, events <-chan web.TicketEvent, source, kind string, change pluginwire.PluginChange) {
+	t.Helper()
+	timer := time.NewTimer(8 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case event, ok := <-events:
+			require.True(t, ok, "broker subscription closed")
+			if !strings.HasPrefix(event.Type, "server_plugins_") {
+				continue
+			}
+			require.Equal(t, source, event.Ticket.Source)
+			if kind == "connected" && event.Type == "server_plugins_disconnected" {
+				continue // The other daemon may still be starting.
+			}
+			require.Equal(t, "server_plugins_"+kind, event.Type)
+			require.Equal(t, change, event.PluginChange)
+			return
+		case <-timer.C:
+			t.Fatalf("waiting for %s plugin stream: %s", source, kind)
+		}
+	}
+}
+
+func TestRemoteServerReciprocalPluginChanges(t *testing.T) {
+	laptop, studio := remoteActionHarnesses(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	studio.cfg.Web.Port = ln.Addr().(*net.TCPAddr).Port
+	connectRemote(t, laptop, studio, "http://"+ln.Addr().String())
+	connectRemote(t, studio, laptop, "")
+	studio.cfg.RemoteAccess.Clients[0].PluginAccess = "views"
+	laptop.cfg.RemoteAccess.Clients[0].PluginAccess = "views"
+	a := laptop.newDaemon(laptop.cfg)
+	onLaptop, stop := a.Subscribe()
+	defer stop()
+	runDaemon(t, a)
+	require.NotNil(t, a.webAddr.Load())
+	studio.cfg.RemoteServers[0].URL = "http://" + *a.webAddr.Load()
+	b := studio.newDaemon(studio.cfg)
+	onStudio, stop := b.Subscribe()
+	defer stop()
+	require.NoError(t, ln.Close())
+	runDaemon(t, b)
+	expectRemotePluginEvent(t, onLaptop, "server-studio", "connected", pluginwire.PluginChange{})
+	expectRemotePluginEvent(t, onStudio, "server-laptop", "connected", pluginwire.PluginChange{})
+
+	// No ticket edit or catalog reload accompanies this state change. Each
+	// subsequent local event is a barrier: an echo would arrive before it.
+	(&pluginHost{d: b, name: "ci"}).PluginStateChanged()
+	expectRemotePluginEvent(t, onLaptop, "server-studio", "updated", pluginwire.PluginChange{Kind: "state", Plugin: "ci"})
+	a.broker.Broadcast(web.TicketEvent{Type: "plugins_updated"})
+	expectRemotePluginEvent(t, onStudio, "server-laptop", "updated", pluginwire.PluginChange{})
+	(&pluginHost{d: b, name: "ci"}).PluginStateChanged()
+	expectRemotePluginEvent(t, onLaptop, "server-studio", "updated", pluginwire.PluginChange{Kind: "state", Plugin: "ci"})
+}
+
+func TestRemoteServerLiveCardsWithoutPluginStream(t *testing.T) {
+	for _, scenario := range []string{"interrupted", "older peer"} {
+		t.Run(scenario, func(t *testing.T) {
+			laptop, studio := remoteActionHarnesses(t)
+			connectRemote(t, laptop, studio, "")
+			studio.cfg.RemoteAccess.Clients[0].PluginAccess = "views"
+			owner := studio.newDaemon(studio.cfg)
+			runDaemon(t, owner)
+			require.NotNil(t, owner.webAddr.Load())
+			target, err := url.Parse("http://" + *owner.webAddr.Load())
+			require.NoError(t, err)
+			proxy := &httputil.ReverseProxy{Rewrite: func(req *httputil.ProxyRequest) { req.SetURL(target) }}
+			var cards, plugins atomic.Int32
+			drop := make(chan struct{})
+			resume := make(chan struct{})
+			link := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/peer/v1/events":
+					cards.Add(1)
+				case "/api/peer/v1/plugins/events":
+					attempt := plugins.Add(1)
+					if scenario == "older peer" {
+						w.Header().Set("X-Kontora-Board", "studio")
+						http.NotFound(w, r)
+						return
+					}
+					if attempt == 1 {
+						w.Header().Set("X-Kontora-Board", "studio")
+						w.Header().Set("Content-Type", "text/event-stream")
+						_, _ = fmt.Fprint(w, ": ready\n\n")
+						_ = http.NewResponseController(w).Flush()
+						select {
+						case <-drop:
+						case <-r.Context().Done():
+						}
+						return
+					}
+					select {
+					case <-resume:
+					case <-r.Context().Done():
+						return
+					}
+				}
+				proxy.ServeHTTP(w, r)
+			}))
+			t.Cleanup(link.Close)
+			laptop.cfg.RemoteServers[0].URL = link.URL
+			board := laptop.newDaemon(laptop.cfg)
+			events, stop := board.Subscribe()
+			defer stop()
+			runDaemon(t, board)
+			waitForStudioCard(t, board, studio, ticket.StatusOpen)
+			if scenario == "interrupted" {
+				expectRemotePluginEvent(t, events, "server-studio", "connected", pluginwire.PluginChange{})
+				close(drop)
+				expectRemotePluginEvent(t, events, "server-studio", "disconnected", pluginwire.PluginChange{})
+			} else {
+				require.Eventually(t, func() bool { return plugins.Load() > 0 }, 5*time.Second, 10*time.Millisecond)
+			}
+			require.True(t, board.RemoteSources()[0].Available)
+			require.NoError(t, owner.MoveTicket("same", "cancelled"))
+			waitForStudioCard(t, board, studio, ticket.StatusCancelled)
+			if scenario == "interrupted" {
+				close(resume)
+				expectRemotePluginEvent(t, events, "server-studio", "connected", pluginwire.PluginChange{})
+				(&pluginHost{d: owner, name: "ci"}).PluginStateChanged()
+				expectRemotePluginEvent(t, events, "server-studio", "updated", pluginwire.PluginChange{Kind: "state", Plugin: "ci"})
+			}
+			require.EqualValues(t, 1, cards.Load(), "card stream must not reconnect")
+		})
+	}
+}
+
+func TestRemoteServerCardEventsDoNotRepeatAsInvalidations(t *testing.T) {
+	source := web.TicketSourceInfo{ID: "server-studio", Available: true}
+	added := web.TicketInfo{Source: source.ID, ID: "added"}
+	removed := web.TicketInfo{Source: source.ID, ID: "removed"}
+	d := &Daemon{broker: web.NewSSEBroker()}
+	d.publishRemote(source, map[string]web.TicketInfo{removed.ID: removed})
+	events, stop := d.Subscribe()
+	defer stop()
+	d.publishRemoteChanges(source, map[string]web.TicketInfo{added.ID: added}, web.PeerChanges{
+		Tickets: map[string]bool{added.ID: false, removed.ID: false, "epc-a": false},
+	})
+	var got []web.TicketEvent
+	for len(events) > 0 {
+		got = append(got, <-events)
+	}
+	require.ElementsMatch(t, []web.TicketEvent{
+		{Type: "secondary_ticket_updated", Ticket: added},
+		{Type: "secondary_ticket_deleted", Ticket: removed},
+		{Type: "server_ticket_invalidated", Ticket: web.TicketInfo{Source: source.ID, ID: "epc-a"}},
+	}, got)
+}
+
+func TestRemoteServerPassiveEpicInvalidation(t *testing.T) {
+	laptop, studio := remoteActionHarnesses(t)
+	studio.writeTicket("epc-a.md", studio.epicMD("epc-a", "open"))
+	board, owner, _ := startRemoteActions(t, laptop, studio)
+	waitForStudioCard(t, board, studio, ticket.StatusOpen)
+	events, stop := board.Subscribe()
+	defer stop()
+	require.NoError(t, owner.AddNote("epc-a", web.AddNoteRequest{Text: "Updated brief"}))
+
+	var change web.TicketEvent
+	require.Eventually(t, func() bool {
+		for len(events) > 0 {
+			if event := <-events; event.Ticket.ID == "epc-a" {
+				change = event
+				return true
+			}
+		}
+		return false
+	}, 5*time.Second, 10*time.Millisecond)
+	require.Equal(t, "server_ticket_invalidated", change.Type)
+	require.Equal(t, web.TicketInfo{Source: "server-studio", ID: "epc-a"}, change.Ticket)
+	cards, live := board.RemoteCards("server-studio")
+	require.True(t, live)
+	require.Len(t, cards, 1)
+	require.Equal(t, "same", cards[0].ID)
 }
 
 func TestRemoteServerLostRunReply(t *testing.T) {

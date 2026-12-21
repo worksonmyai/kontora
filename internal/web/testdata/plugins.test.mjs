@@ -53,6 +53,99 @@ for (const isMobile of [false, true]) {
   });
 }
 
+test('a slow server cannot hold up another owner’s badges or populate a folder duplicate', async t => {
+  const app = state(['card_badge']);
+  const owners = ['server-a', 'server-b'];
+  const cards = Array.from({ length: 101 }, (_, i) => ({ id: 'same-' + i }));
+  app._board.open = ['primary', ...owners, 'folder'].flatMap(source => cards.map(row => ({ ...row, source })));
+  for (const owner of owners) app.pluginPeers[owner] = { pluginCatalog: app.pluginCatalog, pluginBadges: {} };
+  const held = Promise.withResolvers();
+  const sizes = {};
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const source = url.split('/')[3]?.startsWith('server-') ? url.split('/')[3] : 'primary';
+    const { tickets } = JSON.parse(init.body);
+    (sizes[source] ??= []).push(tickets.length);
+    if (source === 'server-b') await held.promise;
+    return ok(model(...tickets.map(ticket => ({ type: 'badge', ticket, text: source }))));
+  });
+  const pending = app.pluginSync();
+  await new Promise(resolve => setImmediate(resolve));
+  const badge = source => app.pluginCardMarkup({ id: 'same-0', source });
+  assert.match(badge('primary'), /primary/);
+  assert.match(badge('server-a'), /server-a/);
+  assert.equal(badge('server-b'), '');
+  assert.equal(badge('folder'), '');
+  held.resolve();
+  await pending;
+  assert.match(badge('server-b'), /server-b/);
+  assert.deepEqual(sizes, { primary: [100, 1], 'server-a': [100, 1], 'server-b': [100, 1] });
+});
+
+function mockSessionStorage(t, setItem) {
+  const storage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+  t.after(() => {
+    if (storage) Object.defineProperty(globalThis, 'sessionStorage', storage);
+    else delete globalThis.sessionStorage;
+  });
+  const values = new Map();
+  Object.defineProperty(globalThis, 'sessionStorage', { configurable: true,
+    value: { getItem: key => values.get(key) ?? null, setItem: setItem || values.set.bind(values) } });
+}
+
+test('a remote command stays unsent if the browser cannot save the recovery ID', async t => {
+  mockSessionStorage(t, () => { throw new Error('Storage full'); });
+  const source = 'server-studio';
+  const remote = { ...ticket, source, can_control: true };
+  const app = state([], { ticketSources: [{ id: source, name: 'Studio', kind: 'server', available: true }] });
+  const peer = { ...catalog, connected: true, operations: ['run', 'requests'] };
+  app.pluginPeers[source] = { pluginCatalog: peer, pluginReady: true };
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async url => { calls.push(url); return ok(peer); });
+  await app.pluginOpenCommand(command.id, remote);
+  app.pluginDialog.confirmed = true;
+  await app.pluginRunCommand();
+  assert.deepEqual(calls, ['/api/servers/server-studio/plugins/catalog?ticket=check-1']);
+  assert.match(app.pluginDialog.error, /not sent/i);
+  assert.equal(app.pluginDialog.request, '');
+  assert.deepEqual(app.pluginPending, []);
+});
+
+test('a remote menu action uses its own inspected ticket and refreshes only that instance', async t => {
+  mockSessionStorage(t);
+  const source = 'server-studio';
+  const remote = { ...ticket, source, can_control: true };
+  const app = state(['ticket_panel'], { selectedTicket: remote, ticketSources: [{ id: source, name: 'Studio', kind: 'server', available: true }] });
+  const peer = { ...catalog, protocol: 1, connected: true, operations: ['catalog', 'view', 'events', 'run', 'requests'],
+    board: 'studio', target_revision: 'reviewed', views: [view('ticket_panel'), { id: 'other/checks', kind: 'ticket_panel' }] };
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.ok(url.startsWith('/api/servers/server-studio/plugins/'));
+    const body = init.body && JSON.parse(init.body);
+    calls.push(body || url);
+    if (!body) return ok(peer);
+    if (body.view) return ok(model(text(body.view)));
+    return ok({ request_id: body.request_id, status: 'complete' });
+  });
+  app.pluginSourcesChanged();
+  await new Promise(resolve => setImmediate(resolve));
+  const [action] = app.pluginMenu(remote);
+  assert.equal(action.title, 'Refresh checks on Studio');
+  assert.equal(action.ticket.source, source);
+  app.pluginCatalog.commands = [{ ...command, scope: 'board' }];
+  const rows = [...app.pluginMenu(), action];
+  await app.pluginChoose(rows.find(row => row.id === action.id));
+  assert.equal(app.pluginDialog.status, 'ready');
+  app.pluginDialog.confirmed = true;
+  await app.pluginRunCommand();
+  assert.equal(app.pluginDialog.status, 'complete');
+  assert.equal(app.pluginPending.length, 0);
+  await app.pluginSync();
+  assert.deepEqual(calls.map(c => c.view || c.command || c), ['/api/servers/server-studio/plugins/catalog',
+    'sample/ticket_panel', 'other/checks', '/api/servers/server-studio/plugins/catalog?ticket=check-1', 'sample/refresh', 'sample/ticket_panel']);
+  assert.deepEqual([calls[4].board, calls[4].source, calls[4].ticket, calls[4].target_revision], ['studio', 'primary', ticket.id, 'reviewed']);
+  app.pluginDispose();
+});
+
 test('only the active ticket tab, panel and workflow evidence receive the primary ticket', async t => {
   const app = state(['ticket_tab', 'ticket_panel', 'workflow_evidence', 'today_widget', 'page', 'settings'], { selectedTicket: ticket });
   const requests = [];
@@ -312,6 +405,16 @@ for (const conflict of ['catalog', 'missing catalog revision', 'refresh during c
     assert.equal(new Set(runs.map(r => r.request_id)).size, runs.length);
   });
 }
+
+test('a failed catalog refresh invalidates a direct local draft', async t => {
+  const app = state();
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ error: 'Unavailable' }, { status: 503 }));
+  await app.pluginOpenCommand(boardCommand.id);
+  assert.equal(app.pluginDialog.status, 'ready');
+  await app.pluginLoadCatalog();
+  assert.equal(app.pluginDialog.status, 'failed');
+  assert.equal(app.pluginCommandReady('primary'), false);
+});
 
 test('a direct ticket command freezes the discovered revision and sends a single typed request', async t => {
   const app = state();

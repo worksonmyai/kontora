@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
 const (
@@ -102,9 +104,16 @@ func ssePayload(ev *TicketEvent) any {
 	switch ev.Type {
 	case "plugins_updated":
 		return ev.PluginChange
+	case "server_plugins_connected", "server_plugins_disconnected", "server_plugins_updated":
+		return struct {
+			Source string                  `json:"source"`
+			Change pluginwire.PluginChange `json:"change"`
+		}{ev.Ticket.Source, ev.PluginChange}
 	case "config_reloaded", "companion_updated", "automations_updated", "assistant_chat_updated":
 		// An empty TicketInfo would look like an update for a ticket with no ID.
 		return struct{}{}
+	case "server_ticket_invalidated":
+		return TicketLookupRef{Source: ev.Ticket.Source, ID: ev.Ticket.ID}
 	case "ticket_bot_actions_updated", "activity_updated":
 		return map[string]string{"id": ev.Ticket.ID}
 	}

@@ -1,6 +1,10 @@
 package web
 
-import "sync"
+import (
+	"sync"
+
+	"github.com/worksonmyai/kontora/internal/pluginwire"
+)
 
 // SSEBroker manages Server-Sent Events subscriptions and broadcasting.
 // Subscribers receive TicketEvents on a buffered channel. When a client's
@@ -9,6 +13,7 @@ type SSEBroker struct {
 	mu             sync.Mutex
 	clients        map[chan TicketEvent]struct{}
 	primaryChanges map[chan PeerChanges]struct{}
+	pluginChanges  map[chan pluginChanges]struct{}
 	replay         *sseReplay
 	replayReaders  int
 }
@@ -81,6 +86,35 @@ func (b *SSEBroker) subscribePrimary() (<-chan PeerChanges, func()) {
 	return ch, func() { b.mu.Lock(); delete(b.primaryChanges, ch); b.mu.Unlock() }
 }
 
+type pluginChanges map[string]pluginwire.PluginChange
+
+func (b *SSEBroker) subscribePlugins() (<-chan pluginChanges, func()) {
+	ch := make(chan pluginChanges, 1)
+	b.mu.Lock()
+	if b.pluginChanges == nil {
+		b.pluginChanges = make(map[chan pluginChanges]struct{})
+	}
+	b.pluginChanges[ch] = struct{}{}
+	b.mu.Unlock()
+	return ch, func() { b.mu.Lock(); delete(b.pluginChanges, ch); b.mu.Unlock() }
+}
+
+// As with card changes, take back the pending batch before merging. A full
+// refresh covers every instance, including later updates in the same batch.
+func queuePluginChange(ch chan pluginChanges, change pluginwire.PluginChange) {
+	var pending pluginChanges
+	select {
+	case pending = <-ch:
+	default:
+	}
+	if pending == nil || change.Plugin == "" {
+		pending = pluginChanges{change.Plugin: change}
+	} else if _, full := pending[""]; !full {
+		pending[change.Plugin] = change
+	}
+	ch <- pending
+}
+
 // Broadcast sends an event to all subscribed clients. If a client's
 // channel is full, that subscription closes without blocking other clients.
 func (b *SSEBroker) Broadcast(event TicketEvent) {
@@ -92,6 +126,10 @@ func (b *SSEBroker) Broadcast(event TicketEvent) {
 	}
 	if event.Ticket.Source == "" {
 		switch event.Type {
+		case "plugins_updated":
+			for ch := range b.pluginChanges {
+				queuePluginChange(ch, event.PluginChange)
+			}
 		case "ticket_updated", "ticket_deleted", "ticket_restored", "terminal_ready", "config_reloaded":
 			for ch := range b.primaryChanges {
 				changes := PeerChanges{Config: event.Type == "config_reloaded"}

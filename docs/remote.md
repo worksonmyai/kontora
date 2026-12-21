@@ -173,7 +173,66 @@ all machines visible. **Needs input** includes Studio runs.
 Studio runs use no MacBook workers and cannot satisfy MacBook dependencies.
 You cannot claim or transfer server tickets. Bulk actions, the review queue,
 Plannotator, Settings, Bots and Automations stay local.
-The CLI connects to one daemon at a time.
+Only the web board combines servers. Connect the CLI or terminal user
+interface (TUI) directly to the daemon that owns the ticket.
+
+### Use Studio's plugins on MacBook
+
+Studio runs its own plugins and keeps their state, provider credentials and
+command receipts. MacBook needs neither the packages nor the credentials.
+Existing connections have no plugin access.
+
+1. With the existing config, upgrade Kontora on Studio and any clients that
+   read Studio's config. Older versions reject `plugin_access`.
+2. Upgrade Kontora on MacBook and reload the web board.
+3. On Studio, add `plugin_access: views` to MacBook's entry under
+   `remote_access.clients`. Restart Studio. For the connection above, the
+   entry now looks like this:
+
+    ```yaml
+    remote_access:
+      id: studio
+      clients:
+        - name: MacBook
+          token_file: ~/.kontora/tokens/macbook-to-studio
+          plugin_access: views
+    ```
+
+4. Open a Studio ticket on MacBook. Check the machine, package versions and
+   status. Depending on the package, you can see card badges, ticket panels,
+   tabs and workflow evidence.
+5. To allow all ticket commands, review the [access rules](configuration.md#remote-plugin-access)
+   first. Change `views` to `commands` and restart Studio.
+
+Check the machine and ticket ID before confirming a command. A Studio ticket
+is primary on Studio. A local ticket with the same ID has separate views and
+commands. Tickets from secondary folders have neither.
+
+Studio checks the ticket revision you inspected, even if the command waits
+for a busy plugin. If Studio rejects a stale revision, inspect the updated
+view and confirm again.
+
+Studio sends plugin updates separately from card updates. Cards still update
+if Studio lacks plugin support or only the plugin stream disconnects.
+MacBook keeps Studio's plugin commands disabled until the stream reconnects
+and the board refreshes Studio's catalog and views. If the catalog request
+fails, select **Reload plugins on Studio** to retry only that server.
+
+### Recover a plugin command
+
+Before sending a remote command, the board saves its request ID in the tab's
+session storage. If the browser cannot save the ID, the board does not send
+the command.
+
+If the reply is missing or unreadable, the command may still finish on Studio.
+Return to the original Studio ticket in the same browser tab and select
+**Check status**. This works after a page reload, even if Studio removed the
+plugin. Keep the tab open until you have the result.
+
+The board never resends the command automatically or tries a local plugin.
+**Check status** only reads the original receipt. Studio still requires
+`commands` access for the same client. If the result is uncertain or
+unavailable, check Studio and the provider before starting another request.
 
 ### If Studio disconnects
 

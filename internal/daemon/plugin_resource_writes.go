@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -46,7 +47,7 @@ type pluginTicketChange struct {
 	Status   string `json:"status,omitempty"`
 }
 
-func (h *pluginHost) writeResource(ctx context.Context, op string, input json.RawMessage) (json.RawMessage, error) {
+func (h *pluginHost) writeResource(ctx context.Context, op string, input json.RawMessage, scope string) (json.RawMessage, error) {
 	ctx, err := h.writeContext(ctx)
 	if err != nil {
 		return nil, err
@@ -54,6 +55,11 @@ func (h *pluginHost) writeResource(ctx context.Context, op string, input json.Ra
 	req, err := pluginwire.DecodeResourceWrite(op, input)
 	if err != nil {
 		return nil, err
+	}
+	// Workflow releases and automation starts keep their own receipts. The scoped ID
+	// exceeds the 128-byte limit for local writes and fits the 200-byte automation limit.
+	if scope != "" {
+		req.RequestID = scope + fmt.Sprintf("%x", sha256.Sum256([]byte(req.RequestID)))
 	}
 	if op == "automations.run" || op == "automations.stop" {
 		return h.writePluginAutomation(ctx, op, req)

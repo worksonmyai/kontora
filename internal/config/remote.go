@@ -31,9 +31,12 @@ type RemoteAccess struct {
 }
 
 type RemoteClient struct {
-	Name      string `yaml:"name"`
-	TokenFile string `yaml:"token_file"`
+	Name         string `yaml:"name"`
+	TokenFile    string `yaml:"token_file"`
+	PluginAccess string `yaml:"plugin_access,omitempty"`
 }
+
+func (c RemoteClient) EffectivePluginAccess() string { return cmp.Or(c.PluginAccess, "off") }
 
 func validateRemoteYAML(servers, access *yaml.Node) error {
 	if err := validateRemoteListYAML("remote_servers", servers); err != nil {
@@ -65,8 +68,12 @@ func validateRemoteListYAML(section string, node *yaml.Node) error {
 			return fmt.Errorf("%s[%d] must be a mapping", section, i)
 		}
 		for key, field := range entry {
-			if value := unalias(&field); value.Kind != yaml.ScalarNode || value.ShortTag() != "!!str" {
+			value := unalias(&field)
+			if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!str" {
 				return fmt.Errorf("%s[%d].%s must be a string", section, i, key)
+			}
+			if key == "plugin_access" && value.Value == "" {
+				return fmt.Errorf("%s[%d].plugin_access must not be empty", section, i)
 			}
 		}
 	}
@@ -75,8 +82,7 @@ func validateRemoteListYAML(section string, node *yaml.Node) error {
 
 var boardIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 
-func (c *Config) validateRemoteConnections() error {
-	access := c.RemoteAccess
+func (access RemoteAccess) Validate() error {
 	if (access.ID != "" || access.Clients != nil) && !boardIDPattern.MatchString(access.ID) {
 		return fmt.Errorf("remote_access.id must match %s", boardIDPattern)
 	}
@@ -85,6 +91,18 @@ func (c *Config) validateRemoteConnections() error {
 		if err := validateRemotePeer(client.Name, client.TokenFile, clients); err != nil {
 			return fmt.Errorf("remote_access.clients[%d]: %w", i, err)
 		}
+		switch client.EffectivePluginAccess() {
+		case "off", "views", "commands":
+		default:
+			return fmt.Errorf("remote_access.clients[%d].plugin_access must be off, views, or commands", i)
+		}
+	}
+	return nil
+}
+
+func (c *Config) validateRemoteConnections() error {
+	if err := c.RemoteAccess.Validate(); err != nil {
+		return err
 	}
 	servers := make(map[string]bool)
 	ids := make(map[string]bool)
@@ -96,7 +114,7 @@ func (c *Config) validateRemoteConnections() error {
 		switch {
 		case !boardIDPattern.MatchString(id):
 			return fmt.Errorf("remote_servers[%d]: set id to a board ID matching %s", i, boardIDPattern)
-		case id == access.ID:
+		case id == c.RemoteAccess.ID:
 			return fmt.Errorf("remote_servers[%d]: cannot connect to this board (remote_access.id)", i)
 		case ids[id]:
 			return fmt.Errorf("remote_servers[%d]: duplicate board ID", i)

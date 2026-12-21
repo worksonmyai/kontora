@@ -4,14 +4,15 @@ const structured = field => ['object', 'list', 'string_list'].includes(field.typ
 const sensitive = field => field.sensitive || field.fields?.some(sensitive) || (field.items && sensitive(field.items));
 const requestID = () => crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
 
-export async function pluginRequest(path, { body, signal } = {}) {
+export async function pluginRequest(path, { body, signal, owner = 'primary' } = {}) {
+  const base = owner === 'primary' ? '/api' : '/api/servers/' + encodeURIComponent(owner);
   const controller = new AbortController();
   const stop = () => controller.abort(signal.reason);
   signal?.throwIfAborted();
   signal?.addEventListener('abort', stop, { once: true });
-  const timer = setTimeout(() => controller.abort(new Error('Plugin request timed out.')), path === 'run' ? 60000 : 10000);
+  const timer = setTimeout(() => controller.abort(new Error('Plugin request timed out.')), path === 'run' ? (owner === 'primary' ? 60000 : 85000) : 10000);
   try {
-    const response = await fetch('/api/plugins/' + path, { signal: controller.signal, cache: 'no-store', ...(body && {
+    const response = await fetch(base + '/plugins/' + path, { signal: controller.signal, cache: 'no-store', ...(body && {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     }) });
     const data = await response.json().catch(() => null);
@@ -101,7 +102,7 @@ const dialogMarkup = `
           <input type="checkbox" class="mt-1 shrink-0" x-model="pluginDialog.confirmed" :required="!!pluginDialog.command.confirmation">
           <span x-text="pluginDialog.command.confirmation"></span>
         </label>
-        <button type="submit" :disabled="!daemonConnected || pluginCatalogPending || (!!pluginDialog.command.confirmation && !pluginDialog.confirmed)"
+        <button type="submit" :disabled="!daemonConnected || !pluginCommandReady(pluginDialog.source) || (!!pluginDialog.command.confirmation && !pluginDialog.confirmed)"
                 class="min-h-11 rounded-md px-4 bg-accent text-accent-fg disabled:opacity-50">Run command</button>
       </form>
       <p role="status" x-show="pluginDialog.status === 'running'" class="text-tx-2">Waiting for the command result…</p>
@@ -121,12 +122,24 @@ const dialogMarkup = `
 function viewTargetCurrent(app, session) {
   const { view, id, target, targetRevision } = session;
   if (!view) return true;
-  const binding = viewCommand(app, view, app.pluginModels[view.id], id, target);
+  const binding = viewCommand(app, view, app.pluginState(session.source)?.pluginModels[view.id], id, target);
   return binding && (!target || binding.targetRevision === targetRevision);
 }
 
-function refreshCommand(app, id) {
-  app.pluginRefresh('primary', { kind: 'state', plugin: id.split('/')[0] });
+function refreshCommand(app, { source, id }) {
+  app.pluginRefresh(source, { kind: 'state', plugin: id.split('/')[0] });
+}
+
+const pendingKey = 'kontora-peer-plugin-requests';
+const validRequest = id => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id);
+
+function pendingRequests() {
+  try {
+    const stored = JSON.parse(sessionStorage.getItem(pendingKey));
+    if (Array.isArray(stored)) return stored.filter(r => validRequest(r?.request) &&
+      [r.source, r.board, r.id, r.target].every(v => typeof v === 'string' && v) && r.source.startsWith('server-'));
+  } catch {}
+  return [];
 }
 
 function staleView(app) {
@@ -134,22 +147,37 @@ function staleView(app) {
   app.pluginDialog.confirmed = false;
   app.pluginDialog.fields = [];
   app.pluginDialog.error = 'The ticket or command changed. Check the updated view and confirm the command again.';
-  refreshCommand(app, app.pluginDialog.command.id);
-  return app.pluginSync();
+  const { source, command } = app.pluginDialog;
+  refreshCommand(app, { source, id: command.id });
+  return app.pluginSync(source);
 }
 
 export function kontoraPluginCommands() {
   const receipts = new Map();
   let owner;
   const current = (app, session) => session === owner && !session.lookup.signal.aborted && !app._appDestroyed && !app.needsAuth &&
-    app._navigationSeq === session.navigation && app.pluginCatalog?.revision === session.revision && app.pluginCatalog?.board === session.board;
+    app._navigationSeq === session.navigation && (session.recovery || (app.pluginState(session.source)?.pluginCatalog?.revision === session.revision &&
+      app.pluginState(session.source)?.pluginCatalog?.board === session.board));
   // Keep the ID, never the arguments. A reload can interrupt a write after the
   // daemon accepts it. Opening the same command must not submit another write.
-  const remember = (key, id) => {
+  const remember = (app, session, id) => {
+    const { source, board, target, key } = session;
+    if (source !== 'primary') {
+      const remaining = app.pluginPending.filter(r => r.source !== source || r.board !== board || r.id !== session.id || r.target !== target);
+      if (id) remaining.push({ source, board, id: session.id, target, request: id });
+      try {
+        const saved = JSON.stringify(remaining);
+        sessionStorage.setItem(pendingKey, saved);
+        if (sessionStorage.getItem(pendingKey) !== saved) return false;
+      } catch { return false; }
+      app.pluginPending = remaining;
+      return true;
+    }
     if (id) receipts.set(key, id); else receipts.delete(key);
     try {
       if (id) sessionStorage.setItem(key, id); else sessionStorage.removeItem(key);
     } catch {}
+    return true;
   };
   const recall = key => {
     try { return receipts.get(key) || sessionStorage.getItem(key); } catch { return receipts.get(key); }
@@ -160,9 +188,37 @@ export function kontoraPluginCommands() {
     pluginDialog: null,
     pluginCommandOpen: false,
 
+    pluginPending: pendingRequests(),
+
+    pluginPendingFor(ticket) {
+      if (!this.isServer(ticket)) return [];
+      return this.pluginPending.filter(r => r.source === ticket.source && r.target === ticket.id);
+    },
+
+    pluginRecover(pending, trigger) {
+      if (this.pluginDialog || this.needsAuth || this._appDestroyed || !this.pluginPendingFor(this.selectedTicket).includes(pending)) return;
+      const { source, id, target, request } = pending;
+      owner = { ...pending, recovery: true, navigation: this._navigationSeq, lookup: new AbortController() };
+      this.rememberDialogTrigger?.('plugin-command', trigger);
+      this.pluginDialog = { command: { id, label: id + ' on ' + this.sourceName(this.selectedTicket) }, source,
+        ticket: target, fields: [], status: 'uncertain', request, error: '', result: '' };
+      this.pluginCommandOpen = true;
+      return this.pluginCheckCommand();
+    },
+
+    pluginCommandReady(source) {
+      if (source === 'primary') return !!this.pluginCatalog && !this.pluginCatalogPending;
+      const state = this.pluginState(source);
+      return !!state?.pluginReady && !state.pluginCatalogPending && state.pluginCatalog?.connected === true &&
+        ['run', 'requests'].every(op => state.pluginCatalog.operations?.includes(op));
+    },
+
     pluginCommands(ticket) {
-      if (ticket && (this.isSecondary(ticket) || !this.ticketCanControl(ticket) || ticket.status === 'archived')) return [];
-      return (this.pluginCatalog?.commands || []).filter(c => c.scope === (ticket ? 'ticket' : 'board'));
+      if (ticket && (this.isFolder(ticket) || !this.ticketCanControl(ticket) || ticket.status === 'archived')) return [];
+      const source = ticket?.source || 'primary';
+      if (source !== 'primary' && !this.pluginCommandReady(source)) return [];
+      const commands = (this.pluginState(source)?.pluginCatalog?.commands || []).filter(c => c.scope === (ticket ? 'ticket' : 'board'));
+      return source === 'primary' ? commands : commands.map(c => ({ ...c, label: c.label + ' on ' + this.sourceName(ticket) }));
     },
 
     pluginCloseCommand() {
@@ -172,7 +228,8 @@ export function kontoraPluginCommands() {
       this.pluginDialog = null;
     },
 
-    pluginStaleCommand({ instance, ticketID, viewsOnly } = {}) {
+    pluginStaleCommand({ source, instance, ticketID, viewsOnly } = {}) {
+      if (source && source !== (owner?.source || 'primary')) return;
       const dialog = this.pluginDialog;
       if (!owner || !['loading', 'ready'].includes(dialog?.status)) return;
       if (instance && owner.id.split('/')[0] !== instance) return;
@@ -189,26 +246,28 @@ export function kontoraPluginCommands() {
       if (this.pluginDialog || this.needsAuth || this._appDestroyed) return;
       const command = this.pluginCommands(ticket).find(c => c.id === id);
       if (!command || (ticket && !ticket.id)) return;
-      const { board, revision } = this.pluginCatalog;
+      const source = ticket?.source || 'primary';
+      const { board, revision } = this.pluginState(source).pluginCatalog;
       const target = ticket?.id || '';
-      const session = owner = { board, revision, id, target, view: binding?.view, targetRevision: binding?.targetRevision,
+      const session = owner = { source, board, revision, id, target, view: binding?.view, targetRevision: binding?.targetRevision,
         navigation: this._navigationSeq, lookup: new AbortController(),
         key: 'kontora-plugin:' + JSON.stringify([board, id, target]) };
-      const saved = recall(session.key);
-      const pending = saved && /^[a-zA-Z0-9_-]{1,128}$/.test(saved) ? saved : '';
+      const saved = source === 'primary' ? recall(session.key) : this.pluginPendingFor(ticket).find(r => r.id === id && r.board === board)?.request;
+      const pending = validRequest(saved) ? saved : '';
+      session.recovery = source !== 'primary' && !!pending;
       this.rememberDialogTrigger?.('plugin-command', trigger);
-      this.pluginDialog = { command, ticket: target, fields: (command.fields || []).map(commandField), confirmed: false,
+      this.pluginDialog = { command, source, ticket: target, fields: (command.fields || []).map(commandField), confirmed: false,
         status: pending ? 'uncertain' : 'loading', request: pending || '', error: '', result: '' };
       this.pluginCommandOpen = true;
       if (pending) return;
-      if (this.daemonConnected === false || this.pluginCatalogPending) return this.pluginStaleCommand();
+      if (this.daemonConnected === false || !this.pluginCommandReady(source)) return this.pluginStaleCommand();
       try {
         if (target) {
-          const catalog = await pluginRequest('catalog?ticket=' + encodeURIComponent(target), { signal: session.lookup.signal });
+          const catalog = await pluginRequest('catalog?ticket=' + encodeURIComponent(target), { owner: source, signal: session.lookup.signal });
           if (!current(this, session)) return;
           // Direct commands inspect the ticket here. A view already showed the user a specific revision.
           if (!session.view) session.targetRevision = catalog.target_revision;
-          if (catalog.board !== board || catalog.revision !== revision || !validTargetRevision(session.targetRevision) ||
+          if ((source !== 'primary' && catalog.connected !== true) || catalog.board !== board || catalog.revision !== revision || !validTargetRevision(session.targetRevision) ||
               !catalog.commands?.some(c => c.id === id && c.scope === 'ticket')) {
             throw new Error('The ticket or command changed. Refresh the page before trying again.');
           }
@@ -225,13 +284,19 @@ export function kontoraPluginCommands() {
 
     pluginRunCommand() {
       const dialog = this.pluginDialog;
-      if (this.daemonConnected === false || this.pluginCatalogPending || dialog?.status !== 'ready' || !current(this, owner) || (dialog.command.confirmation && !dialog.confirmed)) return;
+      if (this.daemonConnected === false || dialog?.status !== 'ready' || !this.pluginCommandReady(owner.source) || !current(this, owner) || (dialog.command.confirmation && !dialog.confirmed)) return;
       if (!viewTargetCurrent(this, owner)) return staleView(this);
       let args;
       try { args = commandArgs(dialog.fields); } catch (error) { dialog.error = error.message; return; }
       const { board, revision, id, target, targetRevision } = owner;
-      dialog.request = requestID();
-      remember(owner.key, dialog.request);
+      const request = requestID();
+      if (!remember(this, owner, request)) {
+        dialog.error = 'Command not sent. The browser could not save the request ID for recovery. Check session storage and try again.';
+        return;
+      }
+      dialog.request = request;
+      // Once sent, the owner can still answer for this request after removing the plugin.
+      owner.recovery = owner.source !== 'primary';
       dialog.fields = [];
       return this._pluginSubmit('run', { board, revision, source: 'primary', command: id, args,
         request_id: dialog.request, confirmed: dialog.confirmed,
@@ -240,12 +305,13 @@ export function kontoraPluginCommands() {
 
     pluginCheckCommand() {
       if (this.pluginDialog?.status !== 'uncertain' || !current(this, owner)) return;
-      return this._pluginSubmit('requests/' + encodeURIComponent(this.pluginDialog.request));
+      const query = owner.source === 'primary' ? '' : '?board=' + encodeURIComponent(owner.board);
+      return this._pluginSubmit('requests/' + encodeURIComponent(this.pluginDialog.request) + query);
     },
 
     pluginForgetRequest() {
       if (this.pluginDialog?.status !== 'uncertain') return;
-      remember(owner.key, null);
+      remember(this, owner, null);
       this.pluginCloseCommand();
     },
 
@@ -255,29 +321,29 @@ export function kontoraPluginCommands() {
       dialog.status = 'running';
       dialog.error = '';
       try {
-        const response = await pluginRequest(path, { body });
+        const response = await pluginRequest(path, { body, owner: session.source });
         if (!current(this, session)) {
-          if (this.pluginCatalog?.board === session.board && response.request_id === dialog.request) refreshCommand(this, session.id);
+          if (this.pluginState(session.source)?.pluginCatalog?.board === session.board && response.request_id === dialog.request) refreshCommand(this, session);
           return;
         }
         if (response.request_id !== dialog.request || !['complete', 'failed', 'uncertain'].includes(response.status)) {
           throw new Error('The daemon did not confirm this request.');
         }
         dialog.status = response.status;
-        if (dialog.status !== 'uncertain') remember(session.key, null);
+        if (dialog.status !== 'uncertain') remember(this, session, null);
         if (session.view && dialog.status === 'failed' && response.error?.code === 'conflict') return staleView(this);
         dialog.error = response.error?.message || (dialog.status === 'failed' ? 'Command failed.' : '');
         if (response.result != null) dialog.result = JSON.stringify(response.result, null, 2);
       } catch (error) {
         if (!current(this, session)) return;
         const rejected = body && error.rejected;
-        if (rejected) remember(session.key, null);
+        if (rejected) remember(this, session, null);
         if (rejected && session.view && error.status === 409) return staleView(this);
         dialog.status = rejected ? 'failed' : 'uncertain';
         dialog.error = error.message;
         if (rejected) return;
       }
-      if (dialog.status !== 'uncertain') refreshCommand(this, session.id);
+      if (dialog.status !== 'uncertain') refreshCommand(this, session);
     },
   };
 }

@@ -596,6 +596,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
   async function api(route, url) {
     const request = route.request(), method = request.method(), path = url.pathname;
     const serverTicket = path.match(/^\/api\/servers\/(server-[^/]+)\/tickets\/([^/]+)(?:\/(changes|logs|activity|review-outcome|review-complete|run))?$/);
+    const serverPlugin = path.match(/^\/api\/servers\/(server-[^/]+)\/plugins\/(catalog|view|run|requests\/([a-zA-Z0-9_-]+))$/);
     const openingChanges = method === 'GET' && url.searchParams.get('view') === 'opening' &&
       (serverTicket?.[3] === 'changes' || /^\/api\/tickets\/[^/]+\/changes$/.test(path));
     requests.push(`${method} ${path}${openingChanges ? url.search : ''}`);
@@ -606,7 +607,8 @@ export function fixtures({ base, assets, engine }, options = {}) {
       : path === '/api/stats' ? ['range', 'project', 'pipeline']
       : ['/api/today', '/api/today/briefing'].includes(path) ? ['project']
       : path === '/api/whats-new' ? ['since']
-      : path === '/api/plugins/catalog' ? ['ticket']
+      : path === '/api/plugins/catalog' || serverPlugin?.[2] === 'catalog' ? ['ticket']
+      : serverPlugin?.[3] ? ['board']
       : /\/runs$/.test(path) ? ['offset', 'limit']
       : /\/runs\/\d+\/log$/.test(path) ? ['raw']
       : /^\/api\/(?:assistant\/threads\/[^/]+|bots\/[^/]+\/chat)\/activity$/.test(path) ? ['after', 'limit']
@@ -622,6 +624,27 @@ export function fixtures({ base, assets, engine }, options = {}) {
       pocketID?.rejectedAPI.push(`${method} ${path}`);
       expectedHTTPFailures.push(url.href);
       return json(route, { error: 'Fixture authentication required' }, 401);
+    }
+    if (serverPlugin) {
+      const [, owner, operation] = serverPlugin;
+      assert.ok(serverFor(owner), `Unknown or offline server: ${path}`);
+      const plugins = options.serverPlugins?.[owner];
+      if (serverPlugin[3]) {
+        assert.equal(method, 'GET');
+        return json(route, await plugins.receipt(serverPlugin[3], url.searchParams.get('board')));
+      }
+      if (operation === 'run') {
+        assert.equal(method, 'POST');
+        return json(route, await plugins.run(request.postDataJSON()));
+      }
+      if (operation === 'catalog') {
+        assert.equal(method, 'GET');
+        return readResponse(route, path, { connected: true, protocol: 1, operations: ['catalog', 'view', 'events'], features: [], packages: [],
+          board: owner, revision: 'generation-1', commands: [], views: [], ...plugins?.catalog });
+      }
+      assert.equal(method, 'POST');
+      assert.ok(plugins?.view, `Unexpected server plugin view: ${path}`);
+      return readResponse(route, path, await plugins.view(request.postDataJSON()));
     }
     if (method === 'GET' && path === '/api/plugins/catalog') {
       const target = url.searchParams.get('ticket');

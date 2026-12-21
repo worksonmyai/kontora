@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,9 +24,23 @@ func peerTokenFile(t *testing.T, value string) string {
 	return file
 }
 
+type peerAccessService struct {
+	mockService
+	identity config.RemoteClient
+}
+
+func (s *peerAccessService) EditTicket(ctx context.Context, id string, _ EditTicketRequest) (TicketInfo, error) {
+	s.identity = peerIdentity(ctx)
+	return TicketInfo{ID: id}, nil
+}
+
 func TestPeerAccess(t *testing.T) {
-	access := config.RemoteAccess{ID: "studio", Clients: []config.RemoteClient{{Name: "laptop", TokenFile: peerTokenFile(t, "private")}}}
-	srv, err := New(&mockService{}, NewSSEBroker(), "127.0.0.1", 0, "operator", nil, "", slog.Default(), WithPeers(access, nil))
+	access := config.RemoteAccess{ID: "studio", Clients: []config.RemoteClient{
+		{Name: "laptop", TokenFile: peerTokenFile(t, "private")},
+		{Name: "desktop", TokenFile: peerTokenFile(t, "second"), PluginAccess: "commands"},
+	}}
+	svc := &peerAccessService{}
+	srv, err := New(svc, NewSSEBroker(), "127.0.0.1", 0, "operator", nil, "", slog.Default(), WithPeers(access, nil))
 	require.NoError(t, err)
 	for _, tc := range []struct {
 		name, path, token, id string
@@ -54,10 +69,31 @@ func TestPeerAccess(t *testing.T) {
 			require.NotContains(t, w.Body.String(), "private")
 		})
 	}
+	for _, tc := range []struct {
+		path, token string
+		want        config.RemoteClient
+	}{
+		{peerPrefix + "tickets/same/edit", "second", config.RemoteClient{Name: "desktop", PluginAccess: "commands"}},
+		{peerPrefix + "tickets/same/edit", "private", config.RemoteClient{Name: "laptop", PluginAccess: "off"}},
+		{"/api/tickets/same/edit", "operator", config.RemoteClient{}},
+	} {
+		body := `{"expected_edit_revision":"before","description":"updated"}`
+		r := httptest.NewRequest(http.MethodPut, "http://127.0.0.1"+tc.path, strings.NewReader(body))
+		r.RemoteAddr = "127.0.0.1:1234"
+		r.Header.Set("Authorization", "Bearer "+tc.token)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set(peerBoardHeader, "studio")
+		w := httptest.NewRecorder()
+		srv.httpSrv.Handler.ServeHTTP(w, r)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		require.Equal(t, tc.want, svc.identity)
+	}
 }
 
 func TestPeerPocketID(t *testing.T) {
-	s := &Server{svc: &mockService{}, pocketID: &PocketID{}, boardID: "studio", peerTokens: []string{"secret"}}
+	s := &Server{svc: &mockService{}, pocketID: &PocketID{}}
+	access := config.RemoteAccess{ID: "studio", Clients: []config.RemoteClient{{Name: "laptop", TokenFile: peerTokenFile(t, "secret")}}}
+	require.NoError(t, WithPeers(access, nil)(s))
 	for _, tc := range []struct {
 		origin, addr string
 		want         int
@@ -81,6 +117,23 @@ func TestPeerStartup(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := New(&mockService{}, NewSSEBroker(), "127.0.0.1", 0, tc.login, nil, "", slog.Default(), WithPeers(config.RemoteAccess{}, []config.RemoteServer{{Name: "studio", URL: "https://studio.example", TokenFile: tc.file}}))
 			require.Error(t, err)
+		})
+	}
+	for _, tc := range []struct{ name, token, access, want string }{
+		{"invalid access", "other", "all", "remote_access.clients[1].plugin_access"},
+		{"shared client token", "private", "commands", "different tokens"},
+		{"operator token", "web", "views", "different tokens"},
+		{"outbound token", "outbound", "off", "different tokens"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			access := config.RemoteAccess{ID: "studio", Clients: []config.RemoteClient{
+				{Name: "laptop", TokenFile: peerTokenFile(t, "private")},
+				{Name: "desktop", TokenFile: peerTokenFile(t, tc.token), PluginAccess: tc.access},
+			}}
+			servers := []config.RemoteServer{{Name: "remote", URL: "https://remote.example", TokenFile: peerTokenFile(t, "outbound")}}
+			err := WithPeers(access, servers)(&Server{token: "web"})
+			require.ErrorContains(t, err, tc.want)
+			require.NotContains(t, err.Error(), "private")
 		})
 	}
 }

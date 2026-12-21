@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
 type remoteService interface {
@@ -97,6 +99,67 @@ func (p *PeerClient) cards(ctx context.Context) (map[string]TicketInfo, error) {
 		result[card.ID] = card
 	}
 	return result, nil
+}
+
+func (p *PeerClient) openPluginStream(ctx context.Context) (io.ReadCloser, error) {
+	resp, err := p.get(ctx, "plugins/events")
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "text/event-stream" {
+		resp.Body.Close()
+		return nil, errors.New("server does not support live plugins")
+	}
+	return resp.Body, nil
+}
+
+// A nil change is a heartbeat, distinct from a legacy {} catalog refresh.
+// Decode only PluginChange: an owner cannot supply the source or event type.
+func scanPluginEvents(body io.Reader, cancel context.CancelFunc, send func(*pluginwire.PluginChange) bool) {
+	timeout := time.AfterFunc(35*time.Second, cancel)
+	defer timeout.Stop()
+	scanner := bufio.NewScanner(body)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if line == "" {
+			continue
+		}
+		var change *pluginwire.PluginChange
+		if !strings.HasPrefix(line, ":") {
+			data, ok := strings.CutPrefix(line, "data: ")
+			if !ok || json.Unmarshal([]byte(data), &change) != nil || change == nil {
+				return
+			}
+		}
+		timeout.Reset(35 * time.Second)
+		if !send(change) {
+			return
+		}
+	}
+}
+
+// WatchPlugins owns one subscription for the daemon, independent of both
+// card synchronization and any operator's direct events request.
+func (p *PeerClient) WatchPlugins(ctx context.Context, publish func(TicketEvent)) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream, err := p.openPluginStream(ctx)
+	if err != nil {
+		return
+	}
+	defer stream.Close()
+	// The owner subscribes before flushing the successful response headers.
+	ticket := TicketInfo{Source: "server-" + p.board}
+	p.pluginsConnected.Store(true)
+	publish(TicketEvent{Type: "server_plugins_connected", Ticket: ticket})
+	scanPluginEvents(stream, cancel, func(change *pluginwire.PluginChange) bool {
+		if change != nil {
+			publish(TicketEvent{Type: "server_plugins_updated", Ticket: ticket, PluginChange: *change})
+		}
+		return true
+	})
+	p.pluginsConnected.Store(false)
+	publish(TicketEvent{Type: "server_plugins_disconnected", Ticket: ticket})
 }
 
 // Watch subscribes before the first read. A single pending signal covers all

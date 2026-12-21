@@ -74,7 +74,17 @@ A [state update](api.md#ticket-event-stream) refreshes views for one configured 
 
 If the event stream disconnects, the clients disable stale commands. They refresh tickets and plugin views on reconnect. Inspect the target again before confirming a command.
 
-You can still check a request while the stream is offline. Use `kontora plugin request REQUEST_ID` with the ID printed before dispatch. A command can finish after the client disconnects. A `failed` receipt with `error.code: "refused"` means the command declined before any possible effect. For example, Forge CI can refuse a refresh when the ticket has no CI report. If the result is `uncertain`, inspect the target and any external effect before making a new request.
+For a command you ran directly on a daemon, use `kontora plugin request REQUEST_ID` with the ID printed before dispatch. Lookup works while the event stream is offline. A command can finish after the client disconnects. A `failed` receipt with `error.code: "refused"` means the command declined before any possible effect. For example, Forge CI can refuse a refresh when the ticket has no CI report. If the result is `uncertain`, inspect the target and any external effect before making a new request.
+
+### Use a plugin on a connected server
+
+[Upgrade the ticket owner and the connecting board](remote.md#use-studios-plugins-on-macbook) before enabling `plugin_access` on the owner. The default is `off`. With `views`, the web board shows the owner's badges, ticket panels, tabs and workflow evidence without command controls. Board views, queues and board commands stay local. Connect directly to the owner to install or reload packages, change settings or manage deliveries.
+
+With `commands`, every operator on the connecting board can run **all** of the owner's ticket commands. Review the [grants](#choose-grants) first. A ticket command can affect other tickets and external services. For example, when you refresh checks for a Studio ticket from MacBook, Studio contacts the provider with Studio's credentials.
+
+The web board keeps views separate by server, even when ticket IDs and plugin names match. Only primary tickets on the owner qualify. If the plugin stream drops, card updates can continue. The board disables commands until the stream reconnects and the owner's views refresh.
+
+If you lose the reply, reopen the original ticket in the same tab and select [**Check status**](remote.md#recover-a-plugin-command). This works after a page reload or plugin removal if the client still has `commands` access. The board saves the request ID without the arguments and never resubmits the command automatically. A direct CLI or TUI connection cannot read another client's receipt.
 
 ## Send notifications to Slack
 

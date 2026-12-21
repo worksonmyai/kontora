@@ -44,7 +44,8 @@ func (d *Daemon) PluginCatalog(ctx context.Context, id string) (pluginwire.Plugi
 	if r == nil {
 		return catalog, &pluginwire.ResourceError{Code: "unavailable", Message: "plugin registry unavailable"}
 	}
-	plugins := r.Interactive()
+	plugins, packages := r.InteractiveCatalog()
+	catalog.Packages = packages
 	catalog.Revision = pluginCatalogRevision(catalog.Board, plugins)
 	for _, p := range plugins {
 		appendPluginCatalog(&catalog, p)
@@ -117,8 +118,24 @@ func commandOutcome(record receipt.Record) pluginwire.CommandResponse {
 	return out
 }
 
-func (d *Daemon) PluginRequest(_ context.Context, id string) (pluginwire.CommandResponse, error) {
-	record, err := d.pluginReceipts().Lookup("command:"+d.pluginBoard(), id)
+func (d *Daemon) pluginPeerScope(ctx context.Context) (string, error) {
+	peer := web.PluginPeer(ctx)
+	if peer.Client == "" {
+		return "", nil
+	}
+	if peer.Board != d.pluginBoard() {
+		return "", commandConflict()
+	}
+	// Two owners can use the same instance name and ticket path.
+	return fmt.Sprintf("peer:%x:", sha256.Sum256([]byte(peer.Owner+"\x00"+peer.Board+"\x00"+peer.Client))), nil
+}
+
+func (d *Daemon) PluginRequest(ctx context.Context, id string) (pluginwire.CommandResponse, error) {
+	scope, err := d.pluginPeerScope(ctx)
+	if err != nil {
+		return pluginwire.CommandResponse{}, err
+	}
+	record, err := d.pluginReceipts().Lookup(scope+"command:"+d.pluginBoard(), id)
 	if errors.Is(err, fs.ErrNotExist) {
 		return pluginwire.CommandResponse{}, &pluginwire.ResourceError{Code: "not_found", Message: "command request not found"}
 	}
@@ -153,7 +170,11 @@ func (d *Daemon) RunPlugin(ctx context.Context, req pluginwire.CommandRequest) (
 	if err != nil {
 		return empty, invalidPluginRead("invalid command request")
 	}
-	store, namespace := d.pluginReceipts(), "command:"+req.Board
+	scope, err := d.pluginPeerScope(ctx)
+	if err != nil {
+		return empty, err
+	}
+	store, namespace := d.pluginReceipts(), scope+"command:"+req.Board
 	// A completed request remains recoverable even after reload, removal or a ticket edit.
 	var command pluginwire.CommandDescriptor
 	var generation string
@@ -173,6 +194,10 @@ func (d *Daemon) RunPlugin(ctx context.Context, req pluginwire.CommandRequest) (
 	}
 	if !fresh {
 		return commandOutcome(record), nil
+	}
+	// Lua can use the ID for provider calls. Keep the original in the receipt and response.
+	if scope != "" {
+		req.RequestID = fmt.Sprintf("peer:%x", sha256.Sum256([]byte(scope+req.RequestID)))
 	}
 	// The client may disconnect after admission. The registry still cancels work on shutdown.
 	name, _, _ := strings.CutLast(req.Command, "/")
@@ -216,6 +241,9 @@ func (d *Daemon) checkCommand(ctx context.Context, req pluginwire.CommandRequest
 		for _, c := range p.Descriptor.Commands {
 			if c.ID != local {
 				continue
+			}
+			if web.PluginPeer(ctx).Client != "" && c.Scope != "ticket" {
+				return empty, "", &pluginwire.ResourceError{Code: "denied", Message: "peers can only run ticket commands"}
 			}
 			if c.Confirmation != "" && !req.Confirmed {
 				return empty, "", &pluginwire.ResourceError{Code: "denied", Message: "confirmation required"}

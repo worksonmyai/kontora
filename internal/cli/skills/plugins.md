@@ -200,6 +200,10 @@ for invocation and request lookup even on loopback. Never bypass connection
 guards or use a bot or supervisor credential. Stage agents cannot run
 `plugin run`, `plugin redeliver` or `plugin resolve-delivery`, even for another ticket.
 
+The CLI and TUI connect directly to one daemon. For a command sent through
+another board, see `kontora skills show plugins 'Remote ticket commands'`.
+Do not use the CLI to repeat it or look up its receipt.
+
 1. Inspect `kontora plugin catalog --ticket ID` for the exact primary ticket.
    For board scope, omit `--ticket`. Review the command, arguments, effects
    and confirmation. A view reads a snapshot; opening it does not refresh CI.
@@ -215,6 +219,33 @@ guards or use a bot or supervisor credential. Stage agents cannot run
    A `failed` receipt with `error.code: "refused"` gives the command's reason
    for declining before any possible effect. Inspect uncertain effects on the board and at the provider. Never generate
    another ID just to recover the result or reuse an ID with different input.
+
+## Remote ticket commands
+
+Only the web board combines servers. First upgrade the ticket owner and
+every client that reads its config. Then upgrade the connecting daemon and
+reload the web board. Set `remote_access.clients[].plugin_access` on the
+owner and restart it after each change.
+
+- `off` (default) leaves card access unchanged and exposes no plugin API.
+- `views` shares package status, badges, ticket panels, tabs and workflow
+  evidence without command controls.
+- `commands` adds all ticket commands and receipt lookup for that client.
+  Review the owner's grants. A ticket command can change other tickets or
+  call a provider. There is no per-command allowlist.
+
+Check the machine and ticket before confirming. The ticket must be primary
+on that server. Never substitute a local ticket with the same ID or a ticket
+from a secondary folder. Board commands and administration stay local.
+Cards can still update while plugin updates are offline. After reconnecting,
+inspect the refreshed view and confirm again only if the command was not sent.
+
+If the reply is missing or invalid, return to that server's ticket in the same
+browser tab. Select **Check status**, even after a page reload or plugin removal.
+The board checks the original request without replaying it. The owner still
+requires `commands` access for the original client. If the result is uncertain
+or unavailable, check the ticket and provider before requesting another run.
+See [remote plugin setup](https://worksonmyai.github.io/kontora/remote/#use-studios-plugins-on-macbook).
 
 ## Inspect plugin attempts
 
@@ -622,6 +653,11 @@ to `k.tickets.list()`. For writes supply `source = "primary"`, exact `id`,
 inspected `revision` and a distinct, stable `request_id` per operation.
 On `conflict`, inspect the changed resource. On `uncertain`, check whether the
 write took effect. Do not change the revision or request ID to force a retry.
+
+For remote commands, treat `input.request_id` as opaque. The owner scopes
+command and resource IDs to `remote_access.id`, the plugin board and the
+authenticated client. This includes workflow releases and automation starts.
+The browser keeps the original ID.
 
 - `k.tickets.note` requires exactly one nonblank `text` or `body`. Use `parent`
   for a reply. Fixtures check these fields and require the inspected revision.

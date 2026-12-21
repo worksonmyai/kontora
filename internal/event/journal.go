@@ -101,7 +101,7 @@ func OpenJournal(dir, board string) (*Journal, error) {
 			}
 			continue
 		}
-		r, err := j.read(f)
+		r, err := j.read(f, json.Unmarshal)
 		if err != nil {
 			return nil, err
 		}
@@ -173,7 +173,7 @@ func (j *Journal) PrepareReconcile(routes map[string]string) (finish func(commit
 	}, nil
 }
 
-func (j *Journal) read(f fs.DirEntry) (record, error) {
+func (j *Journal) read(f fs.DirEntry, decode func([]byte, any) error) (record, error) {
 	var r record
 	info, err := f.Info()
 	if err != nil {
@@ -186,7 +186,7 @@ func (j *Journal) read(f fs.DirEntry) (record, error) {
 	if err != nil {
 		return r, err
 	}
-	if err := json.Unmarshal(data, &r); err != nil || r.Sequence <= j.sequence || f.Name() != r.name() || !r.validAdmission() {
+	if err := decode(data, &r); err != nil || r.Sequence <= j.sequence || f.Name() != r.name() || !r.validAdmission() {
 		return r, fmt.Errorf("invalid plugin journal record %s", f.Name())
 	}
 	for i := range r.Deliveries {

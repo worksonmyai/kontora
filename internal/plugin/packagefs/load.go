@@ -37,12 +37,16 @@ func Load(path string) (Snapshot, error) {
 	return snapshot, nil
 }
 
+func installedPath(path string) bool {
+	return strings.EqualFold(filepath.Base(filepath.Dir(path)), "packages")
+}
+
 func load(path string) (Snapshot, error) {
 	if path == "" {
 		return Snapshot{}, errors.New("missing package path")
 	}
 	path = filepath.Clean(path)
-	if strings.EqualFold(filepath.Base(filepath.Dir(path)), "packages") {
+	if installedPath(path) {
 		return installed(filepath.Dir(path), filepath.Base(path))
 	}
 	file, err := openAt(unix.AT_FDCWD, path)

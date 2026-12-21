@@ -110,23 +110,31 @@ func canonical(path string) (string, error) {
 	return resolved, err
 }
 
-func Open(root, scope string) (*Store, error) {
+func snapshotDirectory(root, scope string) (string, error) {
 	if scope == "" || !textValid(scope, 4096, false) {
-		return nil, validation("scope is required")
+		return "", validation("scope is required")
 	}
 	if root == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+			return "", fmt.Errorf("%w: %v", ErrUnavailable, err)
 		}
 		root = filepath.Join(home, ".kontora", "automations")
 	}
 	root, err := canonical(root)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+		return "", fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	hash := sha256.Sum256([]byte(scope))
-	dir := filepath.Join(root, hex.EncodeToString(hash[:]))
+	return filepath.Join(root, hex.EncodeToString(hash[:])), nil
+}
+
+func Open(root, scope string) (*Store, error) {
+	dir, err := snapshotDirectory(root, scope)
+	if err != nil {
+		return nil, err
+	}
+	root = filepath.Dir(dir)
 	if err := privateDirectory(root); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}

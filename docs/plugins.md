@@ -263,6 +263,33 @@ To restore an installed release, run `kontora plugin rollback OLD_SHA256` agains
 
 Before downgrading the binary, stop new work and let API 2 executions and deliveries finish on the newer daemon. Reconcile uncertain effects. Restore the legacy config and scripts or remove the packages and all dependent routes and nodes, including API 2 input bindings. Verify the reload **before** stopping the newer daemon. Keep the board, plugin state, request receipts and delivery journal backed up. If the older version cannot read saved workflow or ticket data, stay on the newer binary or recover a compatible backup separately. Do not clear saved evidence or receipts to force a downgrade.
 
+## Maintain a local package store
+
+`kontora plugin installed --plugins-dir DIR` verifies the archives without running Lua. Add `--config FILE` for each config that uses the store. A config alone selects its `plugins_dir`. `kontora plugin dependencies forge --config FILE` shows saved consumers, instances sharing the archive, libraries under `lib/` and named provider bindings. Both commands accept `--json`. A missing archive or unreadable config makes the inspection incomplete. The archive format does not declare a static version or the permissions requested by Lua. Check `plugin inspect` on the running daemon for the applied version, especially after a failed reload.
+
+“Unused” only covers the supplied configs. Kontora cannot find other users of a store. If you cannot identify all of them, stop at inspection. Run maintenance as the daemon user with the same home and board paths. Finish pending workflows, hooks and deliveries. Remove references such as channels, routes and tools separately. Stop **all** daemons using the store, including older binaries that ignore archive leases. Keep them stopped until you finish.
+
+```sh
+kontora plugin disable forge --config a.yaml --config b.yaml
+kontora plugin disable forge --config a.yaml --config b.yaml --apply
+kontora plugin uninstall "$DIGEST" --plugins-dir "$STORE" --config a.yaml --config b.yaml
+kontora plugin uninstall "$DIGEST" --plugins-dir "$STORE" --config a.yaml --config b.yaml --apply --exclusive --backup /backups/forge.tar
+```
+
+Without `--apply`, each command previews the change. Disable saves a private backup beside the first config and removes only that API 2 entry. Protect the backup like the original config. Resolve ambiguous YAML anchors or merges before retrying. Uninstall refuses any remaining reference, including one in `b.yaml`. `--exclusive` confirms you supplied every config and stopped every consumer. Choose a new backup file outside the store. Kontora verifies and syncs the backup before removal. Neither command deletes plugin state, logs, receipts, schedules or delivery history.
+
+To restore the archive, run `kontora plugin install /backups/forge.tar --sha256 "$DIGEST" --plugins-dir "$STORE"`. Restore the saved config separately, preserving any later edits. Restart and check `plugin inspect`.
+
+### Copy a package selection
+
+Run `kontora plugin export --config a.yaml --output selection.json`. Send the printed SHA-256 through an independent trusted channel. Copy the manifest and each selected file from `$STORE/packages/` to the destination. Keep the full digest as each archive filename.
+
+```sh
+kontora plugin import selection.json --archives-dir /transfer/packages --plugins-dir /new/store --sha256 "$MANIFEST_SHA256"
+```
+
+Use a fresh directory that no daemon watches. Import checks the selection and all required archives before installing. After an I/O failure, retry the same import. It reuses verified files. The manifest lists package digests, libraries, routed instance dependencies and provider binding names. Set up development sources and legacy scripts manually. Supply local settings, credentials, grants, providers, routes and webhooks before activation. Import does not edit config, run Lua or copy runtime data.
+
 ## Inspect plugin attempts
 
 On desktop or phone, open **Stats** and select **Plugins**. These read-only host diagnostics require operator authentication, even on an open board. They work without plugin views and ignore Stats filters.

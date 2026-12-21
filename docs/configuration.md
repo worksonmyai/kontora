@@ -2892,6 +2892,8 @@ plugins:
           methods: [GET]
 ```
 
+Use `kontora plugin installed --config FILE` to compare saved references with the local store. Repeat `--config` for other configs sharing `plugins_dir`. A saved entry does not prove that the daemon applied it. Check `plugin inspect` for live status. To disable one instance, remove the entire entry. An empty mapping can select a bundled script. See [offline maintenance and restore](plugins.md#maintain-a-local-package-store).
+
 ### Plugin providers
 
 Forge CI requests `provider.http:ci`. The `providers.http.ci` binding above

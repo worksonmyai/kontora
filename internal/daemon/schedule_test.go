@@ -14,7 +14,9 @@ import (
 
 	"github.com/worksonmyai/kontora/internal/automation"
 	"github.com/worksonmyai/kontora/internal/event"
+	"github.com/worksonmyai/kontora/internal/notify"
 	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/ticket/app"
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
@@ -560,6 +562,139 @@ func TestScheduleTicketAction(t *testing.T) {
 			assert.ElementsMatch(t, tc.wantQueued, d.queuedIDs())
 		})
 	}
+}
+
+func TestScheduleWaitsForLocalNote(t *testing.T) {
+	for _, clearSchedule := range []bool{true, false} {
+		t.Run(fmt.Sprintf("clear=%t", clearSchedule), func(t *testing.T) {
+			h := newHarness(t)
+			now := time.Now()
+			path := h.writeTicket("sch-a.md", h.schedTaskMD("sch-a", "open", ticket.FormatSchedule(now.Add(-time.Hour))))
+			d := h.newDaemon(h.cfg)
+			require.NoError(t, d.initialScan(h.tasksDir))
+			done := make(chan error, 1)
+			require.NoError(t, ticket.WithOfflineWrite(h.tasksDir, func() error {
+				tk := h.readTask("sch-a.md")
+				_, err := tk.AddNote(ticket.AddNoteOptions{Text: "local note", Author: "fixture"})
+				require.NoError(t, err)
+				data, err := tk.Marshal()
+				require.NoError(t, err)
+				go func() {
+					if clearSchedule {
+						done <- d.ScheduleTicket("sch-a", web.ScheduleTicketRequest{Clear: true})
+						return
+					}
+					d.promoteDueSchedules(now)
+					done <- nil
+				}()
+				select {
+				case err := <-done:
+					t.Fatalf("schedule write finished while note held the board lock: %v", err)
+				case <-time.After(100 * time.Millisecond):
+				}
+				return os.WriteFile(path, data, 0o600)
+			}))
+			require.NoError(t, coordinationResult(t, done))
+			restarted := h.newDaemon(h.cfg)
+			require.NoError(t, restarted.initialScan(h.tasksDir))
+			restarted.promoteDueSchedules(now)
+			got := h.readTask("sch-a.md")
+			require.Contains(t, got.Body, "local note")
+			require.Empty(t, got.ScheduledAt)
+			if clearSchedule {
+				require.Equal(t, ticket.StatusOpen, got.Status)
+				require.Empty(t, restarted.queuedIDs())
+			} else {
+				require.Equal(t, ticket.StatusTodo, got.Status)
+				require.Equal(t, []string{"sch-a"}, restarted.queuedIDs())
+			}
+		})
+	}
+}
+
+// A sync client can replace the ticket without taking the board lock.
+type scheduleSyncBeforeSave struct {
+	app.MutationRepository
+	data []byte
+}
+
+func (r scheduleSyncBeforeSave) Save(st *app.StoredTicket) error {
+	if err := os.WriteFile(st.FilePath, r.data, 0o644); err != nil {
+		return err
+	}
+	return r.MutationRepository.Save(st)
+}
+
+func TestSchedulePromotionRetriesFromDiskAfterSync(t *testing.T) {
+	h := newHarness(t)
+	now := time.Now().Truncate(time.Second)
+	due := now.Add(30 * time.Second)
+	path := h.writeTicket("sch-a.md", h.schedTaskMD("sch-a", "open", ticket.FormatSchedule(now)))
+	d := h.newDaemon(h.cfg)
+	require.NoError(t, d.initialScan(h.tasksDir))
+
+	synced := h.readTask("sch-a.md")
+	chain := []string{"plugin:later"}
+	require.NoError(t, synced.SetScheduleWithTriggerChain(due, chain))
+	data, err := synced.Marshal()
+	require.NoError(t, err)
+	ctx := context.WithValue(t.Context(), schedulePromotionKey{}, true)
+	require.NoError(t, d.withTicketMutationScope(ctx, notify.OriginDaemon, func(repo app.MutationRepository) error {
+		d.promoteScheduledLocked(scheduleSyncBeforeSave{repo, data}, "sch-a", now)
+		return nil
+	}))
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, string(data), string(got))
+	require.Empty(t, d.queuedIDs())
+	require.Equal(t, scheduleRetryInitial, d.nextScheduleWait(now))
+
+	// No watcher event: the retry must discover the new deadline itself.
+	retry := now.Add(scheduleRetryInitial)
+	d.promoteDueSchedules(retry)
+	require.Equal(t, due.Sub(retry), d.nextScheduleWait(retry))
+	require.Empty(t, d.queuedIDs())
+	d.promoteDueSchedules(due)
+	require.Equal(t, []string{"sch-a"}, d.queuedIDs())
+	require.Equal(t, chain, h.readTask("sch-a.md").RunTriggerChain())
+}
+
+func TestSchedulePromotionUsesOnlyFreshScheduleAncestry(t *testing.T) {
+	h := newHarness(t)
+	now := time.Now()
+	for _, id := range []string{"sch-a", "sch-b"} {
+		h.writeTicket(id+".md", h.schedTaskMD(id, "open", ticket.FormatSchedule(now.Add(-time.Hour))))
+	}
+	d := h.newDaemon(h.cfg)
+	require.NoError(t, d.initialScan(h.tasksDir))
+	d.tickets["sch-b"].triggerChain = []string{"stale"}
+	tk := h.readTask("sch-a.md")
+	require.NoError(t, tk.SetScheduleWithTriggerChain(now.Add(-time.Minute), []string{"fresh"}))
+	data, err := tk.Marshal()
+	require.NoError(t, err)
+	h.writeTicket("sch-a.md", string(data))
+	d.promoteDueSchedules(now)
+	require.Equal(t, []string{"fresh"}, h.readTask("sch-a.md").RunTriggerChain())
+	require.Empty(t, h.readTask("sch-b.md").RunTriggerChain())
+}
+
+func TestSchedulePluginUsesStatusFromInspectedRevision(t *testing.T) {
+	h := newHarness(t)
+	h.writeTicket("sch-a.md", h.schedTaskMD("sch-a", "done", ""))
+	d := h.newDaemon(h.cfg)
+	require.NoError(t, d.initialScan(h.tasksDir))
+	h.writeTicket("sch-a.md", h.schedTaskMD("sch-a", "open", ""))
+
+	// The plugin sees the reopened ticket before the watcher does.
+	info, err := d.pluginReadTicket(t.Context(), pluginReadTarget{ID: "sch-a"})
+	require.NoError(t, err)
+	require.Equal(t, "open", info.Status)
+	host := &pluginHost{d: d, name: "reviewer"}
+	at := ticket.FormatSchedule(time.Now().Add(time.Hour))
+	input := pluginWriteInput("sch-a", info.Revision, "schedule", fmt.Sprintf(`"scheduled_at":%q`, at))
+	_, err = host.Resource(t.Context(), "tickets.schedule", input)
+	require.NoError(t, err)
+	require.Equal(t, at, h.readTask("sch-a.md").ScheduledAt)
 }
 
 func TestScheduleTicketUnknownID(t *testing.T) {

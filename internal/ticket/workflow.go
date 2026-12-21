@@ -35,11 +35,26 @@ type GraphState struct {
 	WakeCount          int               `yaml:"wake_count,omitempty" json:"wake_count,omitempty"`
 	WaitHistory        []WorkflowWait    `yaml:"wait_history,omitempty" json:"wait_history,omitempty"`
 	Continuation       bool              `yaml:"continuation,omitempty" json:"continuation,omitempty"`
+	// PendingDeployment blocks ordinary pickup even if the status or cursor changes.
+	PendingDeployment *DeploymentRegistration `yaml:"pending_deployment,omitempty" json:"pending_deployment,omitempty"`
 }
 
 func (t *Ticket) HasWorkflowWaitAuthority() bool {
 	s := t.GraphState
-	return s != nil && (s.Wait != nil || s.Continuation && len(s.WaitHistory) > 0)
+	return s != nil && (s.Wait != nil || s.Continuation && len(s.WaitHistory) > 0 ||
+		s.PendingDeployment != nil && t.Status != StatusCancelled && t.Status != StatusArchived)
+}
+
+// DeploymentRegistration keeps the completed invocation's checkout and the
+// inputs needed to replay its route. Only registration can supply a commit.
+type DeploymentRegistration struct {
+	NodeID           string         `yaml:"node_id" json:"node_id"`
+	InvocationID     string         `yaml:"invocation_id" json:"invocation_id"`
+	Repository       string         `yaml:"repository" json:"repository"`
+	Worktree         string         `yaml:"worktree" json:"worktree"`
+	Branch           string         `yaml:"branch" json:"branch"`
+	ActionPort       string         `yaml:"action_port,omitempty" json:"action_port,omitempty"`
+	LoopCountsBefore map[string]int `yaml:"loop_counts_before,omitempty" json:"loop_counts_before,omitempty"`
 }
 
 type GraphEvidence struct {
@@ -307,6 +322,10 @@ func (s *GraphState) Clone() *GraphState {
 	out.Transitions = cloneTransitions(s.Transitions)
 	out.Overrides = slices.Clone(s.Overrides)
 	out.Handoff = s.Handoff.Clone()
+	if p := s.PendingDeployment; p != nil {
+		out.PendingDeployment = new(*p)
+		out.PendingDeployment.LoopCountsBefore = maps.Clone(p.LoopCountsBefore)
+	}
 	out.Wait = s.Wait.Clone()
 	out.Wake = s.Wake.Clone()
 	out.WaitHistory = cloneWaitHistory(s.WaitHistory)

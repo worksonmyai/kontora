@@ -2,9 +2,12 @@ package ticket
 
 import (
 	"fmt"
+	"math/big"
 	"regexp"
-	"strconv"
+	"slices"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -110,24 +113,118 @@ func (t *Ticket) ClearSchedule() error {
 
 func (t *Ticket) updateSchedule(at string, chain []string) error {
 	candidate := t.Clone()
+	if err := candidate.preserveScheduleAliases(); err != nil {
+		return err
+	}
+	if err := candidate.replaceScheduleFields(at, chain); err != nil {
+		return err
+	}
+
+	// Check what the daemon will read after a restart, not just the in-memory nodes.
+	data, err := candidate.Marshal()
+	if err != nil {
+		return err
+	}
+	updated, err := ParseBytes(data)
+	if err != nil {
+		return fmt.Errorf("reading updated schedule: %w", err)
+	}
+	_, active := updated.Schedule()
+	if updated.ScheduledAt != at || active != (at != "") || !slices.Equal(updated.ScheduleTriggerChain(), chain) {
+		return fmt.Errorf("ticket does not retain the requested schedule")
+	}
+	updated.FilePath = t.FilePath
+	*t = *updated
+	return nil
+}
+
+func (t *Ticket) replaceScheduleFields(at string, chain []string) error {
 	if at == "" {
-		if err := candidate.deleteFieldNode(FieldScheduledAt); err != nil {
+		if err := t.deleteFieldNode(FieldScheduledAt); err != nil {
 			return err
 		}
-	} else if err := candidate.setFieldNode(FieldScheduledAt, at); err != nil {
+	} else if err := t.setFieldNode(FieldScheduledAt, at); err != nil {
 		return err
 	}
-	if len(chain) == 0 {
-		if err := candidate.deleteFieldNode(FieldScheduledTrigger); err != nil {
+	if len(chain) != 0 {
+		return t.setFieldNode(FieldScheduledTrigger, scheduledTrigger{At: at, Chain: chain})
+	}
+	if err := t.deleteFieldNode(FieldScheduledTrigger); err != nil {
+		return err
+	}
+	return t.maskInheritedSchedule(at == "")
+}
+
+// Walk only the fields we keep, before setFieldNode overwrites any anchors in place.
+func (t *Ticket) preserveScheduleAliases() error {
+	if t.rawNode == nil || t.rawNode.Kind != yaml.MappingNode {
+		return fmt.Errorf("raw node is not a mapping")
+	}
+	anchors := make(map[string]*yaml.Node)
+	nodes := t.rawNode.Content
+	for i := 0; i+1 < len(nodes); i += 2 {
+		key := nodes[i]
+		if key.Value == FieldScheduledAt || key.Value == FieldScheduledTrigger {
+			if key.Kind == yaml.AliasNode {
+				return fmt.Errorf("cannot edit schedule through YAML key alias *%s", key.Value)
+			}
+			continue
+		}
+		for _, node := range nodes[i : i+2] {
+			if err := preserveScheduleNode(t.rawNode, node, anchors); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// YAML binds an alias to the most recent anchor with that name. An older
+// anchor with the same name must not take over a merge when we clear a schedule.
+func preserveScheduleNode(parent, node *yaml.Node, anchors map[string]*yaml.Node) error {
+	if node.Anchor != "" {
+		anchors[node.Anchor] = node
+	}
+	if node.Kind == yaml.AliasNode && anchors[node.Value] != node.Alias {
+		if node.Alias.Kind != yaml.ScalarNode {
+			return fmt.Errorf("changing the schedule would remove the target of YAML alias *%s", node.Value)
+		}
+		resolved := *node.Alias
+		resolved.Anchor = ""
+		resolved.HeadComment = node.HeadComment
+		resolved.LineComment = node.LineComment
+		resolved.FootComment = node.FootComment
+		*node = resolved
+	}
+	// The encoder quotes timestamps in flow collections, turning them into strings.
+	if parent.Style&yaml.FlowStyle != 0 && node.Tag == "!!timestamp" {
+		node.Style |= yaml.TaggedStyle
+	}
+	for _, child := range node.Content {
+		if err := preserveScheduleNode(node, child, anchors); err != nil {
 			return err
 		}
-	} else if err := candidate.setFieldNode(FieldScheduledTrigger, scheduledTrigger{At: at, Chain: chain}); err != nil {
+	}
+	return nil
+}
+
+// A YAML merge can supply either field after we remove the direct key.
+func (t *Ticket) maskInheritedSchedule(clearDeadline bool) error {
+	var inherited struct {
+		At      yaml.Node `yaml:"scheduled_at"`
+		Trigger yaml.Node `yaml:"scheduled_trigger"`
+	}
+	if err := t.rawNode.Decode(&inherited); err != nil {
 		return err
 	}
-	if err := candidate.syncFromNode(); err != nil {
-		return err
+	if clearDeadline && inherited.At.Kind != 0 {
+		if err := t.setFieldNode(FieldScheduledAt, ""); err != nil {
+			return err
+		}
 	}
-	*t = *candidate
+	if inherited.Trigger.Kind != 0 {
+		return t.setFieldNode(FieldScheduledTrigger, nil)
+	}
 	return nil
 }
 
@@ -168,32 +265,31 @@ func parseScheduleFlex(s string, loc *time.Location) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("%s must be an RFC 3339 instant such as 2099-09-01T09:00:00Z or a local time such as \"2099-09-01 09:00\", got %q", FieldScheduledAt, s)
 }
 
-// scheduleDayUnits matches the day and week units time.ParseDuration does not
-// know. A schedule is the one field measured in days, so typing 3d is what a
-// person expects to work.
-var scheduleDayUnits = regexp.MustCompile(`(\d+(?:\.\d+)?)([dw])`)
+// Match the whole number, including a leading dot. Repeated dots must
+// invalidate the whole unit rather than leave a valid suffix to convert.
+var scheduleDayUnits = regexp.MustCompile(`[\d.]*\d[dw]`)
 
 // ParseScheduleDelay reads a delay in Go's duration grammar extended with d
 // (24h) and w (168h).
 //
-// The extension is a rewrite to hours rather than its own parser:
-// ParseDuration sums repeated units, so "1w2d3h" becomes "168h48h3h" and still
-// adds up. Everything Go accepts keeps working, the composite forms included.
+// Convert days and weeks to whole nanoseconds before ParseDuration sums
+// the units. Floating-point hours can put .3d a nanosecond short of 7h12m,
+// which costs a full second when the schedule is stored.
 //
 // Its errors are sentence fragments, so the caller can name the flag or field
 // the value came from in front of them.
 func ParseScheduleDelay(s string) (time.Duration, error) {
 	rewritten := scheduleDayUnits.ReplaceAllStringFunc(s, func(m string) string {
-		parts := scheduleDayUnits.FindStringSubmatch(m)
-		n, err := strconv.ParseFloat(parts[1], 64)
-		if err != nil {
+		n, ok := new(big.Rat).SetString(m[:len(m)-1])
+		if !ok {
 			return m
 		}
-		hours := 24.0
-		if parts[2] == "w" {
-			hours = 168.0
+		unit := 24 * time.Hour
+		if m[len(m)-1] == 'w' {
+			unit *= 7
 		}
-		return strconv.FormatFloat(n*hours, 'f', -1, 64) + "h"
+		n.Mul(n, big.NewRat(int64(unit), 1))
+		return new(big.Int).Quo(n.Num(), n.Denom()).String() + "ns"
 	})
 	d, err := time.ParseDuration(rewritten)
 	if err != nil {

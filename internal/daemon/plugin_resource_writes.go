@@ -13,7 +13,6 @@ import (
 	"github.com/worksonmyai/kontora/internal/automation"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/ticket"
-	"github.com/worksonmyai/kontora/internal/ticket/app"
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
@@ -352,34 +351,4 @@ func (h *pluginHost) writePluginAutomation(ctx context.Context, op string, r plu
 		return nil, err
 	}
 	return json.Marshal(pluginRunInfo(run))
-}
-
-func (d *Daemon) schedulePluginTicket(ctx context.Context, id string, cancelSchedule bool, at time.Time) error {
-	err := d.withTicketMutationContext(ctx, func(repo app.MutationRepository) error {
-		st, err := repo.Get(id)
-		if err != nil {
-			return err
-		}
-		refuse := d.scheduleSetRefusalLocked
-		if cancelSchedule {
-			refuse = d.scheduleWriteRefusalLocked
-		}
-		if err := refuse(id, st.Ticket); err != nil {
-			return err
-		}
-		if err := applyTicketSchedule(st.Ticket, cancelSchedule, at, botTriggerChain(ctx)); err != nil {
-			return err
-		}
-		if err := repo.Save(st); err != nil {
-			return err
-		}
-		if !cancelSchedule {
-			d.removeQueuedLocked(id)
-		}
-		delete(d.scheduleRetry, id)
-		d.signalSchedule()
-		d.broadcastTicketUpdate(id)
-		return nil
-	})
-	return mapAppError(err)
 }

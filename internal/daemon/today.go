@@ -101,35 +101,7 @@ func todayDayBounds(now time.Time) (start, end time.Time) {
 	y, m, d := now.Date()
 	midnight := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
 	loc := now.Location()
-	return todayDayStart(midnight, loc), todayDayStart(midnight.AddDate(0, 0, 1), loc)
-}
-
-func todayDayStart(midnight time.Time, loc *time.Location) time.Time {
-	// All IANA UTC offsets are smaller than one day. Within each zone
-	// interval, local time is just the instant plus its offset.
-	for at := midnight.Add(-24 * time.Hour).In(loc); ; {
-		_, offset := at.Zone()
-		candidate := midnight.Add(-time.Duration(offset) * time.Second).In(loc)
-		if candidate.Before(at) {
-			candidate = at
-		}
-		next := todayZoneEnd(at)
-		if next.IsZero() || candidate.Before(next) {
-			return candidate
-		}
-		at = next
-	}
-}
-
-// Go's POSIX timezone rules may return a synthetic year end from ZoneBounds.
-// On the last day of a leap year it can be at or before at, so advance to the
-// actual UTC year boundary rather than getting stuck on that synthetic bound.
-func todayZoneEnd(at time.Time) time.Time {
-	_, end := at.ZoneBounds()
-	if !end.IsZero() && !end.After(at) {
-		return time.Date(at.UTC().Year()+1, time.January, 1, 0, 0, 0, 0, time.UTC).In(at.Location())
-	}
-	return end
+	return web.LocalDayStart(midnight, loc), web.LocalDayStart(midnight.AddDate(0, 0, 1), loc)
 }
 
 func todayHours(start, end time.Time) []web.TodayHour {
@@ -140,7 +112,7 @@ func todayHours(start, end time.Time) []web.TodayHour {
 		// partial hours (e.g. Lord Howe's 30-minute daylight saving switch).
 		offset := time.Duration(at.Minute())*time.Minute + time.Duration(at.Second())*time.Second + time.Duration(at.Nanosecond())
 		next := at.Add(time.Hour - offset)
-		if change := todayZoneEnd(at); !change.IsZero() && change.Before(next) {
+		if change := web.ZoneEnd(at); !change.IsZero() && change.Before(next) {
 			_, before := at.Zone()
 			if _, after := change.Zone(); before != after {
 				next = change

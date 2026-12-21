@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/launchjournal"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/ticket/app"
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
@@ -331,6 +333,252 @@ func TestWorkflowReleaseRejectsCompetingAcceptedReceipt(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, receipt, got)
 	require.Len(t, f.h.readTask("tst-release.md").GraphState.Transitions, 1)
+}
+
+func TestWorkflowWaitForeignClaim(t *testing.T) {
+	for _, kind := range []string{"timer", "check"} {
+		t.Run(kind, func(t *testing.T) {
+			h, owner, clock, path := newWorkflowWaitTestFixture(t, kind)
+			before := h.readTask("tst-wait.md")
+			require.Equal(t, owner.instanceName, before.ClaimedBy)
+			cfg := *h.cfg
+			cfg.InstanceName = "peer"
+			cfg.AutoPickUp = new(kind == "check")
+			peer := h.newDaemon(&cfg, WithWorkflowWaitClock(clock))
+			require.NoError(t, peer.initialScan(h.tasksDir))
+			if kind == "timer" {
+				clock.Advance(time.Hour)
+			}
+
+			checkout := before.GraphState.Wait.Worktree
+			require.NoError(t, os.Rename(checkout, checkout+"-missing"))
+			next := peer.reconcileWorkflowWaits(t.Context())
+			require.Equal(t, before, h.readTask("tst-wait.md"))
+			require.Equal(t, clock.Now().Add(time.Minute), next)
+			peer.workflowWaitRetries = map[workflowWaitKey]time.Time{currentWorkflowWaitKey(before): clock.Now().Add(time.Second)}
+			require.Equal(t, time.Minute, peer.nextWorkflowWait(clock.Now()))
+			clock.Advance(time.Second)
+
+			// The watcher has not seen the new claim yet. The pause must check the file again.
+			require.NoError(t, peer.tickets[before.ID].ticket.SetField("claimed_by", peer.instanceName))
+			peer.reconcileWorkflowWaits(t.Context())
+			require.Equal(t, before, h.readTask("tst-wait.md"))
+			require.NoError(t, os.Rename(checkout+"-missing", checkout))
+			peer.tickets[before.ID] = newTicketState(before.Clone(), path)
+			peer.reconcileWorkflowWaits(t.Context())
+			require.Empty(t, peer.workflowProbeJobs)
+			require.Empty(t, peer.queuedIDs())
+
+			owner.reconcileWorkflowWaits(t.Context())
+			if kind == "check" {
+				require.Len(t, owner.workflowProbeJobs, 1)
+				owner.runner = func(context.Context, RunnerParams) (process.Result, error) {
+					return workflowWaitTestResult(clock, 0), nil
+				}
+				require.True(t, owner.runWorkflowProbe(t.Context(), owner.workflowProbeJobs[0]))
+			}
+			ready := h.readTask("tst-wait.md")
+			require.True(t, ready.GraphState.Continuation)
+			require.Equal(t, before.GraphState.Wait.ID, ready.GraphState.Wake.WaitID)
+			require.Equal(t, owner.instanceName, ready.ClaimedBy)
+			peer.handleFileChanged(path)
+			peer.reconcileWorkflowWaits(t.Context())
+			require.Empty(t, peer.queuedIDs())
+
+			// Simulate a queued continuation whose new claim has not reached the watcher yet.
+			require.NoError(t, peer.tickets[ready.ID].ticket.SetField("claimed_by", peer.instanceName))
+			_, cancel, _, _, _, err := peer.claimExecution(t.Context(), peer.config(), ready.ID, peer.ticketLog(ready.ID))
+			if cancel != nil {
+				cancel()
+			}
+			require.ErrorIs(t, err, errExecutionChanged)
+			require.Equal(t, ready, h.readTask("tst-wait.md"))
+		})
+	}
+}
+
+func TestWorkflowWaitUnclaimedTimer(t *testing.T) {
+	h, _, clock, path := newWorkflowWaitTestFixture(t, "timer")
+	before := h.readTask("tst-wait.md")
+	require.NoError(t, before.DeleteField("claimed_by"))
+	saveWorkflowWaitTestTicket(t, path, before)
+	d := h.newDaemon(h.cfg, WithWorkflowWaitClock(clock))
+	require.NoError(t, d.initialScan(h.tasksDir))
+	clock.Advance(time.Hour)
+	d.reconcileWorkflowWaits(t.Context())
+	ready := h.readTask("tst-wait.md")
+	require.True(t, ready.GraphState.Continuation)
+	require.Equal(t, "timer", ready.GraphState.Wake.Reason)
+	require.Empty(t, ready.ClaimedBy)
+}
+
+func TestWorkflowWaitProbeRecoveryForeignClaim(t *testing.T) {
+	for _, stopped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stopped=%t", stopped), func(t *testing.T) {
+			h, owner, clock, path := newWorkflowWaitTestFixture(t, "check")
+			_, journal := saveLaunchedWorkflowProbeFixture(t, owner, h.readTask("tst-wait.md"), path)
+			if stopped {
+				journal.Phase = "stopped"
+				journal.Result = &workflowProbeResult{Stopped: true, CompletedAt: clock.Now(), Output: "ready"}
+				require.NoError(t, saveWorkflowProbe(h.cfg, journal))
+			}
+			before := h.readTask("tst-wait.md")
+			saved := readWorkflowWaitTestProbeJournal(t, h)
+			cfg := *h.cfg
+			cfg.InstanceName = "peer"
+			peer := h.newDaemon(&cfg, WithWorkflowWaitClock(clock))
+			require.NoError(t, peer.initialScan(h.tasksDir))
+			cached := peer.tickets[before.ID].ticket
+			require.NoError(t, cached.SetField("claimed_by", peer.instanceName))
+			peer.recoverWorkflowProbes()
+			require.Equal(t, before, h.readTask("tst-wait.md"))
+			require.Equal(t, saved, readWorkflowWaitTestProbeJournal(t, h))
+			require.Zero(t, peer.sem.used)
+			peer.pauseWorkflowProbeRecovery(cached, path, "failed to save probe result")
+			require.Equal(t, before, h.readTask("tst-wait.md"))
+
+			owner.recoverWorkflowProbes()
+			got := h.readTask("tst-wait.md")
+			require.Equal(t, owner.instanceName, got.ClaimedBy)
+			if stopped {
+				require.True(t, got.GraphState.Continuation)
+				require.Equal(t, journal.Result.Output, got.GraphState.Wait.Output)
+				require.NoFileExists(t, workflowProbePath(h.cfg, before.ID))
+			} else {
+				require.Equal(t, "recovery_required", got.GraphState.Wait.Phase)
+				require.Equal(t, 1, owner.sem.used)
+			}
+		})
+	}
+}
+
+func TestWorkflowWaitProbeClaimChangesDuringRecovery(t *testing.T) {
+	h, d, clock, path := newWorkflowWaitTestFixture(t, "check")
+	_, journal := saveLaunchedWorkflowProbeFixture(t, d, h.readTask("tst-wait.md"), path)
+	journal.Phase = "stopped"
+	journal.Result = &workflowProbeResult{Stopped: true, CompletedAt: clock.Now()}
+	require.NoError(t, saveWorkflowProbe(h.cfg, journal))
+	saved := readWorkflowWaitTestProbeJournal(t, h)
+	claimed := h.readTask("tst-wait.md")
+	require.NoError(t, claimed.SetField("claimed_by", "new-owner"))
+	saveWorkflowWaitTestTicket(t, path+".claimed", claimed)
+
+	claimOnNextGit(t, path)
+	d.recoverWorkflowProbes()
+	got := h.readTask("tst-wait.md")
+	require.Equal(t, claimed.ClaimedBy, got.ClaimedBy)
+	require.Equal(t, claimed.GraphState, got.GraphState)
+	require.Equal(t, saved, readWorkflowWaitTestProbeJournal(t, h))
+	require.Zero(t, d.sem.used)
+
+	require.NoError(t, claimed.SetField("claimed_by", d.instanceName))
+	saveWorkflowWaitTestTicket(t, path, claimed)
+	d.handleFileChanged(path)
+	d.reconcileWorkflowWaits(t.Context())
+	require.True(t, h.readTask("tst-wait.md").GraphState.Continuation)
+	require.NoFileExists(t, workflowProbePath(h.cfg, claimed.ID))
+}
+
+func claimOnNextGit(t *testing.T, path string) {
+	t.Helper()
+	git, err := exec.LookPath("git")
+	require.NoError(t, err)
+	bin := t.TempDir()
+	script := fmt.Sprintf("#!/bin/sh\nif [ -f %q ]; then mv %q %q; fi\nexec %q \"$@\"\n", path+".claimed", path+".claimed", path, git)
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0700))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestWorkflowWaitClaimChangesDuringGit(t *testing.T) {
+	t.Run("probe", func(t *testing.T) {
+		h, d, _, path := newWorkflowWaitTestFixture(t, "check")
+		before := h.readTask("tst-wait.md")
+		claimed := before.Clone()
+		require.NoError(t, claimed.SetField("claimed_by", "new-owner"))
+		saveWorkflowWaitTestTicket(t, path+".claimed", claimed)
+		claimOnNextGit(t, path)
+		d.runner = func(context.Context, RunnerParams) (process.Result, error) {
+			t.Fatal("ran a check for the new owner")
+			return process.Result{}, nil
+		}
+		require.True(t, d.runWorkflowProbe(t.Context(), &workflowProbeJob{snapshot: before, path: path}))
+		got := h.readTask("tst-wait.md")
+		require.Equal(t, claimed.ClaimedBy, got.ClaimedBy)
+		require.Equal(t, before.GraphState, got.GraphState)
+		require.NoFileExists(t, workflowProbePath(h.cfg, before.ID))
+	})
+	t.Run("deployment", func(t *testing.T) {
+		f := workflowEventFixture(t, "deployment", false)
+		w := f.tkt.GraphState.Wait
+		req := web.DeploymentReleaseRequest{Repository: f.h.repoDir, Environment: w.Environment, Commit: w.RequiredCommit, EventID: "changed-owner"}
+		receipt, err := f.d.acceptDeploymentRelease(req)
+		require.NoError(t, err)
+		path := f.d.workflowEventPath("deployment", req.EventID)
+		claimed := f.tkt.Clone()
+		require.NoError(t, claimed.SetField("claimed_by", "new-owner"))
+		saveWorkflowWaitTestTicket(t, f.path+".claimed", claimed)
+		claimOnNextGit(t, f.path)
+		f.d.acceptDeploymentApplication(path, receipt, &app.StoredTicket{Ticket: f.tkt, FilePath: f.path})
+		stored, err := readWorkflowEvent(path)
+		require.NoError(t, err)
+		require.Empty(t, stored.Applications)
+		require.Equal(t, claimed.ClaimedBy, f.h.readTask("tst-release.md").ClaimedBy)
+	})
+}
+
+func TestWorkflowWaitProbeResultAfterClaimChange(t *testing.T) {
+	h, d, clock, path := newWorkflowWaitTestFixture(t, "check")
+	cfg := *h.cfg
+	cfg.InstanceName = "new-owner"
+	var claimed *ticket.Ticket
+	d.runner = func(_ context.Context, p RunnerParams) (process.Result, error) {
+		current := h.readTask("tst-wait.md")
+		require.NoError(t, current.SetField("claimed_by", cfg.InstanceName))
+		saveWorkflowWaitTestTicket(t, path, current)
+		claimed = h.readTask("tst-wait.md")
+		return workflowWaitTestResult(clock, 0), writeWorkflowWaitTestLog(p, "ready")
+	}
+	job := &workflowProbeJob{snapshot: h.readTask("tst-wait.md"), path: path}
+	require.True(t, d.runWorkflowProbe(t.Context(), job))
+	require.Equal(t, claimed, h.readTask("tst-wait.md"))
+	require.FileExists(t, workflowProbePath(h.cfg, claimed.ID))
+
+	owner := h.newDaemon(&cfg, WithWorkflowWaitClock(clock))
+	require.NoError(t, owner.initialScan(h.tasksDir))
+	owner.recoverWorkflowProbes()
+	got := h.readTask("tst-wait.md")
+	require.True(t, got.GraphState.Continuation)
+	require.Equal(t, "ready", got.GraphState.Wait.Output)
+	require.Equal(t, cfg.InstanceName, got.ClaimedBy)
+	require.NoFileExists(t, workflowProbePath(h.cfg, got.ID))
+}
+
+func TestWorkflowDeploymentForeignClaim(t *testing.T) {
+	f := workflowEventFixture(t, "deployment", false)
+	w := f.tkt.GraphState.Wait
+	req := web.DeploymentReleaseRequest{Repository: f.h.repoDir, Environment: w.Environment, Commit: w.RequiredCommit, EventID: "shared-deployment"}
+	receipt, err := f.d.acceptDeploymentRelease(req)
+	require.NoError(t, err)
+	path := f.d.workflowEventPath("deployment", req.EventID)
+	snapshot := &app.StoredTicket{Ticket: f.tkt.Clone(), FilePath: f.path}
+	cfg := *f.h.cfg
+	cfg.InstanceName = "owner"
+	owner := f.h.newDaemon(&cfg)
+	require.NoError(t, f.tkt.SetField("claimed_by", owner.instanceName))
+	f.write(t)
+	before := f.h.readTask("tst-release.md")
+	f.d.acceptDeploymentApplication(path, receipt, snapshot)
+	f.d.reconcileWorkflowEvents()
+	stored, err := readWorkflowEvent(path)
+	require.NoError(t, err)
+	require.Empty(t, stored.Applications)
+	require.Equal(t, before, f.h.readTask("tst-release.md"))
+
+	owner.reconcileWorkflowEvents()
+	got := f.h.readTask("tst-release.md")
+	require.Equal(t, "work", got.Stage)
+	require.Equal(t, owner.instanceName, got.ClaimedBy)
+	require.Equal(t, receipt, got.GraphState.WaitHistory[0].Receipt)
 }
 
 func TestWorkflowWaitChangedDefinitionOrWorkspace(t *testing.T) {

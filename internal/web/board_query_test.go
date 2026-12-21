@@ -92,6 +92,10 @@ func TestBoardQueryContract(t *testing.T) {
 		{"duplicate window", `{"view":"desktop","windows":[{"column":"done","limit":1},{"column":"done","limit":2}]}`, 400},
 		{"bad continuation", `{"view":"desktop","windows":[{"column":"done","limit":1,"continue":"garbage"}]}`, 400},
 		{"stale continuation", `{"view":"desktop","windows":[{"column":"done","limit":1,"continue":"` + staleCursor + `"}]}`, 409},
+		{"skipped midnight", `{"view":"phone-column","column":"done","group_by":"day","day":"2026-09-06","time_zone":"America/Santiago"}`, 200},
+		{"repeated midnight", `{"view":"phone-column","column":"done","group_by":"day","day":"2025-11-02","time_zone":"America/Havana"}`, 200},
+		{"invalid date", `{"view":"phone-column","column":"done","group_by":"day","day":"2026-02-29","time_zone":"UTC"}`, 400},
+		{"skipped date", `{"view":"phone-column","column":"done","group_by":"day","day":"2011-12-30","time_zone":"Pacific/Apia"}`, 400},
 		{"unknown time zone", `{"view":"phone-column","column":"done","group_by":"day","day":"2026-03-08","time_zone":"bad"}`, 400},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

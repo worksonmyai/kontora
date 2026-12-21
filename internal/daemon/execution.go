@@ -282,7 +282,7 @@ func (d *Daemon) claimExecution(ctx context.Context, cfg *config.Config, id stri
 			return err
 		}
 		t := st.Ticket
-		if ctx.Err() != nil || !t.Kontora || t.Status != ticket.StatusTodo || t.IsPassiveEpic() || t.HasOwnershipMetadata() || t.ActionRun != nil {
+		if ctx.Err() != nil || !d.pickupEligible(t) || t.ActionRun != nil {
 			return errExecutionChanged
 		}
 		if t.Path != before.Path || t.Branch != before.Branch || t.AnnotationReturnStatus != before.AnnotationReturnStatus {
@@ -304,6 +304,9 @@ func (d *Daemon) claimExecution(ctx context.Context, cfg *config.Config, id stri
 		}
 		if !pickupDependenciesResolved(cfg, repo, t.Deps) {
 			return errExecutionChanged
+		}
+		if t.GraphState != nil && t.GraphState.Continuation {
+			st.GuardFile = true
 		}
 		if err := d.initializeClaim(cfg, st, repo); err != nil {
 			return err

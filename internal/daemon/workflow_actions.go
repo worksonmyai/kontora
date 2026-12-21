@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"reflect"
@@ -15,6 +16,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
 	"github.com/worksonmyai/kontora/internal/web"
+	"github.com/worksonmyai/kontora/internal/worktree"
 )
 
 func (d *Daemon) isGraphTicket(t *ticket.Ticket) bool {
@@ -90,6 +92,9 @@ func (d *Daemon) overrideWorkflowStageLocked(cfg *config.Config, repo app.Mutati
 	}
 	if t.Kind == ticket.KindEpic {
 		return false, fmt.Errorf("%w: cannot override an epic's stage", web.ErrInvalidState)
+	}
+	if t.GraphState != nil && t.GraphState.PendingDeployment != nil {
+		return false, fmt.Errorf("%w: deployment wait registration is pending; use Retry or workflow-restart", web.ErrInvalidState)
 	}
 	if err := d.checkWorkflowOverrideStoppedLocked(cfg, st); err != nil {
 		return false, err
@@ -267,9 +272,92 @@ func (d *Daemon) retryTicketRequest(ctx context.Context, id string, explicit boo
 			return fmt.Errorf("%w: %w", app.ErrInvalidState, err)
 		}
 		write.expect(st)
-		return d.prepareWorkflowRunLocked(cfg, scoped, st, true)
+		if err := d.prepareWorkflowRunLocked(cfg, scoped, st, true); err != nil {
+			return err
+		}
+		return d.prepareDeploymentRetryLocked(cfg, st)
 	})
 	return mapAppError(err)
+}
+
+func (d *Daemon) prepareDeploymentRetryLocked(cfg *config.Config, st *app.StoredTicket) error {
+	t := st.Ticket
+	s := t.GraphState
+	if s == nil || s.PendingDeployment == nil {
+		return nil
+	}
+	if err := d.checkWorkflowOverrideStoppedLocked(cfg, st); err != nil {
+		return err
+	}
+	graph, err := validatedWaitGraph(cfg, t)
+	if err != nil {
+		return fmt.Errorf("%w: %w", app.ErrInvalidState, err)
+	}
+	node := savedDeploymentDestination(graph, t)
+	if node == nil || d.claimedElsewhere(t) {
+		return fmt.Errorf("%w: cannot verify the saved transition to deployment wait %q", app.ErrInvalidState, t.Stage)
+	}
+	// The history used to verify the route must still be current after Git returns.
+	st.GuardFile = true
+	w, err := d.armControlWait(t, node, s)
+	if err != nil {
+		return fmt.Errorf("%w: arm deployment wait %q: %w", app.ErrInvalidState, t.Stage, err)
+	}
+	if err := validateDeploymentCheckout(cfg, t, w); err != nil {
+		return fmt.Errorf("%w: %w", app.ErrInvalidState, err)
+	}
+	// Retry re-arms this wait and increments the revision in the same save.
+	w.Disarmed = true
+	s.Wait, s.PendingDeployment = w, nil
+	return t.SetField("graph_state", s)
+}
+
+func validateDeploymentCheckout(cfg *config.Config, t *ticket.Ticket, w *ticket.WorkflowWait) error {
+	p := t.GraphState.PendingDeployment
+	expected := worktree.Checkout{Repository: p.Repository, Path: p.Worktree, Branch: p.Branch}
+	actual := worktree.Checkout{Repository: w.Repository, Path: launchWorktreePath(w.Worktree), Branch: w.Branch}
+	if t.Branch != p.Branch || actual != expected {
+		return fmt.Errorf("restore branch %q in the original worktree %q before Retry", p.Branch, p.Worktree)
+	}
+	recorded, err := readTicketCheckout(cfg, t.ID)
+	if err != nil {
+		return fmt.Errorf("read ticket checkout: %w", err)
+	}
+	if recorded == nil || *recorded != expected {
+		return errors.New("the recorded ticket checkout does not match the completed run")
+	}
+	return worktree.CheckBranch(expandTilde(t.Path), w.Worktree, w.Branch)
+}
+
+func savedDeploymentDestination(graph *config.WorkflowGraph, t *ticket.Ticket) *config.WorkflowNode {
+	s := t.GraphState
+	p := s.PendingDeployment
+	if t.Status != ticket.StatusPaused || s.Wait != nil || s.Continuation || s.Revision == 0 || p.NodeID != t.Stage || len(t.History) == 0 {
+		return nil
+	}
+	last := len(t.History) - 1
+	h := t.History[last]
+	if t.IsImportedHistory(last) || h.Kind != "" || h.WorkflowExecutionID != s.ExecutionID || h.DefinitionFingerprint != s.DefinitionFingerprint ||
+		h.InvocationID != p.InvocationID || h.RunOutcome == ticket.RunOutcomeComplete && h.ExitCode != 0 {
+		return nil
+	}
+	// Replay only the pure graph traversal. Different ports can lead to the
+	// same wait, including through conditions and loops in this revision.
+	before := &ticket.GraphState{Version: s.Version, ExecutionID: s.ExecutionID, DefinitionFingerprint: s.DefinitionFingerprint,
+		Visit: s.Visit, VisitID: s.VisitID, Revision: s.Revision - 1, LoopCounts: p.LoopCountsBefore}
+	after := pipeline.AdvanceGraph(graph, h.Stage, before, &pipeline.GraphCompletion{
+		NodeID: h.Stage, VisitID: h.NodeVisitID, InvocationID: h.InvocationID, Outcome: string(h.RunOutcome),
+		ExitCode: h.ExitCode, Verdict: h.Verdict, Port: p.ActionPort,
+	})
+	first := len(s.Transitions)
+	for first > 0 && s.Transitions[first-1].Revision == s.Revision {
+		first--
+	}
+	if after.Wait == nil || after.Wait.Mode != "deployment" || after.Stage != t.Stage || !reflect.DeepEqual(after.State.LastResult, s.LastResult) ||
+		!reflect.DeepEqual(after.Edges, s.Transitions[first:]) || !maps.Equal(after.State.LoopCounts, s.LoopCounts) {
+		return nil
+	}
+	return after.Wait
 }
 
 func (d *Daemon) settleOpenWorkflowInvocation(ctx context.Context, id string) error {

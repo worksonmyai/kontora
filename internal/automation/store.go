@@ -968,14 +968,19 @@ func (s *Store) allocate(id, trigger, requestID string, scheduledFor, next, now 
 	}
 	input := compactInput(decision.Input)
 	receiptKey, prior, found := lookupAllocationReceipt(s.state.Receipts, id, trigger, requestID, opts.Plugin, scheduledFor)
+	d, ok := s.state.Definitions[id]
 	if found {
 		run := s.state.Runs[runKey(id, prior.N)]
 		if prior.Trigger != trigger || !prior.ScheduledFor.Equal(scheduledFor) || !equalInput(run.Input, input) {
 			return Run{}, false, ErrConflict
 		}
+		if trigger == "schedule" && ok && d.replayedDueSlot(scheduledFor, next, now) {
+			if err := s.setNextLocked(d, next); err != nil {
+				return Run{}, false, err
+			}
+		}
 		return cloneRun(run), true, nil
 	}
-	d, ok := s.state.Definitions[id]
 	if !ok || d.Deleted {
 		return Run{}, false, ErrNotFound
 	}
@@ -1210,6 +1215,15 @@ func (s *Store) SetNext(id string, next time.Time) error {
 	if !ok || d.Deleted {
 		return ErrNotFound
 	}
+	return s.setNextLocked(d, next)
+}
+
+// After a clock rollback, re-enabling a schedule can select a slot we already accepted.
+func (d storedDefinition) replayedDueSlot(slot, next, now time.Time) bool {
+	return !d.Deleted && d.Spec.Enabled && d.Next.Equal(slot) && !slot.After(now) && next.After(now)
+}
+
+func (s *Store) setNextLocked(d storedDefinition, next time.Time) error {
 	if d.Spec.Schedule == "" || !validInstant(next) {
 		return validation("invalid next cursor")
 	}
@@ -1222,7 +1236,7 @@ func (s *Store) SetNext(id string, next time.Time) error {
 	d.Next = next.UTC()
 	st := s.beginUpdate()
 	st.Definitions = maps.Clone(st.Definitions)
-	st.Definitions[id] = d
+	st.Definitions[d.ID] = d
 	return s.commit(st)
 }
 

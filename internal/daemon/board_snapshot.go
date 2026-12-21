@@ -25,12 +25,14 @@ type boardRecord struct {
 	release           *pluginReleaseFacts
 	filePath          string
 	annotationPending bool
+	hasGraphState     bool
 }
 
 func newBoardEntry(ts *ticketState) boardEntry {
 	t := ts.ticket
 	r := &boardRecord{card: app.NewBoardRecord(t), supervisor: supervisorInfo(t), filePath: ts.filePath,
-		annotationPending: t.AnnotationReturnStatus != "", today: newBoardTodayEvidence(t), release: newPluginReleaseFacts(t)}
+		annotationPending: t.AnnotationReturnStatus != "", hasGraphState: t.GraphState != nil,
+		today: newBoardTodayEvidence(t), release: newPluginReleaseFacts(t)}
 	if t.Parent != "" {
 		r.parent = &web.TicketRef{ID: t.Parent}
 	}
@@ -293,6 +295,9 @@ func (s *boardSnapshot) candidates(yield func(*boardCandidate) bool) {
 		_, reserved := s.reservations[v.ID]
 		c = boardCandidate{info: info, source: "primary", machine: s.machine, primary: r,
 			basename: project.basename, reserved: reserved}
+		if r.hasGraphState {
+			c.graph = s.cfg.Pipelines[v.Pipeline].Graph
+		}
 		if !yield(&c) {
 			return
 		}

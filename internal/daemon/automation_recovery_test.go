@@ -9,12 +9,15 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/worksonmyai/kontora/internal/automation"
+	"github.com/worksonmyai/kontora/internal/process"
+	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/tmux"
 )
 
@@ -135,6 +138,132 @@ func TestAutomationRecoveryCapacityBeyondLimit(t *testing.T) {
 	assert.Empty(t, d.recoveredReservations)
 	d.mu.Unlock()
 	assert.Empty(t, d.automationExecutions)
+}
+
+func TestAutomationRecoveryPreservesTicketSlot(t *testing.T) {
+	_, d, def, _ := automationFixture(t)
+	run := recoveryAllocate(t, d, def.ID, "interrupted", "recovery_required")
+	// The old recovery key is a valid ID for a hand-edited ticket.
+	id := fmt.Sprintf("automation-recovery:%s:%d:%s", run.AutomationID, run.N, run.InvocationID)
+	require.True(t, ticket.IsSafeID(id))
+	assert.False(t, ticket.IsSafeID(automationRecoveryKey(run)))
+	d.mu.Lock()
+	d.reserveRecoveredExecutionLocked(&ticket.Ticket{ID: id})
+	d.mu.Unlock()
+
+	d.recoverAutomationRun(run)
+	assert.Equal(t, 2, poolUsed(d, d.sem), "both unresolved executions need slots")
+	run = recoveryArtifact(t, d, run, recoveryAbsentTmux(t))
+	d.recoverAutomationRun(run)
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	require.Equal(t, 1, d.sem.used)
+	d.releaseRecoveredExecutionLocked(id)
+	require.Zero(t, d.sem.used)
+}
+
+func TestAutomationRecoveryReleasesDispatchSlot(t *testing.T) {
+	_, d, def, now := automationFixture(t)
+	def.Workspace, def.Overlap = "repo", "queue"
+	def, err := d.UpdateAutomation(def.ID, def.Revision, def.Spec)
+	require.NoError(t, err)
+	d.sem.limit = 1
+	first, err := d.RunAutomation(def.ID, "first", nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { d.releaseAutomationRepoLock(first) })
+	next, err := d.RunAutomation(def.ID, "next", nil)
+	require.NoError(t, err)
+	require.Equal(t, "queued", next.Phase)
+
+	id, _, _, inspections := terminalInspectionStub(t, true, false)
+	started := make(chan string, 2)
+	d.runner = func(ctx context.Context, p RunnerParams) (process.Result, error) {
+		invocation := p.Env["KONTORA_INVOCATION_ID"]
+		if invocation == first.InvocationID {
+			assert.NoError(t, p.OnWindowCreated(id))
+		}
+		p.OnReady()
+		started <- invocation
+		if invocation == first.InvocationID {
+			return process.Result{}, process.ErrTerminationUncertain
+		}
+		<-ctx.Done()
+		return process.Result{Termination: process.TerminationProcessGroupGone}, ctx.Err()
+	}
+	awaitStart := func(run automation.Run) {
+		t.Helper()
+		select {
+		case invocation := <-started:
+			require.Equal(t, run.InvocationID, invocation)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("run #%d did not start", run.N)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	var dispatcher, workers sync.WaitGroup
+	dispatcher.Go(func() { d.dispatch(ctx, &workers) })
+	defer func() { cancel(); dispatcher.Wait(); workers.Wait() }()
+	awaitStart(first)
+	workers.Wait()
+	require.Equal(t, 1, poolUsed(d, d.sem))
+
+	stopFirst := func() automation.Run {
+		t.Helper()
+		_, err := d.StopAutomation(def.ID, first.N)
+		require.NoError(t, err)
+		d.background.Wait()
+		saved, err := d.automationStore.GetRun(def.ID, first.N)
+		require.NoError(t, err)
+		return saved
+	}
+	require.Equal(t, "recovery_required", stopFirst().Phase)
+	require.Positive(t, inspectionCount(t, inspections))
+	require.Equal(t, 1, poolUsed(d, d.sem), "failed confirmation must retain the original slot")
+	terminalInspectionStub(t, false, false)
+	stopped := stopFirst()
+	require.Equal(t, "terminal", stopped.Phase)
+	require.Equal(t, "tmux_window_gone", stopped.Termination)
+	require.Zero(t, poolUsed(d, d.sem))
+
+	require.NoError(t, d.automationTick(now))
+	awaitStart(next)
+	require.Equal(t, 1, poolUsed(d, d.sem))
+	require.Equal(t, stopped, stopFirst())
+	d.recoverAutomationRun(first)
+	require.Equal(t, 1, poolUsed(d, d.sem), "repeated recovery must not release the next run's slot")
+	_, err = d.StopAutomation(def.ID, next.N)
+	require.NoError(t, err)
+	workers.Wait()
+	require.Zero(t, poolUsed(d, d.sem))
+}
+
+func TestAutomationRecoveryRetainsSlotOnFailedSave(t *testing.T) {
+	_, d, def, _ := automationFixture(t)
+	run := recoveryAllocate(t, d, def.ID, "interrupted", "recovery_required")
+	run = recoveryArtifact(t, d, run, recoveryAbsentTmux(t))
+	setStart := func(start time.Time) automation.Run {
+		t.Helper()
+		saved, err := d.automationStore.UpdateRun(def.ID, run.N, func(r *automation.Run) error {
+			r.StartedAt = start
+			return nil
+		})
+		require.NoError(t, err)
+		return saved
+	}
+	// The store rejects a terminal run if the clock moved back past its start time.
+	future := setStart(run.StartedAt.Add(time.Hour))
+	d.recoverAutomationRun(future)
+	saved, err := d.automationStore.GetRun(def.ID, run.N)
+	require.NoError(t, err)
+	require.Equal(t, future, saved)
+	require.Equal(t, 1, poolUsed(d, d.sem))
+
+	d.recoverAutomationRun(setStart(run.StartedAt))
+	saved, err = d.automationStore.GetRun(def.ID, run.N)
+	require.NoError(t, err)
+	require.Equal(t, "terminal", saved.Phase)
+	require.Zero(t, poolUsed(d, d.sem))
 }
 
 func TestAutoStaleRecovery(t *testing.T) {

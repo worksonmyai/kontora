@@ -949,8 +949,8 @@ On a durable graph wait, disarms progress without resetting its deadline.
 
 ## kontora retry
 
-`kontora retry TICKET_ID` — reset an initialized ticket to `todo` with the
-attempt counter cleared. Refused for `in_progress`, `todo`, `archived`, passive
+For legacy execution, `kontora retry TICKET_ID` resets an initialized ticket to
+`todo` and clears the attempt counter. Refused for `in_progress`, `todo`, `archived`, passive
 epics, and your own ticket.
 
 Graph retry preserves execution and visit identity and loop counts. A new launch
@@ -959,10 +959,20 @@ eligible wait without resetting its deadline or bypassing release conditions.
 At a paused command condition, retry reruns only the command with the same producer evidence.
 Check the pause reason and `<logs_dir>/<id>/conditions/<node>.<evaluation_id>.log`.
 
-Use **Retry** or **Run again** in the dashboard, or send `kontora retry` to the
-running daemon with `--url` or `KONTORA_URL`. The daemon handles cleanup as part
-of the request. If the previous work is still active or termination is uncertain,
-the daemon reports the blocker and refuses replacement.
+A detached `HEAD` can prevent Kontora from registering a deployment wait after
+an agent stage completes. If registration fails, the ticket pauses at the deployment
+node. Kontora saves the cause in `last_error` and keeps the completed run and its
+outputs in `history`. It records no wait or required commit.
+
+Restore the expected branch in the ticket's worktree, then send `kontora retry TICKET_ID`
+to the running daemon. The daemon verifies the checkout and registers the wait for
+its `HEAD` commit without rerunning the agent. Neither offline retry nor
+`kontora move TICKET_ID todo` can register the wait.
+
+For interrupted runs, use **Retry** or **Run again** in the dashboard, or send
+`kontora retry` to the running daemon with `--url` or `KONTORA_URL`.
+The daemon handles cleanup as part of the request. If the previous work is still
+active or termination is uncertain, the daemon reports the blocker and refuses replacement.
 
 If the daemon lock blocks a local retry, `kontora retry` verifies that the
 local daemon serves the same board before sending the request. If verification

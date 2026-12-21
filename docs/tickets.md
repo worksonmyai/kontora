@@ -713,7 +713,7 @@ These are set and updated by the daemon as the ticket progresses through its pip
 | `branch` | Git worktree branch. Set it before pickup to choose the name. If empty, the default is `<prefix>/<title-slug>-<ticket-id>`; [`branch_naming`](configuration.md#branch-naming) mode `off` uses `<prefix>/<ticket-id>`. The daemon stores a slug name before worktree creation and stores the ID-derived name after worktree creation succeeds. |
 | `history` | List of completed stage records. |
 | `imported_history_count` | Number of history entries imported by Claim. Imported rows never use local artifact or cost enrichment. |
-| `last_error` | Error message from the last failed stage run. |
+| `last_error` | Error message from a failed run or a workflow error, such as a failure to register a deployment wait. |
 | `summary` | Summary of the stage run that ended most recently: the text the agent wrote with `kontora summary`, or its final session message as a fallback. Cleared when a new stage starts; each stage keeps its own copy on its `history` entry. |
 | `final_summary` | Summary of the whole ticket. A successful terminal run with [`final_outcome: true`](configuration.md#final-outcomes) can supply it directly. Otherwise, a background pass can write it after a successful pipeline exit or successful Plannotator rework on a legacy pipeline. A new run clears the field. |
 | `follow_up` | The ticket and delivery a linked follow-up continues, and the key of the confirmed preview. See [Continue work from a ticket](#continue-work-from-a-ticket). |
@@ -810,8 +810,8 @@ executable node visit, and `loop_counts` tracks each loop's consumed allowance.
 Saved `node_templates` and `loop_limits` describe the execution's configuration,
 not the latest configuration. Older evidence without saved limits shows `unknown`
 until admission verifies the matching configuration.
-Retry repeats the same executable visit with a fresh physical invocation; it
-keeps execution identity, visit identity and loop counts. To retry from an
+At an executable node, Retry repeats the same visit with a fresh invocation.
+It keeps execution identity, visit identity and loop counts. To retry from an
 `end` node, first use `kontora set-stage TICKET_ID NODE_ID` to select an
 executable node. The selection records a new visit without running it.
 
@@ -987,6 +987,18 @@ If a probe was interrupted, the daemon confirms it stopped before Retry can
 re-arm the wait or Restart can replace the execution. A cancelled wait stays
 cancelled. Neither Pause nor an expired deadline proves that a probe stopped.
 Changed effective configuration blocks progress without resetting saved timestamps.
+
+A detached `HEAD` can prevent Kontora from registering a deployment wait after
+an agent stage completes. If registration fails, the ticket pauses with `stage`
+set to the deployment node. Kontora saves the cause in `last_error` and keeps the
+completed run and its outputs in `history`. `graph_state.pending_deployment`
+identifies the completed invocation, its route and the original checkout.
+There is no `graph_state.wait` or required commit yet.
+
+Restore the expected branch in the ticket's worktree, then use
+[Retry](cli.md#kontora-retry-ticket_id) with the daemon running. The daemon verifies
+the checkout and registers the wait for its `HEAD` commit without rerunning the
+agent. Neither offline retry nor moving the ticket to `todo` can register the wait.
 
 Human release requires the inspected ticket, execution ID, wait ID, revision,
 a stable request ID, and a reason. Both [release forms](cli.md#kontora-release)

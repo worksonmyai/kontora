@@ -191,6 +191,9 @@ func workflowPickupCursor(t *ticket.Ticket, graph *config.WorkflowGraph, fingerp
 	if t.InvocationID != "" {
 		return nil, "", errors.New("previous workflow invocation has not been resolved")
 	}
+	if state.PendingDeployment != nil {
+		return nil, "", errors.New("deployment wait registration is pending; restore the expected checkout and use Retry")
+	}
 	if state.DefinitionFingerprint != fingerprint {
 		// Wait journals and releases are matched by fingerprint.
 		if state.Wait != nil {
@@ -790,7 +793,7 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 			h.Check = capture
 		}
 		appendRunHistory(current, run, p.agentName, node.ID, p.run)
-		if err := d.finishControlAdvance(current, after); err != nil {
+		if err := d.finishStageAdvance(current, after, run); err != nil {
 			return err
 		}
 		_ = current.SetField("attempt", 0)
@@ -817,6 +820,22 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 		return
 	}
 	d.completeFinalization(rec, saved)
+}
+
+func (d *Daemon) finishStageAdvance(current *ticket.Ticket, after pipeline.GraphAdvance, run agentRun) error {
+	err := d.finishControlAdvance(current, after)
+	if _, ok := errors.AsType[*waitArmingError](err); !ok || after.Wait == nil || after.Wait.Mode != "deployment" {
+		return err
+	}
+	// The stage finished. Retry must register the destination without repeating it.
+	rec := run.Execution
+	after.State.PendingDeployment = &ticket.DeploymentRegistration{
+		NodeID: after.Wait.ID, InvocationID: rec.Invocation.ID, ActionPort: run.ActionPort,
+		Repository: rec.RepoCommonDir, Worktree: launchWorktreePath(rec.Worktree), Branch: rec.Branch,
+		LoopCountsBefore: maps.Clone(rec.GraphBefore.LoopCounts),
+	}
+	after.Reason = fmt.Sprintf("%v. Restore the expected checkout and use Retry to register the deployment wait.", err)
+	return installGraphAdvance(current, after)
 }
 
 func applyGraphPauseReason(after *pipeline.GraphAdvance, run *agentRun) {

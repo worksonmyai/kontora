@@ -68,6 +68,27 @@ func newRegistry(t *testing.T, logsDir string, rec *metrics.Recorder) *Registry 
 	return r
 }
 
+func TestPluginStatusSubscriptions(t *testing.T) {
+	d := pluginwire.Descriptor{
+		Name: "provider", APIVersion: 2, Events: []string{"status_changed"},
+		Subscriptions: []pluginwire.SubscriptionDescriptor{
+			{ID: "observe", Event: "note_added", Timeout: "1s"},
+			{ID: "save", Event: "ticket_created", Durable: true},
+		},
+	}
+	s := Status{Name: "ci"}
+	s.SetTypes(d)
+	require.Equal(t, []string{"status_changed"}, s.Events)
+	require.Equal(t, []SubscriptionStatus{
+		{ID: "ci/observe", Event: "note_added"},
+		{ID: "ci/save", Event: "ticket_created", Durable: true},
+	}, s.Subscriptions)
+	require.Equal(t, "observe", d.Subscriptions[0].ID)
+	s.SetTypes(pluginwire.Descriptor{})
+	require.Empty(t, s.Events)
+	require.Empty(t, s.Subscriptions)
+}
+
 func TestActionDispatch(t *testing.T) {
 	const script = `
 local k = require('kontora')

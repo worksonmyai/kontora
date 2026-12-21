@@ -11,7 +11,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/worksonmyai/kontora/internal/automation"
+	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/event"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/web"
 )
@@ -74,6 +76,117 @@ plugins:
 		require.False(t, acceptsPluginEvent(name, added))
 	}
 	require.True(t, acceptsPluginEvent("observer", added))
+}
+
+func TestPluginTriggerChainPluginWait(t *testing.T) {
+	for _, tc := range []struct {
+		name                          string
+		operator, restart, agentEntry bool
+	}{
+		{name: "plugin"},
+		{name: "plugin after restart", restart: true},
+		{name: "operator", operator: true},
+		{name: "operator after restart", operator: true, restart: true},
+		{name: "plugin with agent entry", agentEntry: true},
+		{name: "operator before pickup", operator: true, agentEntry: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.cfg.TmuxSession = "kontora-test-" + newSessionID()
+			h.cfg.AutoPickUp = new(false)
+			h.cfg.PluginsDir = t.TempDir()
+			h.cfg.Plugins = make(map[string]config.Plugin)
+			configurePluginWait(h, "checks/build", "{}", nil)
+			if tc.agentEntry {
+				graph := h.cfg.Pipelines["plugin"].Graph
+				graph.Entry = "build"
+				graph.Nodes = append(graph.Nodes, config.WorkflowNode{
+					ID: "build", Type: "agent", Agent: "agent1", Stage: "step2", Completion: config.WorkflowCompletionExitCode,
+				})
+				graph.Edges = append(graph.Edges, conditionTestEdge("build", "complete", "checks"))
+			}
+			for name, extra := range map[string]string{
+				"starter": `commands={{id='start',label='Start',scope='ticket',run=function(i)
+  k.tickets.run{id=i.ticket_id,source=i.source,revision=i.revision,request_id=i.request_id}
+  return {}
+end}},`,
+				"checks": `waits={{mode='build',ports={'pass','fail'},default_poll='1m',probe=function(i)
+  local t=k.tickets.get(i.ticket_id)
+  k.tickets.note{id=t.id,source=t.source,revision=t.revision,request_id=i.wait_id,text='checking'}
+  return {summary='checked'}
+end}},`,
+				"observer": "",
+			} {
+				path := writePluginEventScript(t, fmt.Sprintf(`local k=require('kontora')
+return k.plugin{name=%q,api_version=2,permissions={'tickets.read','tickets.write','tickets.run'},%s
+ subscriptions={{id='notes',event='note_added',durable=true,handle=function(i) assert(i.event.via_plugin) end}}}`, name, extra))
+				h.cfg.Plugins[name] = config.Plugin{Package: path, Grants: []string{"tickets.read", "tickets.write", "tickets.run"}}
+			}
+			start := func() *Daemon {
+				d := startPluginWaitTestDaemon(t, h)
+				require.NoError(t, d.openPluginJournal(h.tasksDir))
+				return d
+			}
+			d := start()
+			const id = pluginWaitTestID
+			seedPluginEventTicket(h, d, id, h.taskMD(id, "open", "plugin"))
+			catalog, err := d.PluginCatalog(t.Context(), id)
+			require.NoError(t, err)
+			res, err := d.RunPlugin(t.Context(), pluginwire.CommandRequest{
+				Command: "starter/start", Board: catalog.Board, Source: "primary", Ticket: id,
+				Revision: catalog.Revision, TargetRevision: catalog.TargetRevision, RequestID: "start",
+			})
+			require.NoError(t, err)
+			require.Equal(t, "complete", res.Status, "%+v", res.Error)
+			if tc.agentEntry {
+				require.Nil(t, h.readTask(id+".md").GraphState)
+			} else {
+				d.runTicket(t.Context(), id)
+			}
+			require.Equal(t, []string{"plugin:starter"}, h.readTask(id+".md").RunTriggerChain())
+			chain := []string{"plugin:starter", "plugin:checks"}
+			want := []string{"observer/notes"}
+			if tc.operator {
+				require.NoError(t, d.WorkflowRestart(id))
+				require.Empty(t, h.readTask(id+".md").RunTriggerChain())
+				require.Empty(t, d.tickets[id].triggerChain)
+				chain = []string{"plugin:checks"}
+				want = append(want, "starter/notes")
+			}
+			if tc.agentEntry {
+				require.Equal(t, ticket.StatusTodo, h.readTask(id+".md").Status)
+				d.runTicket(t.Context(), id)
+			}
+			if tc.restart {
+				d.background.Wait()
+				require.NoError(t, d.pluginRuntime.Load().Close(t.Context()))
+				d = start()
+				require.NoError(t, d.initialScan(h.tasksDir))
+			}
+			d.reconcileWorkflowWaits(t.Context())
+			d.background.Wait()
+			require.Equal(t, "checked", h.readTask(id+".md").GraphState.Wait.Output)
+			for range want {
+				item, ok, err := d.pluginJournal.Claim(time.Now())
+				require.NoError(t, err)
+				require.True(t, ok)
+				require.Equal(t, event.NoteAdded, item.Event.Kind)
+				require.Equal(t, "checks", item.Event.Plugin)
+				require.Equal(t, chain, item.Event.TriggerChain)
+				d.deliverPluginEvent(t.Context(), item)
+			}
+			rows, err := d.PluginDeliveries(t.Context())
+			require.NoError(t, err)
+			var got []string
+			for _, row := range rows {
+				require.Equal(t, rows[0].EventID, row.EventID)
+				require.Equal(t, "acked", row.State)
+				require.Equal(t, 1, row.Attempts)
+				got = append(got, row.Subscription)
+			}
+			require.ElementsMatch(t, want, got)
+		})
+	}
 }
 
 func TestPluginTriggerChainStageHook(t *testing.T) {

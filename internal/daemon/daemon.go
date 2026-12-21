@@ -3711,11 +3711,17 @@ func (d *Daemon) setTicketState(id string, t *ticket.Ticket, path string) {
 	d.rederiveParentEpicLocked(t, epicPluginChange{})
 }
 
+// A restart can leave the ticket paused at a wait or todo before the first pickup.
+func startsWorkflowExecution(before, after *ticket.Ticket) bool {
+	return after.GraphState != nil && (before.GraphState == nil || before.GraphState.ExecutionID != after.GraphState.ExecutionID)
+}
+
 // replaceTicketStateLocked reports when an existing row leaves Archive. Its
 // membership is based on stored status, not archive metadata or board visibility.
 func (d *Daemon) replaceTicketStateLocked(id string, next *ticketState) *ticketState {
 	prev := d.tickets[id]
-	if prev != nil && len(next.triggerChain) == 0 && prev.ticket.Status == next.ticket.Status && continuesTicketRun(next.ticket) {
+	if prev != nil && len(next.triggerChain) == 0 && prev.ticket.Status == next.ticket.Status &&
+		continuesTicketRun(next.ticket) && !startsWorkflowExecution(prev.ticket, next.ticket) {
 		next.triggerChain = prev.triggerChain
 	}
 	d.installTicketLocked(id, next)

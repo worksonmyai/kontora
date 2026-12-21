@@ -455,7 +455,7 @@ func (d *Daemon) commitWorkflowRestartLocked(cfg *config.Config, repo app.Mutati
 		}
 		return err
 	}
-	for _, field := range []string{"invocation_id", "started_at", "completed_at", "summary", "final_summary", "last_log"} {
+	for _, field := range []string{"invocation_id", "started_at", "completed_at", "summary", "final_summary", "last_log", ticket.FieldRunTrigger} {
 		if err := t.DeleteField(field); err != nil {
 			return err
 		}

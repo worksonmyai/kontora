@@ -119,6 +119,10 @@ func TestQueueOverflowAndReload(t *testing.T) {
 	}
 	require.Equal(t, QueueStats{Dropped: 2, LastQueueDelay: before.LastQueueDelay, HasQueueDelay: true}, b.QueueStats("slow"))
 	require.Zero(t, b.Dropped("fast"))
+	snapshot := b.QueueStatsSnapshot()
+	require.Equal(t, map[string]QueueStats{"slow": b.QueueStats("slow"), "fast": b.QueueStats("fast")}, snapshot)
+	delete(snapshot, "slow")
+	require.EqualValues(t, 2, b.Dropped("slow"))
 
 	slow.Handle = func(_ context.Context, e Event) error { newOut <- e.ID; return nil }
 	b.SetConsumers([]Consumer{slow, fast})
@@ -129,7 +133,10 @@ func TestQueueOverflowAndReload(t *testing.T) {
 	b.Publish(Event{ID: "after-reload", Kind: WorktreeRemoved})
 	require.Equal(t, "after-reload", receive(t, newOut))
 	b.SetConsumers([]Consumer{fast})
-	require.EqualValues(t, 2, b.Dropped("slow"))
+	removed := b.QueueStatsSnapshot()
+	require.EqualValues(t, 2, removed["slow"].Dropped)
+	b.SetConsumers([]Consumer{slow, fast})
+	require.Equal(t, removed, b.QueueStatsSnapshot())
 	b.Stop()
 	require.Equal(t, map[string]int64{"slow:dropped": 2, "slow:ok": 65, "slow:error": 1, "fast:ok": 1}, results)
 }

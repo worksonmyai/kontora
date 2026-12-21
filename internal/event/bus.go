@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"log/slog"
+	"maps"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -277,6 +278,13 @@ func (b *Bus) QueueStats(name string) QueueStats {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.stats[name]
+}
+
+// QueueStatsSnapshot includes observations for consumers removed by a reload.
+func (b *Bus) QueueStatsSnapshot() map[string]QueueStats {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return maps.Clone(b.stats)
 }
 
 func (b *Bus) recordDequeue(ctx context.Context, name string, enqueued time.Time) bool {

@@ -49,11 +49,18 @@ type Status struct {
 	EventsDropped int64    `json:"events_dropped"`
 	Grants        []string `json:"grants,omitempty"`
 
-	ActiveRuntime            *RuntimeIdentity `json:"active_runtime,omitempty"`
-	ReloadError              *ReloadError     `json:"reload_error,omitempty"`
-	CallbackFailures         int64            `json:"callback_failures"`
-	LastRegistryQueueDelayMS *float64         `json:"last_registry_queue_delay_ms,omitempty"`
-	LastEventQueueDelayMS    *float64         `json:"last_event_queue_delay_ms,omitempty"`
+	Subscriptions            []SubscriptionStatus `json:"subscriptions,omitempty"`
+	ActiveRuntime            *RuntimeIdentity     `json:"active_runtime,omitempty"`
+	ReloadError              *ReloadError         `json:"reload_error,omitempty"`
+	CallbackFailures         int64                `json:"callback_failures"`
+	LastRegistryQueueDelayMS *float64             `json:"last_registry_queue_delay_ms,omitempty"`
+	LastEventQueueDelayMS    *float64             `json:"last_event_queue_delay_ms,omitempty"`
+}
+
+type SubscriptionStatus struct {
+	ID      string `json:"id"`
+	Event   string `json:"event"`
+	Durable bool   `json:"durable"`
 }
 
 type RuntimeIdentity struct {
@@ -73,6 +80,10 @@ type ReloadError struct {
 func (s *Status) SetTypes(d pluginwire.Descriptor) {
 	s.ChannelTypes, s.WaitModes, s.Actions = nil, nil, nil
 	s.Events = slices.Clone(d.Events)
+	s.Subscriptions = nil
+	for _, sub := range d.Subscriptions {
+		s.Subscriptions = append(s.Subscriptions, SubscriptionStatus{ID: s.Name + "/" + sub.ID, Event: sub.Event, Durable: sub.Durable})
+	}
 	for _, ch := range d.ChannelTypes {
 		s.ChannelTypes = append(s.ChannelTypes, s.Name+"/"+ch.Type)
 	}
@@ -146,7 +157,7 @@ type Registry struct {
 	metrics  *metrics.Recorder
 
 	hostFactory func(string) pluginwire.Host
-	eventStats  func(string) event.QueueStats
+	eventStats  func() map[string]event.QueueStats
 
 	mu                   sync.Mutex
 	entries              map[string]*entry
@@ -177,7 +188,7 @@ func (r *Registry) SetHostFactory(factory func(string) pluginwire.Host) {
 	r.hostFactory = factory
 }
 
-func (r *Registry) SetEventStats(stats func(string) event.QueueStats) {
+func (r *Registry) SetEventStats(stats func() map[string]event.QueueStats) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.eventStats = stats
@@ -373,14 +384,17 @@ func (r *Registry) List() []Status {
 	}
 	r.mu.Unlock()
 
+	var queues map[string]event.QueueStats
+	if eventStats != nil {
+		queues = eventStats()
+	}
 	result := make([]Status, 0, len(statuses))
 	for _, name := range slices.Sorted(maps.Keys(statuses)) {
 		status := statuses[name]
 		if status.ReloadError != nil {
 			status.ReloadError = new(*status.ReloadError)
 		}
-		if eventStats != nil && status.ActiveRuntime != nil {
-			stats := eventStats(name)
+		if stats, ok := queues[name]; ok && status.ActiveRuntime != nil {
 			status.EventsDropped = stats.Dropped
 			if stats.HasQueueDelay {
 				status.LastEventQueueDelayMS = delayMillis(stats.LastQueueDelay)

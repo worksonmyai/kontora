@@ -18,7 +18,8 @@ func TestPluginDaemonCommandsWithInvalidDraft(t *testing.T) {
 	dir := t.TempDir()
 	const row = `{"name":"ci","path":"ci.lua","bundled":false,"status":"error","last_error":"bad config",
   "calls":8,"errors":3,"timeouts":1,"state_resets":0,"events_dropped":2,"callback_failures":1,
-  "active_runtime":{"install_id":"runtime1","name":"builds","version":"2","api_version":1,
+  "events":["status_changed"],"subscriptions":[{"id":"ci/observe","event":"note_added","durable":false},{"id":"ci/save","event":"ticket_created","durable":true}],
+  "active_runtime":{"install_id":"runtime1","name":"builds","version":"2","api_version":2,
     "source_sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
   "reload_error":{"message":"bad config","scope":"config"},"last_registry_queue_delay_ms":4.5,"last_event_queue_delay_ms":0}`
 	var reloads atomic.Int32

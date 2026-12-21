@@ -228,11 +228,13 @@ For a quarantine, check the board and provider for the effect and reconcile any 
 The queue delays show where calls waited:
 
 - `last_registry_queue_delay_ms` measures the wait for a busy plugin slot. A call can time out here without reaching Lua.
-- `last_event_queue_delay_ms` measures the wait between accepting a lifecycle event and taking it from the worker queue. The registry can reject a stale event after dequeue.
+- `last_event_queue_delay_ms` measures time in the shared `on` queue. The registry can reject a stale event after dequeue.
 
 Each delay shows the last sample Kontora observed for that queue. The two samples can come from different calls. Kontora omits each delay until it has a sample.
 
-`events` lists the running subscriptions. `events_dropped` counts events rejected by a full queue for that plugin name since the daemon started. Look for `lifecycle events dropped: queue full` or `lifecycle event failed` in the daemon log.
+`events` lists the event names in the active `on` table. `subscriptions` lists active API 2 declarations, for example `{"id":"ci/watch","event":"note_added","durable":false}`. The ID starts with the configured plugin name. `durable: false` means best-effort delivery.
+
+`kontora plugin list` and `kontora plugin inspect` count each delivery that a full `on` or best-effort subscription queue rejects. The `events_dropped` total for that plugin name resets only when the daemon restarts. Removing a subscription, adding it back or switching it to durable delivery keeps earlier drops. Durable failures and retries do not add drops. Look for `lifecycle events dropped: queue full` or `lifecycle event failed` in the daemon log.
 
 `callback_failures` counts errors after a call enters the Lua handler, including invalid results and timeouts after entry. A verified refusal does not count as a failure. The `kontora.plugin.calls` metric still counts registry attempts by outcome, including attempts that fail before Lua starts. The `kontora.plugin.call.duration` metric still measures the whole registry attempt, including the registry wait. It does not include time in the lifecycle worker queue.
 

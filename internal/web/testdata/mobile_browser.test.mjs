@@ -16665,6 +16665,34 @@ test('desktop board never accepts a waiting card over Done', async t => {
   }, { ticket: { status: 'paused', graph_execution: { wait_authority: true, wait: { id: 'wait', kind: 'timer', phase: 'pending' } } } });
 });
 
+test('desktop Show more stays below the scroll hint and in place during ticket updates', async t => {
+  const open = Array.from({ length: 51 }, (_, i) => ticket(`kon-row${i}`, `Open ${i}`, { status: 'open' }));
+  const done = ticket('kon-other', 'Other column', { status: 'done' });
+  await withPage(t, 1600, 'dark', async (page, fixture) => {
+    const column = page.locator('#col-open');
+    const more = page.getByRole('button', { name: 'Show more Open tickets' });
+    await more.hover();
+    const hint = page.locator('.col-more-hint:visible');
+    await expect(hint).toBeVisible();
+    const button = await more.boundingBox();
+    const list = await column.boundingBox();
+    const badge = await hint.boundingBox();
+    assert.ok(badge.y + badge.height <= button.y, 'scroll hint overlaps Show more');
+
+    const refresh = fixture.holdRead('/api/bootstrap', { method: 'POST' });
+    await page.evaluate(row => window.__fixtureSSE.at(-1).emit('ticket_updated', row), { ...done, title: 'Edited' });
+    await expect.poll(() => refresh.claimed).toBe(true);
+    await expect(more).toBeDisabled();
+    assert.deepEqual(await more.boundingBox(), button);
+    assert.deepEqual(await column.boundingBox(), list);
+    await settleRead(page, refresh);
+    await expect(more).toBeEnabled();
+    await more.click();
+    await expect(column.locator('.kt-card')).toHaveCount(open.length);
+    await expect(more).toBeHidden();
+  }, { onlyRecords: true, records: [...open, done] });
+});
+
 test('desktop In progress counts the whole queue across pages and keeps sections in order', async t => {
   const queued = Array.from({ length: 50 }, (_, i) => ticket(`queue-${i}`, `Queued ${i}`, { status: 'todo' }));
   const records = [

@@ -432,8 +432,12 @@ export function kontoraBoardQuery() {
       this.renderBoard(only);
     },
 
+    boardPageCursor(column, group = '') {
+      return this._scopedBoardPages[windowKey(column, group)]?.continue;
+    },
+
     boardHasMore(column, group = '') {
-      return !this.boardQueryDirty && !!this._scopedBoardPages[windowKey(column, group)]?.continue;
+      return !this.boardQueryDirty && !!this.boardPageCursor(column, group);
     },
 
     async showMoreBoardWindow(column, group = '') {

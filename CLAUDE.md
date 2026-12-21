@@ -41,6 +41,8 @@ make test-visual-repeat                  # Repeat every screenshot comparison te
 
 Replace `KONTORA_BROWSER_TEST_FILTER` with a test name or regex. Browser tests use a loopback fixture server and do not need a daemon.
 
+Run the affected browser tests locally in Chromium and WebKit. If the local environment or sandbox prevents WebKit from starting or opening a page, defer WebKit verification to PR CI. Do not retry in the same environment or pause the workflow for this startup failure. Report WebKit as pending in the PR and check the WebKit job for the changed code before merging. Investigate test failures as usual.
+
 For screenshot updates, follow [the visual test workflow](docs/visual-tests.md). Review the candidates under `test-results/visual-candidates/linux-x64-chromium/`. Get human approval before copying the changed PNGs into the baseline directory, then run the check and repeat commands. Allow about 11 minutes for the repeat run on an Arm Mac. Run visual commands one at a time because they share report directories.
 
 ## Architecture

@@ -27,6 +27,7 @@
   --color-edge-card: rgb(var(--edge-card));
   --color-edge-input: rgb(var(--edge-input));
   --color-edge-hover: rgb(var(--edge-hover));
+  --color-edge-strong: rgb(var(--edge-strong));
   --color-edge-faint: rgb(var(--edge-faint));
   --color-accent: rgb(var(--accent));
   --color-accent-dim: rgb(var(--accent-dim));
@@ -126,6 +127,7 @@
   --edge-card:44,48,70;
   --edge-input:46,50,72;
   --edge-hover:74,80,116;
+  --edge-strong:118,125,150;
   --edge-faint:69,74,97;
   --accent:139,124,246;
   --accent-dim:111,99,201;
@@ -139,9 +141,9 @@
   --tx-hi:238,240,248;
   --tx-2:201,206,222;
   --tx-3:162,168,188;
-  --tx-4:109,115,137;
+  --tx-4:129,135,157;
   --tx-log:141,147,168;
-  --tx-faint:102,108,131;
+  --tx-faint:109,115,137;
 }
 
 :root[data-theme="light"] {
@@ -158,22 +160,23 @@
   --edge-card:220,223,235;
   --edge-input:205,210,226;
   --edge-hover:154,162,192;
+  --edge-strong:113,121,147;
   --edge-faint:182,188,207;
   --accent:107,91,214;
   --accent-dim:141,128,224;
   --accent-bright:90,73,200;
   --accent-fg:255,255,255;
-  --ok:78,127,31;
-  --warn:160,106,20;
-  --err:199,58,85;
-  --review:122,82,209;
+  --ok:61,105,22;
+  --warn:129,79,8;
+  --err:165,34,62;
+  --review:100,49,196;
   --tx:46,50,66;
   --tx-hi:31,35,48;
   --tx-2:69,74,94;
   --tx-3:97,103,126;
-  --tx-4:138,144,164;
-  --tx-log:109,115,137;
-  --tx-faint:138,144,164;
+  --tx-4:99,105,128;
+  --tx-log:99,105,128;
+  --tx-faint:126,132,154;
 }
 
 /* ?ui=bb in dark: surfaces and text sampled from bb's window so Kontora sits

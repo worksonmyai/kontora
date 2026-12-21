@@ -225,13 +225,18 @@ func TestLuaHostActionScope(t *testing.T) {
 }
 
 func TestLuaHostSetAfterLoad(t *testing.T) {
-	p := loadDaemonHostProbe(t, Options{}, `return { summary = k.tickets.get("target").id }`)
-	host := &fakeLuaHost{result: json.RawMessage(`{"id":"target"}`)}
+	p := loadDaemonHostProbe(t, Options{StateDir: t.TempDir()}, `
+		k.state.set("last", k.tickets.get("target").id)
+		return { summary = k.state.get("last") }`)
+	var changes int
+	host := &stateTestHost{changed: func() { changes++ }}
+	host.result = json.RawMessage(`{"id":"target"}`)
 	p.SetHost(host)
 	result, err := runHostProbe(t, p)
 	require.NoError(t, err)
 	assert.Equal(t, "target", result.Summary)
 	require.Len(t, host.calls, 1)
+	assert.Equal(t, 1, changes)
 }
 
 func loadDaemonHostProbe(t *testing.T, opts Options, body string) *Plugin {

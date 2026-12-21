@@ -158,6 +158,9 @@ func TestReconnectReconcilesListAndOpenDetail(t *testing.T) {
 			case <-time.After(time.Second):
 				t.Fatal("first stream did not terminate")
 			}
+			event = receiveReconcileEvent(t, events)
+			require.Equal(t, remote.SSEDisconnected, event.Type)
+			runReconcileCmd(&m, applyReconcileMsg(&m, taskUpdatedMsg(event)))
 			// The subject changes after the old stream drains, not in the dropped event.
 			changed.Store(true)
 			broker.Broadcast(web.TicketEvent{Type: "ticket_updated", Ticket: current()})

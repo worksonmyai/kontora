@@ -57,6 +57,7 @@ func TestTUIPluginRechecksLocalBoardBeforeDispatch(t *testing.T) {
 	cfg := loadTUIConfig(t, board)
 	cfg.Web.Host, cfg.Web.Port = "127.0.0.1", srv.Listener.Addr().(*net.TCPAddr).Port
 	m := newModel(newSource(cfg))
+	m.pluginEvent(taskUpdatedMsg{Type: remote.SSEConnected})
 	pluginKeys(&m, "x", "enter")
 	require.Contains(t, m.View(), "y run")
 	dispatch := applyReconcileMsg(&m, pluginTestKey("y"))

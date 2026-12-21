@@ -6,6 +6,48 @@ const button = (parent, name) => parent.getByRole('button', { name, exact: true 
 
 export function registerPluginTests(test, withPage) {
   for (const [platform, width] of [['desktop', 1280], ['phone', 390]]) {
+    test(`plugin state updates on ${platform} keep another instance's draft and inspected revision`, async t => {
+      const record = ticket('kon-alpha', 'Alpha');
+      const command = { id: 'ci-extra/refresh', label: 'Refresh checks', scope: 'ticket', confirmation: 'Ask the provider?',
+        fields: [{ name: 'branch', type: 'string', required: true }] };
+      const pluginCatalog = { commands: [command], views: [
+        { id: 'ci/checks', kind: 'ticket_panel', label: 'Checks' },
+        { id: 'ci-extra/checks', kind: 'ticket_panel', label: 'Extra checks', commands: [command.id] },
+      ] };
+      const views = [], runs = [];
+      let changed = false;
+      await withPage(t, width, 'light', async page => {
+        const panel = page.locator('[data-plugin-view="ci/checks"]');
+        const extra = page.locator('[data-plugin-view="ci-extra/checks"]');
+        await expect(panel).toContainText('Pending');
+        await button(extra, command.label).click();
+        const dialog = page.getByRole('dialog', { name: command.label });
+        await dialog.getByRole('textbox').fill('feature');
+        await dialog.getByRole('checkbox').check();
+        changed = true;
+        await page.evaluate(() => window.__fixtureSSE.findLast(s => s.url === '/api/events' && !s.closed)
+          .emit('plugins_updated', { kind: 'state', plugin: 'ci' }));
+        await expect(panel).toContainText('Passed');
+        await expect(dialog.getByRole('textbox')).toHaveValue('feature');
+        await expect(dialog.getByRole('checkbox')).toBeChecked();
+        assert.equal(views.filter(id => id === 'ci-extra/checks').length, 1);
+        await button(dialog, 'Run command').click();
+        await expect(dialog.getByText('Command complete.')).toBeVisible();
+        await expect(extra).toContainText('Updated');
+        assert.equal(views.filter(id => id === 'ci/checks').length, 2);
+        assert.equal(runs.length, 1);
+        assert.equal(runs[0].target_revision, 'ticket-' + record.id);
+        assert.deepEqual(runs[0].args, { branch: 'feature' });
+      }, { hash: '#/t/' + record.id, onlyRecords: true, records: [record], pluginCatalog,
+        pluginView({ view }) {
+          views.push(view);
+          if (view === 'ci/checks') return { components: [{ type: 'text', text: changed ? 'Passed' : 'Pending' }] };
+          return { target_revisions: { [record.id]: changed ? 'different' : 'ticket-' + record.id },
+            components: [{ type: 'text', text: runs.length ? 'Updated' : 'Original' }, { type: 'form', command: command.id }] };
+        },
+        pluginRun(request) { runs.push(request); return { request_id: request.request_id, status: 'complete' }; } });
+    });
+
     test(`plugin views and commands on ${platform} keep the primary ticket and revision`, async t => {
       const phone = platform === 'phone';
       const first = ticket('kon-alpha', 'Alpha');

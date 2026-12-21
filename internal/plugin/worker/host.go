@@ -165,9 +165,6 @@ func stateCall(ctx context.Context, opts lua.Options, allowed map[string]bool, i
 		return nil, errDenied
 	}
 	data, err := opts.AccessState(ctx, req.Op, req.Key, req.Data, req.Previous)
-	if observer, ok := opts.Host.(interface{ PluginStateChanged() }); ok && req.Op != "get" && err == nil {
-		observer.PluginStateChanged()
-	}
 	return []byte(data), err
 }
 

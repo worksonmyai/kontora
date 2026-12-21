@@ -101,7 +101,7 @@ const dialogMarkup = `
           <input type="checkbox" class="mt-1 shrink-0" x-model="pluginDialog.confirmed" :required="!!pluginDialog.command.confirmation">
           <span x-text="pluginDialog.command.confirmation"></span>
         </label>
-        <button type="submit" :disabled="!!pluginDialog.command.confirmation && !pluginDialog.confirmed"
+        <button type="submit" :disabled="!daemonConnected || pluginCatalogPending || (!!pluginDialog.command.confirmation && !pluginDialog.confirmed)"
                 class="min-h-11 rounded-md px-4 bg-accent text-accent-fg disabled:opacity-50">Run command</button>
       </form>
       <p role="status" x-show="pluginDialog.status === 'running'" class="text-tx-2">Waiting for the command result…</p>
@@ -120,9 +120,13 @@ const dialogMarkup = `
 
 function viewTargetCurrent(app, session) {
   const { view, id, target, targetRevision } = session;
-  if (!view || !target) return true;
+  if (!view) return true;
   const binding = viewCommand(app, view, app.pluginModels[view.id], id, target);
-  return binding && binding.targetRevision === targetRevision;
+  return binding && (!target || binding.targetRevision === targetRevision);
+}
+
+function refreshCommand(app, id) {
+  app.pluginRefresh('primary', { kind: 'state', plugin: id.split('/')[0] });
 }
 
 function staleView(app) {
@@ -130,13 +134,14 @@ function staleView(app) {
   app.pluginDialog.confirmed = false;
   app.pluginDialog.fields = [];
   app.pluginDialog.error = 'The ticket or command changed. Check the updated view and confirm the command again.';
-  return app.pluginInvalidate();
+  refreshCommand(app, app.pluginDialog.command.id);
+  return app.pluginSync();
 }
 
 export function kontoraPluginCommands() {
   const receipts = new Map();
   let owner;
-  const current = (app, session) => session === owner && !app._appDestroyed && !app.needsAuth &&
+  const current = (app, session) => session === owner && !session.lookup.signal.aborted && !app._appDestroyed && !app.needsAuth &&
     app._navigationSeq === session.navigation && app.pluginCatalog?.revision === session.revision && app.pluginCatalog?.board === session.board;
   // Keep the ID, never the arguments. A reload can interrupt a write after the
   // daemon accepts it. Opening the same command must not submit another write.
@@ -167,6 +172,19 @@ export function kontoraPluginCommands() {
       this.pluginDialog = null;
     },
 
+    pluginStaleCommand({ instance, ticketID, viewsOnly } = {}) {
+      const dialog = this.pluginDialog;
+      if (!owner || !['loading', 'ready'].includes(dialog?.status)) return;
+      if (instance && owner.id.split('/')[0] !== instance) return;
+      if (ticketID && owner.target !== ticketID) return;
+      if (viewsOnly && !owner.view) return;
+      owner.lookup.abort();
+      dialog.status = 'failed';
+      dialog.confirmed = false;
+      dialog.fields = [];
+      dialog.error = 'Plugin data may be out of date. Wait for a refresh, then open the command again.';
+    },
+
     async pluginOpenCommand(id, ticket, trigger, binding) {
       if (this.pluginDialog || this.needsAuth || this._appDestroyed) return;
       const command = this.pluginCommands(ticket).find(c => c.id === id);
@@ -183,6 +201,7 @@ export function kontoraPluginCommands() {
         status: pending ? 'uncertain' : 'loading', request: pending || '', error: '', result: '' };
       this.pluginCommandOpen = true;
       if (pending) return;
+      if (this.daemonConnected === false || this.pluginCatalogPending) return this.pluginStaleCommand();
       try {
         if (target) {
           const catalog = await pluginRequest('catalog?ticket=' + encodeURIComponent(target), { signal: session.lookup.signal });
@@ -206,7 +225,7 @@ export function kontoraPluginCommands() {
 
     pluginRunCommand() {
       const dialog = this.pluginDialog;
-      if (dialog?.status !== 'ready' || !current(this, owner) || (dialog.command.confirmation && !dialog.confirmed)) return;
+      if (this.daemonConnected === false || this.pluginCatalogPending || dialog?.status !== 'ready' || !current(this, owner) || (dialog.command.confirmation && !dialog.confirmed)) return;
       if (!viewTargetCurrent(this, owner)) return staleView(this);
       let args;
       try { args = commandArgs(dialog.fields); } catch (error) { dialog.error = error.message; return; }
@@ -237,7 +256,10 @@ export function kontoraPluginCommands() {
       dialog.error = '';
       try {
         const response = await pluginRequest(path, { body });
-        if (!current(this, session)) return;
+        if (!current(this, session)) {
+          if (this.pluginCatalog?.board === session.board && response.request_id === dialog.request) refreshCommand(this, session.id);
+          return;
+        }
         if (response.request_id !== dialog.request || !['complete', 'failed', 'uncertain'].includes(response.status)) {
           throw new Error('The daemon did not confirm this request.');
         }
@@ -255,11 +277,7 @@ export function kontoraPluginCommands() {
         dialog.error = error.message;
         if (rejected) return;
       }
-      this.pluginInvalidate();
-      this.invalidateBoardQuery?.();
-      if (dialog.ticket && this.selectedTicket?.id === dialog.ticket && !this.isSecondary(this.selectedTicket)) {
-        void this.reloadTicketDetail?.({ fresh: true });
-      }
+      if (dialog.status !== 'uncertain') refreshCommand(this, session.id);
     },
   };
 }

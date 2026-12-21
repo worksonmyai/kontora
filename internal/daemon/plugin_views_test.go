@@ -358,6 +358,36 @@ func TestPluginViewCacheCoalescesTicketRefreshes(t *testing.T) {
 	})
 }
 
+func TestPluginViewCacheStateDuringRenders(t *testing.T) {
+	d := &Daemon{}
+	host := &pluginHost{d: d, name: "ci"}
+	ci := pluginViewKey{view: "ci/panel", tickets: "a"}
+	extra := pluginViewKey{view: "ci-extra/panel", tickets: "a"}
+	load := d.pluginViews.load
+	old := pluginwire.ViewResponse{Components: []pluginwire.Component{{Type: "text", Text: "old"}}}
+	fresh := pluginwire.ViewResponse{Components: []pluginwire.Component{{Type: "text", Text: "fresh"}}}
+	_, err := load(t.Context(), ci, func() (pluginwire.ViewResponse, error) {
+		_, err := load(t.Context(), extra, func() (pluginwire.ViewResponse, error) {
+			host.PluginStateChanged()
+			return old, nil
+		})
+		require.NoError(t, err)
+		return old, nil
+	})
+	require.ErrorContains(t, err, "conflict")
+	for range 2 {
+		for key, want := range map[pluginViewKey]pluginwire.ViewResponse{ci: fresh, extra: old} {
+			got, err := load(t.Context(), key, func() (pluginwire.ViewResponse, error) {
+				require.Equal(t, ci, key)
+				return fresh, nil
+			})
+			require.NoError(t, err)
+			require.Equal(t, want, got)
+		}
+		host.PluginStateChanged()
+	}
+}
+
 func TestPluginViewCacheDropsLateResults(t *testing.T) {
 	var c pluginViewCache
 	key := pluginViewKey{view: "ci/queue"}

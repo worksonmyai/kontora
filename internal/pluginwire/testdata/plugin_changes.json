@@ -1,0 +1,10 @@
+{
+  "state": {"kind":"state","plugin":"ci"},
+  "second": {"kind":"state","plugin":"docs"},
+  "other": {"kind":"state","plugin":"ci-extra"},
+  "catalog": {},
+  "unknown": {"kind":"future","plugin":"ci"},
+  "missing": {"kind":"state"},
+  "invalid": {"kind":"state","plugin":"ci/panel"},
+  "spoofed": {"kind":"state","plugin":"ci","owner":"peer","source":"peer"}
+}

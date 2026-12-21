@@ -247,7 +247,7 @@ func (p *Plugin) start(ctx context.Context) (_ *vm, desc pluginwire.Descriptor, 
 	if err := ctx.Err(); err != nil {
 		return nil, desc, fmt.Errorf("%s %w", location, err)
 	}
-	k := v.openLibraries(p.opts)
+	k := v.openLibraries(&p.opts)
 	L.SetGlobal("require", L.NewFunction(packageRequire(k, p.modules)))
 	v.registerDaemonHostModules(k, p)
 	k.RawSetString("plugin", L.NewFunction(func(L *glua.LState) int {
@@ -337,7 +337,7 @@ func newVM(opts Options) *vm {
 	return v
 }
 
-func (v *vm) openLibraries(opts Options) *glua.LTable {
+func (v *vm) openLibraries(opts *Options) *glua.LTable {
 	L := v.L
 	for _, open := range []glua.LGFunction{glua.OpenBase, glua.OpenString, glua.OpenTable, glua.OpenMath, glua.OpenCoroutine, glua.OpenOs} {
 		L.Push(L.NewFunction(open))
@@ -455,8 +455,8 @@ func (v *vm) callOnly(name string, fn glua.LGFunction) *glua.LFunction {
 	})
 }
 
-func (v *vm) registerHostModules(k *glua.LTable, opts Options) {
-	k.RawSetString("http", v.httpModule(opts))
+func (v *vm) registerHostModules(k *glua.LTable, opts *Options) {
+	k.RawSetString("http", v.httpModule(*opts))
 	k.RawSetString("exec", v.callOnly("k.exec", execCommand(opts.Env, opts.Exec)))
 	k.RawSetString("state", v.stateModule(opts))
 }

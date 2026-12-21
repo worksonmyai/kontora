@@ -14,8 +14,11 @@ import (
 	"github.com/worksonmyai/kontora/internal/ticket"
 )
 
+const primaryOwner = "primary"
+
 type pluginState struct {
 	started     bool
+	streamLive  bool
 	board       string
 	catalog     pluginwire.PluginCatalog
 	screen      *pluginScreen
@@ -24,6 +27,8 @@ type pluginState struct {
 	lastTarget  string
 
 	projection *projectionKey
+	parts      map[string]projectionPart // by qualified view ID, composed in catalog order
+	dirty      map[string]bool           // instances invalidated since the last fetch started
 	inFlight   bool
 }
 
@@ -31,6 +36,7 @@ type projectionKey struct {
 	view      viewState
 	tickets   []string
 	detailSeq uint64
+	instances map[string]bool // immutable fetch scope; nil for all visible views
 }
 
 type pluginStartMsg struct{}
@@ -38,9 +44,14 @@ type pluginStartMsg struct{}
 type pluginProjectionMsg struct {
 	key     *projectionKey
 	catalog pluginwire.PluginCatalog
-	badges  map[string]string
-	panels  []string
+	parts   map[string]projectionPart
 	err     error
+}
+
+type projectionPart struct {
+	badges map[string]string
+	panels []string
+	err    error
 }
 
 func (m model) pluginSource() *apiSource {
@@ -75,20 +86,84 @@ func (m *model) setPluginPanel(content string) {
 
 func (m *model) clearProjection() {
 	m.plugins.projection = nil
+	m.plugins.parts = nil
+	m.plugins.dirty = nil
 	m.list.badges = nil
 	m.list.pluginStatus = ""
 	m.setPluginPanel("")
 }
 
+func pluginInstance(id string) string {
+	instance, _, ok := strings.Cut(id, "/")
+	if !ok {
+		return ""
+	}
+	return instance
+}
+
+// refreshPlugins accepts the owner from the connection, never from the frame.
+// A state write does not change the catalog or any ticket revision.
+func (m *model) refreshPlugins(owner string, change pluginwire.PluginChange) {
+	if owner != primaryOwner {
+		return
+	}
+	p := &m.plugins
+	name := change.Plugin
+	// Match the configured instance key rules in config/catalog.go, not the
+	// more restrictive grammar for a plugin's local command and view IDs.
+	if change.Kind != "state" || name == "" || name == "." || name == ".." || strings.TrimSpace(name) != name || strings.ContainsAny(name, "/\\\x00") {
+		p.catalog = pluginwire.PluginCatalog{}
+		m.clearProjection()
+		m.stalePlugin("The connection or plugins changed.")
+		return
+	}
+	m.invalidatePluginProjection(name)
+	for s := p.screen; s != nil; s = s.prev {
+		if pluginInstance(s.view.ID) != name && (s.form == nil || pluginInstance(s.form.command.ID) != name) {
+			continue
+		}
+		if s == p.screen && s.view.ID != "" {
+			// Reload a visible view, but never rebind a selection or draft.
+			s.reload = true
+		} else {
+			m.stalePlugin("The plugin state changed.")
+		}
+		return
+	}
+}
+
+func (m *model) invalidatePluginProjection(name string) {
+	p := &m.plugins
+	if p.projection == nil || p.dirty[name] {
+		return
+	}
+	before := len(p.parts)
+	for id := range p.parts {
+		if pluginInstance(id) == name {
+			delete(p.parts, id)
+		}
+	}
+	if len(p.parts) != before {
+		m.renderProjection(nil)
+	} else if !p.inFlight {
+		return // No matching view on this screen.
+	}
+	if p.dirty == nil {
+		p.dirty = make(map[string]bool)
+	}
+	p.dirty[name] = true
+}
+
 func (m *model) pluginEvent(ev taskUpdatedMsg) {
 	s := m.plugins.screen
 	switch ev.Type {
-	case remote.SSEConnected, "config_reloaded", "plugins_updated":
-		m.plugins.catalog = pluginwire.PluginCatalog{}
-		m.clearProjection()
-		if s != nil {
-			m.stalePlugin("The connection or plugins changed.")
-		}
+	case remote.SSEConnected, remote.SSEDisconnected:
+		m.plugins.streamLive = ev.Type == remote.SSEConnected
+		m.refreshPlugins(primaryOwner, pluginwire.PluginChange{})
+	case "config_reloaded":
+		m.refreshPlugins(primaryOwner, pluginwire.PluginChange{})
+	case "plugins_updated":
+		m.refreshPlugins(primaryOwner, ev.PluginChange)
 	case "ticket_updated", "ticket_deleted":
 		if ev.Ticket.ID == "" || ev.Ticket.Source != "" {
 			return
@@ -107,11 +182,11 @@ func (m *model) pluginEvent(ev taskUpdatedMsg) {
 
 func (m *model) syncPlugins(msg tea.Msg) tea.Cmd {
 	p := &m.plugins
-	if !p.started {
-		return nil
-	}
 	if ev, ok := msg.(taskUpdatedMsg); ok {
 		m.pluginEvent(ev)
+	}
+	if !p.started || !p.streamLive {
+		return nil
 	}
 	source := m.pluginSource()
 	if source == nil {
@@ -127,7 +202,13 @@ func (m *model) syncPlugins(msg tea.Msg) tea.Cmd {
 			m.stalePlugin("The ticket is no longer on the board.")
 		}
 	}
-	if p.screen != nil {
+	if s := p.screen; s != nil {
+		if s.reload && !s.loading {
+			p.screen = s.prev
+			return m.openPluginView(source.client, s.view)
+		}
+		// The underlying board isn't visible. Accumulate all changes until
+		// the operator returns, including both SSE and command receipts.
 		return nil
 	}
 	key := m.visibleProjection()
@@ -136,22 +217,31 @@ func (m *model) syncPlugins(msg tea.Msg) tea.Cmd {
 		return nil
 	}
 	if prev := p.projection; prev != nil && key.view == prev.view && key.detailSeq == prev.detailSeq && slices.Equal(key.tickets, prev.tickets) {
-		return nil
+		if len(p.dirty) == 0 {
+			return nil
+		}
+	} else {
+		m.clearProjection()
 	}
-	m.clearProjection()
-	// Keep at most one automatic request in flight while the user scrolls.
-	// Once it finishes, Update asks for the latest visible set.
+	// Keep one automatic request in flight. New invalidations land in a
+	// separate set, so completion can discard just the overtaken views.
 	if p.inFlight {
 		return nil
 	}
 	p.projection = key
 	catalog := p.catalog
+	if catalog.Revision != "" {
+		key.instances = p.dirty
+	}
+	p.dirty = nil
 	if catalog.Revision != "" && !slices.ContainsFunc(catalog.Views, key.includes) {
 		return nil
 	}
 	p.inFlight = true
 	if key.view == viewDetail {
-		m.setPluginPanel("Loading plugins…\n\n")
+		if len(p.parts) == 0 {
+			m.setPluginPanel("Loading plugins…\n\n")
+		}
 	} else {
 		m.list.pluginStatus = "loading plugins…"
 	}
@@ -198,6 +288,9 @@ func (m model) visibleProjection() *projectionKey {
 }
 
 func (k *projectionKey) includes(v pluginwire.ViewDescriptor) bool {
+	if k.instances != nil && !k.instances[pluginInstance(v.ID)] {
+		return false
+	}
 	if k.view == viewDetail {
 		return v.Kind == "ticket_panel" || v.Kind == "workflow_evidence"
 	}
@@ -205,7 +298,7 @@ func (k *projectionKey) includes(v pluginwire.ViewDescriptor) bool {
 }
 
 func fetchProjection(client *remote.Client, key *projectionKey, catalog pluginwire.PluginCatalog, board string) pluginProjectionMsg {
-	msg := pluginProjectionMsg{key: key, catalog: catalog, badges: make(map[string]string)}
+	msg := pluginProjectionMsg{key: key, catalog: catalog, parts: make(map[string]projectionPart)}
 	if catalog.Revision == "" {
 		msg.catalog, msg.err = discoverPlugins(client, "", board)
 		if msg.err != nil {
@@ -216,28 +309,30 @@ func fetchProjection(client *remote.Client, key *projectionKey, catalog pluginwi
 		if !key.includes(view) {
 			continue
 		}
+		part := projectionPart{badges: make(map[string]string)}
 		for ids := range slices.Chunk(key.tickets, 100) {
 			model, err := fetchPluginView(client, msg.catalog, view, ids, ids)
 			if err != nil {
-				msg.err = fmt.Errorf("%s: %w", view.Label, err)
+				part.err = fmt.Errorf("%s: %w", view.Label, err)
 				continue
 			}
 			if view.Kind == "card_badge" {
 				for _, c := range model.Components {
 					for _, row := range componentRows([]pluginwire.Component{c}) {
-						msg.badges[c.Ticket] = joinPluginText(msg.badges[c.Ticket], row.text)
+						part.badges[c.Ticket] = joinPluginText(part.badges[c.Ticket], row.text)
 					}
 				}
 				continue
 			}
-			msg.panels = append(msg.panels, view.Label+" · x plugins")
+			part.panels = append(part.panels, view.Label+" · x plugins")
 			for _, row := range componentRows(model.Components) {
-				msg.panels = append(msg.panels, row.text)
+				part.panels = append(part.panels, row.text)
 			}
 			if len(model.Components) == 0 {
-				msg.panels = append(msg.panels, "No data")
+				part.panels = append(part.panels, "No data")
 			}
 		}
+		msg.parts[view.ID] = part
 	}
 	return msg
 }
@@ -248,21 +343,49 @@ func (m *model) finishProjection(msg pluginProjectionMsg) {
 	if p.projection != msg.key {
 		return
 	}
+	if p.catalog.Revision != "" && (p.catalog.Board != msg.catalog.Board || p.catalog.Revision != msg.catalog.Revision) {
+		m.clearProjection()
+		return
+	}
 	if msg.catalog.Board != "" {
 		p.board, p.catalog = msg.catalog.Board, msg.catalog
 	}
+	if p.parts == nil {
+		p.parts = make(map[string]projectionPart)
+	}
+	for id, part := range msg.parts {
+		if !p.dirty[pluginInstance(id)] {
+			p.parts[id] = part
+		}
+	}
+	m.renderProjection(msg.err)
+}
+
+func (m *model) renderProjection(err error) {
+	p := &m.plugins
 	m.list.pluginStatus = ""
-	if msg.err != nil && (msg.catalog.Revision != "" || !remote.IsNotFound(msg.err)) {
-		failure := pluginText("Plugins: " + msg.err.Error())
-		if msg.key.view == viewDetail {
-			msg.panels = append(msg.panels, failure)
+	m.list.badges = make(map[string]string)
+	var panels []string
+	for _, view := range p.catalog.Views {
+		part := p.parts[view.ID]
+		for ticket, text := range part.badges {
+			m.list.badges[ticket] = joinPluginText(m.list.badges[ticket], text)
+		}
+		panels = append(panels, part.panels...)
+		if part.err != nil {
+			err = part.err
+		}
+	}
+	if err != nil && (p.catalog.Revision != "" || !remote.IsNotFound(err)) {
+		failure := pluginText("Plugins: " + err.Error())
+		if p.projection.view == viewDetail {
+			panels = append(panels, failure)
 		} else {
 			m.list.pluginStatus = failure
 		}
 	}
-	m.list.badges = msg.badges
 	var panel strings.Builder
-	for _, line := range msg.panels {
+	for _, line := range panels {
 		panel.WriteString(truncateStr(pluginText(line), m.width) + "\n")
 	}
 	if panel.Len() > 0 {
@@ -291,7 +414,7 @@ func ticketView(kind string) bool {
 }
 
 func fetchPluginView(client *remote.Client, catalog pluginwire.PluginCatalog, view pluginwire.ViewDescriptor, ids, snapshot []string) (pluginwire.ViewResponse, error) {
-	response, err := client.PluginView(pluginwire.ViewRequest{Board: catalog.Board, Revision: catalog.Revision, Source: "primary", View: view.ID, Tickets: ids})
+	response, err := client.PluginView(pluginwire.ViewRequest{Board: catalog.Board, Revision: catalog.Revision, Source: primaryOwner, View: view.ID, Tickets: ids})
 	if err != nil {
 		return pluginwire.ViewResponse{}, err
 	}

@@ -37,6 +37,7 @@ func pluginModel(t *testing.T, handler http.HandlerFunc, tickets ...web.TicketIn
 	}))
 	t.Cleanup(srv.Close)
 	m := newModel(&apiSource{client: remote.New(srv.URL, "test")})
+	m.pluginEvent(taskUpdatedMsg{Type: remote.SSEConnected})
 	applyReconcileMsg(&m, tea.WindowSizeMsg{Width: 100, Height: 30})
 	m.list.setTickets(tickets, 0)
 	return m

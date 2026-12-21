@@ -189,9 +189,9 @@ func (d *Daemon) reloadConfigLocked() (_ *config.Config, err error) {
 	// — and nothing else would tell it either one went stale.
 	if d.broker != nil {
 		d.broker.Broadcast(web.TicketEvent{Type: "config_reloaded"})
-		if pluginsChanged {
-			d.broker.Broadcast(web.TicketEvent{Type: "plugins_updated"})
-		}
+	}
+	if pluginsChanged {
+		d.pluginCatalogChanged()
 	}
 	return next, nil
 }
@@ -271,7 +271,14 @@ func (d *Daemon) pluginReloadFailed(err error) {
 	} else {
 		changed = r.ReloadFailed("", "", err)
 	}
-	if changed && d.broker != nil {
+	if changed {
+		d.pluginCatalogChanged()
+	}
+}
+
+func (d *Daemon) pluginCatalogChanged() {
+	d.pluginViews.invalidate()
+	if d.broker != nil {
 		d.broker.Broadcast(web.TicketEvent{Type: "plugins_updated"})
 	}
 }

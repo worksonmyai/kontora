@@ -100,7 +100,9 @@ func (b *SSEBroker) encodeReplay() {
 
 func ssePayload(ev *TicketEvent) any {
 	switch ev.Type {
-	case "config_reloaded", "companion_updated", "automations_updated", "plugins_updated", "assistant_chat_updated":
+	case "plugins_updated":
+		return ev.PluginChange
+	case "config_reloaded", "companion_updated", "automations_updated", "assistant_chat_updated":
 		// An empty TicketInfo would look like an update for a ticket with no ID.
 		return struct{}{}
 	case "ticket_bot_actions_updated", "activity_updated":

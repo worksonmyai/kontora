@@ -23,6 +23,17 @@ export function kontoraPlugins() {
     lastKey = null;
   }
 
+  function invalidateViews(app, affected) {
+    for (const [id, job] of cache) if (affected(job)) cache.delete(id);
+    for (const job of active.values()) {
+      if (!affected(job)) continue;
+      job.dirty = true;
+      delete app.pluginModels[job.view.id];
+      // A pending read schedules one refresh when it finishes.
+      if (!job.pending) scheduleSync(app);
+    }
+  }
+
   function scheduleSync(app, delay = 80) {
     timer ??= setTimeout(() => {
       timer = null;
@@ -60,6 +71,7 @@ export function kontoraPlugins() {
 
   return {
     pluginCatalog: null,
+    pluginCatalogPending: false,
     pluginCatalogError: '',
     pluginPage: '',
     pluginQueueID: '',
@@ -96,6 +108,7 @@ export function kontoraPlugins() {
       this.pluginModels = Object.create(null);
       this.pluginBadges = Object.create(null);
       this.pluginCatalog = null;
+      this.pluginCatalogPending = false;
       if (!this._appDestroyed) {
         this._closeCardMenu?.();
         if (this.paletteOpen) this.recomputePalette();
@@ -103,15 +116,30 @@ export function kontoraPlugins() {
       }
     },
 
-    // A state write and a package replacement both send plugins_updated.
-    // Keep an open command when its own write triggered the notification.
-    pluginUpdated() {
+    pluginRefresh(owner, change) {
+      if (owner !== 'primary' || this._appDestroyed || this.needsAuth) return;
+      const name = change?.plugin;
+      if (change?.kind === 'state' && typeof name === 'string' && name && name.trim() === name &&
+          name !== '.' && name !== '..' && !/[/\\\0]/.test(name)) {
+        this.pluginStaleCommand?.({ instance: name });
+        invalidateViews(this, job => job.view.id.split('/')[0] === name);
+        return;
+      }
+      this.pluginCatalogStale();
+      catalogTimer = setTimeout(() => this.pluginLoadCatalog(true), 80);
+    },
+
+    pluginCatalogStale() {
       if (catalogFrame != null) cancelAnimationFrame(catalogFrame);
       catalogFrame = null;
       clearTimeout(catalogTimer);
+      discovery?.abort();
+      discovery = null;
       cancelViews();
       cache.clear();
-      catalogTimer = setTimeout(() => this.pluginLoadCatalog(true), 80);
+      this.pluginCatalogPending = true;
+      this.pluginModels = Object.create(null);
+      this.pluginStaleCommand?.({ viewsOnly: true });
     },
 
     async pluginLoadCatalog(checkRevision = false) {
@@ -124,6 +152,7 @@ export function kontoraPlugins() {
         const catalog = await pluginRequest('catalog', { signal: read.signal });
         if (discovery !== read || this.needsAuth || this._appDestroyed) return;
         if (!catalog.board || !catalog.revision) throw new Error('Invalid plugin catalog.');
+        this.pluginCatalogPending = false;
         if (checkRevision && this.pluginCatalog?.board === catalog.board && this.pluginCatalog.revision === catalog.revision) {
           return this.pluginInvalidate();
         }
@@ -233,20 +262,15 @@ export function kontoraPlugins() {
 
     pluginTicketChanged(ticketID) {
       // Board views can include a ticket even if the last result omitted it.
-      const affected = job => !job.tickets.length || job.tickets.includes(ticketID);
-      for (const [id, job] of cache) if (affected(job)) cache.delete(id);
-      for (const job of active.values()) {
-        if (!affected(job)) continue;
-        job.dirty = true;
-        // A pending read schedules one refresh when it finishes.
-        if (!job.pending) scheduleSync(this);
-      }
+      this.pluginStaleCommand?.({ ticketID });
+      invalidateViews(this, job => !job.tickets.length || job.tickets.includes(ticketID));
     },
 
     async pluginSync() {
-      if (!this.pluginCatalog || this._appDestroyed || this.needsAuth) return;
+      if (!this.pluginCatalog || this.pluginCatalogPending || this._appDestroyed || this.needsAuth) return;
       const key = this.pluginViewKey();
       if (key === lastKey && ![...active.values()].some(job => job.dirty && !job.pending)) return;
+      if (key !== lastKey) this.pluginModels = Object.create(null);
       lastKey = key;
       const jobs = new Map();
       for (const job of this.pluginJobs()) {
@@ -257,7 +281,6 @@ export function kontoraPlugins() {
       active = jobs;
       const current = () => active === jobs && !this._appDestroyed && !this.needsAuth && this.pluginViewKey() === key;
       this.pluginBadgeError = '';
-      this.pluginModels = Object.create(null);
       const load = async ([id, job]) => {
         if (!job.pending && (!job.model || job.dirty)) {
           job.dirty = false;

@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
 func TestSSECursorAuth(t *testing.T) {
@@ -117,6 +119,25 @@ func TestSSEReplayFollowsLive(t *testing.T) {
 		}
 		require.Equal(t, want, got)
 	}
+}
+
+func TestSSEPluginStateLiveAndReplay(t *testing.T) {
+	b := NewSSEBroker()
+	start := b.cursor()
+	var live, replay string
+	got := readSSEFrames(t, b, "", "", 2, func(n int) {
+		if n != 0 {
+			return
+		}
+		for _, name := range []string{"ci", "ci-extra"} {
+			b.Broadcast(TicketEvent{Type: "plugins_updated", PluginChange: pluginwire.PluginChange{Kind: "state", Plugin: name}, Ticket: TicketInfo{ID: "private"}})
+			data := `{"kind":"state","plugin":"` + name + `"}`
+			live += "event: plugins_updated\ndata: " + data + "\n\n"
+			replay += wantSSEFrame("plugins_updated", data, b.cursor())
+		}
+	})
+	require.Equal(t, live, got)
+	require.Equal(t, replay, readSSEFrames(t, b, "?after="+start, "", 2, nil))
 }
 
 func TestSSEReplayIdleReaders(t *testing.T) {

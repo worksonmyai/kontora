@@ -114,7 +114,7 @@ func newCheckpointHarness(t *testing.T, threshold int) *checkpointHarness {
 	h.ctl = newCheckpointController(
 		checkpointSetup{sidecar: h.sidecar, threshold: threshold, log: discardLogger()},
 		map[string]string{"CLAUDE_CONFIG_DIR": configDir},
-		sessionID,
+		sessionID, nil,
 	)
 	h.ctl.poll = 5 * time.Millisecond
 	h.ctl.quiet = 60 * time.Millisecond
@@ -408,6 +408,23 @@ func TestCheckpointControllerFinishesWhenTheAgentIsDone(t *testing.T) {
 	}
 }
 
+func TestCheckpointControllerRemembersDisappearedReport(t *testing.T) {
+	h := newCheckpointHarness(t, 100000)
+	h.appendTranscript(1000)
+	h.phaseComplete("Phase 1: a", "Phase 2: b")
+	path := filepath.Join(t.TempDir(), "result.json")
+	params := RunnerParams{TerminalReported: func() bool { return terminalReported(path) }}
+	observed := watchRunnerReport(&params)
+	h.ctl.terminalReported = params.TerminalReported
+	publishDaemonResult(t, path, "complete")
+
+	require.Equal(t, tmux.IdleFinish, h.idle(tmux.IdleEvent{}).Action)
+	require.NoError(t, os.Remove(path))
+	assert.Equal(t, tmux.IdleFinish, h.idle(tmux.IdleEvent{}).Action)
+	assert.True(t, observed())
+	assert.Zero(t, h.ctl.delivered)
+}
+
 func TestCheckpointControllerPerRunCap(t *testing.T) {
 	h := newCheckpointHarness(t, 100000)
 	h.appendTranscript(1000)
@@ -450,7 +467,7 @@ func TestCheckpointControllerResumeSkipsHandledBoundaries(t *testing.T) {
 			resumed := newCheckpointController(
 				checkpointSetup{sidecar: h.sidecar, threshold: 100000, log: discardLogger()},
 				map[string]string{},
-				"",
+				"", nil,
 			)
 			assert.Equal(t, 1, resumed.consumed)
 			assert.Equal(t, tmux.IdleFinish, resumed.onIdle(t.Context(), tmux.IdleEvent{}).Action)

@@ -559,8 +559,28 @@ func inspectResult(path string, open func(string) (*os.File, error), versions ..
 	if err != nil {
 		return Result{}, false, err
 	}
+	if string(data) == closedResultMarker {
+		return Result{}, false, errResultClosed
+	}
 	result, err := DecodeResult(data, versions...)
 	return result, false, err
+}
+
+const closedResultMarker = "kontora: result closed without a report\n"
+
+var errResultClosed = errors.New("invocation no longer accepts a result")
+
+// CloseAbsentResult and PublishResult compete for the same path. Only one can
+// succeed. A closed path stays occupied so a late publisher cannot report.
+func CloseAbsentResult(path string) (bool, error) {
+	if err := validateResultPath(path); err != nil {
+		return false, err
+	}
+	err := linkResult(path, []byte(closedResultMarker))
+	if errors.Is(err, os.ErrExist) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // PublishResult atomically links a fully written private temporary file into
@@ -589,31 +609,14 @@ func PublishResult(path string, result Result, versions ...int) (duplicate bool,
 	if len(data) > MaxResultBytes {
 		return false, fmt.Errorf("result exceeds %d bytes", MaxResultBytes)
 	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return false, err
-	}
-	f, err := os.CreateTemp(dir, ".result-*")
-	if err != nil {
-		return false, err
-	}
-	defer os.Remove(f.Name())
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return false, err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return false, err
-	}
-	if err := f.Close(); err != nil {
-		return false, err
-	}
-	if err := os.Link(f.Name(), path); err != nil {
+	if err := linkResult(path, data); err != nil {
 		if !errors.Is(err, os.ErrExist) {
 			return false, fmt.Errorf("publishing result: %w", err)
 		}
 		existing, err := ReadResult(path, version)
+		if errors.Is(err, errResultClosed) {
+			return false, err
+		}
 		if err != nil {
 			return false, fmt.Errorf("reading existing result: %w", err)
 		}
@@ -623,4 +626,28 @@ func PublishResult(path string, result Result, versions ...int) (duplicate bool,
 		return true, nil
 	}
 	return false, nil
+}
+
+func linkResult(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".result-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Link(f.Name(), path)
 }

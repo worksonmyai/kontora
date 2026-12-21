@@ -276,15 +276,28 @@ fallback. Check acknowledgement. The CLI accepts identical resubmissions and
 rejects conflicting replacements. Old results cannot finalize newer work.
 
 Notes, summaries, final prose, questions, and phase checkpoints are not terminal
-results. An invalid graph report or a missing required graph report pauses the
-same visit. After runner checks pass, a graph agent's valid `blocked` result
-follows its configured `blocked` edge or pauses the same visit if there is no edge.
-A valid `blocked` result also pauses a non-graph supervised run. In a legacy
-pipeline, a normal nonzero exit without a valid `blocked` report follows the
-step's `on_failure` policy. A clean exit without a valid required report pauses
-the stage. These report-related pauses do not consume a retry, enter pipeline
-`retry` or `back` policies, or remove the worktree.
-Complete cannot override execution or provider errors, hooks, or epic child checks.
+results. After runner checks pass, a graph agent's valid `blocked` result
+follows its configured `blocked` edge or pauses the same visit if there is no
+edge. An invalid graph report pauses the visit. A missing required graph report
+also pauses it unless the exception below applies. In a non-graph supervised
+run, a valid `blocked` result pauses the stage. A clean exit with a missing or
+invalid required report also pauses it. If Kontora observed a report that
+later disappeared, the stage pauses regardless of exit code. These pauses
+keep the worktree and do not spend a retry or enter `back`. Otherwise, a normal
+nonzero exit without a provider error follows the legacy step's `on_failure`
+policy.
+
+An eligible Claude dropped stream follows `on_failure` in a list or `failed` in
+a graph, even on exit `0`. Without a `failed` edge, the graph pauses at the same
+visit. Kontora must confirm that the live pipeline agent stopped. The report
+must be absent and Kontora must never have observed it. Kontora closes report
+submission for that invocation before applying the failure policy. An exit-code
+node still requires a normal exit. See `kontora skills show pipelines 'Claude dropped streams'`
+for the full checks. A retry reuses the worktree. Kontora does not promise to
+resume the conversation.
+
+A `complete` report cannot override execution or provider errors, hooks, or epic
+child checks.
 Do not change your own lifecycle status.
 
 For a supervisor turn, use `yield` to wait for children or an operator decision.
@@ -303,9 +316,8 @@ and answer together immediately and confirm the save.
 Do not weaken requirements or substitute emulation for required device evidence.
 If no live reply is possible or the obstacle remains, report `blocked` in either
 completion mode. Describe what you tried in `summary`. Say what would let the
-work resume in `next_step`. Retry requires explicit
-operator action; saving an answer, reading a notification, or dismissing
-attention does not restart work.
+work resume in `next_step`. A paused run needs an explicit Retry. Saving an
+answer, reading a notification, or dismissing attention does not retry it.
 On Retry inspect saved decisions, current children, worktrees, dirty files, and
 interrupted Git operations. See `kontora skills show cli Compatibility` for supervised results.
 

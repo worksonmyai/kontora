@@ -126,6 +126,113 @@ func TestResultClassification(t *testing.T) {
 	})
 }
 
+func TestResultNetworkFailureSafety(t *testing.T) {
+	h := newHarness(t)
+	d := h.newDaemon(h.cfg)
+	for _, tc := range []struct {
+		name, report, want, reason         string
+		termination                        process.TerminationEvidence
+		interruption                       error
+		exitCode                           int
+		noNetwork, exitCompletion          bool
+		unverified, question               bool
+		unknownStop, forcePause, cancelled bool
+		wantPause                          bool
+	}{
+		{name: "required report absent", termination: process.TerminationProcessGroupGone, want: "failed"},
+		{name: "exit completion cannot turn failure into success", exitCompletion: true, want: "failed"},
+		{name: "normal nonzero exit preserves code", exitCompletion: true, exitCode: 7, want: "failed"},
+		{name: "required report absent without network error", noNetwork: true, want: "protocol_error", reason: "missing current-invocation report"},
+		{name: "clean exit completion without network error", noNetwork: true, exitCompletion: true, want: "complete", reason: "agent exited with code 0"},
+		{name: "complete report", report: "complete", want: "failed", wantPause: true},
+		{name: "report wins after initial inspection", report: "late", want: "failed", wantPause: true, reason: "report appeared before finalization"},
+		{name: "blocked report", report: "blocked", want: "failed", wantPause: true, reason: "needs input"},
+		{name: "waiting report", report: "waiting", want: "failed", wantPause: true},
+		{name: "malformed report", report: "malformed", want: "failed", wantPause: true, reason: "result protocol:"},
+		{name: "disappeared report", report: "disappeared", want: "failed", wantPause: true, reason: "previously observed report is missing"},
+		{name: "disappeared report cannot fall back", report: "disappeared", noNetwork: true, exitCompletion: true, want: "protocol_error", reason: "previously observed report is missing"},
+		{name: "pending question", question: true, want: "failed", wantPause: true, reason: "operator input"},
+		{name: "interrupted run", interruption: context.DeadlineExceeded, want: "failed", wantPause: true},
+		{name: "prior forced pause", forcePause: true, want: "failed", wantPause: true, reason: "prior pause reason"},
+		{name: "not started", termination: process.TerminationNotStarted, want: "failed", wantPause: true},
+		{name: "unknown termination", unknownStop: true, want: "failed", wantPause: true},
+		{name: "exit completion requires a normal exit", exitCompletion: true, unverified: true, want: "failed", wantPause: true},
+		{name: "cancelled task", cancelled: true, exitCompletion: true, want: "protocol_error", reason: "missing current-invocation report"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "result.json")
+			params := RunnerParams{SessionID: resumeTestSessionID, Env: map[string]string{"CLAUDE_CONFIG_DIR": dir},
+				TerminalReported: func() bool { return terminalReported(path) }}
+			observed := watchRunnerReport(&params)
+			inv := session.Invocation{Version: session.GraphResultVersion, ResultPath: path, ExitCodeCompletion: tc.exitCompletion}
+			report := session.Result{Outcome: tc.report, Summary: "assigned stage finished"}
+			now := time.Now()
+			switch tc.report {
+			case "blocked":
+				report.NextStep = "needs input"
+			case "waiting":
+				inv.Version, inv.WakeMax, inv.CheckTimeout = session.WaitResultVersion, 1, time.Minute
+				inv.TicketID, inv.WorkflowExecutionID, inv.NodeVisitID, inv.DefinitionFingerprint = "tst-network", "execution", "visit", "fingerprint"
+				report.Wait, report.NextStep = &session.WaitRequest{Kind: "timer", Until: now.Add(time.Minute)}, "resume after timer"
+			case "disappeared":
+				report.Outcome = "complete"
+			}
+			if tc.report == "malformed" {
+				require.NoError(t, os.WriteFile(path, []byte("not JSON"), 0o600))
+			} else if tc.report != "" && tc.report != "late" {
+				_, err := session.PublishResult(path, report, inv.Version)
+				require.NoError(t, err)
+			}
+			if tc.report == "disappeared" {
+				require.True(t, params.TerminalReported())
+				require.NoError(t, os.Remove(path))
+			}
+			if !tc.noNetwork {
+				writeDaemonClaudeSession(t, params, claudeDroppedStream(now))
+			}
+			evidence := tc.termination
+			if evidence == "" && !tc.unknownStop {
+				evidence = process.TerminationWindowGone
+			}
+			rec := &executionRecord{Invocation: inv, GraphBefore: &ticket.GraphState{}}
+			run := agentRun{Result: process.Result{ExitCode: tc.exitCode, NormalExit: !tc.unverified, Termination: evidence, Interruption: tc.interruption}}
+			classifyExecution(rec, &run, "")
+			preserveReportObservation(&run, observed())
+			if tc.report == "late" {
+				report.Outcome = "complete"
+				_, err := session.PublishResult(path, report, inv.Version)
+				require.NoError(t, err)
+			}
+			if tc.report == "waiting" {
+				require.Equal(t, "waiting", run.Outcome)
+			}
+			if tc.question {
+				run.PendingQuestion = &waitingState{Tool: "AskUserQuestion", Question: "operator input"}
+			}
+			if tc.forcePause {
+				run.ForcePause, run.OutcomeReason = true, "prior pause reason"
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.cancelled {
+				cancel()
+			}
+			p := spawnAgentParams{isPipeline: true, agentCfg: config.Agent{Binary: "claude"}, log: discardLogger()}
+			attempt := d.validateAgentAttempt(ctx, p, params, 0, now, run)
+			applyLiveAgentCompletion(ctx, nil, &attempt)
+			require.True(t, attempt.ok && attempt.started)
+			assert.Equal(t, tc.want, attempt.run.Outcome)
+			assert.Equal(t, tc.wantPause, attempt.run.ForcePause)
+			assert.Equal(t, tc.exitCode, attempt.run.Result.ExitCode)
+			if !tc.noNetwork && !tc.cancelled {
+				assert.Contains(t, attempt.run.OutcomeReason, claudeDroppedStreamReason)
+			}
+			assert.Contains(t, attempt.run.OutcomeReason, tc.reason)
+		})
+	}
+}
+
 func TestResultRecovery(t *testing.T) {
 	for _, tc := range []struct {
 		name, report, phase, outcome, reason string
@@ -525,12 +632,21 @@ func TestResultSupervisedPipelineOutcomes(t *testing.T) {
 		name, report, failure, onFailure, wantStage, wantOutcome string
 		exit, attempt, wantAttempt                               int
 		want                                                     ticket.Status
-		hookReject, providerReject                               bool
+		hookReject, providerReject, dropped                      bool
 	}{
 		{name: "missing pauses rather than retries", onFailure: "retry", attempt: 1, wantAttempt: 1, want: ticket.StatusPaused, wantStage: "step2", wantOutcome: "protocol_error"},
+		{name: "dropped stream without report retries", dropped: true, onFailure: "retry", attempt: 1, wantAttempt: 2, want: ticket.StatusTodo, wantStage: "step2", wantOutcome: "failed"},
+		{name: "dropped stream retry pauses on hook rejection", dropped: true, hookReject: true, onFailure: "retry", attempt: 1, wantAttempt: 2, want: ticket.StatusPaused, wantStage: "step2", wantOutcome: "failed"},
+		{name: "dropped stream rollback pauses on hook rejection", dropped: true, hookReject: true, onFailure: "back", attempt: 1, wantAttempt: 0, want: ticket.StatusPaused, wantStage: "step1", wantOutcome: "failed"},
+		{name: "dropped stream closes publication before hook", dropped: true, report: "during hook", onFailure: "retry", attempt: 1, wantAttempt: 2, want: ticket.StatusTodo, wantStage: "step2", wantOutcome: "failed"},
+		{name: "dropped stream can park at review", dropped: true, onFailure: "human_review", attempt: 1, wantAttempt: 1, want: ticket.StatusHumanReview, wantStage: "step2", wantOutcome: "failed"},
+		{name: "dropped stream conflicts with complete", dropped: true, report: "complete", onFailure: "retry", attempt: 1, wantAttempt: 1, want: ticket.StatusPaused, wantStage: "step2", wantOutcome: "failed"},
+		{name: "dropped stream conflicts with disappeared report", dropped: true, report: "disappeared", onFailure: "retry", attempt: 1, wantAttempt: 1, want: ticket.StatusPaused, wantStage: "step2", wantOutcome: "failed"},
+		{name: "dropped stream conflicts with blocked", dropped: true, report: "blocked", onFailure: "retry", attempt: 1, wantAttempt: 1, want: ticket.StatusPaused, wantStage: "step2", wantOutcome: "failed"},
 		{name: "blocked preserves retry count", report: "blocked", onFailure: "retry", attempt: 1, wantAttempt: 1, want: ticket.StatusPaused, wantStage: "step2", wantOutcome: "blocked"},
 		{name: "blocked does not go back", report: "blocked", onFailure: "back", attempt: 1, wantAttempt: 1, want: ticket.StatusPaused, wantStage: "step2", wantOutcome: "blocked"},
 		{name: "complete", report: "complete", want: ticket.StatusDone, wantStage: "step2", wantOutcome: "complete"},
+		{name: "nonzero exit with disappeared report pauses", report: "disappeared", exit: 4, onFailure: "retry", attempt: 1, wantAttempt: 1, want: ticket.StatusPaused, wantStage: "step2", wantOutcome: "protocol_error"},
 		{name: "failed retains retry behavior", report: "complete", exit: 4, onFailure: "retry", attempt: 1, wantAttempt: 2, want: ticket.StatusTodo, wantStage: "step2", wantOutcome: "failed"},
 		{name: "failed retains back behavior", report: "complete", exit: 4, onFailure: "back", attempt: 1, want: ticket.StatusTodo, wantStage: "step1", wantOutcome: "failed"},
 		{name: "runner rejects complete", report: "complete", failure: "runner transport failed", onFailure: "retry", attempt: 1, wantAttempt: 1, want: ticket.StatusPaused, wantStage: "step2", wantOutcome: "failed"},
@@ -547,7 +663,15 @@ func TestResultSupervisedPipelineOutcomes(t *testing.T) {
 			cfg.Pipelines["two-stage"].Legacy[1].OnFailure = onFailure
 			cfg.Pipelines["two-stage"].Legacy[1].MaxRetries = 3
 			cfg.Agents["agent2"] = config.Agent{Binary: "true", FailurePatterns: []string{"provider unavailable"}}
-			if tc.hookReject {
+			if tc.dropped {
+				cfg.Agents["agent2"] = config.Agent{Binary: "claude", Environment: map[string]string{"CLAUDE_CONFIG_DIR": t.TempDir()}}
+			}
+			var setHookReportPath func(string)
+			if tc.report == "during hook" {
+				var script string
+				script, setHookReportPath = lateResultHook(t)
+				cfg.Hooks = config.Hooks{config.HookStageEnd: {{Run: script, OnFailure: "pause"}}}
+			} else if tc.hookReject {
 				cfg.Hooks = config.Hooks{config.HookStageEnd: {{Name: "reject", Run: "exit 1", OnFailure: "pause"}}}
 			}
 			h.writeTicket("epc-result.md", "---\nid: epc-result\nkind: epic\nepic_execution: agent\nstatus: paused\n---\n# Supervisor\n")
@@ -565,7 +689,13 @@ func TestResultSupervisedPipelineOutcomes(t *testing.T) {
 				assert.Equal(t, resultTicketID, invocation.TicketID)
 				assert.Equal(t, "step2", invocation.Stage)
 				assert.True(t, p.RequireTermination)
-				if tc.report != "" {
+				if setHookReportPath != nil {
+					setHookReportPath(invocation.ResultPath)
+				} else if tc.report == "disappeared" {
+					publishDaemonResult(t, invocation.ResultPath, "complete")
+					require.True(t, p.TerminalReported())
+					require.NoError(t, os.Remove(invocation.ResultPath))
+				} else if tc.report != "" {
 					publishDaemonResult(t, invocation.ResultPath, tc.report)
 				}
 				wtPath = p.Dir
@@ -575,11 +705,14 @@ func TestResultSupervisedPipelineOutcomes(t *testing.T) {
 					require.NoError(t, os.WriteFile(p.LogFile, []byte("provider unavailable\n"), 0o644))
 				}
 				now := time.Now()
+				if tc.dropped {
+					writeDaemonClaudeSession(t, p, claudeDroppedStream(now))
+				}
 				var runnerErr error
 				if tc.failure != "" {
 					runnerErr = errors.New(tc.failure)
 				}
-				return process.Result{ExitCode: tc.exit, StartedAt: now, ExitedAt: now}, runnerErr
+				return process.Result{ExitCode: tc.exit, StartedAt: now, ExitedAt: now, Termination: process.TerminationWindowGone}, runnerErr
 			}
 			d, collect := h.newMetricsDaemon(cfg, WithRunner(runner))
 			d.installTicketLocked(resultTicketID, newTicketState(h.readTask(resultTicketID+".md"), path))
@@ -604,6 +737,15 @@ func TestResultSupervisedPipelineOutcomes(t *testing.T) {
 			assert.Equal(t, ticket.RunOutcome(tc.wantOutcome), got.History[0].RunOutcome)
 			assert.Equal(t, tc.exit, got.History[0].ExitCode)
 			assert.Equal(t, "agent2", got.History[0].Agent)
+			if tc.dropped {
+				assert.Contains(t, got.History[0].OutcomeReason, claudeDroppedStreamReason)
+				if tc.want == ticket.StatusPaused || tc.want == ticket.StatusHumanReview {
+					assert.Contains(t, got.LastError, claudeDroppedStreamReason)
+				}
+			}
+			if tc.report == "disappeared" {
+				assert.Contains(t, got.LastError, "previously observed report is missing")
+			}
 			if tc.want == ticket.StatusPaused {
 				assert.NotEmpty(t, got.LastError)
 				assert.NotEmpty(t, got.History[0].OutcomeReason)
@@ -613,6 +755,19 @@ func TestResultSupervisedPipelineOutcomes(t *testing.T) {
 			assert.NoFileExists(t, executionPath(cfg, resultTicketID))
 			assert.Empty(t, d.running)
 		})
+	}
+}
+
+func lateResultHook(t *testing.T) (string, func(string)) {
+	t.Helper()
+	dir := t.TempDir()
+	pathFile, payload := filepath.Join(dir, "result-path"), filepath.Join(dir, "report.json")
+	// Use the same exclusive link as PublishResult, from a stage_end process.
+	require.NoError(t, os.WriteFile(payload, []byte(`{"outcome":"complete","summary":"late report"}`), 0o600))
+	script := fmt.Sprintf(`dest=$(cat %s) && ! ln %s "$dest" && [ -f "$dest" ]`, shellQuote(pathFile), shellQuote(payload))
+	return script, func(path string) {
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		require.NoError(t, os.WriteFile(pathFile, []byte(path), 0o600))
 	}
 }
 
@@ -750,37 +905,56 @@ func TestResultRecoveryReservesCorrectPool(t *testing.T) {
 }
 
 func TestResultUncertainRunnerRetainsExecutionAndWork(t *testing.T) {
-	h := newHarness(t)
-	h.writeTicket("epc-result.md", "---\nid: epc-result\nkind: epic\nepic_execution: agent\nstatus: paused\n---\n# Supervisor\n")
-	md := strings.Replace(h.taskMD(resultTicketID, "todo", "one-stage"), "status: todo\n", "status: todo\nparent: epc-result\n", 1)
-	path := h.writeTicket(resultTicketID+".md", md)
-	calls := 0
-	var inv session.Invocation
-	var wtPath string
-	d := h.newDaemon(h.cfg, WithRunner(func(_ context.Context, p RunnerParams) (process.Result, error) {
-		calls++
-		var err error
-		inv, err = session.InvocationFromEnv(func(key string) string { return p.Env[key] })
-		require.NoError(t, err)
-		publishDaemonResult(t, inv.ResultPath, "complete")
-		wtPath = p.Dir
-		require.NoError(t, os.WriteFile(filepath.Join(p.Dir, "unconfirmed.txt"), []byte("work\n"), 0o644))
-		now := time.Now()
-		return process.Result{StartedAt: now, ExitedAt: now, ExitCode: -1}, process.ErrTerminationUncertain
-	}))
-	d.installTicketLocked(resultTicketID, newTicketState(h.readTask(resultTicketID+".md"), path))
-	d.runTicket(context.Background(), resultTicketID)
-	assert.Equal(t, 1, calls)
-	got := h.readTask(resultTicketID + ".md")
-	assert.Equal(t, ticket.StatusInProgress, got.Status)
-	assert.Equal(t, inv.ID, got.InvocationID)
-	assert.Empty(t, got.History, "even a complete artifact cannot certify an unconfirmed shutdown")
-	assert.Contains(t, d.running, got.ID)
-	assert.Len(t, d.runningBranches, 1)
-	assert.Contains(t, d.liveRuns, got.ID)
-	assert.FileExists(t, filepath.Join(wtPath, "unconfirmed.txt"))
-	rec, err := loadExecution(h.cfg, got.ID)
-	require.NoError(t, err)
-	assert.Equal(t, "running", rec.Phase)
-	assert.Equal(t, inv.ID, rec.Invocation.ID)
+	for _, tc := range []struct {
+		name    string
+		dropped bool
+	}{
+		{name: "complete report"},
+		{name: "dropped Claude stream", dropped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			if tc.dropped {
+				h.cfg.Agents["agent1"] = config.Agent{Binary: "claude", Environment: map[string]string{"CLAUDE_CONFIG_DIR": t.TempDir()}}
+				h.cfg.Pipelines["one-stage"].Legacy[0].OnFailure = "retry"
+				h.cfg.Pipelines["one-stage"].Legacy[0].MaxRetries = 1
+			}
+			h.writeTicket("epc-result.md", "---\nid: epc-result\nkind: epic\nepic_execution: agent\nstatus: paused\n---\n# Supervisor\n")
+			md := strings.Replace(h.taskMD(resultTicketID, "todo", "one-stage"), "status: todo\n", "status: todo\nparent: epc-result\n", 1)
+			path := h.writeTicket(resultTicketID+".md", md)
+			calls := 0
+			var inv session.Invocation
+			var wtPath string
+			d := h.newDaemon(h.cfg, WithRunner(func(_ context.Context, p RunnerParams) (process.Result, error) {
+				calls++
+				var err error
+				inv, err = session.InvocationFromEnv(func(key string) string { return p.Env[key] })
+				require.NoError(t, err)
+				now := time.Now()
+				if tc.dropped {
+					writeDaemonClaudeSession(t, p, claudeDroppedStream(now))
+				} else {
+					publishDaemonResult(t, inv.ResultPath, "complete")
+				}
+				wtPath = p.Dir
+				require.NoError(t, os.WriteFile(filepath.Join(p.Dir, "unconfirmed.txt"), []byte("work\n"), 0o644))
+				return process.Result{StartedAt: now, ExitedAt: now}, process.ErrTerminationUncertain
+			}))
+			d.installTicketLocked(resultTicketID, newTicketState(h.readTask(resultTicketID+".md"), path))
+			d.runTicket(context.Background(), resultTicketID)
+			assert.Equal(t, 1, calls)
+			got := h.readTask(resultTicketID + ".md")
+			assert.Equal(t, ticket.StatusInProgress, got.Status)
+			assert.Equal(t, inv.ID, got.InvocationID)
+			assert.Empty(t, got.History, "even a complete artifact cannot certify an unconfirmed shutdown")
+			assert.Contains(t, d.running, got.ID)
+			assert.Len(t, d.runningBranches, 1)
+			assert.Contains(t, d.liveRuns, got.ID)
+			assert.FileExists(t, filepath.Join(wtPath, "unconfirmed.txt"))
+			rec, err := loadExecution(h.cfg, got.ID)
+			require.NoError(t, err)
+			assert.Equal(t, "running", rec.Phase)
+			assert.Equal(t, inv.ID, rec.Invocation.ID)
+		})
+	}
 }

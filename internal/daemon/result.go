@@ -489,8 +489,8 @@ func classifyExecution(rec *executionRecord, run *agentRun, failure string) {
 		classifyGraphExecution(rec, run, failure)
 		return
 	}
-	report, err := session.ReadResult(rec.Invocation.ResultPath)
-	run.Reported = !errors.Is(err, os.ErrNotExist)
+	report, absent, err := session.InspectResult(rec.Invocation.ResultPath)
+	run.Reported = !absent
 	switch {
 	case err == nil && report.Outcome == "blocked":
 		run.Outcome, run.OutcomeReason = "blocked", blockedReportReason(report)
@@ -500,7 +500,7 @@ func classifyExecution(rec *executionRecord, run *agentRun, failure string) {
 		run.Outcome, run.OutcomeReason = "failed", fmt.Sprintf("agent exited with code %d", run.Result.ExitCode)
 	case err != nil:
 		run.Outcome = "protocol_error"
-		if errors.Is(err, os.ErrNotExist) {
+		if absent {
 			run.OutcomeReason = "result protocol: missing current-invocation report"
 		} else {
 			run.OutcomeReason = "result protocol: " + err.Error()
@@ -559,14 +559,14 @@ func classifyGraphExecution(rec *executionRecord, run *agentRun, failure string)
 	}
 }
 
-func watchRunnerReport(rec *executionRecord, params *RunnerParams) func() bool {
-	if rec == nil || !rec.Invocation.ExitCodeCompletion || params.TerminalReported == nil {
+func watchRunnerReport(params *RunnerParams) func() bool {
+	if params.TerminalReported == nil {
 		return func() bool { return false }
 	}
 	var observed atomic.Bool
 	inspect := params.TerminalReported
 	params.TerminalReported = func() bool {
-		if inspect() {
+		if !observed.Load() && inspect() {
 			observed.Store(true)
 		}
 		return observed.Load()
@@ -577,7 +577,7 @@ func watchRunnerReport(rec *executionRecord, params *RunnerParams) func() bool {
 func preserveReportObservation(run *agentRun, observed bool) {
 	if observed && !run.Reported {
 		run.Reported = true
-		run.OutcomeReason = "result protocol: previously observed report is missing"
+		run.Outcome, run.OutcomeReason = "protocol_error", "result protocol: previously observed report is missing"
 	}
 }
 
@@ -1691,9 +1691,10 @@ func evaluateAgentExit(t *ticket.Ticket, p *handleExitParams, hookErr error) (pi
 	return pipeline.Evaluate(t, p.pipelineCfg, ev)
 }
 
-func setAgentExitError(t *ticket.Ticket, p handleExitParams, action pipeline.Action) {
+func setAgentExitError(t *ticket.Ticket, p handleExitParams, action pipeline.Action, hookPaused bool) {
+	reportFailure := action.Kind == pipeline.ActionPause || action.Kind == pipeline.ActionPark || hookPaused
 	switch {
-	case p.runData.pauses():
+	case p.runData.pauses(), reportFailure && p.runData.Outcome == "failed" && p.runData.OutcomeReason != "":
 		_ = t.SetField("last_error", p.runData.OutcomeReason)
 	case action.Kind == pipeline.ActionPause, action.Kind == pipeline.ActionPark && p.result.ExitCode != 0:
 		_ = t.SetField("last_error", fmt.Sprintf("agent exited with code %d (stage: %s)", p.result.ExitCode, p.stageName))

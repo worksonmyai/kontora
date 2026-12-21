@@ -1320,15 +1320,29 @@ See [live question limits](workflow-migration.md#live-questions-during-the-trial
 
 After runner checks pass, a graph agent's `blocked` result follows its
 [optional `blocked` edge](configuration.md#workflow-graphs). Without that edge,
-the result pauses the same visit. An invalid graph result or a missing required
-graph result also pauses the visit. A valid `blocked` result pauses a non-graph
-supervised run. In a legacy pipeline, a normal nonzero exit without a valid
-`blocked` report follows the step's `on_failure` policy. A clean exit without a
-valid required report pauses the stage. These pauses do not consume a retry,
-delete the worktree, or enter `retry` or `back` policies. A complete report cannot
-override execution or provider failures, hooks, or epic child validation. The daemon owns lifecycle
-transitions; do not mark your own ticket done. See [recovery](configuration.md#supervised-recovery)
-for interrupted runs and [Epics](tickets.md#epics) for questions and approval rules.
+the result pauses the same visit. An invalid graph report pauses the visit. A
+missing required graph report also pauses it unless the exception below applies.
+In a non-graph supervised run, a valid `blocked` result pauses the stage. A
+clean exit with a missing or invalid required report also pauses it. If Kontora
+observed a report that later disappeared, the stage pauses regardless of exit
+code. These pauses keep the worktree and do not spend a retry or enter `back`.
+Otherwise, a normal nonzero exit without a provider error follows the legacy
+step's `on_failure` policy.
+
+An [eligible Claude dropped stream](configuration.md#claude-dropped-streams)
+follows `on_failure` in a list or `failed` in a graph, even on exit `0`.
+Without a `failed` edge, the graph pauses at the same visit. Kontora must confirm
+that the live pipeline agent stopped. The report must be absent and Kontora
+must never have observed it. Kontora closes report submission for that
+invocation before applying the failure policy. An exit-code node still
+requires a normal exit. A retry reuses the worktree. Kontora does not promise to resume the conversation.
+
+A complete report cannot override execution or provider failures, hooks, or
+epic child validation.
+
+The daemon owns lifecycle transitions. Do not mark your own ticket done. See
+[recovery](configuration.md#supervised-recovery) for interrupted runs and
+[Epics](tickets.md#epics) for questions and approval rules.
 
 Upgrade `kontora` CLI readers and writers first. Verify that every agent's launch
 environment resolves the upgraded binary before starting the new daemon. The

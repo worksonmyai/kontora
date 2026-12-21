@@ -1378,11 +1378,12 @@ the operator answers the open question or a watched child reaches an outcome
 or dependencies ready). A start or stage advance does not wake it.
 Supervisors and children try permitted fixes and continue independent work. Do
 not waive required checks or replace required device evidence with emulation.
-Submit `blocked` only when these steps cannot resolve the obstacle. Retry requires
-explicit operator action, except that a supervisor may retry a stopped, failed
-child run once through `kontora supervisor retry`. Durable waits and recovery
-restrictions still apply. Pause disarms a parked or queued turn; a reply sent
-after Pause is saved and starts nothing until Resume.
+Submit `blocked` only when these steps cannot resolve the obstacle. Outside the
+configured pipeline policy, only an operator or supervisor can retry a child.
+A supervisor may retry a stopped, failed child run once through
+`kontora supervisor retry`. Durable waits and recovery restrictions still apply.
+Pause disarms a parked or queued turn. A reply sent after Pause is saved and
+starts nothing until Resume.
 
 Only a recorded `pull_request` publication decision permits the supervisor to
 push the epic branch and open one PR at the approved destination, through
@@ -1469,12 +1470,26 @@ completion or human acceptance.
 After runner checks pass, a graph agent's `blocked` result follows its
 configured `blocked` edge or pauses the same visit if there is no edge. A
 `blocked` history row does not by itself mean the ticket paused. In a non-graph
-supervised run, a `blocked` result pauses the stage. A missing or invalid result
-after a clean supervised run also pauses. Pausing in these cases preserves the
-worktree and retry count. Complete reports do not override execution or provider
-failures, hooks, or child validation. History exposes
-optional `run_outcome`, `outcome_reason`, and `invocation_id` separately from
-`exit_code` (runner exit status, or `-1` when recovery could not observe it).
+supervised run, a `blocked` result pauses the stage. A clean exit with a missing
+or invalid required report also pauses it. These pauses preserve the worktree
+and retry count. Complete reports do not override execution or provider
+failures, hooks, or child validation.
+
+An [eligible Claude dropped stream](configuration.md#claude-dropped-streams)
+applies the list step's `on_failure` policy or follows the graph agent's
+`failed` edge. This applies to live pipeline agents, including supervised
+children. A graph with no `failed` edge pauses on the same visit. A retry
+reuses the worktree. Kontora does not promise to resume the conversation.
+Standalone runs still pause on provider errors. Pipeline agents pause on other
+provider errors too.
+
+History exposes optional `run_outcome`, `outcome_reason`, and `invocation_id`
+separately from `exit_code` (runner exit status, or `-1` when recovery could not
+observe it). For an eligible dropped stream, history records `run_outcome: failed`,
+the provider reason, and the original exit code, even `0`. Stage metrics count
+a failure. If the policy pauses the ticket or parks it for review, `last_error`
+keeps the provider reason alongside any graph routing reason.
+
 Outcomes are final after hooks and child checks.
 Rows without semantic outcomes are legacy, unverified task outcomes; exit zero
 or old prose must not be reinterpreted as verified completion. The same distinction
@@ -1484,9 +1499,10 @@ real history are not also counted as synthetic legacy runs.
 Recovery reconciles invocation metadata, reports, and finalization before
 replacement. It confirms termination first; uncertainty retains reservations and
 prevents branch reuse. Recovery cannot advance a graph from a result report
-alone. A marker precedes hooks, and a replayable transition is persisted after
-hooks and child checks. Replay uses invocation identity to avoid
-duplicate history and does not rerun hooks. Unknown hook effects pause for
+alone or infer dropped-stream eligibility. A marker precedes hooks, and the
+daemon saves a replayable transition after hooks and child checks. Replay uses
+invocation identity to avoid duplicate history. It does not rerun hooks or
+spend another retry or loop repeat. Unknown hook effects pause for
 inspection. Atomic ticket replacement must succeed before metadata is retired.
 Foreign ownership and operator lifecycle changes take precedence. See
 [recovery rules](configuration.md#supervised-recovery) for all interrupted states.

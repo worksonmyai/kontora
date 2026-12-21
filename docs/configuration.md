@@ -821,13 +821,50 @@ invocation's final assistant message for an `error` or `aborted` stop reason.
 The pause reason includes Pi's nonempty `errorMessage` unchanged. If Pi did not
 provide one, it includes `the turn stopped: <stopReason>`.
 
-A structured session failure pauses the ticket before pipeline evaluation. The
-daemon runs the matching `stage_end` hooks, but does not consume a retry, advance
-the stage, or add a successful history row. The reason is stored in `last_error`
-and a system note, and appears in ticket views and pause notifications.
+A structured session failure normally pauses the ticket before pipeline
+evaluation. The daemon runs the matching `stage_end` hooks without consuming a
+retry or advancing the stage. The pause reason appears in `last_error`, a
+system note, ticket views, and pause notifications.
 
 If a Pi run writes no session file, the daemon does not inspect an older file or
 apply patterns to raw output.
+
+### Claude dropped streams
+
+Kontora can apply the pipeline's failure policy when Claude loses its connection
+before submitting a result. The exception matches the error in [issue #239](https://github.com/worksonmyai/kontora/issues/239).
+The final Claude assistant entry must have a timestamp from the current invocation and contain these fields:
+
+- `isApiErrorMessage: true`
+- `apiError: connection_failed`
+- At least one of `apiErrorParams.connection: network` or `streamCutCause: stale_connection`
+
+A successful reply later in the same invocation makes an earlier error irrelevant.
+Standalone runs, including epic supervisors, still pause on provider errors. Other provider
+errors and independent `failure_patterns` matches also still pause.
+
+Kontora applies the exception only when all of these checks pass:
+
+- The live runner confirms that the pipeline agent's process group or tmux window stopped.
+- The attempt was not interrupted or already forced to pause. No question is pending.
+- The report file is absent. If the runner or checkpoint controller saw it earlier,
+  the attempt does not qualify.
+- For a `completion: exit_code` node, the runner also confirms a normal exit.
+
+A missing required report on its own still pauses with a protocol error. An
+invalid or unreadable report cannot trigger the exception. A report that
+conflicts with the provider failure cannot turn the attempt into a success.
+If the daemon cannot confirm the stop, it keeps the reservation and does not
+start replacement work.
+
+An eligible attempt fails even if Claude exits with code `0`. In ordinary and
+supervised pipelines, list steps apply `on_failure` and graph agents follow
+`failed`. Without a `failed` edge, the graph pauses on the same visit and keeps
+both the routing and provider reasons. A retry reuses the worktree and starts
+another invocation. Kontora does not promise to resume the conversation.
+
+Recovery never infers eligibility for this exception. It can replay a saved
+transition without spending another retry or loop repeat.
 
 ### OpenCode
 
@@ -1000,19 +1037,21 @@ These guarantees cover daemon-process recovery, not exactly-once arbitrary shell
 effects or host-power-loss durability. Metrics are emitted once per logical run
 within a live daemon; exactly-once telemetry across restarts is not promised.
 
-In a non-graph supervised run, a `blocked` report pauses the same stage. A missing
-or invalid report after clean execution also pauses it. Neither case enters
-`on_failure: retry` or `back`. See [Workflow graphs](#workflow-graphs) for graph
-routing.
-Execution or provider failure cannot become success through a complete report.
+In a non-graph supervised run, a `blocked` report pauses the same stage. A clean
+exit with a missing or invalid required report also pauses it. These pauses do
+not spend a retry or enter `back`. A live child with no report can apply
+`on_failure` instead if it meets the [Claude dropped-stream checks](#claude-dropped-streams).
+See [Workflow graphs](#workflow-graphs) for graph routing. A complete report
+cannot turn an execution or provider failure into success.
+
 Epic supervisors run in turns and end each turn with a version 4 result. A
 `yield` parks the epic without a supervisor slot; Kontora queues the next turn
 when the operator answers on the epic page or a watched child reaches an outcome,
 such as a pause, review or completion. A child start or stage advance does not.
-Pause disarms a parked turn until Resume. Retry of children requires explicit
-operator action, except that the supervisor may retry a stopped, failed child run
-once. Each turn inspects saved decisions, child state, worktrees, dirty files, and
-interrupted Git operations.
+Pause disarms a parked turn until Resume. Outside the configured pipeline policy,
+only an operator or supervisor can retry a child. A supervisor may retry a
+stopped, failed child run once. Each turn inspects saved decisions, child state,
+worktrees, dirty files, and interrupted Git operations.
 
 Upgrade CLI and daemon together. Verify effective Pi/Claude instructions before
 enabling autonomous local commits; do not restart live epics or migrate existing
@@ -1148,10 +1187,11 @@ only succeeds or fails, so a legacy review stage cannot send work back on a
 |---|---|---|
 | Order | List order. `on_success: next` runs the next step. | Starts at `entry` and follows configured edges. Agents require `complete`. The `failed` and `blocked` edges are optional. |
 | A stage succeeds when | The agent exits 0 within the stage timeout. Activated epic children must also submit a `complete` result. | By default, the agent exits 0 and submits a valid `complete` result. An eligible agent can opt into `completion: exit_code`. |
-| Nonzero exit | The step's `on_failure`. | After runner checks pass, a valid `complete` result or an allowed exit-code fallback takes `failed` if configured. Otherwise, the visit pauses. A valid `blocked` result takes precedence. |
+| Nonzero exit without a provider error | The step's `on_failure`. | After runner checks pass, a valid `complete` result or an allowed exit-code fallback takes `failed` if configured. Otherwise, the visit pauses. A valid `blocked` result takes precedence. |
 | Valid `blocked` result | Pauses a supervised run. | After runner checks pass, takes `blocked` if configured. Otherwise, pauses the same visit. |
 | Timeout | The step's `on_failure`. | The ticket pauses. |
-| Exit 0 without a result | Success, except for activated epic children. | The visit pauses by default. `completion: exit_code` can take `complete` after a confirmed normal stop and successful safety checks. |
+| Exit 0 without a result or provider error | Success, except for activated epic children. | The visit pauses by default. `completion: exit_code` can take `complete` after a confirmed normal stop and successful safety checks. |
+| [Eligible Claude dropped stream](#claude-dropped-streams) | The step's `on_failure`, even on exit 0. | Follows `failed` if configured. Otherwise, the same visit pauses. |
 | Automatic retry | `on_failure: retry` with `max_retries`. | A `loop` node on the `failed` edge. |
 | Retry after a pause | `kontora retry` runs the step again. | `kontora retry` runs the same node again, but is refused at an `end` node. `kontora workflow-restart` starts at `entry` by default. Use `--from NODE` to start at a selected node. |
 | Route on a review verdict | No. | `verdicts` on the agent node and a `when` condition. |
@@ -1182,8 +1222,8 @@ pipelines:
 |-------|----------|--------|-------------|
 | `stage` | yes | — | Stage to run at this pipeline step. |
 | `agent` | yes | — | Agent to run the stage. |
-| `on_success` | yes | `next`, `done`, `human_review`, or a custom status | What to do when the agent exits 0. |
-| `on_failure` | yes | `retry`, `back`, `pause`, `human_review`, or a custom status | What to do when the agent exits non-zero or exceeds the stage timeout. |
+| `on_success` | yes | `next`, `done`, `human_review`, or a custom status | What to do when the stage succeeds. |
+| `on_failure` | yes | `retry`, `back`, `pause`, `human_review`, or a custom status | What to do on nonzero exit, stage timeout, or an [eligible Claude dropped stream](#claude-dropped-streams). |
 | `max_retries` | no | integer (default `0`) | Maximum retry attempts (only relevant when `on_failure=retry`). |
 | `running_status` | no | `in_progress` (default) or a declared eligible custom status | Actual ticket status while the stage's agent runs. |
 | `final_outcome` | no | `false` (default) or `true` | Use the run's summary as the [final outcome](#final-outcomes) when the step ends the pipeline successfully. Cannot be used with `on_success: next`. |
@@ -1436,13 +1476,17 @@ statuses `126` and higher are also inconclusive because they can indicate launch
 failure or a signal. Exit zero alone does not show that the agent finished the
 assigned work.
 
-A submitted report takes precedence. After runner checks pass, a valid `blocked`
-result follows the `blocked` edge regardless of exit code. Without that edge, it
-pauses the same visit. A `blocked` result requires `next_step`. Invalid or
-unreadable results, timeouts, interruptions, infrastructure errors, and uncertain
-termination never use the exit-code fallback. Kontora checks for provider errors
-after a zero exit and pauses if it finds one. Recovery does not infer a runner
-result. See [result submission](cli.md#supervised-results) and
+A submitted report takes precedence over exit-code fallback. After runner
+checks pass, a valid `blocked` result follows the `blocked` edge regardless of
+exit code. Without that edge, it pauses the same visit. A `blocked` result
+requires `next_step`. Invalid, unreadable, or previously observed reports
+prevent exit-code fallback. So do timeouts, interruptions, infrastructure
+errors, and uncertain termination. Recovery does not infer a runner result.
+
+Kontora checks for provider errors even on exit zero. An [eligible Claude dropped stream](#claude-dropped-streams)
+takes `failed` instead of `complete`. If `failed` leads to a loop, the loop uses
+a repeat when one is available and follows `exhausted` otherwise. Other
+provider errors pause the visit. See [result submission](cli.md#supervised-results) and
 [live question limits](workflow-migration.md#live-questions-during-the-trial).
 
 Graph state, history and errors use these terms. An execution is one pass
@@ -3137,7 +3181,10 @@ metrics off.
 `waiting`. `blocked` means the agent reported a blocker; `protocol_error`
 means its result failed validation. `waiting` means a graph agent reported
 that it needs a wake. Once a graph executable is confirmed stopped, a timeout
-counts as `failure`, and cancellation counts as `cancelled`.
+counts as `failure`, and cancellation counts as `cancelled`. An
+[eligible Claude dropped stream](#claude-dropped-streams) counts as `failure`
+even when the recorded `exit_code` is `0`. The agent error kind remains
+`session_api_error`.
 
 `kontora.stage.transitions` counts actions produced at agent exit in a legacy
 pipeline: `advance`, `complete`, `retry`, `back`, `pause`, or `park`. It does

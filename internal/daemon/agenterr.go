@@ -13,6 +13,14 @@ import (
 // Skip records that cannot be Claude assistant turns before decoding their JSON.
 var claudeAssistantMarker = []byte(`"assistant"`)
 
+type agentErrorDisposition uint8
+
+const (
+	agentErrorNone agentErrorDisposition = iota
+	agentErrorPause
+	agentErrorStageFailure
+)
+
 // scanClaudeSessionError scans a Claude session JSONL file for a synthetic
 // API-error message. Claude Code writes these entries (isApiErrorMessage=true,
 // model="<synthetic>") when it gives up on a turn: usage/quota limits, API
@@ -23,10 +31,10 @@ var claudeAssistantMarker = []byte(`"assistant"`)
 //
 // The last assistant message of this invocation decides, not a stale error
 // that a continuation has since recovered from.
-func scanClaudeSessionError(path string, startedAt time.Time) (string, bool) {
+func scanClaudeSessionError(path string, startedAt time.Time) (string, agentErrorDisposition) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", false
+		return "", agentErrorNone
 	}
 	defer f.Close()
 
@@ -34,18 +42,26 @@ func scanClaudeSessionError(path string, startedAt time.Time) (string, bool) {
 	// large tool result) must not abort the scan and hide a later error entry.
 	reader := bufio.NewReader(f)
 	var reason string
-	var found bool
+	var disposition agentErrorDisposition
 	for {
 		line, readErr := reader.ReadBytes('\n')
 		if bytes.Contains(line, claudeAssistantMarker) {
 			var ev sessionErrEntry
-			if json.Unmarshal(line, &ev) == nil && ev.Type == "assistant" &&
-				(ev.Timestamp.IsZero() || !ev.Timestamp.Before(startedAt)) {
-				found, reason = ev.IsAPIErrorMessage, ""
-				if found {
-					reason = errMessageText(ev.Message)
-					if reason == "" {
-						reason = "agent reported an API error"
+			if json.Unmarshal(line, &ev) == nil && ev.Type == "assistant" {
+				var timestamp time.Time
+				undated := len(ev.Timestamp) == 0
+				dated := !undated && json.Unmarshal(ev.Timestamp, &timestamp) == nil && !timestamp.IsZero()
+				if (dated && !timestamp.Before(startedAt)) || (!dated && (undated || ev.IsAPIErrorMessage)) {
+					reason, disposition = "", agentErrorNone
+					if ev.IsAPIErrorMessage {
+						reason = errMessageText(ev.Message)
+						if reason == "" {
+							reason = "agent reported an API error"
+						}
+						disposition = agentErrorPause
+						if dated && ev.droppedStream() {
+							disposition = agentErrorStageFailure
+						}
 					}
 				}
 			}
@@ -54,14 +70,31 @@ func scanClaudeSessionError(path string, startedAt time.Time) (string, bool) {
 			break
 		}
 	}
-	return reason, found
+	return reason, disposition
 }
 
 type sessionErrEntry struct {
 	Type              string          `json:"type"`
-	Timestamp         time.Time       `json:"timestamp"`
 	IsAPIErrorMessage bool            `json:"isApiErrorMessage"`
 	Message           json.RawMessage `json:"message"`
+	Timestamp         json.RawMessage `json:"timestamp"`
+	APIError          json.RawMessage `json:"apiError"`
+	APIErrorParams    json.RawMessage `json:"apiErrorParams"`
+	StreamCutCause    json.RawMessage `json:"streamCutCause"`
+}
+
+func (ev sessionErrEntry) droppedStream() bool {
+	var apiError, cutCause string
+	if json.Unmarshal(ev.APIError, &apiError) != nil || apiError != "connection_failed" {
+		return false
+	}
+	if json.Unmarshal(ev.StreamCutCause, &cutCause) == nil && cutCause == "stale_connection" {
+		return true
+	}
+	var params struct {
+		Connection string `json:"connection"`
+	}
+	return json.Unmarshal(ev.APIErrorParams, &params) == nil && params.Connection == "network"
 }
 
 // The final assistant message since startedAt decides, matching Pi's text mode.

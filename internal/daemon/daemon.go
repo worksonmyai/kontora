@@ -2538,7 +2538,7 @@ func (d *Daemon) handleAgentExit(ctx, taskCtx context.Context, p handleExitParam
 		if err := d.applyAction(current, exitAction); err != nil {
 			return fmt.Errorf("apply action failed: %w", err)
 		}
-		setAgentExitError(current, p, exitAction)
+		setAgentExitError(current, p, exitAction, hookPaused)
 		_ = current.SetField("summary", summary)
 		if hookPaused {
 			recordStageEndHookFailure(current, hookErr)
@@ -2941,10 +2941,8 @@ func resumeCanStartFresh(ctx context.Context, attempt agentAttempt) bool {
 		attempt.run.Result.Interruption == nil && launchStopConfirmed(attempt.run.Result.Termination)
 }
 
-// recordStageRun reports one finished stage run. An explicit pause reason is
-// a failure, even if shutdown cancels the context while the pause is saved.
-// Otherwise, a cancelled context marks an interrupted run. Non-zero exits and
-// runner failures are failures when the context is still live.
+// recordStageRun reports one finished stage run. An explicit failure remains
+// a failure if shutdown cancels the context while the transition is saved.
 //
 // An annotation run comes through here under the stage's own name, so it is
 // marked as one: the pipeline never evaluated that stage and it did none of the
@@ -2953,9 +2951,10 @@ func resumeCanStartFresh(ctx context.Context, attempt agentAttempt) bool {
 func (d *Daemon) recordStageRun(taskCtx context.Context, p spawnAgentParams, attempt agentAttempt, elapsed time.Duration) {
 	outcome := metrics.OutcomeFailure
 	switch {
-	case attempt.pauseReason == "" && taskCtx.Err() != nil:
+	case attempt.pauseReason != "" || attempt.run.Outcome == "failed":
+	case taskCtx.Err() != nil:
 		outcome = metrics.OutcomeCancelled
-	case attempt.ok && attempt.pauseReason == "" && attempt.run.Result.ExitCode == 0:
+	case attempt.ok && attempt.run.Result.ExitCode == 0:
 		outcome = metrics.OutcomeSuccess
 	}
 	d.metrics.StageRun(taskCtx, metrics.StageAttrs{
@@ -3079,7 +3078,8 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 	if bindErr != nil {
 		return agentAttempt{run: agentRun{Execution: execution}, pauseReason: "persist invocation: " + bindErr.Error()}
 	}
-	runnerSawReport := watchRunnerReport(execution, &params)
+	reportObserved := watchRunnerReport(&params)
+	ckpt.attach(&params)
 	scope := newRunScope(params, rec, p.annotation)
 	capture, rawID := captureRunnerParams(p.log, p.cfg.LogsDir, p.ticketID, p.stageName, params, p.boundExecution != nil)
 	// Confirmed stops clear live-run state even after errors or cancellation.
@@ -3120,7 +3120,7 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 		failedRun := agentRun{Result: result, Resumed: rec != nil, Model: effModel, Effort: effEffort,
 			SessionKind: failKind, SessionRef: failRef, RawLogID: rawID, PendingQuestion: pendingQuestion}
 		classifyExecution(execution, &failedRun, runnerFailureReason(runnerErr, pendingQuestion))
-		preserveReportObservation(&failedRun, runnerSawReport())
+		preserveReportObservation(&failedRun, reportObserved())
 		if execution != nil {
 			failedRun.ForcePause = true
 			return agentAttempt{run: failedRun, ok: true, started: pastResumeStartup(result)}
@@ -3153,7 +3153,7 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 	}
 
 	classifyExecution(execution, &run, "")
-	preserveReportObservation(&run, runnerSawReport())
+	preserveReportObservation(&run, reportObserved())
 	classifyGraphLaunch(p, &run)
 	dur := result.ExitedAt.Sub(result.StartedAt).Truncate(time.Second)
 	attrs := []any{"stage", p.stageName, "exit_code", result.ExitCode, "duration", dur}
@@ -3186,23 +3186,57 @@ func (d *Daemon) finishResumeRecord(p spawnAgentParams, wroteResume bool) bool {
 }
 
 func (d *Daemon) validateAgentAttempt(taskCtx context.Context, p spawnAgentParams, params RunnerParams, logStart int64, startedAt time.Time, run agentRun) agentAttempt {
-	// Non-zero exits already follow the pipeline's failure policy.
-	if run.Result.ExitCode == 0 && taskCtx.Err() == nil {
-		if reason, kind, detected := d.detectAgentError(p.agentCfg, params, logStart, startedAt, run.Result); detected {
-			p.log.Warn("agent error detected despite clean exit", "stage", p.stageName, "reason", reason, "kind", kind)
-			d.metrics.AgentError(taskCtx, p.stageName, p.agentName, kind)
-			if run.Execution != nil {
-				failure := "agent error: " + reason
-				if run.Outcome == "blocked" && run.OutcomeReason != "" {
-					failure += "; " + run.OutcomeReason
-				}
-				run.Outcome, run.OutcomeReason, run.ForcePause = "failed", failure, true
-				return agentAttempt{run: run, ok: true, started: true}
+	attempt := agentAttempt{run: run, ok: true, started: true}
+	pipelineClaude := p.isPipeline && !p.annotation && p.supervisorTurn == nil && p.agentCfg.IsClaude()
+	if taskCtx.Err() != nil || run.Result.ExitCode < 0 || (run.Result.ExitCode != 0 && !pipelineClaude) {
+		return attempt
+	}
+	reason, kind, disposition := d.detectAgentError(p.agentCfg, params, logStart, startedAt, run.Result)
+	if disposition == agentErrorNone || (run.Result.ExitCode != 0 && kind != metrics.ErrorKindSessionAPI) {
+		return attempt
+	}
+	p.log.Warn("agent error detected", "stage", p.stageName, "reason", reason, "kind", kind)
+	d.metrics.AgentError(taskCtx, p.stageName, p.agentName, kind)
+	failure := "agent error: " + reason
+	if disposition == agentErrorStageFailure && pipelineClaude && canRouteProviderFailure(run) {
+		closed := true
+		if run.Execution != nil {
+			var err error
+			closed, err = session.CloseAbsentResult(run.Execution.Invocation.ResultPath)
+			if err != nil {
+				failure += "; result protocol: close result: " + err.Error()
+			} else if !closed {
+				attempt.run.Reported = true
+				failure += "; result protocol: report appeared before finalization"
 			}
-			return agentAttempt{run: run, started: true, pauseReason: "agent error: " + reason}
+		}
+		if closed {
+			attempt.run.Outcome, attempt.run.OutcomeReason = "failed", failure
+			return attempt
 		}
 	}
-	return agentAttempt{run: run, ok: true, started: true}
+	if run.Execution == nil {
+		attempt.ok, attempt.pauseReason = false, failure
+		return attempt
+	}
+	if run.OutcomeReason != "" && (run.Outcome == "blocked" || run.ForcePause || run.Outcome == "protocol_error" && run.Reported) {
+		failure += "; " + run.OutcomeReason
+	}
+	if run.PendingQuestion != nil {
+		failure += pendingQuestionSuffix(*run.PendingQuestion)
+	}
+	attempt.run.Outcome, attempt.run.OutcomeReason, attempt.run.ForcePause = "failed", failure, true
+	return attempt
+}
+
+func canRouteProviderFailure(run agentRun) bool {
+	if run.Reported || run.PendingQuestion != nil || run.ForcePause || run.Result.Interruption != nil {
+		return false
+	}
+	if run.Result.Termination != process.TerminationProcessGroupGone && run.Result.Termination != process.TerminationWindowGone {
+		return false
+	}
+	return run.Execution == nil || !run.Execution.Invocation.ExitCodeCompletion || run.Result.NormalExit
 }
 
 func launchStopConfirmed(evidence process.TerminationEvidence) bool {
@@ -3438,10 +3472,8 @@ func (d *Daemon) buildRunnerParams(cfg *config.Config, agentCfg config.Agent, st
 	}
 
 	env := agentEnv(cfg, agentCfg, d.configPath, agentName, stageName, ticketID)
-	var onIdle func(context.Context, tmux.IdleEvent) tmux.IdleDecision
 	if ckpt.enabled() {
 		env[cli.CheckpointFileEnvVar] = ckpt.sidecar
-		onIdle = newCheckpointController(ckpt, env, sessionID).onIdle
 	}
 
 	return RunnerParams{
@@ -3457,7 +3489,6 @@ func (d *Daemon) buildRunnerParams(cfg *config.Config, agentCfg config.Agent, st
 		SessionID:       sessionID,
 		SessionDir:      sessionDir,
 		Env:             env,
-		OnIdle:          onIdle,
 		IdleChannel:     channels.idle,
 		CompactChannel:  channels.compact,
 		OnReady: func() {
@@ -4209,37 +4240,46 @@ func finalAssistantMessage(log *slog.Logger, params RunnerParams, startedAt time
 // clean exit code: quota/usage limits and API errors. Claude and pi runs are
 // checked structurally from session JSONL. Failure patterns match assistant
 // text in sessions and raw output for agents without sessions.
-func (d *Daemon) detectAgentError(agentCfg config.Agent, params RunnerParams, logStart int64, startedAt time.Time, result process.Result) (reason, kind string, detected bool) {
+func (d *Daemon) detectAgentError(agentCfg config.Agent, params RunnerParams, logStart int64, startedAt time.Time, result process.Result) (reason, kind string, disposition agentErrorDisposition) {
 	if params.SessionID != "" || params.SessionDir != "" {
 		path, isPi := sessionFile(params, startedAt)
 		if path == "" {
-			return "", "", false
+			return "", "", agentErrorNone
 		}
 		if isPi {
-			reason, detected = scanPiSessionError(path, startedAt)
+			if reason, ok := scanPiSessionError(path, startedAt); ok {
+				return reason, metrics.ErrorKindSessionAPI, agentErrorPause
+			}
 		} else {
-			reason, detected = scanClaudeSessionError(path, startedAt)
+			reason, disposition = scanClaudeSessionError(path, startedAt)
+			if disposition == agentErrorPause {
+				return reason, metrics.ErrorKindSessionAPI, disposition
+			}
 		}
-		if detected {
-			return reason, metrics.ErrorKindSessionAPI, true
+		patternReason, matched := matchSessionFailurePatterns(path, isPi, startedAt, agentCfg.FailurePatterns)
+		if disposition == agentErrorStageFailure {
+			if matched {
+				disposition = agentErrorPause
+			}
+			return reason, metrics.ErrorKindSessionAPI, disposition
 		}
-		if reason, ok := matchSessionFailurePatterns(path, isPi, startedAt, agentCfg.FailurePatterns); ok {
-			return reason, metrics.ErrorKindFailurePattern, true
+		if matched {
+			return patternReason, metrics.ErrorKindFailurePattern, agentErrorPause
 		}
-		return "", "", false
+		return "", "", agentErrorNone
 	}
 
 	if result.FailurePattern != nil {
-		return fmt.Sprintf("output matched failure pattern %q", *result.FailurePattern), metrics.ErrorKindFailurePattern, true
+		return fmt.Sprintf("output matched failure pattern %q", *result.FailurePattern), metrics.ErrorKindFailurePattern, agentErrorPause
 	}
 	if len(agentCfg.FailurePatterns) > 0 && params.LogFile != "" {
 		if content, err := currentRunLog(params.LogFile, logStart); err == nil && content != "" {
 			if reason, ok := matchFailurePatterns(content, agentCfg.FailurePatterns); ok {
-				return reason, metrics.ErrorKindFailurePattern, true
+				return reason, metrics.ErrorKindFailurePattern, agentErrorPause
 			}
 		}
 	}
-	return "", "", false
+	return "", "", agentErrorNone
 }
 
 func matchSessionFailurePatterns(path string, isPi bool, startedAt time.Time, patterns []string) (string, bool) {

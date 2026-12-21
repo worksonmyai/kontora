@@ -13,6 +13,7 @@ run in the daemon. API 2 uses separate workers with explicit grants.
 - To inspect the target daemon, run `kontora plugin list` against its web API.
   A bundled entry marked `not_configured` is available but not enabled. Use
   `kontora plugin describe NAME` for the local descriptor, not live status.
+  For recent calls and workflow waits, see `kontora skills show plugins 'Inspect plugin attempts'`.
 - For new Lua code, start with `kontora skills show plugins 'Build an API 2 package'`.
   For a complete offline example, run `kontora skills show plugins 'Test a workflow action'`.
   `plugin new` generates legacy scripts. To maintain one, see
@@ -214,6 +215,29 @@ guards or use a bot or supervisor credential. Stage agents cannot run
    A `failed` receipt with `error.code: "refused"` gives the command's reason
    for declining before any possible effect. Inspect uncertain effects on the board and at the provider. Never generate
    another ID just to recover the result or reuse an ID with different input.
+
+## Inspect plugin attempts
+
+Use operator authentication on the target daemon. In **Stats**, select
+**Plugins** for read-only host diagnostics. Select a row under **Recent attempts**
+for details. **Refresh** reads the latest data without running Lua.
+
+1. Run `kontora plugin explain --ticket ID` with the exact primary ticket ID.
+   Check `saved.graph_execution.wait` for `disarmed`, `next_poll` and `deadline`.
+   Only probes matching both execution and wait IDs appear in `current_wait_attempts`.
+   If `current_wait_history` is `missing`, use the saved state. Do not infer the
+   cause from `historical_attempts`.
+2. Use `kontora plugin history ci --limit 10` for one configured plugin or
+   `kontora plugin failures` for failures across plugins. Copy a `trace_id`.
+3. Run `kontora plugin trace TRACE_ID`. Compare the callback `outcome` with the
+   daemon's `decision`. For example, `ok` with `discarded` means the daemon
+   did not use the result. Timings in `phases_ms` overlap.
+
+Each daemon tracks up to 256 active attempts. It keeps up to 1,000 completed
+attempts within 16 MiB and up to 64 host operations per attempt. A restart
+clears history. A missing trace does not rule out an external effect.
+Check `kontora plugin request REQUEST_ID` for a command or `kontora plugin deliveries`
+for a durable event. Verify the effect at the provider before retrying.
 
 ## Develop a plugin
 
@@ -513,6 +537,9 @@ in order. A daemon restart discards pending best-effort events.
 plugin name. Each full queue adds one drop per rejected delivery. Removing a
 subscription, restoring it or switching to durable delivery keeps earlier drops.
 Durable retries and failures do not count. Only a daemon restart resets the total.
+`plugin inspect NAME` breaks down `queue_drops` by `plugin:NAME` for `on` and
+`subscription:NAME/ID` for best-effort subscriptions. `historical: true` marks
+queues no longer in use for best-effort delivery. Dropped events have no trace.
 
 `via_plugin` is `true` for `ticket_created` when a plugin host call creates the
 ticket, or for `status_changed` when the call changes an observed ticket's

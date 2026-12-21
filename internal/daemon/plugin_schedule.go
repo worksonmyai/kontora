@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/automation"
@@ -71,7 +72,7 @@ func (d *Daemon) runPluginSchedules(ctx context.Context) {
 			s.running[call.id] = done
 			go func() {
 				defer close(done)
-				if err := call.invoke(ctx, r); err != nil && ctx.Err() == nil {
+				if err := d.invokePluginSchedule(ctx, r, call); err != nil && ctx.Err() == nil {
 					// The plugin error may contain credentials. Do not copy it to the daemon log.
 					d.log.Warn("scheduled plugin callback failed", "schedule", call.id, "scheduled_for", call.at)
 				}
@@ -85,16 +86,28 @@ func (d *Daemon) runPluginSchedules(ctx context.Context) {
 	}
 }
 
-func (call pluginScheduleCall) invoke(ctx context.Context, r *registry.Registry) error {
+func (d *Daemon) invokePluginSchedule(ctx context.Context, r *registry.Registry, call pluginScheduleCall) error {
 	ctx, cancel := context.WithTimeout(ctx, call.timeout)
 	defer cancel()
+	key := call.id + "/schedule/" + call.at.UTC().Format(time.RFC3339Nano)
+	requestID := fmt.Sprintf("schedule-%x", sha256.Sum256([]byte(key)))
+	name, _, _ := strings.CutLast(call.id, "/")
+	ctx, c := d.pluginHistory.Start(ctx, pluginwire.Trigger{
+		Plugin: name, Kind: "schedule", Callback: call.id, RequestID: requestID,
+	})
 	_, err := r.Invoke(ctx, "schedule", call.id, call.generation, func(_ context.Context, info pluginwire.PluginContext) (json.RawMessage, error) {
-		key := call.id + "/schedule/" + call.at.UTC().Format(time.RFC3339Nano)
 		return json.Marshal(map[string]any{
 			"plugin": info, "id": call.id, "source": "primary", "scheduled_for": call.at,
-			"request_id": fmt.Sprintf("schedule-%x", sha256.Sum256([]byte(key))),
+			"request_id": requestID,
 		})
 	})
+	decision := pluginwire.Complete
+	if errors.Is(err, registry.ErrUnavailable) {
+		decision = pluginwire.Discarded
+	} else if err != nil {
+		decision = pluginwire.Failed
+	}
+	c.Finish(pluginwire.Resolution{Decision: decision})
 	return err
 }
 

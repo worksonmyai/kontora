@@ -1652,12 +1652,20 @@ Use `--url` and `--token` or a local daemon connection for `list`, `reload` and 
 | `kontora plugin catalog [--ticket ID]` | Show the applied command, view and settings catalog. Include the exact primary ticket ID to get its revision. |
 | `kontora plugin run PLUGIN/COMMAND [--ticket ID] [--args JSON]` | Submit a command with an argument object. Check the effects before using `--confirm`. |
 | `kontora plugin request REQUEST_ID` | Read a saved outcome without dispatching the command again. |
-| `kontora plugin inspect [NAME]` | Show applied versions, permissions, grants, worker resets, dropped events, queue age, retries, uncertain commands and view failures. |
+| `kontora plugin inspect [NAME]` | Show applied versions, permissions, grants, subscriptions, drops by queue, durable backlog and [runtime counters](api.md#plugin-diagnostics). |
+| `kontora plugin history NAME [--limit N] [--cursor CURSOR]` | List recent attempts for one configured plugin, newest first. |
+| `kontora plugin failures [--limit N] [--cursor CURSOR]` | List attempts with `failed: true` across all plugins, including refusals, retries and discarded results. |
+| `kontora plugin trace TRACE_ID` | Show timings and host operations for one exact `trace_id` from an attempt. |
+| `kontora plugin explain --ticket ID` | Compare the exact primary ticket's saved workflow state with recent attempts. |
 | `kontora plugin permissions NAME` | Compare the package's permission requests and effective grants. |
 | `kontora plugin logs NAME` | Show recent host diagnostics. These omit Lua output and raw callback errors. |
 | `kontora plugin deliveries` | List durable events with attempt counts and delivery states. |
 | `kontora plugin redeliver PLUGIN/SUBSCRIPTION EVENT_ID` | Retry an exhausted delivery. Check external effects first. |
 | `kontora plugin resolve-delivery PLUGIN/SUBSCRIPTION EVENT_ID --identity ID --confirm` | After reconciling a quarantine, copy its `identity` from `plugin deliveries`. Records cancellation without invoking the plugin. |
+
+`history`, `failures`, `trace` and `explain` are read-only and print JSON. `history` and `failures` accept `--limit` from 1 to 100 (default 50). For the next page, pass `next_cursor` to `--cursor` on the same command. If the cursor expires, start again without it. A daemon restart clears [attempt history](plugins.md#inspect-plugin-attempts).
+
+`explain` puts the saved ticket state in `saved`. `current_wait_history` is `matched`, `missing` or `no_plugin_wait`. Only probes matching both the execution ID and wait ID appear in `current_wait_attempts`. All other attempts go in `historical_attempts`. If `history_expired` is true, the CLI could not finish paging through history.
 
 Stage agents cannot invoke `plugin run`, `plugin redeliver` or `plugin resolve-delivery`, even for another ticket. Assistant requires human approval for resolution even in auto mode.
 

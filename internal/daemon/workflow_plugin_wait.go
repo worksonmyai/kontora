@@ -12,6 +12,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/notify"
 	"github.com/worksonmyai/kontora/internal/pipeline"
+	"github.com/worksonmyai/kontora/internal/plugin/observe"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/runoutput"
@@ -275,21 +276,34 @@ func (d *Daemon) pollPluginWait(ctx, callCtx context.Context, cfg *config.Config
 	if ctx.Err() != nil {
 		return
 	}
+	var c *observe.Collector
 	var result pluginwire.ProbeResult
 	probeErr := callCtx.Err()
 	if probeErr == nil {
 		if err := d.checkPluginWaitLaunchInputs(callCtx, cfg, t); err != nil {
 			probeErr = &pluginwire.CallError{Permanent: true, Err: err}
 		} else {
+			w := t.GraphState.Wait
+			plugin, _, _ := strings.CutLast(w.Kind, "/")
+			callCtx, c = d.pluginHistory.Start(callCtx, pluginwire.Trigger{
+				Plugin: plugin, Kind: "probe", Callback: w.Kind, TicketID: t.ID, Workflow: t.Pipeline,
+				ExecutionID: w.ExecutionID, NodeID: w.NodeID, WaitID: w.ID, Attempt: w.PollCount + 1,
+			})
 			result, probeErr = probe(callCtx)
 		}
 	}
 	completedAt := d.waitNow()
+	resolution := pluginwire.Resolution{Decision: pluginwire.Discarded}
+	defer func() {
+		c.Outcome(pluginProbeOutcome(probeErr))
+		c.Finish(resolution)
+	}()
 	workflowEventsMu.Lock()
 	defer workflowEventsMu.Unlock()
 	if ctx.Err() != nil || d.config() != cfg {
 		return
 	}
+	var expired bool
 	saved, err := d.patchWorkflowWaitGraph(t, path, func(current *ticket.Ticket, graph *config.WorkflowGraph) error {
 		w := current.GraphState.Wait
 		if ctx.Err() != nil || w.Disarmed || w.Phase != "pending" || d.pluginReleasePending(t) {
@@ -299,17 +313,49 @@ func (d *Daemon) pollPluginWait(ctx, callCtx context.Context, cfg *config.Config
 			return disarmDeclaredWait(current, err.Error())
 		}
 		if !completedAt.Before(w.Deadline) {
+			expired = true
 			return d.expirePluginWait(current, graph)
 		}
 		return d.applyPluginWaitResult(current, graph, result, probeErr, completedAt)
 	})
 	if err == nil {
+		// A deadline transition does not accept the late probe's result.
+		if !expired {
+			before, after := t.GraphState.Wait, saved.GraphState.Wait
+			switch {
+			case after == nil || after.ExecutionID != before.ExecutionID || after.ID != before.ID:
+				resolution = pluginwire.Resolution{Decision: pluginwire.Released, Port: result.Port}
+			case after.Disarmed:
+				resolution.Decision = pluginwire.Disarmed
+			default:
+				resolution = pluginwire.Resolution{Decision: pluginwire.Pending, NextPoll: after.PluginNextPoll()}
+			}
+		}
 		d.enqueueWorkflowContinuation(saved)
-	} else if !errors.Is(err, errExecutionChanged) {
+	} else {
+		resolution.Decision = pluginWorkflowSaveFailure(err)
+		if errors.Is(err, errExecutionChanged) {
+			return
+		}
 		if !completedAt.Before(t.GraphState.Wait.Deadline) {
 			d.deferWorkflowWaitRetry(currentWorkflowWaitKey(t))
 		}
 		d.ticketLog(t.ID).Error("save plugin wait result", "err", err)
+	}
+}
+
+func pluginProbeOutcome(err error) pluginwire.Reason {
+	switch {
+	case err == nil:
+		return pluginwire.OK
+	case errors.Is(err, registry.ErrUnavailable):
+		return pluginwire.Unavailable
+	case errors.Is(err, context.DeadlineExceeded):
+		return pluginwire.Timeout
+	case errors.Is(err, context.Canceled):
+		return pluginwire.Canceled
+	default:
+		return pluginwire.Error
 	}
 }
 

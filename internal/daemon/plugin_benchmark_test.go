@@ -74,6 +74,20 @@ func seedProviderBoard(d *Daemon) web.BoardQueryRequest {
 	return web.BoardQueryRequest{View: "desktop", Windows: []web.BoardWindow{{Column: "open", Limit: 100}}}
 }
 
+func BenchmarkPluginAttempt(b *testing.B) {
+	d := newPluginBenchmarkDaemon(b, "disabled")
+	trigger := pluginwire.Trigger{Plugin: "ci", Kind: "probe", Callback: "ci/check", TicketID: "tst-001"}
+	b.ReportAllocs()
+	for b.Loop() {
+		ctx, c := d.pluginHistory.Start(b.Context(), trigger)
+		c.Runtime("install", "1.0")
+		c.Phase(ctx, "registry_queue", time.Millisecond)
+		c.Host(ctx, "http", time.Second, pluginwire.OK, 200)
+		c.Outcome(pluginwire.OK)
+		c.Finish(pluginwire.Resolution{Decision: pluginwire.Pending})
+	}
+}
+
 func BenchmarkPluginBoardRead(b *testing.B) {
 	for _, mode := range []string{"disabled", "enabled"} {
 		b.Run(mode, func(b *testing.B) {

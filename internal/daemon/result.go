@@ -18,6 +18,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/metrics"
 	"github.com/worksonmyai/kontora/internal/notify"
 	"github.com/worksonmyai/kontora/internal/pipeline"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
@@ -1478,6 +1479,10 @@ func (d *Daemon) retainUncertainExecution(ctx context.Context, t *ticket.Ticket,
 }
 
 func (d *Daemon) retainFinalizationReservation(ctx context.Context, t *ticket.Ticket) {
+	// Interrupted runs save separately. Uncertain stops already hold the reservation.
+	if trace := actionTraceFrom(ctx); trace != nil && !ordinaryReservationRetained(ctx) {
+		trace.resolution.Decision = pluginwire.SaveFailed
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.retainFinalizationReservationLocked(ctx, t)
@@ -1567,6 +1572,9 @@ func (d *Daemon) patchFinalExecution(ctx context.Context, snapshot *ticket.Ticke
 	})
 	if err != nil && rec != nil && rec.Phase == "transition" && !errors.Is(err, errExecutionChanged) {
 		d.retainFinalizationReservation(ctx, snapshot)
+	}
+	if trace := actionTraceFrom(ctx); trace != nil && trace.collector != nil {
+		trace.recordSave(rec, err)
 	}
 	return saved, err
 }

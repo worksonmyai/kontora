@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/worksonmyai/kontora/internal/configload"
+	"github.com/worksonmyai/kontora/internal/plugin/lua"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/runoutput"
 	"github.com/worksonmyai/kontora/internal/ticket"
@@ -109,6 +112,13 @@ func TestPluginViewBatchesCardsAndInvalidatesCache(t *testing.T) {
 	first[0].Text = "changed by caller"
 	require.Equal(t, "open", cards()[0].Text)
 	require.EqualValues(t, 1, d.ListPlugins()[0].Calls)
+	history, err := d.pluginHistory.History(pluginwire.HistoryQuery{Plugin: "ci"})
+	require.NoError(t, err)
+	require.Len(t, history.Attempts, 1, "cache hit must not create another projection attempt")
+	a := history.Attempts[0]
+	require.Equal(t, pluginwire.Trigger{Plugin: "ci", Kind: "view", Callback: "ci/cards"}, a.Trigger)
+	require.Equal(t, pluginwire.OK, a.Outcome)
+	require.Equal(t, pluginwire.Accepted, a.Decision)
 	req.Tickets = []string{"a", "b"}
 	require.Equal(t, "a", cards()[0].Ticket)
 	d.mu.Lock()
@@ -253,14 +263,18 @@ func TestPluginViewRejectsInvalidRequestsAndUnsafeResults(t *testing.T) {
 		})
 	}
 	require.Zero(t, d.ListPlugins()[0].Calls)
+	history, err := d.pluginHistory.History(pluginwire.HistoryQuery{})
+	require.NoError(t, err)
+	require.Empty(t, history.Attempts)
 	for _, tc := range []struct {
-		view, code string
-		ids        []string
+		view, code        string
+		ids               []string
+		outcome, decision pluginwire.Reason
 	}{
-		{"outside", "invalid", []string{"a"}},
-		{"control", "invalid", nil},
-		{"markup", "invalid", nil},
-		{"failure", "unavailable", nil},
+		{"outside", "invalid", []string{"a"}, pluginwire.OK, pluginwire.Rejected},
+		{"control", "invalid", nil, pluginwire.OK, pluginwire.Rejected},
+		{"markup", "invalid", nil, pluginwire.OK, pluginwire.Rejected},
+		{"failure", "unavailable", nil, pluginwire.Error, pluginwire.Failed},
 	} {
 		t.Run(tc.view, func(t *testing.T) {
 			req := base
@@ -273,6 +287,63 @@ func TestPluginViewRejectsInvalidRequestsAndUnsafeResults(t *testing.T) {
 				require.Empty(t, model.Components)
 			}
 			require.Equal(t, calls+2, d.ListPlugins()[0].Calls)
+			history, err := d.pluginHistory.History(pluginwire.HistoryQuery{Failures: true})
+			require.NoError(t, err)
+			require.Len(t, history.Attempts, int(calls)+2)
+			for _, a := range history.Attempts[:2] {
+				require.Equal(t, req.View, a.Callback)
+				require.Equal(t, tc.outcome, a.Outcome)
+				require.Equal(t, tc.decision, a.Decision)
+				trace, err := d.pluginHistory.Trace(a.TraceID)
+				require.NoError(t, err)
+				require.NotContains(t, fmt.Sprintf("%+v", trace), "not-public")
+			}
+		})
+	}
+}
+
+type invalidatingViewProvider struct {
+	pluginwire.Runtime
+	invalidate func()
+}
+
+func (p invalidatingViewProvider) Invoke(ctx context.Context, kind, id string, input json.RawMessage) (json.RawMessage, error) {
+	data, err := p.Runtime.Invoke(ctx, kind, id, input)
+	p.invalidate()
+	return data, err
+}
+
+func TestPluginViewDiscardsSuccessfulProjection(t *testing.T) {
+	for _, reason := range []string{"retired runtime", "edited ticket"} {
+		t.Run(reason, func(t *testing.T) {
+			h := newHarness(t)
+			plugin := loadBoardProvider(t, h.cfg, false, lua.Options{})
+			d := h.newDaemon(h.cfg)
+			seedProviderBoard(d)
+			const id = "tst-001"
+			plugin.Runtime = invalidatingViewProvider{plugin.Runtime, func() {
+				if reason == "retired runtime" {
+					d.pluginRuntime.Load().Replace(nil)
+				} else {
+					d.pluginViews.invalidateTicket(id)
+				}
+			}}
+			stop, err := d.startPlugins(t.Context(), h.cfg, configload.Plugins{"ci": plugin})
+			require.NoError(t, err)
+			t.Cleanup(stop)
+			old := d.pluginRuntime.Load().Interactive()[0].Generation
+			catalog, err := d.PluginCatalog(t.Context(), "")
+			require.NoError(t, err)
+			_, err = d.PluginView(t.Context(), pluginwire.ViewRequest{Board: catalog.Board, Source: "primary",
+				Revision: catalog.Revision, View: "ci/cards", Tickets: []string{id}})
+			require.ErrorContains(t, err, "conflict")
+			history, err := d.pluginHistory.History(pluginwire.HistoryQuery{Plugin: "ci", TicketID: id, Failures: true})
+			require.NoError(t, err)
+			require.Len(t, history.Attempts, 1)
+			a := history.Attempts[0]
+			require.Equal(t, old, a.InstallID)
+			require.Equal(t, pluginwire.OK, a.Outcome)
+			require.Equal(t, pluginwire.Discarded, a.Decision)
 		})
 	}
 }

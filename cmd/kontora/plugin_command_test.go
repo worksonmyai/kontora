@@ -72,6 +72,78 @@ func TestPluginCommandDiscoveryAndDispatch(t *testing.T) {
 	assert.EqualValues(t, 3, posts.Load())
 }
 
+func TestPluginInspectionCLI(t *testing.T) {
+	const traceID = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	const page = `{"started_at":"2026-12-01T10:00:00Z","omitted":1,"evicted":2,"attempts":[],"next_cursor":"` + traceID + `"}`
+	const trace = `{"plugin":"my ci","kind":"probe","trace_id":"` + traceID + `","decision":"retry","outcome":"timeout","failed":true,"started_at":"2026-12-01T10:01:00Z","elapsed_ms":5,"phases_ms":{"handler":4},"host":[{"operation":"http","duration_ms":3,"status":"ok","http_status":503}],"host_omitted":0}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "Bearer credential", r.Header.Get("Authorization"))
+		switch r.Method + " " + r.URL.RequestURI() {
+		case "GET /api/plugins/history?plugin=my+ci", "GET /api/plugins/history?failures=true":
+			fmt.Fprint(w, page)
+		case "GET /api/plugins/history?cursor=" + traceID + "&limit=1&plugin=my+ci", "GET /api/plugins/history?cursor=" + traceID + "&failures=true&limit=100":
+			w.WriteHeader(http.StatusGone)
+			fmt.Fprint(w, `{"error":"plugin history expired or unavailable"}`)
+		case "GET /api/plugins/traces/" + traceID:
+			fmt.Fprint(w, strings.TrimSuffix(trace, "}")+`,"error":"SECRET_ERROR","args":"SECRET_ARGS","payload":"SECRET_PAYLOAD"}`)
+		case "GET /api/ticket/t-1":
+			fmt.Fprint(w, `{"id":"t-1","status":"done","body":"SECRET_BODY"}`)
+		case "GET /api/plugins/history?limit=100&ticket=t-1":
+			fmt.Fprint(w, `{"started_at":"2026-12-01T10:00:00Z","attempts":[]}`)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	env := []string{"KONTORA_URL=" + srv.URL, "KONTORA_TOKEN=credential", "KONTORA_ASSISTANT_THREAD=thread"}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"history", "my ci"}, page},
+		{[]string{"failures"}, page},
+		{[]string{"trace", traceID}, trace},
+		{[]string{"explain", "--ticket=t-1"}, `{"saved":{"id":"t-1","status":"done"},"history_started_at":"2026-12-01T10:00:00Z","omitted":0,"evicted":0,"current_wait_history":"no_plugin_wait","current_wait_attempts":[],"historical_attempts":[]}`},
+	} {
+		out, err := runCLI(t, env, append([]string{"plugin"}, tc.args...)...)
+		require.NoError(t, err, out)
+		assert.JSONEq(t, tc.want, out)
+	}
+	for _, args := range [][]string{
+		{"plugin", "history", "--limit=1", "my ci", "--cursor", traceID},
+		{"plugin", "failures", "--cursor=" + traceID, "--limit", "100"},
+	} {
+		stdout, stderr, err := runCLISeparated(t, env, nil, args...)
+		require.Error(t, err)
+		assert.Empty(t, stdout)
+		assert.Contains(t, stderr, "history expired")
+	}
+}
+
+func TestPluginInspectionArgs(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("invalid command sent %s %s", r.Method, r.URL)
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	const cursor = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	for _, args := range [][]string{
+		{"history"}, {"history", ""}, {"history", " ci"}, {"history", "ci/probe"}, {"history", "ci", "extra"},
+		{"history", "ci", "--limit", "0"}, {"history", "ci", "--limit=101"}, {"history", "ci", "--limit=1", "--limit=2"},
+		{"history", "ci", "--cursor="}, {"history", "ci", "--cursor=bad"}, {"history", "ci", "--ticket=t-1"},
+		{"failures", "ci"}, {"failures", "--limit=0x10"}, {"failures", "--cursor", cursor, "--cursor", cursor},
+		{"trace"}, {"trace", "../id"}, {"trace", cursor, "extra"}, {"trace", cursor, "--limit=1"},
+		{"explain"}, {"explain", "t-1"}, {"explain", "--ticket="}, {"explain", "--ticket=../id"},
+		{"explain", "--ticket=t-1", "--ticket=t-2"}, {"explain", "--ticket=t-1", "--source=primary"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			out, err := runCLI(t, []string{"KONTORA_URL=" + srv.URL}, append([]string{"plugin"}, args...)...)
+			require.Error(t, err, out)
+		})
+	}
+}
+
 func TestPluginCommandValidation(t *testing.T) {
 	var posts atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

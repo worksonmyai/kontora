@@ -2,12 +2,27 @@ package daemon
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
+
+func (d *Daemon) PluginHistory(ctx context.Context, q pluginwire.HistoryQuery) (pluginwire.History, error) {
+	if err := ctx.Err(); err != nil {
+		return pluginwire.History{}, err
+	}
+	return d.pluginHistory.History(q)
+}
+
+func (d *Daemon) PluginTrace(ctx context.Context, id string) (pluginwire.Trace, error) {
+	if err := ctx.Err(); err != nil {
+		return pluginwire.Trace{}, err
+	}
+	return d.pluginHistory.Trace(id)
+}
 
 func (d *Daemon) PluginDiagnostics(ctx context.Context) (pluginwire.Diagnostics, error) {
 	var out pluginwire.Diagnostics
@@ -19,12 +34,14 @@ func (d *Daemon) PluginDiagnostics(ctx context.Context) (pluginwire.Diagnostics,
 		return out, registry.ErrUnavailable
 	}
 	out.Plugins = r.Diagnostics()
-	stats := d.pluginEventStats()
+	drops := make(map[string][]pluginwire.QueueDrop)
+	stats := d.pluginEventStatsWithDrops(drops)
 	byName := make(map[string]*pluginwire.PluginDiagnostics, len(out.Plugins))
 	for i := range out.Plugins {
 		p := &out.Plugins[i]
 		byName[p.Name] = p
 		p.EventsDropped = stats[p.Name].Dropped
+		setPluginQueueDrops(p, drops[p.Name])
 	}
 	if d.pluginJournal == nil {
 		return out, nil
@@ -51,4 +68,19 @@ func (d *Daemon) PluginDiagnostics(ctx context.Context) (pluginwire.Diagnostics,
 		}
 	}
 	return out, nil
+}
+
+func setPluginQueueDrops(p *pluginwire.PluginDiagnostics, drops []pluginwire.QueueDrop) {
+	if len(drops) == 0 {
+		return
+	}
+	active := map[string]bool{"plugin:" + p.Name: len(p.Events) > 0}
+	for _, sub := range p.Subscriptions {
+		active["subscription:"+sub.ID] = !sub.Durable
+	}
+	for i := range drops {
+		drops[i].Historical = !active[drops[i].Queue]
+	}
+	slices.SortFunc(drops, func(a, b pluginwire.QueueDrop) int { return strings.Compare(a.Queue, b.Queue) })
+	p.QueueDrops = drops
 }

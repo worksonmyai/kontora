@@ -14,6 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/worksonmyai/kontora/internal/plugin/observe"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
@@ -27,6 +28,11 @@ type InteractivePluginService interface {
 
 type PluginDiagnosticService interface {
 	PluginDiagnostics(context.Context) (pluginwire.Diagnostics, error)
+}
+
+type PluginHistoryService interface {
+	PluginHistory(context.Context, pluginwire.HistoryQuery) (pluginwire.History, error)
+	PluginTrace(context.Context, string) (pluginwire.Trace, error)
 }
 
 type PluginDeliveryService interface {
@@ -44,6 +50,8 @@ func (s *Server) registerPluginRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/plugins/run", pluginHandler(s, true, handleRunPlugin))
 	mux.HandleFunc("GET /api/plugins/requests/{id}", pluginHandler(s, true, handlePluginRequest))
 	mux.HandleFunc("GET /api/plugins/diagnostics", pluginHandler(s, true, handlePluginDiagnostics))
+	mux.HandleFunc("GET /api/plugins/history", pluginHandler(s, true, handlePluginHistory))
+	mux.HandleFunc("GET /api/plugins/traces/{trace_id}", pluginHandler(s, true, handlePluginTrace))
 	mux.HandleFunc("GET /api/plugins/deliveries", pluginHandler(s, true, handlePluginDeliveries))
 	mux.HandleFunc("POST /api/plugins/redeliver", pluginHandler(s, true, handleRedeliverPlugin))
 	mux.HandleFunc("POST /api/plugins/resolve-delivery", pluginHandler(s, true, handleResolvePluginDelivery))
@@ -105,6 +113,81 @@ func handlePluginDiagnostics(w http.ResponseWriter, r *http.Request, svc PluginD
 		return
 	}
 	result, err := svc.PluginDiagnostics(r.Context())
+	writePluginResponse(w, result, err)
+}
+
+var pluginTraceID = regexp.MustCompile(`^[A-Z2-7]{26,128}$`)
+
+func ValidPluginTraceID(id string) bool { return pluginTraceID.MatchString(id) }
+
+func ValidPluginName(name string) bool {
+	return validPluginIdentity(name) && name != "." && name != ".." && !strings.ContainsAny(name, `/\`)
+}
+
+func pluginHistoryQuery(r *http.Request) (pluginwire.HistoryQuery, bool) {
+	var q pluginwire.HistoryQuery
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || r.ContentLength != 0 {
+		return q, false
+	}
+	for key, list := range values {
+		if len(list) != 1 {
+			return q, false
+		}
+		value := list[0]
+		switch key {
+		case "token":
+			continue
+		case "plugin":
+			if !ValidPluginName(value) {
+				return q, false
+			}
+			q.Plugin = value
+		case "ticket":
+			if !validPluginTicket(value) {
+				return q, false
+			}
+			q.TicketID = value
+		case "failures":
+			if value != "true" && value != "false" {
+				return q, false
+			}
+			q.Failures = value == "true"
+		case "limit":
+			limit, err := strconv.ParseUint(value, 10, 8)
+			if err != nil || limit < 1 || limit > 100 {
+				return q, false
+			}
+			q.Limit = int(limit)
+		case "cursor":
+			if !ValidPluginTraceID(value) {
+				return q, false
+			}
+			q.Cursor = value
+		default:
+			return q, false
+		}
+	}
+	return q, true
+}
+
+func handlePluginHistory(w http.ResponseWriter, r *http.Request, svc PluginHistoryService) {
+	q, ok := pluginHistoryQuery(r)
+	if !ok {
+		writeJSONError(w, http.StatusBadRequest, "invalid plugin history filters")
+		return
+	}
+	result, err := svc.PluginHistory(r.Context(), q)
+	writePluginResponse(w, result, err)
+}
+
+func handlePluginTrace(w http.ResponseWriter, r *http.Request, svc PluginHistoryService) {
+	id := r.PathValue("trace_id")
+	if _, ok := pluginQuery(r, false); !ok || !ValidPluginTraceID(id) {
+		writeJSONError(w, http.StatusBadRequest, "invalid plugin trace request")
+		return
+	}
+	result, err := svc.PluginTrace(r.Context(), id)
 	writePluginResponse(w, result, err)
 }
 
@@ -243,7 +326,7 @@ func ValidPluginRequestID(id string) bool { return pluginRequestID.MatchString(i
 
 func validQualifiedPluginID(id string) bool {
 	key, local, _ := strings.Cut(id, "/")
-	return validPluginIdentity(key) && key != "." && key != ".." && !strings.Contains(key, "\\") && pluginwire.ValidLocalID(local)
+	return ValidPluginName(key) && pluginwire.ValidLocalID(local)
 }
 
 func checkPluginTarget(w http.ResponseWriter, board, revision, source, id string) bool {
@@ -276,6 +359,10 @@ func decodePluginRequest(w http.ResponseWriter, r *http.Request, dst any) bool {
 func writePluginResponse(w http.ResponseWriter, result any, err error) {
 	if err == nil {
 		writeJSON(w, http.StatusOK, result)
+		return
+	}
+	if errors.Is(err, observe.ErrExpired) {
+		writeJSONError(w, http.StatusGone, observe.ErrExpired.Error())
 		return
 	}
 	if errors.Is(err, registry.ErrUnavailable) {

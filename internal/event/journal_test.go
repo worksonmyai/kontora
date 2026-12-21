@@ -102,7 +102,9 @@ func TestJournalLostAckAndOrdering(t *testing.T) {
 				_, other, claimErr := j.Claim(time.Now())
 				require.NoError(t, claimErr)
 				require.False(t, other)
-				err = j.Finish(d, time.Now(), Outcome{})
+				var saved Delivery
+				saved, err = j.FinishAndReport(d, time.Now(), Outcome{})
+				require.Zero(t, saved, "an interrupted save cannot confirm the acknowledgement")
 			}
 			require.ErrorIs(t, err, crash)
 			j, err = OpenJournal(dir, board)
@@ -136,7 +138,15 @@ func TestJournalRetryAndRedelivery(t *testing.T) {
 		require.Equal(t, "one", d.Event.ID)
 		require.Equal(t, first.Route, d.Route)
 		require.Equal(t, i, d.Attempts)
-		require.NoError(t, j.Finish(d, now, Outcome{Failed: true, RetryAfter: time.Minute}))
+		saved, err := j.FinishAndReport(d, now, Outcome{Failed: true, RetryAfter: time.Minute})
+		require.NoError(t, err)
+		if i < maxAttempts {
+			require.Equal(t, "pending", saved.State)
+			require.Equal(t, now.Add(time.Minute), saved.Next)
+		} else {
+			require.Equal(t, "failed", saved.State)
+			require.Zero(t, saved.Next)
+		}
 		if i == 1 {
 			d, ok, err = j.Claim(now)
 			require.NoError(t, err)

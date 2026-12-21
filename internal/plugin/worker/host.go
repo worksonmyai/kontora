@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,7 +16,9 @@ import (
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/plugin/lua"
+	"github.com/worksonmyai/kontora/internal/plugin/observe"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
+	"github.com/worksonmyai/kontora/internal/process"
 )
 
 type bridge func(string, any, any) error
@@ -95,12 +98,69 @@ func roundTrip(ctx context.Context, opts lua.Options, allowed map[string]bool, r
 	// Never follow a redirect with the original destination's grant.
 	result, err := lua.HTTPRoundTrip(transport, req)
 	if result.Status == http.StatusSwitchingProtocols {
-		return lua.HTTPResult{}, errDenied
+		return lua.HTTPResult{Status: result.Status}, errDenied
 	}
 	return result, err
 }
 
 var errDenied = errors.New("plugin permission denied")
+
+func observeHost(ctx context.Context, op string, started time.Time, value any, err error) {
+	collector := observe.From(ctx)
+	if collector == nil {
+		return
+	}
+	result, _ := value.(lua.HTTPResult)
+	collector.Host(ctx, op, time.Since(started), hostStatus(ctx, result, err), result.Status)
+}
+
+func hostStatus(ctx context.Context, result lua.HTTPResult, err error) pluginwire.Reason {
+	if err == nil {
+		// The HTTP bridge preserves the status when reading the body fails.
+		switch result.BodyError {
+		case "":
+			return pluginwire.OK
+		case "context deadline exceeded", "network timeout":
+			return pluginwire.Timeout
+		case "context canceled":
+			return pluginwire.Canceled
+		default:
+			return pluginwire.Error
+		}
+	}
+	switch {
+	case errors.Is(err, errDenied):
+		return pluginwire.Denied
+	case errors.Is(err, context.DeadlineExceeded):
+		return pluginwire.Timeout
+	case errors.Is(err, context.Canceled):
+		return pluginwire.Canceled
+	case errors.Is(err, process.ErrTerminationUncertain):
+		return pluginwire.Uncertain
+	}
+	if network, ok := errors.AsType[net.Error](err); ok && network.Timeout() {
+		return pluginwire.Timeout
+	}
+	if resource, ok := errors.AsType[*pluginwire.ResourceError](err); ok {
+		switch resource.Code {
+		case "denied":
+			return pluginwire.Denied
+		case "timeout":
+			return pluginwire.Timeout
+		case "cancelled", "canceled":
+			// The resource API uses the same code for both context errors.
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return pluginwire.Timeout
+			}
+			return pluginwire.Canceled
+		case "uncertain":
+			return pluginwire.Uncertain
+		case "unavailable":
+			return pluginwire.Unavailable
+		}
+	}
+	return pluginwire.Error
+}
 
 func parentCall(ctx context.Context, opts lua.Options, allowed map[string]bool, op string, input json.RawMessage) (any, error) {
 	if err := ctx.Err(); err != nil {

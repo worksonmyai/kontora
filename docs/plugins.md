@@ -217,6 +217,28 @@ To restore an installed release, run `kontora plugin rollback OLD_SHA256` agains
 
 Before downgrading the binary, stop new work and let API 2 executions and deliveries finish on the newer daemon. Reconcile uncertain effects. Restore the legacy config and scripts or remove the packages and all dependent routes and nodes, including API 2 input bindings. Verify the reload **before** stopping the newer daemon. Keep the board, plugin state, request receipts and delivery journal backed up. If the older version cannot read saved workflow or ticket data, stay on the newer binary or recover a compatible backup separately. Do not clear saved evidence or receipts to force a downgrade.
 
+## Inspect plugin attempts
+
+On desktop or phone, open **Stats** and select **Plugins**. These read-only host diagnostics require operator authentication, even on an open board. They work without plugin views and ignore Stats filters.
+
+Check the applied version, grants, reload status and queues. Select a row under **Recent attempts** to see its trigger, timings and the daemon's decision. Use **Older attempts** for the next page or **Refresh** for the latest data. The screen never runs Lua and offers no retry or edit controls.
+
+To investigate a workflow wait from the [CLI](cli.md#daemon-plugin-commands), use the exact primary ticket ID:
+
+```sh
+kontora plugin explain --ticket t-1
+kontora plugin history ci --limit 10
+kontora plugin failures
+```
+
+Check `saved.graph_execution.wait` for the deadline, `disarmed` and `next_poll`. Only probes with the same execution and wait IDs appear in `current_wait_attempts`. If none match, use the saved state. An earlier visit to the same node cannot explain this wait.
+
+Pass an attempt's `trace_id` to `kontora plugin trace TRACE_ID` or open the attempt in **Plugins**. Compare **Registry queue** with the HTTP duration under **Host operations** to distinguish a busy plugin from a slow provider. Timings overlap. After a reload, a trace can show both **Callback: ok** and **Decision: discarded**.
+
+Each daemon tracks up to 256 active attempts. It keeps the latest 1,000 completed attempts in memory or fewer if they reach 16 MiB. Each trace lists at most 64 host operations.
+
+A restart clears traces. For recovery, check `kontora plugin request REQUEST_ID` for a command or `kontora plugin deliveries` for a durable event. Looking up or replaying a saved receipt creates no new attempt. Verify external effects before retrying.
+
 ## Reload and troubleshoot
 
 The daemon watches the config, scripts and package contents, including added, edited or removed modules. Save the config or send `SIGHUP` to load a new entry. Use `kontora plugin reload NAME` for a plugin the daemon already knows; the command reloads the entire config. Changing `plugins_dir` requires a restart.
@@ -238,9 +260,11 @@ Each delay shows the last sample Kontora observed for that queue. The two sample
 
 `events` lists the event names in the active `on` table. `subscriptions` lists active API 2 declarations, for example `{"id":"ci/watch","event":"note_added","durable":false}`. The ID starts with the configured plugin name. `durable: false` means best-effort delivery.
 
-`kontora plugin list` and `kontora plugin inspect` count each delivery that a full `on` or best-effort subscription queue rejects. The `events_dropped` total for that plugin name resets only when the daemon restarts. Removing a subscription, adding it back or switching it to durable delivery keeps earlier drops. Durable failures and retries do not add drops. Look for `lifecycle events dropped: queue full` or `lifecycle event failed` in the daemon log.
+In `kontora plugin list` and `kontora plugin inspect`, `events_dropped` counts deliveries that full best-effort queues reject. These events never reach Lua and have no trace. In `plugin inspect ci`, `queue_drops` separates the shared `on` queue (`plugin:ci`) from each best-effort subscription (`subscription:ci/watch`).
 
-`callback_failures` counts errors after a call enters the Lua handler, including invalid results and timeouts after entry. A verified refusal does not count as a failure. The `kontora.plugin.calls` metric still counts registry attempts by outcome, including attempts that fail before Lua starts. The `kontora.plugin.call.duration` metric still measures the whole registry attempt, including the registry wait. It does not include time in the lifecycle worker queue.
+Removing a queue or switching to durable delivery marks its earlier drops as historical. Restoring the queue keeps the count. Only a daemon restart resets the total. Durable backlog, failures and retries are separate. Look for `lifecycle events dropped: queue full` or `lifecycle event failed` in the daemon log.
+
+`callback_failures` counts errors after a call enters the Lua handler, including invalid results and timeouts after entry. A verified refusal appears in `plugin failures` but does not increment `callback_failures`. The `kontora.plugin.calls` metric still counts registry attempts by outcome, including attempts that fail before Lua starts. The `kontora.plugin.call.duration` metric still measures the whole registry attempt, including the registry wait. It does not include time in the lifecycle worker queue.
 
 | Symptom | What to check |
 |---------|---------------|

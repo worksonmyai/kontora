@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -67,6 +68,15 @@ return k.plugin{name='ci',api_version=2,permissions={'state.read','state.write'}
 	}, 5*time.Second, 10*time.Millisecond)
 	require.Zero(t, d.ListPlugins()[0].Errors)
 	stop()
+	history, err := d.pluginHistory.History(pluginwire.HistoryQuery{Plugin: "sample"})
+	require.NoError(t, err)
+	require.Len(t, history.Attempts, 1)
+	attempt := history.Attempts[0]
+	key := "sample/poll/schedule/" + due.Format(time.RFC3339Nano)
+	require.Equal(t, pluginwire.Trigger{Plugin: "sample", Kind: "schedule", Callback: "sample/poll",
+		RequestID: fmt.Sprintf("schedule-%x", sha256.Sum256([]byte(key)))}, attempt.Trigger)
+	require.Equal(t, pluginwire.OK, attempt.Outcome)
+	require.Equal(t, pluginwire.Complete, attempt.Decision)
 	state, err := os.ReadFile(filepath.Join(dir, "sample", "state.json"))
 	require.NoError(t, err)
 	require.JSONEq(t, fmt.Sprintf(`{"last":{"count":1,"at":%q}}`, due.Format(time.RFC3339Nano)), string(state))
@@ -179,6 +189,9 @@ func TestPluginScheduleMissedAndOverlapping(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, calls, 2)
 	require.Equal(t, due, calls[0].at)
+	history, err := d.pluginHistory.History(pluginwire.HistoryQuery{})
+	require.NoError(t, err)
+	require.Empty(t, history.Attempts, "schedule admission alone does not run a callback")
 }
 
 func TestPluginScheduleReload(t *testing.T) {
@@ -187,7 +200,7 @@ func TestPluginScheduleReload(t *testing.T) {
 	write := func(schedule, timezone string) {
 		t.Helper()
 		source := fmt.Sprintf(`return require('kontora').plugin{name='ci',api_version=2,
- schedules={{id='pull',schedule=%q,timezone=%q,run=function() error('must not run') end}}}`, schedule, timezone)
+ schedules={{id='pull',schedule=%q,timezone=%q,run=function() error('private-schedule-error') end}}}`, schedule, timezone)
 		require.NoError(t, os.WriteFile(path, []byte(source), 0o600))
 	}
 	write("1m", "UTC")
@@ -211,7 +224,8 @@ func TestPluginScheduleReload(t *testing.T) {
 	require.Len(t, calls, 1)
 	write("30 1 * * *", "America/New_York")
 	require.NoError(t, d.ReloadPlugin(t.Context(), "sample"))
-	require.ErrorIs(t, calls[0].invoke(t.Context(), r), registry.ErrUnavailable)
+	old := calls[0]
+	require.ErrorIs(t, d.invokePluginSchedule(t.Context(), r, old), registry.ErrUnavailable)
 	calls, err = s.admit(r.Interactive(), now.Add(2*time.Minute))
 	require.NoError(t, err)
 	require.Empty(t, calls) // the old interval was due, the replacement is not
@@ -222,6 +236,22 @@ func TestPluginScheduleReload(t *testing.T) {
 		require.Len(t, calls, 1)
 		require.Equal(t, now.Add(offset), calls[0].at)
 	}
+	require.Error(t, d.invokePluginSchedule(t.Context(), r, calls[0]))
+	history, err := d.pluginHistory.History(pluginwire.HistoryQuery{Plugin: "sample", Limit: 2})
+	require.NoError(t, err)
+	require.Len(t, history.Attempts, 2)
+	stale := history.Attempts[1]
+	require.Equal(t, old.id, stale.Callback)
+	require.Equal(t, old.generation, stale.InstallID)
+	require.Equal(t, pluginwire.Unavailable, stale.Outcome)
+	require.Equal(t, pluginwire.Discarded, stale.Decision)
+	failed, err := d.pluginHistory.Trace(history.Attempts[0].TraceID)
+	require.NoError(t, err)
+	require.Equal(t, calls[0].generation, failed.InstallID)
+	require.NotEqual(t, stale.RequestID, failed.RequestID)
+	require.Equal(t, pluginwire.Error, failed.Outcome)
+	require.Equal(t, pluginwire.Failed, failed.Decision)
+	require.NotContains(t, fmt.Sprintf("%+v", failed), "private-schedule-error")
 	r.Replace(nil)
 	calls, err = s.admit(r.Interactive(), now.Add(24*time.Hour))
 	require.NoError(t, err)

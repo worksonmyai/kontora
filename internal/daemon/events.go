@@ -56,7 +56,11 @@ func (d *Daemon) applyEventConsumers(cfg *config.Config) {
 					return acceptsPluginEvent(plugin.Name, e) && slices.Contains(plugin.Events, string(e.Kind))
 				},
 				Handle: func(ctx context.Context, e event.Event) error {
-					return handle(subscriptionContext(ctx, plugin.Name, e), e)
+					trigger := pluginEventTrigger("event", plugin.Name+"/"+string(e.Kind), e, 1)
+					ctx, c := d.pluginHistory.Start(ctx, trigger)
+					err := handle(subscriptionContext(ctx, plugin.Name, e), e)
+					finishBestEffortEvent(c, err)
+					return err
 				},
 			})
 		}

@@ -10,11 +10,13 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/event"
+	"github.com/worksonmyai/kontora/internal/plugin/observe"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/ticket"
@@ -108,6 +110,26 @@ func subscriptionContext(ctx context.Context, name string, e event.Event) contex
 	return context.WithValue(ctx, botTriggerChainKey{}, append(chain, "plugin:"+name))
 }
 
+func pluginEventTrigger(kind, callback string, e event.Event, attempt int) pluginwire.Trigger {
+	name, _, _ := strings.CutLast(callback, "/")
+	return pluginwire.Trigger{
+		Plugin: name, Kind: kind, Callback: callback, EventID: e.ID, Attempt: attempt,
+		TicketID: e.TicketID, Workflow: e.Pipeline, ExecutionID: e.ExecutionID,
+		NodeID: e.Stage, InvocationID: e.InvocationID, WaitID: e.WaitID,
+	}
+}
+
+func finishBestEffortEvent(c *observe.Collector, err error) {
+	decision := pluginwire.Accepted
+	if err != nil {
+		c.Outcome(pluginwire.Error)
+		decision = pluginwire.Stopped
+	} else {
+		c.Outcome(pluginwire.OK)
+	}
+	c.Finish(pluginwire.Resolution{Decision: decision, Policy: "best_effort"})
+}
+
 func (d *Daemon) invokeSubscription(ctx context.Context, s pluginSubscription, e event.Event, attempt int) error {
 	ctx = subscriptionContext(ctx, s.name, e)
 	_, err := d.pluginRuntime.Load().Invoke(ctx, "subscription", s.Subscription, s.generation, func(_ context.Context, info pluginwire.PluginContext) (json.RawMessage, error) {
@@ -133,7 +155,12 @@ func (d *Daemon) bestEffortSubscriptions() []event.Consumer {
 		consumers = append(consumers, event.Consumer{
 			Name:   "subscription:" + s.Subscription,
 			Accept: func(e event.Event) bool { return e.Kind == s.kind && acceptsPluginEvent(s.name, e) },
-			Handle: func(ctx context.Context, e event.Event) error { return d.invokeSubscription(ctx, s, e, 1) },
+			Handle: func(ctx context.Context, e event.Event) error {
+				ctx, c := d.pluginHistory.Start(ctx, pluginEventTrigger("subscription", s.Subscription, e, 1))
+				err := d.invokeSubscription(ctx, s, e, 1)
+				finishBestEffortEvent(c, err)
+				return err
+			},
 		})
 	}
 	return consumers
@@ -261,11 +288,15 @@ func (d *Daemon) runPluginDeliveries(ctx context.Context) {
 
 func (d *Daemon) deliverPluginEvent(ctx context.Context, item event.Delivery) {
 	s := d.pluginSubscriptions.Load().byID[item.Subscription]
+	ctx, c := d.pluginHistory.Start(ctx, pluginEventTrigger("subscription", item.Subscription, item.Event, item.Attempts))
 	outcome := event.Outcome{Stale: s.Identity != item.Identity}
-	if !outcome.Stale {
+	if outcome.Stale {
+		c.Outcome(pluginwire.Unavailable)
+	} else {
 		d.pluginRuntime.Load().RecordDeliveryAttempt(s.name, time.Since(item.Event.At), item.Attempts)
 		err := d.invokeSubscription(ctx, s, item.Event, item.Attempts)
 		if ctx.Err() != nil {
+			c.Finish(pluginwire.Resolution{Decision: pluginwire.Canceled, Policy: "durable"})
 			return
 		}
 		if err != nil {
@@ -277,9 +308,22 @@ func (d *Daemon) deliverPluginEvent(ctx context.Context, item event.Delivery) {
 			d.log.Warn("plugin subscription failed", "subscription", item.Subscription, "event_id", item.Event.ID, "attempt", item.Attempts)
 		}
 	}
-	if err := d.pluginJournal.Finish(item, time.Now().UTC(), outcome); err != nil {
+	saved, err := d.pluginJournal.FinishAndReport(item, time.Now().UTC(), outcome)
+	result := pluginwire.Resolution{Policy: "durable"}
+	switch {
+	case err != nil:
 		d.log.Error("recording plugin delivery result", "err", err)
+		result.Decision = pluginwire.SaveFailed
+	case saved.State == "acked":
+		result.Decision = pluginwire.Acknowledged
+	case saved.State == "pending":
+		result.Decision, result.RetryAt = pluginwire.Retry, saved.Next
+	case saved.State == "failed":
+		result.Decision = pluginwire.Exhausted
+	case saved.State == "quarantined":
+		result.Decision = pluginwire.Quarantined
 	}
+	c.Finish(result)
 }
 
 func (d *Daemon) PluginDeliveries(_ context.Context) ([]pluginwire.DeliveryStatus, error) {

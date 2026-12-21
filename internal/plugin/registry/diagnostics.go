@@ -41,16 +41,23 @@ func (r *Registry) Diagnostics() []pluginwire.PluginDiagnostics {
 		e := r.entries[name]
 		c := e.counts
 		row := pluginwire.PluginDiagnostics{
-			Name: name, Status: "loaded", DeclaredName: e.identity.Name,
-			Version: e.identity.Version, APIVersion: e.identity.APIVersion,
+			Name: name, Status: "loaded", DeclaredName: pluginwire.DiagnosticID(e.identity.Name),
+			Version: pluginwire.DiagnosticID(e.identity.Version), APIVersion: e.identity.APIVersion,
 			InstallID: e.identity.InstallID, SourceSHA256: e.identity.SourceSHA256,
 			Permissions: slices.Clone(e.Descriptor.Permissions), Grants: e.effectiveGrants(),
 			Calls: c.calls.Load(), Errors: c.errors.Load(), Timeouts: c.timeouts.Load(),
 			WorkerResets: c.workerResets.Load(), Retries: c.retries.Load(),
 			UncertainCommands: c.uncertainCommands.Load(), ViewFailures: c.viewFailures.Load(),
 		}
-		if _, failed := r.failures[name]; failed {
+		status := Status{Name: name}
+		status.SetTypes(e.Descriptor)
+		row.Events = status.Events
+		for _, sub := range status.Subscriptions {
+			row.Subscriptions = append(row.Subscriptions, pluginwire.DiagnosticSubscription(sub))
+		}
+		if failure := r.failures[name].ReloadError; failure != nil {
 			row.Status = "error"
+			row.ReloadErrorScope = failure.Scope
 		}
 		c.logMu.Lock()
 		row.Logs = slices.Clone(c.logs)

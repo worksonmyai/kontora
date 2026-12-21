@@ -128,20 +128,23 @@ func TestBackgroundDispatchRetirement(t *testing.T) {
 		old := r.Interactive()[0]
 		// Simulate cleanup in both slots that outlives cancellation.
 		canceled := make(chan struct{}, 2)
-		hold := func(kind string, release chan struct{}) <-chan error {
-			return startCallback(t.Context(), r, kind, old.Generation, func(ctx context.Context) {
+		hold := func(ctx context.Context, kind string, release chan struct{}) <-chan error {
+			return startCallback(ctx, r, kind, old.Generation, func(ctx context.Context) {
 				<-ctx.Done()
 				canceled <- struct{}{}
 				<-release
 			})
 		}
 		schedule, hook := make(chan struct{}), make(chan struct{})
-		bg, fg := hold("schedule", schedule), hold("hook", hook)
+		activeCtx, finishActive := observeAttempt(t, "schedule")
+		bg, fg := hold(activeCtx, "schedule", schedule), hold(t.Context(), "hook", hook)
 		synctest.Wait()
 		prepared := make(chan struct{}, 1)
-		stale := startCallback(t.Context(), r, "subscription", old.Generation, func(context.Context) { prepared <- struct{}{} })
+		staleCtx, finishStale := observeAttempt(t, "subscription")
+		stale := startCallback(staleCtx, r, "subscription", old.Generation, func(context.Context) { prepared <- struct{}{} })
 		synctest.Wait()
 		require.Empty(t, stale)
+		time.Sleep(time.Second)
 		r.Replace(nil)
 		r.Replace(map[string]Spec{"ci": callbackSpec(t, callbackScript)})
 		next := r.Interactive()[0]
@@ -151,10 +154,18 @@ func TestBackgroundDispatchRetirement(t *testing.T) {
 		require.Len(t, canceled, 2)
 		require.Len(t, stale, 1, "stale waiter must wake before cleanup finishes")
 		require.ErrorIs(t, <-stale, ErrUnavailable)
+		queued := finishStale(pluginwire.Discarded)
+		require.Equal(t, old.Generation, queued.InstallID)
+		require.Equal(t, pluginwire.Unavailable, queued.Outcome)
+		require.Equal(t, map[string]float64{"registry_queue": 1000}, queued.PhasesMS)
 		require.Empty(t, prepared)
 		require.Empty(t, fresh)
 		close(schedule)
 		require.ErrorIs(t, <-bg, context.Canceled)
+		active := finishActive(pluginwire.Discarded)
+		require.Equal(t, old.Generation, active.InstallID)
+		require.Equal(t, pluginwire.Canceled, active.Outcome)
+		require.Equal(t, map[string]float64{"registry_queue": 0, "execution": 1000}, active.PhasesMS)
 		require.NoError(t, <-fresh)
 		close(hook)
 		require.ErrorIs(t, <-fg, context.Canceled)

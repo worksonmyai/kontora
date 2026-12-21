@@ -492,7 +492,8 @@ Supported: `ls`, `view`, `new`, `init`, `update`, `delete`, `run`, `schedule`,
 `stats`, `workflow-restart`, `release`, all `ticket` and `automation` children,
 `review`, `annotate`, `config`, `attach`. For `plugin`, the daemon commands are
 `list`, `reload`, `catalog`, `run`, `request`, `inspect`, `permissions`, `logs`,
-`deliveries`, `redeliver` and `resolve-delivery`. Other `plugin` commands run locally.
+`history`, `failures`, `trace`, `explain`, `deliveries`, `redeliver` and
+`resolve-delivery`. Other `plugin` commands run locally.
 
 Rejected, because they act on local files: `edit`, `search`, `archive`,
 `estimate-compaction`, `sessions`, `doctor`, `start`, `setup`.
@@ -1762,9 +1763,21 @@ means the command declined before any possible effect. For an identical
 retry, reuse the original `--request-id`, `--revision` and, for ticket commands,
 `--target-revision`. See `kontora skills show plugins 'Run a command'`.
 
+Live diagnostics require operator authentication. Use `plugin inspect [NAME]`,
+`plugin permissions NAME` and `plugin logs NAME` for the applied runtime.
+These read-only commands print JSON:
+
+- `kontora plugin history NAME` lists recent attempts for one plugin, newest first.
+- `kontora plugin failures` lists attempts with `failed: true` across all plugins.
+- `kontora plugin trace TRACE_ID` shows timings and host operations for one `trace_id`.
+- `kontora plugin explain --ticket ID` compares the exact primary ticket's saved wait with recent probes.
+
+`history` and `failures` accept `--limit N` (1 to 100, default 50) and
+`--cursor CURSOR` from `next_cursor`. If the cursor expires, start again without it.
+See `kontora skills show plugins 'Inspect plugin attempts'` for recovery.
+
 Stage agents cannot invoke `plugin run`, `plugin redeliver` or `plugin resolve-delivery`.
-Use `plugin inspect [NAME]`, `plugin permissions NAME` and `plugin logs NAME`
-for live diagnostics. Inspect `plugin deliveries` before considering
+Inspect `plugin deliveries` before considering
 `plugin redeliver PLUGIN/SUBSCRIPTION EVENT_ID`. Redelivery can repeat effects.
 After reconciling a quarantine, an operator can record cancellation without replay:
 `plugin resolve-delivery PLUGIN/SUBSCRIPTION EVENT_ID --identity ID --confirm`.

@@ -74,7 +74,12 @@ See `kontora skills show config Compatibility` before activating epics.
 
 - On the client board, add a `remote_servers` entry with `name`, `url` and
   `token_file`. Set `id` if the display name differs from the owner's `remote_access.id`.
-  Use an HTTPS origin without a trailing slash. HTTP works only on loopback.
+  Use an HTTPS origin without a trailing slash. The default `transport: https`
+  also allows HTTP on loopback.
+- For HTTP over Tailscale, set `transport: tailnet-http` on both the server entry
+  and the owner's matching client entry. Use `http://` with a Tailscale IP, not
+  a hostname. The owner must listen on its Tailscale IP and cannot use native
+  Pocket ID. Kontora checks the destination and source IP ranges, not the tunnel.
 - On the ticket owner, set `remote_access.id` and list each client under
   `remote_access.clients` with `name` and `token_file`. The two files for one
   direction must contain the same token. Use absolute or `~/` paths. Never

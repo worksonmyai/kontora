@@ -13,7 +13,7 @@ When investigating issues, do NOT fabricate answers. If search results or tool o
 ```bash
 make build          # Prebuild web assets and build ./kontora
 make install        # Prebuild web assets and install the binary
-make test           # Run Go tests with the daemon package split across four processes
+make test           # Run Go tests with the daemon package split across processes
 make test-race      # Run the same suite with the race detector
 make test-scripts   # Run shell script tests
 make lint           # golangci-lint + go mod tidy -diff + govulncheck + deadcode
@@ -21,6 +21,8 @@ make fmt            # golangci-lint fmt (gofmt + goimports)
 make css            # Rebuild static/app.css after changing Tailwind classes
 make assets         # Re-download vendored web assets + rebuild app.css
 ```
+
+`make test` and `make test-race` use eight daemon processes on machines with at least eight logical CPUs and four otherwise. Set `KONTORA_DAEMON_SHARDS=4` to limit CPU and memory use on larger machines. CI splits the eight processes between two runners and runs the other packages on a third.
 
 Single package: `go test ./internal/process/...`
 Single test: `go test ./internal/pipeline/... -run TestEvaluate/advance_on_exit_0`
@@ -40,6 +42,8 @@ make test-visual-repeat                  # Repeat every screenshot comparison te
 ```
 
 Replace `KONTORA_BROWSER_TEST_FILTER` with a test name or regex. Browser tests use a loopback fixture server and do not need a daemon.
+
+Local runs use up to three workers per engine. Set `KONTORA_BROWSER_SHARDS=1` to run each engine in one worker. To repeat one CI job, use `KONTORA_BROWSER_SHARD=2 KONTORA_BROWSER_SHARDS=5 make test-browser BROWSER_ENGINE=chromium`. The first shard also runs the tooltip tests and, in Chromium, the frame tests.
 
 Run the affected browser tests locally in Chromium and WebKit. If the local environment or sandbox prevents WebKit from starting or opening a page, defer WebKit verification to PR CI. Do not retry in the same environment or pause the workflow for this startup failure. Report WebKit as pending in the PR and check the WebKit job for the changed code before merging. Investigate test failures as usual.
 

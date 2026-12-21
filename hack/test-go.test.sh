@@ -7,6 +7,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 mkdir -p "$tmp/bin"
 export PATH="$tmp/bin:$PATH"
 export TEST_LOG_DIR="$tmp"
+export KONTORA_DAEMON_SHARDS=4
 
 cat > "$tmp/bin/go" <<'GO'
 #!/usr/bin/env bash
@@ -57,6 +58,26 @@ test -timeout 10m -race example.com/project/cmd example.com/project/internal/web
 EXPECTED
 
 shopt -s nullglob
+rm -f -- "$tmp"/call-*
+for group in daemon-a daemon-b other; do
+    ./hack/test-go.sh -race "$group"
+done
+LC_ALL=C sort "$tmp"/call-* > "$tmp/ci"
+diff -u - "$tmp/ci" <<'EXPECTED'
+test -timeout 10m -race -run ^(ExampleFoo)$ example.com/project/internal/daemon
+test -timeout 10m -race -run ^(FuzzFoo)$ example.com/project/internal/daemon
+test -timeout 10m -race -run ^(TestEnd)$ example.com/project/internal/daemon
+test -timeout 10m -race -run ^(TestFoo)$ example.com/project/internal/daemon
+test -timeout 10m -race -run ^(TestFoobar)$ example.com/project/internal/daemon
+test -timeout 10m -race -run ^(TestLast)$ example.com/project/internal/daemon
+test -timeout 10m -race example.com/project/cmd example.com/project/internal/web
+EXPECTED
+
+rm -f -- "$tmp"/call-*
+KONTORA_DAEMON_SHARDS=8 ./hack/test-go.sh -race
+LC_ALL=C sort "$tmp"/call-* > "$tmp/local"
+diff -u "$tmp/ci" "$tmp/local"
+
 for failure in FAIL_DAEMON:13:5 FAIL_OTHER:17:5 DISCOVERY_FAILURE:27:0 EMPTY_LIST:1:0; do
     IFS=: read -r mode want_status want_calls <<< "$failure"
     rm -f -- "$tmp"/call-*
@@ -69,3 +90,9 @@ for failure in FAIL_DAEMON:13:5 FAIL_OTHER:17:5 DISCOVERY_FAILURE:27:0 EMPTY_LIS
     fi
 done
 grep -Fxq 'No daemon tests found' "$tmp/out"
+
+for invalid in 0 17 abc; do
+    status=0
+    KONTORA_DAEMON_SHARDS=$invalid ./hack/test-go.sh > "$tmp/out" 2>&1 || status=$?
+    [[ $status == 2 ]]
+done

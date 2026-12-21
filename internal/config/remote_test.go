@@ -22,13 +22,15 @@ remote_servers:
     color: mauve
   - name: Linux workstation
     id: linux-1
-    url: http://[::1]:8081
+    url: http://[fd7a:115c:a1e0::1]:8081
+    transport: tailnet-http
     token_file: /tokens/linux
 remote_access:
   id: macbook
   clients:
     - name: studio
       token_file: ~/.kontora/tokens/from-studio
+      transport: tailnet-http
     - {name: tablet, token_file: /tokens/tablet, plugin_access: off}
     - {name: desktop, token_file: /tokens/desktop, plugin_access: views}
     - {name: laptop, token_file: /tokens/laptop, plugin_access: commands}
@@ -40,8 +42,9 @@ remote_access:
 	assert.Equal(t, "~/.kontora/tokens/studio", cfg.RemoteServers[0].TokenFile)
 	assert.Equal(t, "mauve", cfg.RemoteServers[0].Color)
 	assert.Equal(t, "linux-1", cfg.RemoteServers[1].BoardID())
+	assert.Equal(t, TailnetHTTP, cfg.RemoteServers[1].Transport)
 	require.Equal(t, RemoteAccess{ID: "macbook", Clients: []RemoteClient{
-		{Name: "studio", TokenFile: "~/.kontora/tokens/from-studio"},
+		{Name: "studio", TokenFile: "~/.kontora/tokens/from-studio", Transport: TailnetHTTP},
 		{Name: "tablet", TokenFile: "/tokens/tablet", PluginAccess: "off"},
 		{Name: "desktop", TokenFile: "/tokens/desktop", PluginAccess: "views"},
 		{Name: "laptop", TokenFile: "/tokens/laptop", PluginAccess: "commands"},
@@ -77,6 +80,10 @@ func TestLoadRemoteConnectionsInvalid(t *testing.T) {
 	const server = "{name: studio, url: https://studio, token_file: ~/token}"
 	const client = "{name: laptop, token_file: /tokens/laptop}"
 	for _, tc := range []struct{ name, input, want string }{
+		{"unknown transport", "remote_servers: [{name: studio, url: https://studio, token_file: /token, transport: http}]", "remote_servers[0].transport"},
+		{"empty transport", "remote_servers: [{name: studio, url: https://studio, token_file: /token, transport: ''}]", "transport"},
+		{"invalid client transport", "remote_access: {id: studio, clients: [{name: laptop, token_file: /token, transport: http}]}", "remote_access.clients[0].transport"},
+		{"Pocket ID owner", "pocket_id: /pocket.yaml\nremote_access: {id: studio, clients: [{name: laptop, token_file: /token, transport: tailnet-http}]}", "remote_access.clients[0].transport"},
 		{"servers mapping", "remote_servers: " + server, "remote_servers"},
 		{"null server", "remote_servers: [null]", "remote_servers"},
 		{"missing name", "remote_servers: [{url: https://studio, token_file: /token}]", "name"},
@@ -126,27 +133,42 @@ func TestLoadRemoteConnectionsInvalid(t *testing.T) {
 
 func TestLoadRemoteServerURL(t *testing.T) {
 	for _, tc := range []struct {
-		url string
-		ok  bool
+		url, transport string
+		ok             bool
 	}{
-		{"https://studio.example.test", true}, {"https://studio:8443", true}, {"https://[2001:db8::1]", true},
-		{"http://localhost", true}, {"http://127.0.0.1:8080", true}, {"http://127.0.0.2", true}, {"http://[::1]", true},
-		{"http://studio.example.test", false}, {"http://localhost.example.test", false}, {"http://192.168.1.1", false},
-		{"http://0.0.0.0", false}, {"http://[::]", false}, {"http://[localhost]", false}, {"ws://localhost", false},
-		{"studio", false}, {"https://", false}, {"https://:443", false}, {"https://studio:", false},
-		{"https://studio:0", false}, {"https://studio:65536", false}, {"https://studio:private-value", false},
-		{"https://private-value@studio", false}, {"https://user:private-value@studio", false},
-		{"https://studio/", false}, {"https://studio/private-value", false}, {"https://studio/%2f", false},
-		{"https://studio?", false}, {"https://studio?private-value", false}, {"https://studio#", false}, {"https://studio#private-value", false},
+		{"http://100.68.187.116:8080", "tailnet-http", true},
+		{"http://100.68.187.116:8080", "", false},
+		{"http://100.68.187.116:8080", "https", false},
+		{"http://[fd7a:115c:a1e0::1]:8080", "tailnet-http", true},
+		{"http://[::ffff:100.64.0.1]", "tailnet-http", true},
+		{"http://100.128.0.1", "tailnet-http", false},
+		{"http://[fd7a:115c:a1e1::1]", "tailnet-http", false},
+		{"http://192.168.1.10:8080", "tailnet-http", false},
+		{"http://macbook:8080", "tailnet-http", false},
+		{"http://macbook.tail1234.ts.net:8080", "tailnet-http", false},
+		{"https://studio.example.test", "tailnet-http", false},
+		{"https://studio.example.test", "", true}, {"https://studio:8443", "https", true}, {"https://[2001:db8::1]", "", true},
+		{"http://localhost", "", true}, {"http://127.0.0.1:8080", "https", true}, {"http://127.0.0.2", "", true}, {"http://[::1]", "", true},
+		{"http://studio.example.test", "", false}, {"http://localhost.example.test", "", false}, {"http://192.168.1.1", "", false},
+		{"http://0.0.0.0", "", false}, {"http://[::]", "", false}, {"http://[localhost]", "", false}, {"ws://localhost", "", false},
+		{"studio", "", false}, {"https://", "", false}, {"https://:443", "", false}, {"https://studio:", "", false},
+		{"https://studio:0", "", false}, {"https://studio:65536", "", false}, {"https://studio:private-value", "", false},
+		{"https://private-value@studio", "", false}, {"https://user:private-value@studio", "", false},
+		{"https://studio/", "", false}, {"https://studio/private-value", "", false}, {"https://studio/%2f", "", false},
+		{"https://studio?", "", false}, {"https://studio?private-value", "", false}, {"https://studio#", "", false}, {"https://studio#private-value", "", false},
 	} {
-		t.Run(tc.url, func(t *testing.T) {
-			input := fmt.Sprintf("remote_servers: [{name: studio, url: %q, token_file: ~/token}]", tc.url)
+		t.Run(tc.url+"/"+tc.transport, func(t *testing.T) {
+			input := fmt.Sprintf("remote_servers:\n  - name: studio\n    url: %q\n    token_file: ~/token", tc.url)
+			if tc.transport != "" {
+				input += "\n    transport: " + tc.transport
+			}
 			_, err := LoadReader(strings.NewReader(remoteBase + input))
 			if tc.ok {
 				require.NoError(t, err)
 				return
 			}
 			require.ErrorContains(t, err, "remote_servers[0].url")
+			require.ErrorContains(t, err, "transport: tailnet-http")
 			assert.NotContains(t, err.Error(), "private-value")
 		})
 	}

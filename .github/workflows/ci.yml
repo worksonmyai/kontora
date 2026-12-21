@@ -39,8 +39,12 @@ jobs:
       - name: deadcode
         run: go tool deadcode -test ./...
 
-  test:
+  go-tests:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [daemon-a, daemon-b, other]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,6 +53,10 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          # Keep race builds separate from the cache saved by the plain build job.
+          cache-dependency-path: |
+            go.sum
+            hack/test-go.sh
 
       - name: Install tmux
         run: |
@@ -57,7 +65,15 @@ jobs:
           tmux -V
 
       - name: Run tests
-        run: make test-race
+        run: ./hack/test-go.sh -race ${{ matrix.group }}
+
+  # The main branch rules require a single check named test.
+  test:
+    needs: go-tests
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.go-tests.result }}" = success
 
   build:
     runs-on: ubuntu-latest
@@ -84,6 +100,7 @@ jobs:
       fail-fast: false
       matrix:
         browser: [chromium, webkit]
+        shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -112,6 +129,8 @@ jobs:
       - name: Test real embedded UI with offline browser fixtures
         env:
           KONTORA_TEST_BROWSER: '1'
+          KONTORA_BROWSER_SHARD: ${{ matrix.shard }}
+          KONTORA_BROWSER_SHARDS: '5'
           PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
           BROWSER_ENGINE: ${{ matrix.browser }}
         run: go test -count=1 -timeout 42m ./internal/web -run "^(TestMobileBrowserJS|TestBBFrameBrowser)$/^${BROWSER_ENGINE}$" -v

@@ -3078,12 +3078,7 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 	if promptErr != nil {
 		return agentAttempt{pauseReason: promptErr.Error()}
 	}
-	if p.supervisorTurn == nil {
-		if p.boundExecution == nil && p.isPipeline && epicID != "" {
-			rendered += stageFailureInstructions
-		}
-		rendered += resultRecoveryPrompt(p.boundExecution != nil, epicID)
-	}
+	rendered += agentResultPrompt(p, epicID)
 
 	model := p.stageCfg.Model.For(p.agentName, p.agentCfg)
 	effort := p.stageCfg.Effort.For(p.agentName, p.agentCfg)

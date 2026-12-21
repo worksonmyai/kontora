@@ -247,10 +247,21 @@ type pluginViewCache struct {
 }
 
 func (c *pluginViewCache) invalidateTicket(id string) {
+	c.invalidateMatching(func(key pluginViewKey) bool { return key.includes(id) })
+}
+
+func (c *pluginViewCache) invalidatePlugin(name string) {
+	c.invalidateMatching(func(key pluginViewKey) bool {
+		instance, _, ok := strings.CutLast(key.view, "/")
+		return ok && instance == name
+	})
+}
+
+func (c *pluginViewCache) invalidateMatching(matches func(pluginViewKey) bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for key, e := range c.entries {
-		if !key.includes(id) {
+		if !matches(key) {
 			continue
 		}
 		if e.expires.IsZero() {

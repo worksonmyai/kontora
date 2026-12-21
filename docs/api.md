@@ -1826,10 +1826,26 @@ connection reopened. Discard its cached settings and previews. Match
 in a running ticket's output. Refresh the visible Activity page for that primary
 ticket. The event is a hint. Keep polling while the run is live because the
 agent can change output between samples or while the stream is disconnected.
-`plugins_updated` has the empty object `{}` as its data. It signals plugin
-state writes or a reload, including failures. Invalidate plugin views and
-refetch `GET /api/plugins` for status. `config_reloaded` signals a new config
-snapshot. Refresh `GET /api/config` and `GET /api/plugins/catalog`.
+`config_reloaded` signals a new config snapshot. Refresh `GET /api/config` and
+`GET /api/plugins/catalog`.
+
+Live and replayed `plugins_updated` events use the same data:
+
+- `{"kind":"state","plugin":"forge"}` means the daemon replaced the state file
+  for the configured instance `forge`. Refresh only that instance's views.
+  Match the whole key, so `forge-extra` keeps its views and drafts. The event
+  contains no state keys, values, credentials or command arguments. It can
+  arrive even if the caller did not receive a successful write response.
+- `{}` signals a catalog refresh, including a failed reload. For this or any
+  missing or unrecognized scope, refresh that owner's catalog and views.
+  Read `GET /api/plugins` for runtime status. Older clients can refresh
+  everything on either event.
+
+Use the connection to identify the owner. Never route a request by a field in
+the event. Pass the owner and change to `pluginRefresh(owner, change)` in the
+web client or `refreshPlugins(owner, change)` in the TUI. The local adapters
+use `primary`. Go clients read `TicketEvent.PluginChange` (`pluginwire.PluginChange`),
+not `TicketEvent.Ticket`. When combining events, keep every changed instance.
 
 Ticket update events omit `body`, `description`, and `description_tail`.
 Fetch `GET /api/tickets/{id}` for primary detail, `GET /api/sources/{source}/tickets/{id}`

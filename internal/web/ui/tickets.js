@@ -1684,6 +1684,10 @@ export function kontoraTickets() {
       this._sseReconnect = null;
       this.daemonConnected = false;
       if (!this._eventSource) return;
+      if (!this.loading && !this._appDestroyed) {
+        this.pluginStaleCommand?.();
+        this.pluginCatalogStale?.();
+      }
       this._eventSource.close();
       this._eventSource = null;
       // The stream can miss the event that enables the Plannotator button again.
@@ -1741,7 +1745,7 @@ export function kontoraTickets() {
           this.automationsRefresh();
           void this.botsRefreshActivity?.();
           this.assistantChatUpdated?.({ bots: false });
-          if (!this.loading) void this.pluginLoadCatalog?.();
+          if (!this.loading) void this.pluginLoadCatalog?.(true);
           // A reconnect may reach a daemon with a different instance name.
           this.invalidateConfigReads();
           void this.invalidateOwnerConfig?.();
@@ -1779,7 +1783,12 @@ export function kontoraTickets() {
         if (this.currentView === 'archive') void this.refreshSelectedTicket({ fresh: true })?.catch(() => {});
         else void this.reloadTicketDetail({ fresh: true });
       });
-      on('plugins_updated', () => { if (!this.loading) this.pluginUpdated?.(); });
+      on('plugins_updated', e => {
+        if (this.loading) return;
+        let change;
+        try { change = JSON.parse(e.data); } catch { /* Refresh the catalog for an unreadable scope. */ }
+        this.pluginRefresh?.('primary', change);
+      });
       on('ticket_updated', (e) => {
         const ticket = stampPluginRelease(JSON.parse(e.data));
         this.pluginTicketChanged?.(ticket.id);

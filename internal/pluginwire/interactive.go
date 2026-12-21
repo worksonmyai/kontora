@@ -2,6 +2,12 @@ package pluginwire
 
 import "encoding/json"
 
+// The zero value requests a catalog refresh. Only the connection identifies the owner.
+type PluginChange struct {
+	Kind   string `json:"kind,omitempty"`
+	Plugin string `json:"plugin,omitempty"`
+}
+
 type PluginCatalog struct {
 	Board          string              `json:"board"`
 	Revision       string              `json:"revision"`

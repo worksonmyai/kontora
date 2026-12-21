@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -936,11 +937,14 @@ func (c *Client) ResolveID(input string) (string, error) {
 	return store.PickPrefixMatch(input, prefixMatches)
 }
 
-// SSEConnected marks each successful stream connection, including the first.
-// Consumers must refresh snapshots because SSE does not replay missed events.
-const SSEConnected = "sse_connected"
+// Subscribe does not request replay. Reconcile snapshots on every connection
+// and stop trusting inspected controls as soon as an established stream ends.
+const (
+	SSEConnected    = "sse_connected"
+	SSEDisconnected = "sse_disconnected"
+)
 
-// Subscribe streams ticket events and SSEConnected notifications until ctx is cancelled.
+// Subscribe streams events and connection notifications until ctx is cancelled.
 func (c *Client) Subscribe(ctx context.Context) <-chan web.TicketEvent {
 	ch := make(chan web.TicketEvent, 64)
 	go func() {
@@ -998,9 +1002,7 @@ func (c *Client) sseLoop(ctx context.Context, ch chan<- web.TicketEvent) {
 				eventType = strings.TrimPrefix(line, "event: ")
 			case strings.HasPrefix(line, "data: "):
 				data := strings.TrimPrefix(line, "data: ")
-				var info web.TicketInfo
-				if json.Unmarshal([]byte(data), &info) == nil {
-					ev := web.TicketEvent{Type: eventType, Ticket: info}
+				if ev, ok := decodeSSEEvent(eventType, []byte(data)); ok {
 					select {
 					case ch <- ev:
 					case <-ctx.Done():
@@ -1011,14 +1013,36 @@ func (c *Client) sseLoop(ctx context.Context, ch chan<- web.TicketEvent) {
 				eventType = ""
 			}
 		}
-		scanErr := scanner.Err()
 		resp.Body.Close()
-		if scanErr != nil && ctx.Err() != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		select {
+		case ch <- web.TicketEvent{Type: SSEDisconnected}:
+		case <-ctx.Done():
 			return
 		}
 		if !waitSSEReconnect(ctx) {
 			return
 		}
+	}
+}
+
+func decodeSSEEvent(name string, data []byte) (web.TicketEvent, bool) {
+	ev := web.TicketEvent{Type: name}
+	switch name {
+	case SSEConnected, SSEDisconnected:
+		return ev, false // Only the transport can signal connection changes.
+	case "plugins_updated":
+		// Never decode routing fields into a ticket. Malformed frames still
+		// invalidate the catalog rather than leaving stale controls active.
+		if jsonv2.Unmarshal(data, &ev.PluginChange) != nil {
+			return web.TicketEvent{Type: name}, true
+		}
+		return ev, true
+	default:
+		err := json.Unmarshal(data, &ev.Ticket)
+		return ev, err == nil
 	}
 }
 

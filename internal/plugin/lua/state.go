@@ -18,7 +18,7 @@ import (
 
 type stateStore func(ctx context.Context, op, key string, data, previous json.RawMessage) (json.RawMessage, error)
 
-func (v *vm) stateModule(opts Options) *glua.LTable {
+func (v *vm) stateModule(opts *Options) *glua.LTable {
 	access := opts.State
 	location := "memory state"
 	if access == nil {
@@ -159,7 +159,9 @@ func stateFilePath(dir string) string {
 	return dir + "state.json"
 }
 
-func stateAccess(ctx context.Context, dir, op, key string, data, previous json.RawMessage) (json.RawMessage, error) {
+type stateObserver interface{ PluginStateChanged() }
+
+func stateAccess(ctx context.Context, dir, op, key string, data, previous json.RawMessage, observer stateObserver) (json.RawMessage, error) {
 	if dir == "" {
 		return nil, errors.New("state directory is not configured")
 	}
@@ -176,7 +178,7 @@ func stateAccess(ctx context.Context, dir, op, key string, data, previous json.R
 			result.failure = recover()
 			done <- result
 		}()
-		result.value, result.err = stateTransaction(ctx, stateFilePath(dir), op, key, data, previous)
+		result.value, result.err = stateTransaction(ctx, stateFilePath(dir), op, key, data, previous, observer)
 	}()
 	select {
 	case result := <-done:
@@ -189,7 +191,7 @@ func stateAccess(ctx context.Context, dir, op, key string, data, previous json.R
 	}
 }
 
-func stateTransaction(ctx context.Context, path, op, key string, data, previous json.RawMessage) (json.RawMessage, error) {
+func stateTransaction(ctx context.Context, path, op, key string, data, previous json.RawMessage, observer stateObserver) (json.RawMessage, error) {
 	target, err := resolveStateFile(ctx, path)
 	if err != nil {
 		return nil, fmt.Errorf("resolve state file %q: %w", path, err)
@@ -255,7 +257,7 @@ func stateTransaction(ctx context.Context, path, op, key string, data, previous 
 		}
 		delete(values, key)
 	}
-	if err := writeState(ctx, lock, target, values); err != nil {
+	if err := writeState(ctx, lock, target, values, observer); err != nil {
 		return nil, fmt.Errorf("write state file %q: %w", target, err)
 	}
 	return nil, nil
@@ -356,7 +358,7 @@ func archiveState(ctx context.Context, dir *os.File, path string) (string, error
 	return backup, nil
 }
 
-func writeState(ctx context.Context, dir *os.File, path string, values map[string]json.RawMessage) error {
+func writeState(ctx context.Context, dir *os.File, path string, values map[string]json.RawMessage, observer stateObserver) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -381,5 +383,12 @@ func writeState(ctx context.Context, dir *os.File, path string, values map[strin
 	if err := os.Rename(file.Name(), path); err != nil {
 		return err
 	}
-	return dir.Sync()
+	// Readers see the replacement even if the caller has left or the directory sync fails.
+	if observer != nil {
+		observer.PluginStateChanged()
+	}
+	if err := dir.Sync(); err != nil {
+		return err
+	}
+	return ctx.Err()
 }

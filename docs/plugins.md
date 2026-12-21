@@ -70,7 +70,11 @@ Upgrade the daemon, web client and TUI together. View commands use the ticket re
 
 Views read snapshots. Opening a panel or loading card badges cannot refresh an external service. Run the package's refresh command if it provides one. The web settings forms use the applied field declarations. On a save conflict, reload the latest config before editing again. If a save succeeded but reload failed, fix the saved config; the daemon still uses the previous version.
 
-After a disconnect, use `kontora plugin request REQUEST_ID` with the ID printed before dispatch. A command can finish after the client disconnects. A `failed` receipt with `error.code: "refused"` means the command declined before any possible effect. For example, Forge CI can refuse a refresh when the ticket has no CI report. If the result is `uncertain`, inspect the target and any external effect before making a new request.
+A [state update](api.md#ticket-event-stream) refreshes views for one configured instance. For example, a write by `ci` leaves a `ci-extra` draft and its inspected revision alone. When a command finishes or you recover its receipt, the clients refresh the instance named in the original command. They use ticket events for ticket edits. The optional `effects` text does not control refreshes.
+
+If the event stream disconnects, the clients disable stale commands. They refresh tickets and plugin views on reconnect. Inspect the target again before confirming a command.
+
+You can still check a request while the stream is offline. Use `kontora plugin request REQUEST_ID` with the ID printed before dispatch. A command can finish after the client disconnects. A `failed` receipt with `error.code: "refused"` means the command declined before any possible effect. For example, Forge CI can refuse a refresh when the ticket has no CI report. If the result is `uncertain`, inspect the target and any external effect before making a new request.
 
 ## Send notifications to Slack
 

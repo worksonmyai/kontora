@@ -12,6 +12,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/logfmt"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/runoutput"
 	"github.com/worksonmyai/kontora/internal/stats"
 	"github.com/worksonmyai/kontora/internal/ticket"
@@ -1132,8 +1133,9 @@ type ChainWaits struct {
 }
 
 type TicketEvent struct {
-	Type   string     `json:"type"`
-	Ticket TicketInfo `json:"ticket"`
+	PluginChange pluginwire.PluginChange `json:"plugin_change,omitzero"`
+	Type         string                  `json:"type"`
+	Ticket       TicketInfo              `json:"ticket"`
 	// Outcome is only populated for plannotator_finished events.
 	Outcome string `json:"outcome,omitempty"`
 	// Message carries additional context (e.g. spawn failure detail) on

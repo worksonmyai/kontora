@@ -34,6 +34,7 @@ type pluginScreen struct {
 	rows      []pluginRow
 	cursor    int
 	loading   bool
+	reload    bool
 	form      *pluginForm
 	confirm   bool
 	requestID string
@@ -46,6 +47,7 @@ type pluginScreenMsg struct {
 	catalog  pluginwire.PluginCatalog
 	view     pluginwire.ViewResponse
 	opened   web.TicketInfo
+	command  pluginwire.CommandDescriptor
 	response pluginwire.CommandResponse
 	err      error
 }
@@ -75,6 +77,10 @@ func (m *model) openPlugins() tea.Cmd {
 	m.plugins.started = true
 	s := &pluginScreen{title: "Plugins", ticket: id, loading: true}
 	m.plugins.screen = s
+	if !m.plugins.streamLive {
+		m.stalePlugin("The event stream is disconnected.")
+		return nil
+	}
 	board := m.plugins.board
 	return func() tea.Msg {
 		catalog, err := discoverPlugins(source.client, id, board)
@@ -93,15 +99,20 @@ func (m *model) stalePlugin(reason string) {
 func (m *model) finishPluginScreen(msg pluginScreenMsg) tea.Cmd {
 	p := &m.plugins
 	s := msg.screen
-	if s.requestID != "" {
-		m.clearProjection()
+	if s.requestID != "" && msg.err == nil {
+		// The user may have left this request and started a different one.
+		m.refreshPlugins(primaryOwner, pluginwire.PluginChange{Kind: "state", Plugin: pluginInstance(msg.command.ID)})
 	}
 	if s != p.screen {
 		return nil
 	}
 	s.loading = false
+	if s.reload {
+		return nil // syncPlugins will issue one fresh read.
+	}
 	if s.requestID != "" {
-		return m.pluginOutcome(msg)
+		msg.showOutcome()
+		return nil
 	}
 	if msg.err != nil {
 		s.rows = []pluginRow{{text: "Failed: " + msg.err.Error()}}
@@ -113,7 +124,9 @@ func (m *model) finishPluginScreen(msg pluginScreenMsg) tea.Cmd {
 			m.stalePlugin("The board or catalog changed.")
 			return nil
 		}
-		if p.catalog.Revision != msg.catalog.Revision {
+		// A first board render may still be discovering this same catalog.
+		// finishProjection checks its identity before accepting any parts.
+		if p.catalog.Revision != msg.catalog.Revision && (!p.inFlight || p.catalog.Revision != "") {
 			m.clearProjection()
 		}
 		p.board, p.catalog = msg.catalog.Board, msg.catalog
@@ -232,6 +245,11 @@ func (m *model) pluginKey(key tea.KeyMsg) tea.Cmd {
 		return nil
 	case s.loading || source == nil:
 		return nil
+	case s.form == nil && isKey(key, "s") && m.plugins.lastID != "":
+		return m.pluginStatus(source.client)
+	case !m.plugins.streamLive && isKey(key, "r", "enter", "y"):
+		s.notice = "Waiting for the event stream to reconnect."
+		return nil
 	case s.form != nil && !s.confirm:
 		return s.editArguments(key)
 	case s.confirm && isKey(key, "y"):
@@ -241,8 +259,6 @@ func (m *model) pluginKey(key tea.KeyMsg) tea.Cmd {
 		return nil
 	case !s.confirm && isKey(key, "r"):
 		return m.openPlugins()
-	case !s.confirm && isKey(key, "s") && m.plugins.lastID != "":
-		return m.pluginStatus(source.client)
 	}
 	lines := s.lines(m.width)
 	if len(lines) == 0 {
@@ -336,36 +352,37 @@ func (m *model) openPluginForm(client *remote.Client, c pluginwire.CommandDescri
 func (m *model) runPlugin(source *apiSource) tea.Cmd {
 	p := &m.plugins
 	s := p.screen
+	command := s.form.command
 	req := pluginwire.CommandRequest{
-		Board: s.catalog.Board, Revision: s.catalog.Revision, Source: "primary", Command: s.form.command.ID,
+		Board: s.catalog.Board, Revision: s.catalog.Revision, Source: primaryOwner, Command: command.ID,
 		RequestID: rand.Text(), Confirmed: true, Args: s.form.args,
 	}
-	if s.form.command.Scope == "ticket" {
+	if command.Scope == "ticket" {
 		req.Ticket, req.TargetRevision = s.ticket, s.form.revision
 	}
-	p.lastID, p.lastCommand, p.lastTarget = req.RequestID, s.form.command, req.Ticket
+	p.lastID, p.lastCommand, p.lastTarget = req.RequestID, command, req.Ticket
 	next := &pluginScreen{title: "Running " + req.Command, ticket: req.Ticket, requestID: req.RequestID, loading: true}
 	p.screen = next
 	return func() tea.Msg {
 		response, err := source.runPlugin(req)
-		return pluginScreenMsg{screen: next, response: response, err: err}
+		return pluginScreenMsg{screen: next, command: command, response: response, err: err}
 	}
 }
 
 func (m *model) pluginStatus(client *remote.Client) tea.Cmd {
 	p := &m.plugins
-	id := p.lastID
+	id, command := p.lastID, p.lastCommand
 	s := &pluginScreen{title: "Checking request", ticket: p.lastTarget, requestID: id, loading: true}
 	p.screen = s
 	return func() tea.Msg {
 		response, err := client.PluginRequest(id)
-		return pluginScreenMsg{screen: s, response: response, err: err}
+		return pluginScreenMsg{screen: s, command: command, response: response, err: err}
 	}
 }
 
-func (m *model) pluginOutcome(msg pluginScreenMsg) tea.Cmd {
+func (msg pluginScreenMsg) showOutcome() {
 	s := msg.screen
-	s.title = m.plugins.lastCommand.ID
+	s.title = msg.command.ID
 	s.rows = []pluginRow{{text: "Request: " + s.requestID}}
 	r := msg.response
 	conflict := remote.IsConflict(msg.err) || msg.err == nil && r.Status == "failed" && r.Error != nil && r.Error.Code == "conflict"
@@ -374,7 +391,7 @@ func (m *model) pluginOutcome(msg pluginScreenMsg) tea.Cmd {
 	}
 	if msg.err != nil {
 		s.rows = append(s.rows, pluginRow{text: msg.err.Error()})
-		return nil
+		return
 	}
 	s.rows = append(s.rows, pluginRow{text: "Status: " + r.Status})
 	if r.Error != nil {
@@ -388,7 +405,7 @@ func (m *model) pluginOutcome(msg pluginScreenMsg) tea.Cmd {
 		if pluginwire.ValidateDisplayJSON(r.Result) != nil || json.Unmarshal(r.Result, &result) != nil {
 			s.rows = append(s.rows, pluginRow{text: "Cannot display the command result safely."})
 		} else {
-			for _, f := range pluginwire.PublicFields(m.plugins.lastCommand.Result) {
+			for _, f := range pluginwire.PublicFields(msg.command.Result) {
 				if f.Sensitive {
 					delete(result, f.Name)
 				}
@@ -397,12 +414,6 @@ func (m *model) pluginOutcome(msg pluginScreenMsg) tea.Cmd {
 			s.rows = append(s.rows, pluginRow{text: string(data)})
 		}
 	}
-	var detail tea.Cmd
-	if m.view == viewDetail {
-		m.refreshSeq++
-		detail = m.refreshTaskCmd(m.detail.ticket.ID, m.refreshSeq)
-	}
-	return tea.Batch(m.fetchTasksCmd(), detail)
 }
 
 func (s *pluginScreen) lines(width int) []pluginRow {

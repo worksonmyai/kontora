@@ -123,9 +123,18 @@ return k.plugin{name='ci',api_version=2,permissions={'state.read','state.write',
 	}
 	req.TargetRevision = view("0")
 	require.Equal(t, catalog.TargetRevision, req.TargetRevision)
+	events, unsubscribe := d.broker.Subscribe()
+	defer unsubscribe()
 	res, err := d.RunPlugin(ctx, req)
 	require.NoError(t, err)
 	require.Equal(t, "complete", res.Status, "%v", res.Error)
+	var changes []pluginwire.PluginChange
+	for len(events) > 0 {
+		if ev := <-events; ev.Type == "plugins_updated" {
+			changes = append(changes, ev.PluginChange)
+		}
+	}
+	require.Equal(t, []pluginwire.PluginChange{{Kind: "state", Plugin: "sample"}}, changes)
 	require.JSONEq(t, `{"summary":"build 1"}`, string(res.Result))
 	view("1")
 	dup := req

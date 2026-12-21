@@ -14,6 +14,52 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+type stateTestHost struct {
+	fakeLuaHost
+	changed func()
+}
+
+func (h *stateTestHost) PluginStateChanged() { h.changed() }
+
+func TestStateReplacementLostAcknowledgement(t *testing.T) {
+	for _, failure := range []string{"cancel", "directory sync"} {
+		t.Run(failure, func(t *testing.T) {
+			dir := t.TempDir()
+			path := stateFilePath(dir)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			lock, err := os.Open(dir)
+			require.NoError(t, err)
+			defer lock.Close()
+			var calls int
+			host := &stateTestHost{changed: func() {
+				calls++
+				data, err := os.ReadFile(path)
+				assert.NoError(t, err)
+				assert.JSONEq(t, `{"key":1}`, string(data))
+				if failure == "cancel" {
+					cancel()
+				} else {
+					assert.NoError(t, lock.Close())
+				}
+			}}
+			if failure == "cancel" {
+				opts := Options{StateDir: dir, Host: host}
+				_, err = opts.AccessState(ctx, "set", "key", json.RawMessage(`1`), nil)
+				require.ErrorIs(t, err, context.Canceled)
+				// Cancellation may return before the writer releases the lock.
+				writer, err := lockStateDir(t.Context(), dir)
+				require.NoError(t, err)
+				require.NoError(t, writer.Close())
+			} else {
+				err = writeState(ctx, lock, path, map[string]json.RawMessage{"key": []byte(`1`)}, host)
+				require.ErrorIs(t, err, os.ErrClosed)
+			}
+			require.Equal(t, 1, calls)
+		})
+	}
+}
+
 func TestStateModulePersistsAcrossLoads(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "plugin")
 	opts := Options{StateDir: dir}

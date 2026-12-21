@@ -447,7 +447,12 @@ func TestClient_SSEStreamEOFBacksOff(t *testing.T) {
 		t.Fatal("missing initial connection notification")
 	}
 
-	require.Eventually(t, func() bool { return hits.Load() == 1 }, time.Second, 10*time.Millisecond)
+	select {
+	case ev := <-ch:
+		require.Equal(t, SSEDisconnected, ev.Type)
+	case <-time.After(time.Second):
+		t.Fatal("missing disconnect notification before backoff")
+	}
 	time.Sleep(50 * time.Millisecond)
 	assert.Equal(t, int32(1), hits.Load(), "a closed 200 stream should back off before reconnecting")
 

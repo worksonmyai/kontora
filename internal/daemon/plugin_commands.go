@@ -19,9 +19,9 @@ import (
 )
 
 func (h *pluginHost) PluginStateChanged() {
-	h.d.pluginViews.invalidate()
+	h.d.pluginViews.invalidatePlugin(h.name)
 	if h.d.broker != nil {
-		h.d.broker.Broadcast(web.TicketEvent{Type: "plugins_updated"})
+		h.d.broker.Broadcast(web.TicketEvent{Type: "plugins_updated", PluginChange: pluginwire.PluginChange{Kind: "state", Plugin: h.name}})
 	}
 }
 

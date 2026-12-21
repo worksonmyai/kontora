@@ -74,6 +74,9 @@ func pluginHandler[T any](s *Server, requireAuth bool, handle func(http.Response
 			writeJSONError(w, http.StatusUnauthorized, "this plugin operation requires authentication")
 			return
 		}
+		if requireAuth && refuseTokenless(w, r) {
+			return
+		}
 		svc, ok := s.svc.(T)
 		if !ok {
 			writeJSONError(w, http.StatusServiceUnavailable, "plugin service unavailable")

@@ -344,8 +344,8 @@ lookups remain allowed.
 Kontora enforces the destination and completion checks only on the `kontora
 supervisor publish` path. The other limits are agent instructions, not runtime
 enforcement or an OS security boundary. The supervisor's worktree still has `git`
-and `gh`, it can edit its own epic file, and with no web token configured it can
-call the publication endpoint.
+and `gh`, and it can edit its own epic file. If no web token is configured or
+`web.trust_loopback` is set, it can also call the publication endpoint.
 
 Supervisors use a separate pool: `max_concurrent_epic_supervisors`, default `4`, in addition to `max_concurrent_agents`. At default settings, epics can add four agent processes beyond the worker limit. The queue chooses the oldest eligible ticket whose pool has capacity.
 

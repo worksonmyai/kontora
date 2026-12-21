@@ -440,6 +440,9 @@ func (d *Daemon) pinRestartOnly(cur, next *config.Config) {
 	if next.Web.BBOrigin != cur.Web.BBOrigin {
 		warn("web.bb_origin", cur.Web.BBOrigin, next.Web.BBOrigin)
 	}
+	if next.Web.TrustLoopback != cur.Web.TrustLoopback {
+		warn("web.trust_loopback", cur.Web.TrustLoopback, next.Web.TrustLoopback)
+	}
 	theme := next.Web.Theme
 	next.Web = cur.Web
 	next.Web.Theme = theme

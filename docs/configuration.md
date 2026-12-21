@@ -250,7 +250,7 @@ name for another client. Changing
 
 Open **Bots** on the board to create a specialist. On a phone, find **Bots** under **More**.
 Each bot has one conversation and its own learned notes. The ordinary `assistant.agent` can be unset.
-Opening a bot or its conversation does not start a turn. Bot turns and attached runs require a running web listener that has loaded a [web token](#web-token-file).
+Opening a bot or its conversation does not start a turn. Bot turns and attached runs require a running web listener that has loaded a [web token](#web-token-file). They cannot run with [`web.trust_loopback`](#skip-the-token-on-this-machine).
 
 ```yaml
 bots:
@@ -574,6 +574,7 @@ web:
 | `allowed_hosts` | no | `[]` | Extra `Host` header values the server answers. |
 | `bb_origin` | no | `""` | Exact loopback bb origin that can embed the dashboard. Empty disables embedding. See [Embed Kontora in bb Desktop](#embed-kontora-in-bb-desktop). |
 | `token` | no | `""` | Daemon token as a literal string or a [file reference](#web-token-file). At startup, a nonblank `KONTORA_WEB_TOKEN` overrides either form. |
+| `trust_loopback` | no | `false` | Let clients on this machine connect without the token. See [Skip the token on this machine](#skip-the-token-on-this-machine). |
 
 Each address binds independently. If one is unavailable, the daemon serves the
 others and retries the missing one in the background, at most 30 seconds apart,
@@ -593,11 +594,14 @@ session and loopback rules below. `GET /health` and the static UI stay public.
 
 Local commands such as `run` and `changes` require `web.enabled`. The TUI
 uses the daemon API when it can verify the local board. Both connect to
-`web.port` over loopback. They use a nonempty literal `web.token` first.
-If `web.token` is unset, empty, or a file reference, they use `KONTORA_TOKEN`.
-Neither client opens the daemon's token file. Set `KONTORA_TOKEN` to the
-same value the daemon uses when its token comes from a file or the service
-environment and there is no literal in the client's config.
+`web.port` over loopback. They use the first token they find:
+
+1. A nonempty literal `web.token`.
+2. `KONTORA_TOKEN`.
+3. The [web token file](#web-token-file), if this user can read it.
+
+Set `KONTORA_TOKEN` if the daemon gets its token from the service environment
+or this user cannot read the file.
 
 If `web.host` is `0.0.0.0`, the CLI connects to `127.0.0.1`. If `web.host`
 is `::`, the daemon listens on the IPv6 wildcard and the local CLI connects
@@ -652,10 +656,51 @@ the token resolved from a file reference or the service environment. Guided
 Settings shows the reference as read-only. Use `kontora config edit` to change it.
 
 Before adding a file reference, upgrade the daemon and all clients that read
-the YAML. Older versions reject the mapping. If you are replacing a literal,
-set `KONTORA_TOKEN` for the local CLI and TUI before removing the literal.
-If you are switching from `KONTORA_WEB_TOKEN`, remove the override from the
-daemon's startup environment so it reads the file on restart.
+the YAML. Older versions reject the mapping. If a user of the local CLI or TUI
+cannot read the file, set `KONTORA_TOKEN` for that user before you remove a
+literal. If you are switching from `KONTORA_WEB_TOKEN`, remove the override from
+the daemon's startup environment so it reads the file on restart.
+
+### Skip the token on this machine
+
+Set `trust_loopback` to open the board and use the API on the daemon host
+without the token:
+
+```yaml
+web:
+  token: { file: ~/.kontora/web-token }
+  trust_loopback: true
+```
+
+Restart the daemon after changing it. Kontora skips the token only if all of
+these are true:
+
+- The connection comes from a loopback address.
+- The `Host` header, and `Origin` if present, name `localhost` or a loopback address.
+- The request has no `Forwarded`, `Via`, `X-Real-IP`, `X-Forwarded-For`,
+  `X-Forwarded-Host` or `X-Forwarded-Proto` header.
+- The request presents no other credential. A wrong token still returns `401`.
+
+Host and origin checks still apply. Network clients still need the token, and
+connected servers still need their own tokens.
+
+Every process on this machine can then use the board, including one that cannot
+read the token file, such as a sandboxed agent. It can start agents, open
+writable terminals, change the config, and act on [connected servers](#remote-servers).
+Raw Settings also shows it a literal `web.token`, so use a [token file](#web-token-file).
+
+Do not set `trust_loopback` if a reverse proxy, a TCP tunnel or a container on
+this machine can reach the daemon. Their connections can look like local ones.
+For example, Nginx by default sends a loopback `Host` and no forwarding header.
+
+[Plugin operations that require operator authentication](api.md#plugin-commands)
+still need the token. To use them in the browser, open the board once with
+`?token=`. Bots cannot run with `trust_loopback`, because a bot could call the
+API directly and skip its limits. Kontora refuses to start if you combine it
+with [native Pocket ID sign-in](#pocket-id-config-file).
+
+Upgrade the daemon and all clients that read the YAML before adding
+`trust_loopback`. Older versions reject the field.
 
 ### Pocket ID config file
 

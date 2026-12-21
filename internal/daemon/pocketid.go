@@ -94,6 +94,9 @@ func pocketIDBoardHost(w config.Web) (string, error) {
 	if w.BBOrigin != "" {
 		return "", errors.New("cannot use Pocket ID with web.bb_origin")
 	}
+	if w.TrustLoopback {
+		return "", errors.New("cannot use Pocket ID with web.trust_loopback")
+	}
 	if len(w.AllowedHosts) == 1 && validPocketIDBoardHost(w.AllowedHosts[0]) {
 		return strings.ToLower(w.AllowedHosts[0]), nil
 	}

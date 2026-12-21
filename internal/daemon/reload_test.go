@@ -633,7 +633,7 @@ notifications:
 	changed = strings.Replace(changed, "max_concurrent_agents: 4", "max_concurrent_agents: 8", 1)
 	changed = strings.Replace(changed, "instance_name: test-instance", "instance_name: other-instance", 1)
 	changed = strings.Replace(changed, "tmux_session: kontora-test", "tmux_session: kontora-other", 1)
-	changed = strings.Replace(changed, "  enabled: false", "  enabled: false\n  listen_hosts: [127.0.0.1, 100.64.0.10]\n  port: 9090\n  token: secret\n  allowed_hosts: [kontora.example]", 1)
+	changed = strings.Replace(changed, "  enabled: false", "  enabled: false\n  listen_hosts: [127.0.0.1, 100.64.0.10]\n  port: 9090\n  token: secret\n  allowed_hosts: [kontora.example]\n  trust_loopback: true", 1)
 
 	h.writeConfig(t, changed)
 	require.NoError(t, d.reloadConfig())
@@ -659,7 +659,7 @@ notifications:
 	logs := h.logBuf.String()
 	for _, field := range []string{
 		"tickets_dir", "worktrees_dir", "logs_dir", "attachments_dir", "plugins_dir", "instance_name", "tmux_session",
-		"plannotator.reviews_dir", "web.host", "web.listen_hosts", "web.port", "web.token", "web.allowed_hosts", "web.bb_origin",
+		"plannotator.reviews_dir", "web.host", "web.listen_hosts", "web.port", "web.token", "web.allowed_hosts", "web.bb_origin", "web.trust_loopback",
 		"metrics.enabled", "metrics.endpoint", "metrics.headers", "metrics.interval", "metrics.insecure",
 	} {
 		assert.Contains(t, logs, "field="+field, "expected a restart-only warning for %s", field)

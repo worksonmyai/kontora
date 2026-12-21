@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -68,12 +69,14 @@ func TestPrintStatsOutcomes(t *testing.T) {
 
 func TestLocalClient(t *testing.T) {
 	board, other := t.TempDir(), t.TempDir()
+	tokenFile, missing := filepath.Join(t.TempDir(), "token"), filepath.Join(t.TempDir(), "missing")
+	require.NoError(t, os.WriteFile(tokenFile, []byte("file-token\n"), 0o600))
 	for _, tc := range []struct {
 		name, host, advertised          string
 		listenHosts                     []netip.Addr
 		disabled, ipv6, closed, noToken bool
 		noConnect                       bool
-		env, tokenFile                  string
+		env, tokenFile, wantToken       string
 		status                          int
 		body, cause                     string
 		wantError                       []string
@@ -91,6 +94,11 @@ func TestLocalClient(t *testing.T) {
 		{name: "KONTORA_TOKEN without web.token", host: "127.0.0.1", noToken: true, env: "env-token"},
 		{name: "KONTORA_TOKEN with file reference", host: "127.0.0.1", noToken: true, env: "env-token", tokenFile: filepath.Join(t.TempDir(), "unavailable")},
 		{name: "unauthorized with file reference", host: "127.0.0.1", noToken: true, env: "stale-token", tokenFile: filepath.Join(t.TempDir(), "unavailable"), status: http.StatusUnauthorized, wantError: []string{"returned HTTP 401", "Keep the web.token file reference. Set KONTORA_TOKEN to the running daemon's token and retry"}},
+		{name: "token file", host: "127.0.0.1", noToken: true, tokenFile: tokenFile, wantToken: "file-token"},
+		{name: "KONTORA_TOKEN wins over the token file", host: "127.0.0.1", noToken: true, env: "env-token", tokenFile: tokenFile},
+		{name: "outdated token file", host: "127.0.0.1", noToken: true, tokenFile: tokenFile, wantToken: "file-token", status: http.StatusUnauthorized, wantError: []string{"If the token file changed, restart the daemon"}},
+		{name: "unreadable token file", host: "127.0.0.1", noToken: true, tokenFile: missing, status: http.StatusUnauthorized, wantError: []string{"this command cannot read the token: web.token file " + strconv.Quote(missing), "no such file", "or set KONTORA_TOKEN to the running daemon's token"}},
+		{name: "unreadable token file and an open daemon", host: "127.0.0.1", noToken: true, tokenFile: missing},
 		{name: "file reference still checks the board", host: "127.0.0.1", noToken: true, env: "env-token", tokenFile: filepath.Join(t.TempDir(), "unavailable"), advertised: other, wantError: []string{"does not match requested board"}},
 		{name: "web.token wins over KONTORA_TOKEN", host: "127.0.0.1", env: "env-token"},
 		{name: "not found", host: "127.0.0.1", status: http.StatusNotFound, cause: "HTTP 404"},
@@ -113,6 +121,8 @@ func TestLocalClient(t *testing.T) {
 				wantAuth = "Bearer " + token
 			case tc.env != "":
 				wantAuth = "Bearer " + tc.env
+			case tc.wantToken != "":
+				wantAuth = "Bearer " + tc.wantToken
 			}
 			var connections, requests atomic.Int32
 			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

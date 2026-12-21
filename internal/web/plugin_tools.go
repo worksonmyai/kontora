@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
@@ -107,7 +106,7 @@ func (s *Server) pluginToolTransport(next http.Handler) http.Handler {
 			writeJSONError(w, http.StatusMethodNotAllowed, "plugin tools require POST")
 			return
 		}
-		if !localPluginToolRequest(r) {
+		if !directLoopbackRequest(r) {
 			writeJSONError(w, http.StatusForbidden, ErrPluginToolDenied.Error())
 			return
 		}
@@ -124,13 +123,6 @@ func (s *Server) pluginToolTransport(next http.Handler) http.Handler {
 		}
 		servePluginTool(w, r.WithContext(ctx), svc, token)
 	})
-}
-
-func localPluginToolRequest(r *http.Request) bool {
-	host, _ := splitAuthority(r.Host)
-	peer, err := netip.ParseAddrPort(r.RemoteAddr)
-	return err == nil && peer.Addr().Unmap().IsLoopback() && LoopbackHost(host) &&
-		!hasAnyHeader(r.Header, "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto")
 }
 
 func hasAnyHeader(h http.Header, keys ...string) bool {

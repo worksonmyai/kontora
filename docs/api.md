@@ -3,7 +3,9 @@
 In legacy shared-token mode, `/api/*` and `/ws/*` require the daemon token
 when one is configured. Send it in `Authorization: Bearer`. Browser clients
 can use the `kontora_token` cookie or `token` query parameter. Without a token
-in legacy mode, most routes require no credentials. Plugin diagnostics,
+in legacy mode, most routes require no credentials. The same applies to clients
+on the daemon host with [`web.trust_loopback`](configuration.md#skip-the-token-on-this-machine).
+In both cases, plugin diagnostics,
 [commands](#plugin-commands), [jobs](#plugin-jobs) and [durable deliveries](#plugin-deliveries),
 including their status reads, require authentication even on loopback.
 
@@ -1643,7 +1645,7 @@ publication, or another destination. Read-only lookups remain allowed. Kontora
 enforces the destination and completion checks only inside `kontora supervisor
 publish`. The other authority limits are agent instructions, not an OS security
 boundary: the supervisor can still run `git` and `gh`, edit its own epic file, and
-call this API when no web token is configured.
+call this API when no web token is configured or `web.trust_loopback` is set.
 
 #### Supervisor fields
 

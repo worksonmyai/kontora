@@ -48,6 +48,9 @@ func (s *Server) registerPeerPluginRoutes(mux *http.ServeMux, receiving bool) {
 					return
 				}
 			} else {
+				if command && refuseTokenless(w, r) {
+					return
+				}
 				p = s.livePeer(w, r.PathValue("source"))
 				if p == nil {
 					return

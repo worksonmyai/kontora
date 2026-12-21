@@ -468,8 +468,6 @@ export function fixtures({ base, assets, engine }, options = {}) {
     assistantConfig: options.assistantConfig || { enabled: true, hint: '', autonomy: 'ask' },
     companionSnapshot: structuredClone(options.companionSnapshot || { enabled: true, name: 'Kotik', health: 'ok', ai_available: false, items: [], revision: 1 }),
     companionWait: options.companionWait || null, companionFailure: null, assistantStopFailure: null };
-  let releaseConfig = () => {}, configReads = 0;
-  const configWait = options.configRetryPending ? new Promise(resolve => { releaseConfig = resolve; }) : null;
   const fires = ['2026-11-10T08:00:00Z', '2026-11-11T08:00:00Z', '2026-11-12T08:00:00Z', '2026-11-13T08:00:00Z'];
   const runs = Array.from({ length: 29 }, (_, i) => ({ automation_id: 'auto-review', key: 'repository-review', n: 29 - i, revision: 3,
     invocation_id: 'fixture-' + i, phase: 'terminal', outcome: ['complete', 'failed', 'skipped'][i % 3], trigger: i % 2 ? 'manual' : 'schedule',
@@ -965,11 +963,10 @@ export function fixtures({ base, assets, engine }, options = {}) {
     if (method === 'GET') {
       switch (path) {
         case '/api/config':
-          if (behavior.configFailure || (options.configRetryPending && ++configReads === 1)) {
+          if (behavior.configFailure) {
             expectedHTTPFailures.push(base + path);
             return json(route, { error: 'Configuration temporarily unavailable' }, 503);
           }
-          if (configWait) await configWait;
           if (behavior.configRefreshWait) await behavior.configRefreshWait;
           if (options.bootstrap) return route.fulfill({ contentType: 'application/json', body: JSON.stringify(config),
             headers: { ...authHeaders, 'X-Kontora-Event-Cursor': 'fixture.42' } });
@@ -1912,7 +1909,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
       };
     }, options.clipboardUnavailable ?? false);
   }
-  return { install, api, config, configWrites, records, fileUploads, attachments, definitions, runs, receipts, runReceipts, assistantThreads, botChats, requests, mutations, sockets, socketRoutes, messages, violations, behavior, expectedHTTPFailures, releaseConfig, descriptionWrites, pendingResizes, terminalMarkers, writeTerminalMarker,
+  return { install, api, config, configWrites, records, fileUploads, attachments, definitions, runs, receipts, runReceipts, assistantThreads, botChats, requests, mutations, sockets, socketRoutes, messages, violations, behavior, expectedHTTPFailures, descriptionWrites, pendingResizes, terminalMarkers, writeTerminalMarker,
     holdSnapshot, holdDetail, holdRead, pendingSnapshot, releaseReads, pickupRequests, enqueued, artifactReads, terminalInputs,
     boardQueries, archiveQueries, ticketLookups, reviewCompletions, detailReads,
     uploads, stylesheetRequests, authNavigations, rawOutputs,
@@ -2000,7 +1997,6 @@ export function fixtureSession(context, environment, options = {}, fixture = fix
   }
 
   async function unload() {
-    fixture.releaseConfig();
     try {
       await fixture.releaseReads();
     } finally {

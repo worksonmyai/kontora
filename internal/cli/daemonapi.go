@@ -31,15 +31,20 @@ func LocalClient(cfg *config.Config) (*remote.Client, error) {
 	return client, err
 }
 
-// localTokenEnv supplies the client token when web.token is unset or refers to
-// a daemon-host file. Remote mode reads the same variable through --token.
+// localTokenEnv supplies the client token when web.token is not a literal.
+// Remote mode reads the same variable through --token.
 const localTokenEnv = "KONTORA_TOKEN"
 
-func LocalDaemonToken(cfg *config.Config) string {
+// LocalDaemonToken may fail only for an unreadable token file. The daemon can
+// still accept a request without a token, so callers should try to connect.
+func LocalDaemonToken(cfg *config.Config) (string, error) {
 	if cfg.Web.Token.Literal != "" {
-		return cfg.Web.Token.Literal
+		return cfg.Web.Token.Literal, nil
 	}
-	return os.Getenv(localTokenEnv)
+	if token := os.Getenv(localTokenEnv); token != "" {
+		return token, nil
+	}
+	return cfg.Web.ResolveToken("")
 }
 
 // LocalClientWithConfig also returns the response that verified the board.
@@ -50,7 +55,8 @@ func LocalClientWithConfig(cfg *config.Config) (*remote.Client, web.ConfigInfo, 
 		return nil, web.ConfigInfo{}, fmt.Errorf("local daemon API disabled: web.enabled is false")
 	}
 	host := cfg.Web.LocalClientHost()
-	client, err := remote.NewLocal(host, cfg.Web.Port, LocalDaemonToken(cfg))
+	token, tokenErr := LocalDaemonToken(cfg)
+	client, err := remote.NewLocal(host, cfg.Web.Port, token)
 	if err != nil {
 		address := net.JoinHostPort(web.UnbracketHost(host), strconv.Itoa(cfg.Web.Port))
 		setting := "web.host"
@@ -65,8 +71,11 @@ func LocalClientWithConfig(cfg *config.Config) (*remote.Client, web.ConfigInfo, 
 	if err != nil {
 		if remote.IsUnauthorized(err) {
 			const authHint = nativeHint + " For legacy shared-token access, use --url with --token. " + remoteWarning
+			if tokenErr != nil {
+				return nil, web.ConfigInfo{}, fmt.Errorf("daemon at %s returned HTTP 401, and this command cannot read the token: %w. Make the file readable, or set %s to the running daemon's token and retry. %s", client.Base(), tokenErr, localTokenEnv, authHint)
+			}
 			if cfg.Web.Token.File != "" {
-				return nil, web.ConfigInfo{}, fmt.Errorf("daemon at %s returned HTTP 401. Keep the web.token file reference. Set %s to the running daemon's token and retry. %s", client.Base(), localTokenEnv, authHint)
+				return nil, web.ConfigInfo{}, fmt.Errorf("daemon at %s returned HTTP 401. Keep the web.token file reference. Set %s to the running daemon's token and retry. If the token file changed, restart the daemon. %s", client.Base(), localTokenEnv, authHint)
 			}
 			return nil, web.ConfigInfo{}, fmt.Errorf("daemon at %s returned HTTP 401. Set %s to the daemon's token, or set a literal web.token in the local config, and retry. %s", client.Base(), localTokenEnv, authHint)
 		}

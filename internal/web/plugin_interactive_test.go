@@ -13,11 +13,13 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/worksonmyai/kontora/internal/plugin/observe"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
 const (
+	pluginTestTraceID   = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	pluginRedeliverBody = `{"subscription":"ci/index","event_id":"evt-1"}`
 	pluginResolveBody   = `{"subscription":"ci/index","event_id":"evt-1","identity":"old-v1","confirmed":true}`
 	pluginRunBody       = `{"board":"b","revision":"r","source":"primary","command":"ci/check","request_id":"R-1"}`
@@ -29,6 +31,7 @@ type interactivePluginStub struct {
 	calls  []any
 	result pluginwire.CommandResponse
 	rows   []pluginwire.DeliveryStatus
+	record *observe.Recorder
 	err    error
 }
 
@@ -55,6 +58,22 @@ func (s *interactivePluginStub) PluginView(_ context.Context, req pluginwire.Vie
 func (s *interactivePluginStub) PluginDiagnostics(context.Context) (pluginwire.Diagnostics, error) {
 	s.calls = append(s.calls, "diagnostics")
 	return pluginwire.Diagnostics{Plugins: []pluginwire.PluginDiagnostics{}}, s.err
+}
+
+func (s *interactivePluginStub) PluginHistory(_ context.Context, q pluginwire.HistoryQuery) (pluginwire.History, error) {
+	s.calls = append(s.calls, q)
+	if s.record != nil {
+		return s.record.History(q)
+	}
+	return pluginwire.History{}, s.err
+}
+
+func (s *interactivePluginStub) PluginTrace(_ context.Context, id string) (pluginwire.Trace, error) {
+	s.calls = append(s.calls, id)
+	if s.record != nil {
+		return s.record.Trace(id)
+	}
+	return pluginwire.Trace{}, s.err
 }
 
 func (s *interactivePluginStub) PluginDeliveries(context.Context) ([]pluginwire.DeliveryStatus, error) {
@@ -159,6 +178,7 @@ func TestInteractivePluginAccess(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			for path, body := range map[string]string{
 				"run": pluginRunBody, "requests/R-1": "", "diagnostics": "", "deliveries": "",
+				"history": "", "traces/" + pluginTestTraceID: "",
 				"redeliver": pluginRedeliverBody, "resolve-delivery": pluginResolveBody,
 			} {
 				svc.calls = nil
@@ -185,6 +205,55 @@ func TestInteractivePluginAccess(t *testing.T) {
 		require.Equal(t, 200, pluginHTTP(open, path, body).Code)
 		require.Equal(t, 401, pluginHTTP(shared, path, body).Code)
 	}
+}
+
+func TestPluginHistory(t *testing.T) {
+	svc := &interactivePluginStub{record: observe.New(nil)}
+	srv := pluginTestServer(t, svc, "secret")
+	read := func(path string, status int, dest any) {
+		t.Helper()
+		w := pluginHTTP(srv, path, "", "Authorization", "Bearer secret")
+		require.Equal(t, status, w.Code, w.Body.String())
+		require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+		require.NotContains(t, w.Body.String(), "secret")
+		if status == http.StatusGone {
+			require.Contains(t, w.Body.String(), "expired")
+			return
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), dest))
+	}
+	add := func(name, ticket string, attempt int, decision pluginwire.Reason) {
+		ctx, c := svc.record.Start(t.Context(), pluginwire.Trigger{Plugin: name, Kind: "probe", TicketID: ticket, Attempt: attempt, RequestID: "secret payload"})
+		c.Outcome(pluginwire.OK)
+		c.Host(ctx, "secret url", time.Millisecond, pluginwire.Denied, 0)
+		c.Finish(pluginwire.Resolution{Decision: decision})
+	}
+	for i := 1; i <= 101; i++ {
+		add("ci", "t-1", i, pluginwire.Discarded)
+	}
+	add("other", "t-1", 102, pluginwire.Failed)
+	add("ci", "t-2", 103, pluginwire.Failed)
+	add("ci", "t-1", 104, pluginwire.Pending)
+	const path = "history?plugin=ci&ticket=t-1&failures=true"
+	var first, rest pluginwire.History
+	read(path, 200, &first)
+	require.Len(t, first.Attempts, 50)
+	require.NotEmpty(t, first.NextCursor)
+	add("ci", "t-1", 105, pluginwire.Failed)
+	read(path+"&limit=100&cursor="+first.NextCursor, 200, &rest)
+	require.Len(t, rest.Attempts, 51)
+	require.Empty(t, rest.NextCursor)
+	for i, a := range append(first.Attempts, rest.Attempts...) {
+		require.Equal(t, 101-i, a.Attempt)
+	}
+	detail := "traces/" + first.Attempts[0].TraceID
+	var trace pluginwire.Trace
+	read(detail, 200, &trace)
+	require.Equal(t, first.Attempts[0], trace.Attempt)
+	require.Equal(t, []pluginwire.HostOperation{{Operation: "other", DurationMS: 1, Status: pluginwire.Denied}}, trace.Host)
+	svc.record = observe.New(nil)
+	read(path+"&cursor="+first.NextCursor, 410, nil)
+	read(detail, 410, nil)
 }
 
 func TestPluginDeliveries(t *testing.T) {
@@ -263,6 +332,18 @@ func TestInteractivePluginStrictInputs(t *testing.T) {
 		status           int
 	}{
 		{"diagnostic filter", "diagnostics?source=other", "", 400},
+		{"unknown filter", "history?source=other", "", 400},
+		{"duplicate filter", "history?plugin=ci&plugin=ci", "", 400},
+		{"empty filter", "history?plugin=", "", 400},
+		{"bad ticket", "history?ticket=..%2Ftest", "", 400},
+		{"malformed filter", "history?ticket=%xz", "", 400},
+		{"bad failure filter", "history?failures=1", "", 400},
+		{"bad cursor", "history?cursor=x", "", 400},
+		{"zero limit", "history?limit=0", "", 400},
+		{"large limit", "history?limit=101", "", 400},
+		{"bad limit", "history?limit=1.5", "", 400},
+		{"trace filter", "traces/" + pluginTestTraceID + "?plugin=ci", "", 400},
+		{"unsafe trace", "traces/a%2Fb", "", 400},
 		{"delivery filter", "deliveries?source=other", "", 400},
 		{"redelivery override", "redeliver?subscription=ci/other", pluginRedeliverBody, 400},
 		{"missing subscription", "redeliver", `{"event_id":"evt-1"}`, 400},
@@ -328,6 +409,7 @@ func TestInteractivePluginErrors(t *testing.T) {
 	srv := pluginTestServer(t, &pluginMockService{}, "secret")
 	for path, body := range map[string]string{
 		"catalog": "", "requests/R-1": "", "run": pluginRunBody, "view": pluginViewBody, "diagnostics": "",
+		"history": "", "traces/" + pluginTestTraceID: "",
 		"deliveries": "", "redeliver": pluginRedeliverBody, "resolve-delivery": pluginResolveBody,
 	} {
 		require.Equal(t, 503, pluginHTTP(srv, path, body, "Authorization", "Bearer secret").Code)

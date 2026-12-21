@@ -102,13 +102,19 @@ type Outcome struct {
 }
 
 func (j *Journal) Finish(d Delivery, now time.Time, result Outcome) error {
+	_, err := j.FinishAndReport(d, now, result)
+	return err
+}
+
+// FinishAndReport returns the saved row before a retry or reload can change it.
+func (j *Journal) FinishAndReport(d Delivery, now time.Time, result Outcome) (Delivery, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.failure != nil {
-		return j.failure
+		return Delivery{}, j.failure
 	}
 	if j.active[d.Subscription] != d.Event.ID {
-		return errors.New("no active plugin delivery")
+		return Delivery{}, errors.New("no active plugin delivery")
 	}
 	for i, r := range j.records {
 		for k, saved := range r.Deliveries {
@@ -128,13 +134,13 @@ func (j *Journal) Finish(d Delivery, now time.Time, result Outcome) error {
 				saved.Next = now.Add(max(time.Second<<(saved.Attempts-1), result.RetryAfter))
 			}
 			if err := j.update(i, k, saved, "ack"); err != nil {
-				return err
+				return Delivery{}, err
 			}
 			j.signal()
-			return nil
+			return saved, nil
 		}
 	}
-	return errors.New("plugin delivery attempt not found")
+	return Delivery{}, errors.New("plugin delivery attempt not found")
 }
 
 func (j *Journal) Redeliver(route Route, id string) error {

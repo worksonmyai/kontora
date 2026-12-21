@@ -114,6 +114,7 @@ type Recorder struct {
 	lifecycleEvents         metric.Int64Counter
 	pluginCalls             metric.Int64Counter
 	pluginDuration          metric.Float64Histogram
+	pluginPhaseDuration     metric.Float64Histogram
 	pluginReloads           metric.Int64Counter
 	pluginWorkerResets      metric.Int64Counter
 	pluginEventsDropped     metric.Int64Counter
@@ -220,6 +221,11 @@ func NewWithProvider(mp metric.MeterProvider) (*Recorder, error) {
 
 	r.pluginDuration, e = m.Float64Histogram("kontora.plugin.call.duration",
 		metric.WithDescription("Elapsed time per plugin call attempt, including queueing, execution, or rejection before execution."), metric.WithUnit("s"),
+		metric.WithExplicitBucketBoundaries(0.001, 0.01, 0.1, 0.5, 1, 5, 10, 30, 60))
+	join(e)
+
+	r.pluginPhaseDuration, e = m.Float64Histogram("kontora.plugin.phase.duration",
+		metric.WithDescription("Time spent in each observed plugin phase. Nested phases overlap."), metric.WithUnit("s"),
 		metric.WithExplicitBucketBoundaries(0.001, 0.01, 0.1, 0.5, 1, 5, 10, 30, 60))
 	join(e)
 
@@ -388,6 +394,12 @@ func (r *Recorder) PluginCall(ctx context.Context, plugin, method, result string
 	attrs := metric.WithAttributes(attribute.String("plugin", plugin), attribute.String("method", method), attribute.String("result", result))
 	r.pluginCalls.Add(ctx, 1, attrs)
 	r.pluginDuration.Record(ctx, duration.Seconds(), attrs)
+}
+
+func (r *Recorder) PluginPhase(ctx context.Context, phase string, duration time.Duration) {
+	if r != nil {
+		r.pluginPhaseDuration.Record(ctx, duration.Seconds(), metric.WithAttributes(attribute.String("phase", phase)))
+	}
 }
 
 func (r *Recorder) PluginReload(ctx context.Context, plugin, result string) {

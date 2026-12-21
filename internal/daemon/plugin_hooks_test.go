@@ -17,6 +17,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/hook"
 	"github.com/worksonmyai/kontora/internal/plugin/lua"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/worktree"
@@ -84,6 +85,29 @@ projects:
 	require.Contains(t, h.logBuf.String(), "hook alpha/policy")
 	require.Contains(t, h.logBuf.String(), "hook alpha/cleanup")
 	require.NotContains(t, h.logBuf.String(), "private-message")
+	history, err := d.pluginHistory.History(pluginwire.HistoryQuery{Plugin: "alpha", TicketID: got.ID})
+	require.NoError(t, err)
+	want := []struct {
+		id, policy        string
+		outcome, decision pluginwire.Reason
+	}{
+		{"verify", "pause", pluginwire.OK, pluginwire.Allowed},
+		{"cleanup", "warn", pluginwire.OK, pluginwire.Refused},
+		{"a", "pause", pluginwire.OK, pluginwire.Allowed},
+		{"policy", "warn", pluginwire.Error, pluginwire.Rejected},
+		{"z", "warn", pluginwire.Error, pluginwire.Failed},
+		{"setup", "pause", pluginwire.OK, pluginwire.Allowed},
+	}
+	require.Len(t, history.Attempts, len(want))
+	for i, a := range history.Attempts {
+		require.Equal(t, "hook", a.Kind)
+		require.Equal(t, "alpha/"+want[i].id, a.Callback)
+		require.Equal(t, want[i].outcome, a.Outcome)
+		require.Equal(t, pluginwire.Resolution{Decision: want[i].decision, Policy: want[i].policy}, a.Resolution)
+		trace, err := d.pluginHistory.Trace(a.TraceID)
+		require.NoError(t, err)
+		require.NotContains(t, fmt.Sprintf("%+v", trace), "private-message")
+	}
 }
 
 func TestPluginHooksRefuseBeforeLaunch(t *testing.T) {
@@ -116,6 +140,11 @@ func TestPluginHooksRefuseBeforeLaunch(t *testing.T) {
 			require.NoFileExists(t, called)
 			require.Empty(t, got.History)
 			require.Len(t, readLines(t, hookLogPath(d.config(), got.ID)), 1)
+			history, err := d.pluginHistory.History(pluginwire.HistoryQuery{TicketID: got.ID, Failures: true})
+			require.NoError(t, err)
+			require.Len(t, history.Attempts, 1)
+			require.Equal(t, "checks/gate", history.Attempts[0].Callback)
+			require.Equal(t, "pause", history.Attempts[0].Policy)
 		})
 	}
 }
@@ -152,6 +181,20 @@ func TestPluginHooksFrozenAutomation(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, "failed", got.Outcome)
 			require.Contains(t, got.Result, want)
+			history, err := d.pluginHistory.History(pluginwire.HistoryQuery{Plugin: "ci"})
+			require.NoError(t, err)
+			require.Len(t, history.Attempts, 1)
+			a := history.Attempts[0]
+			require.Equal(t, "ci/check", a.Callback)
+			require.Equal(t, "pause", a.Policy)
+			if removed {
+				require.Empty(t, a.InstallID)
+				require.Equal(t, pluginwire.Unavailable, a.Outcome)
+				require.Equal(t, pluginwire.Discarded, a.Decision)
+			} else {
+				require.Equal(t, pluginwire.OK, a.Outcome)
+				require.Equal(t, pluginwire.Refused, a.Decision)
+			}
 		})
 	}
 }
@@ -171,6 +214,7 @@ hooks:
 	stop, err := d.startPlugins(t.Context(), d.config(), d.startupPlugins)
 	require.NoError(t, err)
 	defer stop()
+	old := d.pluginRuntime.Load().Interactive()[0].Generation
 	hc := hook.Context{TicketID: "tst-reload", Event: config.HookStageStart, RepoPath: h.repoDir, Worktree: h.wtDir}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -187,6 +231,15 @@ hooks:
 	require.NoError(t, os.WriteFile(filepath.Join(h.wtDir, "release"), nil, 0o600))
 	require.ErrorIs(t, <-done, registry.ErrUnavailable)
 	require.NoError(t, d.runHooks(ctx, d.config(), d.log, hc))
+	history, err := d.pluginHistory.History(pluginwire.HistoryQuery{TicketID: hc.TicketID})
+	require.NoError(t, err)
+	require.Len(t, history.Attempts, 2)
+	current, stale := history.Attempts[0], history.Attempts[1]
+	require.Equal(t, old, stale.InstallID)
+	require.Equal(t, pluginwire.Unavailable, stale.Outcome)
+	require.Equal(t, pluginwire.Discarded, stale.Decision)
+	require.NotEqual(t, old, current.InstallID)
+	require.Equal(t, pluginwire.Allowed, current.Decision)
 }
 
 func TestPluginHooksRecoverCheckoutBeforeFirstCallback(t *testing.T) {
@@ -222,6 +275,50 @@ func TestPluginHooksRecoverCheckoutBeforeFirstCallback(t *testing.T) {
 	require.Len(t, readLines(t, hookLogPath(restarted.config(), id)), 3)
 }
 
+func TestPluginVisitAttemptAfterWake(t *testing.T) {
+	rec := &executionRecord{Continuation: true}
+	rec.Invocation.WorkflowExecutionID, rec.Invocation.NodeVisitID = "exec", "visit"
+	tk := &ticket.Ticket{History: []ticket.HistoryEntry{
+		{WorkflowExecutionID: "exec", NodeVisitID: "previous"},
+		{WorkflowExecutionID: "exec", NodeVisitID: "visit", RunOutcome: ticket.RunOutcomeWaiting},
+		{WorkflowExecutionID: "exec", NodeVisitID: "visit", Continuation: true, RunOutcome: ticket.RunOutcomeWaiting},
+	}}
+	require.Equal(t, 1, pluginVisitAttempt(tk, rec))
+	rec.Continuation = false
+	require.Equal(t, 2, pluginVisitAttempt(tk, rec))
+}
+
+func TestPluginHooksGraphRetryAttempt(t *testing.T) {
+	h := newHarness(t)
+	h.cfg.AutoPickUp = new(false)
+	h.cfg.Pipelines["graph"] = config.PipelineDefinition{Graph: workflowTestGraph()}
+	path := writeHookPlugin(t, t.TempDir(), "ci", `return k.plugin{name='ci', api_version=2, hooks={
+ {id='guard', event='stage_start', on_failure='pause', run=function() return false end}
+}}`)
+	entry := config.Plugin{Package: path}
+	h.cfg.Plugins = map[string]config.Plugin{"ci": entry}
+	plugin, err := configload.LoadConfigured(t.Context(), "ci", path, entry, lua.Options{})
+	require.NoError(t, err)
+	d := h.newDaemon(h.cfg)
+	stop, err := d.startPlugins(t.Context(), h.cfg, configload.Plugins{"ci": plugin})
+	require.NoError(t, err)
+	defer stop()
+	const id = "tst-hook-retry"
+	h.writeTicket(id+".md", h.taskMD(id, "todo", "graph"))
+	require.NoError(t, d.initialScan(h.tasksDir))
+	d.runTicket(t.Context(), id)
+	require.NoError(t, d.RetryTicket(id))
+	d.runTicket(t.Context(), id)
+	history, err := d.pluginHistory.History(pluginwire.HistoryQuery{TicketID: id})
+	require.NoError(t, err)
+	require.Len(t, history.Attempts, 2)
+	retry, first := history.Attempts[0], history.Attempts[1]
+	require.Equal(t, 1, first.Attempt)
+	require.Equal(t, 2, retry.Attempt)
+	require.Equal(t, first.ExecutionID, retry.ExecutionID)
+	require.NotEqual(t, first.InvocationID, retry.InvocationID)
+}
+
 func TestPluginHooksUncertainTerminationRetainsWorkflow(t *testing.T) {
 	f := newWorkflowRecoveryFixture(t)
 	path := writeHookPlugin(t, t.TempDir(), "ci", `return k.plugin{name='ci', api_version=2, permissions={'exec:/test'}, hooks={
@@ -250,6 +347,14 @@ func TestPluginHooksUncertainTerminationRetainsWorkflow(t *testing.T) {
 	require.True(t, ordinaryReservationRetained(ctx))
 	require.Empty(t, warnings)
 	require.Len(t, readLines(t, hookLogPath(f.h.cfg, f.tkt.ID)), 1)
+	history, err := f.d.pluginHistory.History(pluginwire.HistoryQuery{TicketID: f.tkt.ID})
+	require.NoError(t, err)
+	require.Len(t, history.Attempts, 1)
+	a := history.Attempts[0]
+	require.Equal(t, pluginwire.Trigger{Plugin: "ci", Kind: "hook", Callback: "ci/guard", TicketID: f.tkt.ID,
+		Workflow: f.rec.Pipeline, ExecutionID: f.rec.Invocation.WorkflowExecutionID, NodeID: f.rec.TicketStage,
+		InvocationID: f.rec.Invocation.ID, Attempt: 1}, a.Trigger)
+	require.Equal(t, pluginwire.Resolution{Decision: pluginwire.Uncertain, Policy: "warn"}, a.Resolution)
 	got := f.reconcile(t)
 	require.Equal(t, ticket.StatusPaused, got.Status)
 	require.Contains(t, got.LastError, "hook termination is unconfirmed")

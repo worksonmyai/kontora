@@ -139,7 +139,8 @@ type callbackSlot struct {
 }
 
 type NotificationRoute struct {
-	channel *pluginwire.Channel
+	channel            *pluginwire.Channel
+	installID, version string
 }
 
 type notification struct {
@@ -225,6 +226,9 @@ func (r *Registry) ReplaceWithNotifications(next map[string]Spec, channels map[s
 		current := r.notifications[name]
 		if current.route == nil || current.route.channel != ch || current.entry != e {
 			current = notification{route: &NotificationRoute{channel: ch}, entry: e}
+			if e != nil {
+				current.route.installID, current.route.version = e.identity.InstallID, e.identity.Version
+			}
 		}
 		notifications[name] = current
 		routes[name] = current.route

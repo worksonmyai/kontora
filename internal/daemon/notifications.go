@@ -331,6 +331,7 @@ func (d *Daemon) applyNotifications(cfg *config.Config, plugins map[string]regis
 		for i, ch := range channels {
 			if plugin, ok := ch.(pluginChannel); ok {
 				plugin.route = routes[plugin.Name()]
+				plugin.history = d.pluginHistory
 				channels[i] = plugin
 			}
 		}

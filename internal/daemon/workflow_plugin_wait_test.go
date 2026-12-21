@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/configload"
+	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/launchjournal"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
@@ -77,6 +79,14 @@ func enterPluginWait(t *testing.T, h *testHarness, d *Daemon, checkout bool) *ti
 	d.installTicketLocked(tkt.ID, newTicketState(tkt, path))
 	d.runTicket(t.Context(), tkt.ID)
 	return h.readTask(pluginWaitTestID + ".md")
+}
+
+func pluginWaitAttempts(t *testing.T, d *Daemon, count int) []pluginwire.Attempt {
+	t.Helper()
+	history, err := d.pluginHistory.History(pluginwire.HistoryQuery{Plugin: "ci", TicketID: pluginWaitTestID})
+	require.NoError(t, err)
+	require.Len(t, history.Attempts, count)
+	return history.Attempts
 }
 
 func TestArmPluginWait(t *testing.T) {
@@ -216,6 +226,7 @@ func TestPluginWaitPollResults(t *testing.T) {
 		{name: "last probe failed at deadline", replies: []reply{pending, unavailable}, expire: true, output: pending.result.Summary, probeErr: "plugin unavailable", disarmed: true},
 		{name: "retry after temporary error", replies: []reply{{err: &pluginwire.CallError{RetryAfter: 3 * time.Minute, Err: errors.New("rate limited")}}}, probeErr: "rate limited", delay: 3 * time.Minute},
 		{name: "retry after pending result", replies: []reply{{result: pluginwire.ProbeResult{RetryAfter: 3 * time.Minute}}}, delay: 3 * time.Minute},
+		{name: "retry beyond deadline", replies: []reply{{result: pluginwire.ProbeResult{RetryAfter: time.Hour}}}, delay: time.Hour},
 		{name: "successful retry clears error", replies: []reply{unavailable, pending}, output: pending.result.Summary, delay: 2 * time.Minute},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -254,7 +265,12 @@ func TestPluginWaitPollResults(t *testing.T) {
 			require.Equal(t, d.sem.limit, d.sem.used)
 			d.sem.used = 0
 			require.Len(t, inputs, len(tc.replies))
+			attempts := pluginWaitAttempts(t, d, len(tc.replies))
 			for i, input := range inputs {
+				require.Equal(t, pluginwire.Trigger{
+					Plugin: "ci", Kind: "probe", Callback: "ci/checks", TicketID: parked.ID, Workflow: parked.Pipeline,
+					ExecutionID: w.ExecutionID, NodeID: w.NodeID, WaitID: w.ID, Attempt: i + 1,
+				}, attempts[len(inputs)-1-i].Trigger)
 				require.Equal(t, i, input.PollCount)
 				require.Equal(t, w.Kind, input.Mode)
 				require.Equal(t, w.ID, input.WaitID)
@@ -289,6 +305,7 @@ func TestPluginWaitPollResults(t *testing.T) {
 			require.Equal(t, tc.probeErr, w.ProbeError)
 			if tc.delay > 0 {
 				require.Equal(t, clock.Now().Add(tc.delay), w.NextPoll)
+				require.Equal(t, pluginwire.Resolution{Decision: pluginwire.Pending, NextPoll: w.PluginNextPoll()}, attempts[0].Resolution)
 				d.reconcileWorkflowWaits(t.Context())
 				d.background.Wait()
 				require.Len(t, inputs, len(tc.replies), "do not poll before NextPoll")
@@ -353,6 +370,7 @@ func TestPluginWaitRetryAfterInstanceRename(t *testing.T) {
 			got := h.readTask(parked.ID + ".md")
 			if tc.deadline {
 				require.Zero(t, polls)
+				pluginWaitAttempts(t, d, 0)
 				require.True(t, got.GraphState.Wait.Disarmed)
 				require.Contains(t, got.LastError, "reached its deadline without a completed probe")
 			} else {
@@ -387,8 +405,12 @@ func TestPluginWaitRestartDuringProbe(t *testing.T) {
 	require.Equal(t, time.Minute, d.nextWorkflowWait(clock.Now()))
 	require.Equal(t, parked.GraphState, h.readTask(parked.ID+".md").GraphState)
 	require.NoFileExists(t, workflowProbePath(h.cfg, parked.ID))
+	pluginWaitAttempts(t, d, 0)
 	cancel()
 	d.background.Wait()
+	attempt := pluginWaitAttempts(t, d, 1)[0]
+	require.Equal(t, pluginwire.Canceled, attempt.Outcome)
+	require.Equal(t, pluginwire.Resolution{Decision: pluginwire.Discarded}, attempt.Resolution)
 
 	persisted := h.readTask(parked.ID + ".md")
 	require.Equal(t, parked.GraphState, persisted.GraphState)
@@ -432,11 +454,24 @@ func TestPluginWaitWithLua(t *testing.T) {
 			d.reconcileWorkflowWaits(t.Context())
 			d.background.Wait()
 			got := h.readTask(parked.ID + ".md")
+			attempt := pluginWaitAttempts(t, d, 1)[0]
+			trace, err := d.pluginHistory.Trace(attempt.TraceID)
+			require.NoError(t, err)
+			require.Equal(t, "1", trace.Version)
+			require.Contains(t, trace.PhasesMS, "execution")
+			data, err := json.Marshal(trace)
+			require.NoError(t, err)
+			require.NotContains(t, string(data), "lint")
+			require.NotContains(t, string(data), "repository not found")
 			if tc.wantError != "" {
+				require.Equal(t, pluginwire.Error, trace.Outcome)
+				require.Equal(t, pluginwire.Resolution{Decision: pluginwire.Disarmed}, trace.Resolution)
 				require.Equal(t, ticket.StatusPaused, got.Status)
 				require.True(t, got.GraphState.Wait.Disarmed)
 				require.Contains(t, got.LastError, tc.wantError)
 			} else {
+				require.Equal(t, pluginwire.OK, trace.Outcome)
+				require.Equal(t, pluginwire.Resolution{Decision: pluginwire.Released, Port: "fail"}, trace.Resolution)
 				require.Equal(t, "repair", got.Stage)
 				require.Equal(t, "lint failed", got.GraphState.Wake.Output)
 			}
@@ -826,6 +861,9 @@ func TestPluginWaitJournalProtectsPort(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, os.Chmod(path, 0644)) })
 	d.reconcileWorkflowWaits(t.Context())
 	d.background.Wait()
+	attempt := pluginWaitAttempts(t, d, 1)[0]
+	require.Equal(t, pluginwire.OK, attempt.Outcome)
+	require.Equal(t, pluginwire.Resolution{Decision: pluginwire.SaveFailed}, attempt.Resolution)
 	journal := workflowControlPath(h.cfg, parked.ID)
 	require.FileExists(t, journal)
 	other := h.newDaemon(h.cfg, WithWorkflowWaitClock(clock))
@@ -850,6 +888,7 @@ func TestPluginWaitJournalProtectsPort(t *testing.T) {
 	require.Equal(t, "repair", got.Stage)
 	require.Equal(t, "journaled output", got.GraphState.Wake.Output)
 	require.NoFileExists(t, journal)
+	require.Equal(t, attempt, pluginWaitAttempts(t, d, 1)[0])
 }
 
 func TestPluginWaitAcceptedDestinationRechecksCheckout(t *testing.T) {
@@ -950,6 +989,11 @@ func TestPluginWaitDestinationCannotArm(t *testing.T) {
 			require.Equal(t, reply.Output, got.GraphState.Wait.Output)
 			require.Contains(t, got.LastError, fmt.Sprintf("release plugin wait through %q: arm workflow wait %q", port, "deploy"))
 			require.Contains(t, got.LastError, "deployment wait requires an existing worktree")
+			if port != "timeout" {
+				attempt := pluginWaitAttempts(t, d, 1)[0]
+				require.Equal(t, pluginwire.OK, attempt.Outcome)
+				require.Equal(t, pluginwire.Resolution{Decision: pluginwire.Disarmed}, attempt.Resolution)
+			}
 			d.reconcileWorkflowWaits(t.Context())
 			d.background.Wait()
 			require.Equal(t, 1, calls)
@@ -1081,6 +1125,7 @@ func TestPluginWaitRejectsProbeCompletedAtDeadline(t *testing.T) {
 	require.Equal(t, parked.Stage, got.Stage)
 	require.True(t, got.GraphState.Wait.Disarmed)
 	require.Contains(t, got.LastError, "without a completed probe")
+	require.Equal(t, pluginwire.Resolution{Decision: pluginwire.Discarded}, pluginWaitAttempts(t, d, 1)[0].Resolution)
 }
 
 func TestPluginWaitEntryClaimsTicket(t *testing.T) {
@@ -1103,8 +1148,24 @@ func TestPluginWaitEntryClaimsTicket(t *testing.T) {
 	require.Equal(t, parked.GraphState, h.readTask(parked.ID+".md").GraphState)
 }
 
+func TestPluginWaitPublishedProbeTrace(t *testing.T) {
+	h := pluginWaitFixture(t, "", "return nil", nil)
+	fake := &fakePluginRegistry{probe: func(context.Context, pluginwire.ProbeInput) (pluginwire.ProbeResult, error) {
+		return pluginwire.ProbeResult{Port: "fail"}, nil
+	}}
+	d := h.newDaemon(h.cfg, WithWorkflowWaitClock(newWorkflowWaitTestClock()), WithPluginRegistry(fake))
+	parked := enterPluginWait(t, h, d, false)
+	failTicketJournal(t, d, "after-replace", event.WaitReleased)
+	d.reconcileWorkflowWaits(t.Context())
+	d.background.Wait()
+	require.Equal(t, "repair", h.readTask(parked.ID+".md").Stage)
+	attempt := pluginWaitAttempts(t, d, 1)[0]
+	require.Equal(t, pluginwire.OK, attempt.Outcome)
+	require.Equal(t, pluginwire.Resolution{Decision: pluginwire.Uncertain}, attempt.Resolution)
+}
+
 func TestPluginWaitDiscardsStaleProbe(t *testing.T) {
-	for _, change := range []string{"base branch", "reload"} {
+	for _, change := range []string{"base branch", "reload", "missing ticket"} {
 		t.Run(change, func(t *testing.T) {
 			h := pluginWaitFixture(t, "", "return nil", nil)
 			configPath := filepath.Join(t.TempDir(), "config.yaml")
@@ -1137,22 +1198,37 @@ func TestPluginWaitDiscardsStaleProbe(t *testing.T) {
 				t.Fatal("plugin was not called")
 			}
 			wantBase := ""
-			if change == "base branch" {
+			path := filepath.Join(h.tasksDir, parked.ID+".md")
+			switch change {
+			case "base branch":
 				wantBase = "new-base"
 				require.NoError(t, d.UpdateTicket(parked.ID, web.UpdateTicketRequest{BaseBranch: &wantBase}))
-			} else {
+			case "reload":
 				require.NoError(t, d.reloadConfig())
+			case "missing ticket":
+				require.NoError(t, os.Rename(path, path+".away"))
 			}
 			close(finish)
 			d.background.Wait()
+			if change == "missing ticket" {
+				require.NoFileExists(t, path)
+				require.NoError(t, os.Rename(path+".away", path))
+			}
 			got := h.readTask(parked.ID + ".md")
 			require.Equal(t, wantBase, got.BaseBranch)
 			require.Equal(t, parked.GraphState, got.GraphState)
+			discarded := pluginWaitAttempts(t, d, 1)[0]
+			require.Equal(t, pluginwire.OK, discarded.Outcome)
+			require.Equal(t, pluginwire.Resolution{Decision: pluginwire.Discarded}, discarded.Resolution)
 			d.reconcileWorkflowWaits(t.Context())
 			d.background.Wait()
 			require.Len(t, inputs, 1)
 			require.Equal(t, wantBase, (<-inputs).BaseBranch)
 			require.Equal(t, "repair", h.readTask(parked.ID+".md").Stage)
+			retry := pluginWaitAttempts(t, d, 2)[0]
+			require.Equal(t, discarded.Trigger, retry.Trigger)
+			require.NotEqual(t, discarded.TraceID, retry.TraceID)
+			require.Equal(t, pluginwire.Resolution{Decision: pluginwire.Released, Port: "fail"}, retry.Resolution)
 		})
 	}
 }

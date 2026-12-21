@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -65,6 +66,7 @@ func TestForgeCI(t *testing.T) {
 		status := "passed"
 		switch requests.Add(1) {
 		case 1:
+			time.Sleep(25 * time.Millisecond)
 			status = "pending"
 		case 2:
 			status = "failed"
@@ -105,7 +107,7 @@ func TestForgeCI(t *testing.T) {
 	}
 	h.writeTicket("tst-unreported.md", h.taskMD("tst-unreported", "open", "ci"))
 	path := h.writeTicket(id+".md", h.taskMD(id, "todo", "ci"))
-	_, stop := start()
+	first, stop := start()
 	parked := awaitWorkflowWaitTestTicket(t, h, id, func(tkt *ticket.Ticket) bool {
 		w := workflowWait(tkt)
 		return w != nil && w.PollCount == 1
@@ -117,6 +119,45 @@ func TestForgeCI(t *testing.T) {
 	require.Len(t, parked.GraphState.Transitions, 1)
 	require.Nil(t, parked.GraphState.Transitions[0].Outputs)
 	require.EqualValues(t, 1, requests.Load())
+	attempts := func(d *Daemon, kind string) []pluginwire.Trace {
+		t.Helper()
+		page, err := d.PluginHistory(t.Context(), pluginwire.HistoryQuery{Plugin: "forge"})
+		require.NoError(t, err)
+		var traces []pluginwire.Trace
+		for _, row := range page.Attempts {
+			if row.Kind != kind {
+				continue
+			}
+			trace, err := d.PluginTrace(t.Context(), row.TraceID)
+			require.NoError(t, err)
+			data, err := json.Marshal(trace)
+			require.NoError(t, err)
+			for _, secret := range []string{link, server.URL, sha, "compile pending", "This ticket has no reported"} {
+				require.NotContains(t, string(data), secret)
+			}
+			traces = append(traces, trace)
+		}
+		return traces
+	}
+	probes := attempts(first, "probe")
+	require.Len(t, probes, 1)
+	pending := probes[0]
+	require.Equal(t, pluginwire.Pending, pending.Decision)
+	require.Equal(t, pluginwire.OK, pending.Outcome)
+	require.Equal(t, wait.ID, pending.WaitID)
+	require.Equal(t, wait.ExecutionID, pending.ExecutionID)
+	require.True(t, pending.NextPoll.Equal(wait.NextPoll))
+	require.Contains(t, pending.PhasesMS, "registry_queue")
+	require.Contains(t, pending.PhasesMS, "worker_queue")
+	require.Contains(t, pending.PhasesMS, "startup")
+	var provider pluginwire.HostOperation
+	for _, op := range pending.Host {
+		if op.Operation == "http" {
+			provider = op
+		}
+	}
+	require.Equal(t, 200, provider.HTTPStatus)
+	require.GreaterOrEqual(t, provider.DurationMS, 25.0)
 
 	mustGit(t, wait.Worktree, "commit", "--allow-empty", "-m", "Advance checkout")
 	require.NotEqual(t, sha, eventTestGit(t, wait.Worktree, "rev-parse", "HEAD"))
@@ -207,6 +248,18 @@ func TestForgeCI(t *testing.T) {
 	require.Equal(t, refused, replay)
 	require.EqualValues(t, 3, requests.Load())
 	stop()
+	probes = attempts(d, "probe")
+	require.Len(t, probes, 1, "restart clears earlier attempts")
+	require.NotEqual(t, pending.TraceID, probes[0].TraceID)
+	require.Equal(t, wait.ID, probes[0].WaitID)
+	require.Equal(t, pluginwire.Released, probes[0].Decision)
+	require.Equal(t, "fail", probes[0].Port)
+	commands := attempts(d, "command")
+	require.Len(t, commands, 2, "receipt lookups and replays do not invoke Lua")
+	require.Equal(t, "refresh-forge", commands[1].RequestID)
+	require.Equal(t, pluginwire.Complete, commands[1].Decision)
+	require.Equal(t, pluginwire.Refused, commands[0].Outcome)
+	require.Equal(t, pluginwire.Failed, commands[0].Decision)
 	after, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, before, after, "views and refresh must not rewrite accepted evidence or change workflow state")

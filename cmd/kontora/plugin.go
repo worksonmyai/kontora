@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strconv"
 	"strings"
 	"unicode"
 
 	"github.com/worksonmyai/kontora/internal/cli"
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
@@ -93,17 +95,20 @@ func cmdPlugin() {
 	}
 }
 
-func cmdDaemonPlugin(fs *flag.FlagSet, sub string) error {
-	configPath := fs.String("config", defaultConfigPath(), "path to config file")
-	url, token := addRemoteFlags(fs)
+type daemonPluginFlags struct {
+	run        cli.PluginRunOptions
+	resolution web.PluginResolutionRequest
+	history    pluginwire.HistoryQuery
+}
+
+func (f *daemonPluginFlags) parse(fs *flag.FlagSet, sub string) []string {
 	arity := 1
 	switch sub {
-	case "list", "catalog", "deliveries":
+	case "list", "catalog", "deliveries", "failures", "explain":
 		arity = 0
 	case "redeliver", "resolve-delivery":
 		arity = 2
 	}
-	var opts cli.PluginRunOptions
 	value := func(dest *string, name, usage string) {
 		fs.Func(name, usage, func(s string) error {
 			if s == "" || *dest != "" {
@@ -113,12 +118,23 @@ func cmdDaemonPlugin(fs *flag.FlagSet, sub string) error {
 			return nil
 		})
 	}
-	var resolution web.PluginResolutionRequest
 	if sub == "resolve-delivery" {
-		value(&resolution.Identity, "identity", "stored subscription identity from plugin deliveries")
-		fs.BoolVar(&resolution.Confirmed, "confirm", false, "confirm you reconciled the ticket and any external effects")
+		value(&f.resolution.Identity, "identity", "stored subscription identity from plugin deliveries")
+		fs.BoolVar(&f.resolution.Confirmed, "confirm", false, "confirm you reconciled the ticket and any external effects")
 	}
-	if sub == "run" || sub == "catalog" {
+	if sub == "history" || sub == "failures" {
+		value(&f.history.Cursor, "cursor", "continue from the previous page's next_cursor")
+		fs.Func("limit", "page size from 1 through 100 (default 50)", func(s string) error {
+			n, err := strconv.ParseUint(s, 10, 8)
+			if f.history.Limit != 0 || err != nil || n < 1 || n > 100 {
+				return fmt.Errorf("--limit requires a single integer from 1 through 100")
+			}
+			f.history.Limit = int(n)
+			return nil
+		})
+	}
+	opts := &f.run
+	if sub == "run" || sub == "catalog" || sub == "explain" {
 		value(&opts.Ticket, "ticket", "exact primary ticket ID")
 	}
 	if sub == "run" {
@@ -133,17 +149,52 @@ func cmdDaemonPlugin(fs *flag.FlagSet, sub string) error {
 		fs.Usage()
 		os.Exit(1)
 	}
+	return args
+}
+
+func (f *daemonPluginFlags) validate(sub string, args []string) error {
 	if running := os.Getenv(config.TicketEnvVar); running != "" {
 		switch sub {
 		case "run", "redeliver", "resolve-delivery":
 			return fmt.Errorf("plugin %s is refused: a stage agent cannot run plugin commands or manage deliveries while working on %q", sub, running)
 		}
 	}
-	if sub == "resolve-delivery" {
-		resolution.Subscription, resolution.EventID = args[0], args[1]
-		if err := resolution.Validate(); err != nil {
+	if f.history.Cursor != "" && !web.ValidPluginTraceID(f.history.Cursor) {
+		return fmt.Errorf("invalid plugin history --cursor")
+	}
+	switch sub {
+	case "history":
+		name := args[0]
+		if !web.ValidPluginName(name) {
+			return fmt.Errorf("plugin history requires a valid plugin NAME")
+		}
+		f.history.Plugin = name
+	case "failures":
+		f.history.Failures = true
+	case "trace":
+		if !web.ValidPluginTraceID(args[0]) {
+			return fmt.Errorf("invalid plugin trace ID")
+		}
+	case "explain":
+		if f.run.Ticket == "" {
+			return fmt.Errorf("plugin explain requires --ticket ID")
+		}
+	case "resolve-delivery":
+		f.resolution.Subscription, f.resolution.EventID = args[0], args[1]
+		if err := f.resolution.Validate(); err != nil {
 			return fmt.Errorf("%w; use --identity ID from plugin deliveries and --confirm after reconciliation", err)
 		}
+	}
+	return nil
+}
+
+func cmdDaemonPlugin(fs *flag.FlagSet, sub string) error {
+	configPath := fs.String("config", defaultConfigPath(), "path to config file")
+	url, token := addRemoteFlags(fs)
+	var flags daemonPluginFlags
+	args := flags.parse(fs, sub)
+	if err := flags.validate(sub, args); err != nil {
+		return err
 	}
 	client := remoteClient(*url, *token)
 	if client == nil {
@@ -162,10 +213,16 @@ func cmdDaemonPlugin(fs *flag.FlagSet, sub string) error {
 		return cli.WritePluginList(context.Background(), os.Stdout, rows)
 	case "inspect", "logs", "permissions":
 		return cli.PluginDiagnostics(client, sub, strings.Join(args, ""), os.Stdout)
+	case "history", "failures":
+		return cli.PluginHistory(client, flags.history, os.Stdout)
+	case "trace":
+		return cli.PluginTrace(client, args[0], os.Stdout)
+	case "explain":
+		return cli.PluginExplain(client, flags.run.Ticket, os.Stdout)
 	case "catalog":
-		return cli.PluginCatalog(client, opts.Ticket, os.Stdout)
+		return cli.PluginCatalog(client, flags.run.Ticket, os.Stdout)
 	case "run":
-		return cli.RunPlugin(client, args[0], opts, os.Stdout, os.Stderr)
+		return cli.RunPlugin(client, args[0], flags.run, os.Stdout, os.Stderr)
 	case "request":
 		return cli.PluginRequest(client, args[0], os.Stdout)
 	case "deliveries":
@@ -173,7 +230,7 @@ func cmdDaemonPlugin(fs *flag.FlagSet, sub string) error {
 	case "redeliver":
 		return client.RedeliverPlugin(args[0], args[1])
 	case "resolve-delivery":
-		return client.ResolvePluginDelivery(resolution)
+		return client.ResolvePluginDelivery(flags.resolution)
 	case "reload":
 		return client.ReloadPlugin(args[0])
 	}

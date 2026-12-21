@@ -628,6 +628,15 @@ export function fixtures({ base, assets, engine }, options = {}) {
       return readResponse(route, path, { board: 'fixture', revision: 'generation-1', commands: [], views: [], forms: [],
         ...options.pluginCatalog, ...(target && { target_revision: 'ticket-' + target }) });
     }
+    if (method === 'GET' && path === '/api/plugins/diagnostics' && options.pluginDiagnostics) {
+      return readResponse(route, path, options.pluginDiagnostics);
+    }
+    if (method === 'GET' && path === '/api/plugins/history' && options.pluginHistory) {
+      return readResponse(route, path, options.pluginHistory);
+    }
+    if (method === 'GET' && options.pluginTrace && path === '/api/plugins/traces/' + options.pluginTrace.trace_id) {
+      return readResponse(route, path, options.pluginTrace);
+    }
     if (method === 'POST' && path === '/api/plugins/view' && options.pluginView) {
       return readResponse(route, path, await options.pluginView(request.postDataJSON()));
     }
@@ -1704,7 +1713,13 @@ export function fixtures({ base, assets, engine }, options = {}) {
         const id = response.headers.get('X-Fixture-Decode');
         if (id !== null) {
           const json = response.json.bind(response);
-          response.json = async () => { await window.__fixtureDecode(id); return json(); };
+          // Let tests wait for late bodies to settle, including fetches aborted during navigation.
+          const pending = window.__fixturePendingDecodes ??= new Set();
+          response.json = async () => {
+            const read = window.__fixtureDecode(id).then(json);
+            pending.add(read);
+            try { return await read; } finally { pending.delete(read); }
+          };
         }
         return response;
       };

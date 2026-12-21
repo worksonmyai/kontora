@@ -464,6 +464,9 @@ func (d *Daemon) runGraphExecutable(root, task context.Context, cfg *config.Conf
 	case "check":
 		run = d.runCheckNode(task, cfg, t, node, rec, path, wtPath)
 	case "action":
+		trace := new(actionTrace)
+		task = context.WithValue(task, actionTraceKey{}, trace)
+		defer trace.finish(task)
 		run = d.runActionNode(task, cfg, t, node, rec, path, repoPath, wtPath, action)
 	default:
 		binary, lookupErr := d.agentLookup(p.agentCfg.Binary)
@@ -635,6 +638,9 @@ func (d *Daemon) pauseInterruptedWorkflow(ctx context.Context, cfg *config.Confi
 		d.explainChangedWorkflowRun(t, path, rec)
 	} else if err != nil {
 		d.retainFinalizationReservation(ctx, t)
+	}
+	if trace := actionTraceFrom(ctx); trace != nil {
+		trace.recordSave(rec, err)
 	}
 }
 

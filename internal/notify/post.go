@@ -2,6 +2,7 @@ package notify
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -45,6 +46,16 @@ func post(ctx context.Context, method, url string, body []byte, hdr map[string]s
 	return req, nil
 }
 
+// AttemptResult excludes delivery errors, which may contain credentials.
+type AttemptResult struct {
+	Success bool
+	RetryAt time.Time // zero when the dispatcher will not retry
+}
+
+type attemptObserver interface {
+	StartAttempt(ctx context.Context, ticketID string, attempt int) (context.Context, func(AttemptResult))
+}
+
 func (d *Dispatcher) deliver(w *channelWorker, ch Channel, routeChanged <-chan struct{}, e Event, settings deliverySettings) {
 	backoff := settings.backoff
 	for attempt := 1; ; attempt++ {
@@ -52,31 +63,39 @@ func (d *Dispatcher) deliver(w *channelWorker, ch Channel, routeChanged <-chan s
 			d.stopDelivery(w.name, e, err)
 			return
 		}
-		retry, after, err := d.attempt(w.ctx, ch, e, settings.timeout)
+		ctx, finish := w.ctx, func(AttemptResult) {}
+		if observer, ok := ch.(attemptObserver); ok {
+			ctx, finish = observer.StartAttempt(ctx, e.TicketID, attempt)
+		}
+		retry, after, err := d.attempt(ctx, ch, e, settings.timeout)
 		if err == nil {
+			finish(AttemptResult{Success: true})
 			d.log.Info("notification sent",
 				"channel", ch.Name(), "ticket", e.TicketID, "status", e.To, "attempts", attempt)
 			d.result(ch.Name(), ResultOK)
 			return
 		}
-		if errors.Is(err, ErrRouteChanged) {
-			if stopped := d.checkRoute(w, routeChanged); stopped != nil {
-				err = stopped
-			}
-			d.stopDelivery(w.name, e, err)
-			return
-		}
-		if !retry || attempt >= settings.attempts {
+		refused := errors.Is(err, ErrRouteChanged)
+		if !refused && (!retry || attempt >= settings.attempts) {
+			finish(AttemptResult{})
 			d.log.Warn("notification failed, dropping",
 				"channel", ch.Name(), "ticket", e.TicketID, "status", e.To,
 				"attempts", attempt, "err", err)
 			d.result(ch.Name(), ResultFailed)
 			return
 		}
+		// A reload during delivery can stop a retry even if the channel allowed it.
+		if stopped := d.checkRoute(w, routeChanged); stopped != nil || refused {
+			finish(AttemptResult{})
+			d.stopDelivery(w.name, e, cmp.Or(stopped, ErrRouteChanged))
+			return
+		}
+		retryAt := time.Now().Add(max(backoff, after))
+		finish(AttemptResult{RetryAt: retryAt.UTC()})
 		select {
 		case <-w.ctx.Done():
 		case <-routeChanged:
-		case <-time.After(max(backoff, after)):
+		case <-time.After(time.Until(retryAt)):
 		}
 		backoff *= 2
 	}

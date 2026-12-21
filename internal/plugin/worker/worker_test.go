@@ -136,14 +136,28 @@ func TestWorkerCommandRefusal(t *testing.T) {
 		{"view", "view", `{}`, "current command"},
 	} {
 		t.Run(tc.kind+"/"+tc.input, func(t *testing.T) {
-			entries := 0
-			ctx := lua.WithCallbackAttempt(t.Context(), func() { entries++ })
-			_, err := p.Invoke(ctx, tc.kind, tc.id, json.RawMessage(tc.input))
-			require.Equal(t, 1, entries)
-			if tc.want == "" {
-				require.Equal(t, &pluginwire.CommandRefusal{ID: "missing"}, err)
+			invoke := func(ctx context.Context) int {
+				t.Helper()
+				entries, resets := 0, 0
+				p.Attach(nil, func() { resets++ })
+				ctx = lua.WithCallbackAttempt(ctx, func() { entries++ })
+				_, err := p.Invoke(ctx, tc.kind, tc.id, json.RawMessage(tc.input))
+				require.Equal(t, 1, entries)
+				if tc.want == "" {
+					require.Equal(t, &pluginwire.CommandRefusal{ID: "missing"}, err)
+				} else {
+					require.ErrorContains(t, err, tc.want)
+				}
+				return resets
+			}
+			baseline := invoke(t.Context())
+			ctx, finish := observeWorker(t)
+			require.Equal(t, baseline, invoke(ctx))
+			trace := finish()
+			if tc.want == "" || tc.want == "excessive" {
+				require.Equal(t, maxHostCalls, len(trace.Host)+trace.HostOmitted)
 			} else {
-				require.ErrorContains(t, err, tc.want)
+				require.Empty(t, trace.Host)
 			}
 		})
 	}
@@ -193,19 +207,27 @@ end}}}`)
 		}}
 		p, _, err := Load(t.Context(), s, opts, []string{"exec:/test"})
 		require.NoError(t, err)
+		ctx, finish := observeWorker(t)
 		done := make(chan error, 1)
-		go func() { _, err := p.Action(t.Context(), pluginwire.ActionInput{Mode: "act"}); done <- err }()
+		go func() { _, err := p.Action(ctx, pluginwire.ActionInput{Mode: "act"}); done <- err }()
 		select {
 		case <-started:
 		case <-time.After(3 * time.Second):
 			t.Fatal("exec did not start")
 		}
+		wantStatus := pluginwire.Uncertain
 		if revoke {
 			p.Revoke()
 			require.ErrorIs(t, <-done, context.Canceled)
+			wantStatus = pluginwire.Canceled
 		} else {
 			require.ErrorIs(t, <-done, process.ErrTerminationUncertain)
 		}
+		trace := finish()
+		require.Contains(t, trace.PhasesMS, "handler_entry")
+		require.NotContains(t, trace.PhasesMS, "handler")
+		require.Len(t, trace.Host, 1)
+		require.Equal(t, wantStatus, trace.Host[0].Status)
 	}
 }
 

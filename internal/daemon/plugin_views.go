@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/worksonmyai/kontora/internal/plugin/observe"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/ticket"
@@ -57,15 +58,31 @@ func (d *Daemon) PluginView(ctx context.Context, req pluginwire.ViewRequest) (pl
 		tickets:    strings.Join(req.Tickets, "\x00"),
 		readsBoard: len(req.Tickets) == 0 && slices.Contains(p.Grants, "tickets.read"),
 	}
-	model, err := d.pluginViews.load(ctx, key, func() (pluginwire.ViewResponse, error) {
-		return d.projectView(ctx, desc, req.Tickets, p, catalog.Commands)
+	// Only the request that renders owns the attempt. The cache and catalog
+	// can still discard a validated model before it reaches the caller.
+	var c *observe.Collector
+	model, err := d.pluginViews.load(ctx, key, func() (view pluginwire.ViewResponse, err error) {
+		view, c, err = d.projectView(ctx, desc, req.Tickets, p, catalog.Commands)
+		return view, err
 	})
 	if err != nil {
+		decision := pluginwire.Discarded
+		if failure, ok := errors.AsType[*pluginwire.ResourceError](err); ok {
+			switch failure.Code {
+			case "invalid":
+				decision = pluginwire.Rejected
+			case "unavailable":
+				decision = pluginwire.Failed
+			}
+		}
+		c.Finish(pluginwire.Resolution{Decision: decision})
 		return empty, err
 	}
 	if d.configRevision(d.config()) != key.config || pluginCatalogRevision(req.Board, d.pluginRuntime.Load().Interactive()) != req.Revision {
+		c.Finish(pluginwire.Resolution{Decision: pluginwire.Discarded})
 		return empty, commandConflict()
 	}
+	c.Finish(pluginwire.Resolution{Decision: pluginwire.Accepted})
 	return model, nil
 }
 
@@ -91,7 +108,7 @@ func validateViewTargets(kind string, ids []string) error {
 	return nil
 }
 
-func (d *Daemon) projectView(ctx context.Context, desc pluginwire.ViewDescriptor, ids []string, p registry.InteractivePlugin, commands []pluginwire.CommandDescriptor) (pluginwire.ViewResponse, error) {
+func (d *Daemon) projectView(ctx context.Context, desc pluginwire.ViewDescriptor, ids []string, p registry.InteractivePlugin, commands []pluginwire.CommandDescriptor) (pluginwire.ViewResponse, *observe.Collector, error) {
 	var empty pluginwire.ViewResponse
 	r := d.pluginRuntime.Load()
 	var revisions map[string]string
@@ -102,24 +119,29 @@ func (d *Daemon) projectView(ctx context.Context, desc pluginwire.ViewDescriptor
 	}
 	rows, err := d.viewTickets(ctx, desc.Kind, ids, p.Grants, revisions)
 	if err != nil {
-		return empty, err
+		return empty, nil, err
 	}
 	input, err := json.Marshal(struct {
 		Tickets []pluginViewTicket `json:"tickets"`
 	}{rows})
 	if err != nil || len(input) > 2<<20 {
-		return empty, &pluginwire.ResourceError{Code: "unavailable", Message: "ticket snapshot exceeds the view input limit"}
+		return empty, nil, &pluginwire.ResourceError{Code: "unavailable", Message: "ticket snapshot exceeds the view input limit"}
 	}
+	trigger := pluginwire.Trigger{Plugin: p.Name, Kind: "view", Callback: desc.ID}
+	if len(ids) == 1 {
+		trigger.TicketID = ids[0]
+	}
+	ctx, c := d.pluginHistory.Start(ctx, trigger)
 	data, err := r.Project(ctx, desc.ID, p.Generation, input)
 	if ctx.Err() != nil {
-		return empty, ctx.Err()
+		return empty, c, ctx.Err()
 	}
 	if errors.Is(err, registry.ErrUnavailable) {
-		return empty, commandConflict()
+		return empty, c, commandConflict()
 	}
 	if err != nil {
 		r.RecordViewFailure(p.Name)
-		return empty, &pluginwire.ResourceError{Code: "unavailable", Message: "plugin view failed"}
+		return empty, c, &pluginwire.ResourceError{Code: "unavailable", Message: "plugin view failed"}
 	}
 	allowed := make(map[string]bool, len(rows))
 	for _, row := range rows {
@@ -128,13 +150,13 @@ func (d *Daemon) projectView(ctx context.Context, desc pluginwire.ViewDescriptor
 	model, err := pluginwire.DecodeView(data, desc, allowed)
 	if err != nil {
 		r.RecordViewFailure(p.Name)
-		return empty, invalidPluginRead("plugin returned an invalid view")
+		return empty, c, invalidPluginRead("plugin returned an invalid view")
 	}
 	var detail string
 	if len(ids) == 1 && desc.Kind != "card_badge" {
 		detail = ids[0]
 	}
-	return pluginwire.BindView(model, desc, commands, detail, revisions), nil
+	return pluginwire.BindView(model, desc, commands, detail, revisions), c, nil
 }
 
 type pluginViewTicket struct {

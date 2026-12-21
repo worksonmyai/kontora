@@ -14,6 +14,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/plugin/packagefs"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
 func WithPluginRegistry(plugins registry.Caller) Option {
@@ -65,25 +66,33 @@ func (d *Daemon) startPlugins(ctx context.Context, cfg *config.Config, plugins c
 }
 
 func (d *Daemon) pluginEventStats() map[string]event.QueueStats {
+	return d.pluginEventStatsWithDrops(nil)
+}
+
+func (d *Daemon) pluginEventStatsWithDrops(drops map[string][]pluginwire.QueueDrop) map[string]event.QueueStats {
 	byPlugin := make(map[string]event.QueueStats)
 	for consumer, queue := range d.events.QueueStatsSnapshot() {
 		kind, name, ok := strings.Cut(consumer, ":")
 		if !ok {
 			continue
 		}
-		switch kind {
-		case "plugin":
-			// Only the shared on queue supplies last_event_queue_delay_ms.
-			queue.Dropped += byPlugin[name].Dropped
-			byPlugin[name] = queue
-		case "subscription":
-			plugin, _, ok := strings.CutLast(name, "/")
+		if kind == "subscription" {
+			name, _, ok = strings.CutLast(name, "/")
 			if !ok {
 				continue
 			}
-			stats := byPlugin[plugin]
-			stats.Dropped += queue.Dropped
-			byPlugin[plugin] = stats
+		} else if kind != "plugin" {
+			continue
+		}
+		stats := byPlugin[name]
+		if kind == "plugin" {
+			// Only the shared on queue supplies last_event_queue_delay_ms.
+			stats.LastQueueDelay, stats.HasQueueDelay = queue.LastQueueDelay, queue.HasQueueDelay
+		}
+		stats.Dropped += queue.Dropped
+		byPlugin[name] = stats
+		if drops != nil && queue.Dropped > 0 {
+			drops[name] = append(drops[name], pluginwire.QueueDrop{Queue: consumer, Dropped: queue.Dropped})
 		}
 	}
 	return byPlugin

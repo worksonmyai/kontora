@@ -40,6 +40,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/metrics"
 	"github.com/worksonmyai/kontora/internal/notify"
 	"github.com/worksonmyai/kontora/internal/pipeline"
+	"github.com/worksonmyai/kontora/internal/plugin/observe"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/prompt"
@@ -509,6 +510,7 @@ type Daemon struct {
 	notifier            Notifier
 	notifierPinned      bool
 	events              *event.Bus
+	pluginHistory       *observe.Recorder
 	pluginJournal       *event.Journal
 	pluginSubscriptions atomic.Pointer[pluginSubscriptions]
 
@@ -815,6 +817,9 @@ func New(cfg *config.Config, opts ...Option) *Daemon {
 		d.log.Warn("building metric instruments failed, continuing without metrics", "err", err)
 	}
 	d.metrics = rec
+	d.pluginHistory = observe.New(func(ctx context.Context, phase string, duration time.Duration) {
+		d.metrics.PluginPhase(ctx, phase, duration)
+	})
 	d.notifierPinned = d.notifier != nil
 	d.initNotifications()
 	d.initEvents()

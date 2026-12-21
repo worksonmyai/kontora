@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/pluginwire"
@@ -44,6 +45,51 @@ func (c *Client) PluginRequest(id string) (pluginwire.CommandResponse, error) {
 
 func (c *Client) PluginDiagnostics() (pluginwire.Diagnostics, error) {
 	return pluginRead[pluginwire.Diagnostics](c, "/api/plugins/diagnostics")
+}
+
+func (c *Client) PluginHistory(q pluginwire.HistoryQuery) (pluginwire.History, error) {
+	values := url.Values{}
+	if q.Plugin != "" {
+		values.Set("plugin", q.Plugin)
+	}
+	if q.TicketID != "" {
+		values.Set("ticket", q.TicketID)
+	}
+	if q.Failures {
+		values.Set("failures", "true")
+	}
+	if q.Limit != 0 {
+		if q.Limit < 1 || q.Limit > 100 {
+			return pluginwire.History{}, fmt.Errorf("--limit must be from 1 through 100")
+		}
+		values.Set("limit", strconv.Itoa(q.Limit))
+	}
+	if q.Cursor != "" {
+		if !web.ValidPluginTraceID(q.Cursor) {
+			return pluginwire.History{}, fmt.Errorf("invalid plugin history --cursor")
+		}
+		values.Set("cursor", q.Cursor)
+	}
+	path := "/api/plugins/history"
+	if len(values) != 0 {
+		path += "?" + values.Encode()
+	}
+	return pluginRead[pluginwire.History](c, path)
+}
+
+func IsPluginHistoryExpired(err error) bool {
+	return isHTTPStatus(err, http.StatusGone)
+}
+
+func (c *Client) PluginTrace(id string) (pluginwire.Trace, error) {
+	if !web.ValidPluginTraceID(id) {
+		return pluginwire.Trace{}, fmt.Errorf("invalid plugin trace ID")
+	}
+	trace, err := pluginRead[pluginwire.Trace](c, "/api/plugins/traces/"+url.PathEscape(id))
+	if err == nil && trace.TraceID != id {
+		return pluginwire.Trace{}, fmt.Errorf("daemon did not return the requested plugin trace")
+	}
+	return trace, err
 }
 
 func (c *Client) PluginDeliveries() ([]pluginwire.DeliveryStatus, error) {

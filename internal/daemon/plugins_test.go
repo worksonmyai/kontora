@@ -199,6 +199,21 @@ return require('kontora').plugin {
 		}, 5*time.Second, 20*time.Millisecond)
 		return status
 	}
+	assertReload := func(status registry.Status, decision pluginwire.Reason) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			history, err := d.pluginHistory.History(pluginwire.HistoryQuery{Plugin: "ci"})
+			if err != nil {
+				return false
+			}
+			for _, a := range history.Attempts {
+				if a.Kind == "reload" && a.InstallID == status.ActiveRuntime.InstallID && a.Decision == decision {
+					return a.Version == status.ActiveRuntime.Version && a.Outcome == ""
+				}
+			}
+			return false
+		}, 5*time.Second, 20*time.Millisecond)
+	}
 	loaded := wait(func(s registry.Status) bool { return s.ActiveRuntime.Version == "second" })
 	require.Equal(t, []string{"tickets.read"}, loaded.Grants)
 	catalog, err := d.PluginCatalog(t.Context(), "")
@@ -206,6 +221,7 @@ return require('kontora').plugin {
 	require.NoError(t, atomicWriteFile(module, []byte(`local =`), 0o600))
 	failed := wait(func(s registry.Status) bool { return s.State == "error" })
 	require.Equal(t, loaded.ActiveRuntime, failed.ActiveRuntime)
+	assertReload(failed, pluginwire.Failed)
 	require.Equal(t, "ci/build", d.GetConfig().WaitModes[0].Mode)
 	waitForPluginSummary(t, d, "second")
 	cmd, err := d.RunPlugin(t.Context(), pluginwire.CommandRequest{
@@ -227,6 +243,7 @@ return require('kontora').plugin {
 	require.NoError(t, atomicWriteFile(module, []byte(`return 'third'`), 0o600))
 	fixed := wait(func(s registry.Status) bool { return s.ActiveRuntime.Version == "third" })
 	require.NotEqual(t, loaded.ActiveRuntime.InstallID, fixed.ActiveRuntime.InstallID)
+	assertReload(fixed, pluginwire.Applied)
 	added := filepath.Join(root, "lib", "new", "extra.lua")
 	require.NoError(t, os.MkdirAll(filepath.Dir(added), 0o700))
 	require.NoError(t, atomicWriteFile(added, []byte(`return {}`), 0o600))
@@ -483,9 +500,31 @@ func TestPluginReloadFailureAttribution(t *testing.T) {
 				require.Equal(t, want, statuses[i])
 			}
 
+			diagnostics, err := d.PluginDiagnostics(t.Context())
+			require.NoError(t, err)
+			require.Len(t, diagnostics.Plugins, 2)
+			for _, p := range diagnostics.Plugins {
+				if tc.scope == "config" || p.Name == tc.candidate {
+					require.Equal(t, tc.scope, p.ReloadErrorScope)
+				} else {
+					require.Empty(t, p.ReloadErrorScope)
+					require.Equal(t, "loaded", p.Status)
+				}
+			}
 			h.writeConfig(t, h.yaml(configOpts{extra: initial}))
 			require.NoError(t, d.ReloadPlugin(t.Context(), "ci"))
 			require.Equal(t, before, d.ListPlugins())
+			history, err := d.pluginHistory.History(pluginwire.HistoryQuery{})
+			require.NoError(t, err)
+			require.Len(t, history.Attempts, 1, "clearing a reload error did not install a runtime")
+			failure := history.Attempts[0]
+			require.Equal(t, pluginwire.Failed, failure.Decision)
+			require.Equal(t, tc.candidate, failure.Plugin)
+			if tc.candidate == "ci" {
+				require.Equal(t, before[0].ActiveRuntime.InstallID, failure.InstallID)
+			} else {
+				require.Empty(t, failure.InstallID)
+			}
 			stop()
 			reloads := collect()["kontora.plugin.reloads"]
 			if tc.legacyNamed {

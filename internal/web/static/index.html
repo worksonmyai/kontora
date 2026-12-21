@@ -5370,8 +5370,10 @@
     <!-- Stats -->
     <template x-if="!loading && currentView === 'stats'">
     <div id="stats-view" class="flex flex-col flex-1 min-w-0 min-h-0 bg-surface-frame gap-2.5 px-4 py-3.5 overflow-y-auto"
-         :class="{ 'mobile-stats': isMobile }" :data-stats-ready="!!statsDerived">
-      <header x-show="isMobile" x-cloak class="mobile-stats-header">
+         :class="{ 'mobile-stats': isMobile }" :data-stats-ready="!!statsDerived"
+         x-init="$watch('needsAuth', () => clearStatsPlugins())">
+      <header x-show="isMobile && !statsPluginsOpen" x-cloak class="mobile-stats-header">
+        <button type="button" class="float-right mobile-stats-back" @click="openStatsPlugins()">Plugins</button>
         <button type="button" class="mobile-stats-back" @click="mobileNavigate('more')">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>More
         </button>
@@ -5379,9 +5381,96 @@
         <p role="status" x-text="statsMobileWindowLabel()"></p>
       </header>
 
+      <template x-if="statsPluginsOpen">
+        <section id="plugin-diagnostics" class="flex flex-col gap-3 text-sm text-tx-2 [overflow-wrap:anywhere]" aria-label="Plugin diagnostics">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <button type="button" class="btn-outline min-h-11" @click="openStats()">Back to Stats</button>
+            <button type="button" class="btn-outline min-h-11" @click="readStatsPlugins()" :disabled="statsPluginBusy">Refresh</button>
+          </div>
+          <h1 class="text-xl font-semibold text-tx-hi">Plugins</h1>
+          <p role="status" x-show="statsPluginBusy && !statsPluginSelected">Loading plugin diagnostics…</p>
+          <p role="alert" class="text-warn" x-show="statsPluginError" x-text="statsPluginError"></p>
+          <p x-show="!statsPluginBusy && !statsPluginRuntimes && statsPluginHistory">Runtime diagnostics unavailable.</p>
+          <p x-show="statsPluginRuntimes?.length === 0">No plugins loaded.</p>
+          <div class="grid gap-2.5 lg:grid-cols-2">
+            <template x-for="runtime in statsPluginRuntimes || []" :key="runtime.name">
+              <article class="stats-card flex-col gap-2 min-w-0">
+                <div class="flex flex-wrap gap-2 items-baseline">
+                  <h2 class="font-semibold text-tx-hi" x-text="runtime.name"></h2>
+                  <span class="text-warn" x-show="runtime.reload_error_scope === 'plugin'">Reload failed</span>
+                  <span class="text-warn" x-show="runtime.reload_error_scope === 'config'">Config reload failed</span>
+                </div>
+                <p>Applied <span class="font-mono" x-text="runtime.version || 'version unavailable'"></span> · Install <span class="font-mono" x-text="runtime.install_id || 'unavailable'"></span></p>
+                <p>Grants: <span x-text="runtime.grants?.join(', ') || 'none'"></span></p>
+                <p x-text="`${runtime.calls} calls · ${runtime.errors} errors · ${runtime.timeouts} timeouts · ${runtime.worker_resets} worker resets`"></p>
+                <p x-text="`${runtime.uncertain_commands} uncertain commands · ${runtime.view_failures} view failures`"></p>
+                <template x-for="sub in runtime.subscriptions || []" :key="sub.id">
+                  <p x-text="`${sub.id} · ${sub.event} · ${sub.durable ? 'durable' : 'best effort'}`"></p>
+                </template>
+                <p x-text="`Durable: ${runtime.pending} pending · ${Math.round(runtime.queue_age_seconds)}s oldest · ${runtime.retries} retries · ${runtime.failed} failed · ${runtime.quarantined} quarantined`"></p>
+                <p :class="runtime.events_dropped ? 'text-warn' : ''" x-text="`Dropped: ${runtime.events_dropped} events`"></p>
+                <template x-for="drop in runtime.queue_drops || []" :key="drop.queue">
+                  <p class="font-mono text-xs" x-text="`${drop.queue}: ${drop.dropped}${drop.historical ? ' (historical)' : ''}`"></p>
+                </template>
+              </article>
+            </template>
+          </div>
+          <template x-if="statsPluginHistory">
+            <section class="stats-card flex-col gap-2 min-w-0">
+              <h2 class="font-semibold text-tx-hi">Recent attempts</h2>
+              <p class="text-tx-3" x-text="`Since ${statsPluginHistory.started_at} · ${statsPluginHistory.evicted} evicted · ${statsPluginHistory.omitted} omitted`"></p>
+              <p x-show="!statsPluginHistory.attempts.length">No recent attempts.</p>
+              <template x-for="row in statsPluginHistory.attempts" :key="row.trace_id">
+                <div class="border-t border-edge-card">
+                  <button type="button" class="flex flex-wrap gap-x-3 gap-y-1 py-3 min-h-11 w-full text-left hover:text-tx-hi"
+                          :data-plugin-trace="row.trace_id" :aria-expanded="row.trace_id === statsPluginSelected"
+                          @click="readStatsPlugins({ trace: row.trace_id })">
+                    <span class="font-semibold text-accent-bright" x-text="row.callback || row.plugin || (row.kind === 'reload' ? 'Config' : '')"></span>
+                    <span x-text="[row.kind, row.ticket_id].filter(Boolean).join(' · ')"></span>
+                    <span x-show="row.outcome" x-text="(row.handler_entered ? 'Callback: ' : 'Dispatch: ') + row.outcome"></span>
+                    <span :class="row.failed ? 'text-warn' : 'text-tx-hi'" x-text="'Decision: ' + row.decision"></span>
+                    <span class="font-mono text-xs" x-text="statsPluginMS(row.elapsed_ms)"></span>
+                    <time class="text-tx-3 text-xs" x-text="row.started_at"></time>
+                  </button>
+                  <template x-if="statsPluginSelected === row.trace_id">
+                    <div data-plugin-detail class="pb-3" aria-live="polite">
+                      <p x-show="statsPluginBusy">Loading trace…</p>
+                      <p class="text-warn" x-text="statsPluginDetailError"></p>
+                      <template x-if="statsPluginTrace">
+                        <div class="grid gap-3 lg:grid-cols-2">
+                          <dl class="flex flex-col gap-1 min-w-0">
+                            <template x-for="field in statsPluginDetails(statsPluginTrace)" :key="field[0]">
+                              <div><dt class="inline text-tx-3" x-text="field[0] + ': '"></dt><dd class="inline font-mono text-xs" x-text="field[1]"></dd></div>
+                            </template>
+                          </dl>
+                          <div class="flex flex-col gap-1 min-w-0">
+                            <template x-for="phase in statsPluginTimings(statsPluginTrace)" :key="phase[0]">
+                              <div class="flex justify-between gap-2"><span x-text="phase[0]"></span><span class="font-mono text-xs" x-text="phase[1]"></span></div>
+                            </template>
+                            <h3 class="font-semibold mt-2">Host operations</h3>
+                            <p x-show="!statsPluginTrace.host?.length">None recorded.</p>
+                            <template x-for="(op, index) in statsPluginTrace.host || []" :key="index">
+                              <p x-text="[op.operation, op.status, op.http_status && 'HTTP ' + op.http_status, statsPluginMS(op.duration_ms)].filter(Boolean).join(' · ')"></p>
+                            </template>
+                            <p x-show="statsPluginTrace.host_omitted" x-text="statsPluginTrace.host_omitted + ' operations omitted'"></p>
+                          </div>
+                        </div>
+                      </template>
+                    </div>
+                  </template>
+                </div>
+              </template>
+              <button type="button" class="btn-outline min-h-11 self-start" x-show="statsPluginHistory.next_cursor" :disabled="statsPluginBusy"
+                      @click="readStatsPlugins({ cursor: statsPluginHistory.next_cursor })">Older attempts</button>
+            </section>
+          </template>
+        </section>
+      </template>
+
       <!-- Filter bar -->
-      <div class="stats-filters flex items-center gap-2.5 shrink-0">
+      <div x-show="!statsPluginsOpen" class="stats-filters flex items-center gap-2.5 shrink-0">
         <span class="stats-title text-[11px]">stats</span>
+        <button type="button" x-show="!isMobile" class="btn-outline" @click="openStatsPlugins()">Plugins</button>
         <span class="w-px h-4 bg-surface-700"></span>
         <div class="stats-range flex gap-1 bg-surface-900 border border-edge-card rounded-[7px] p-[3px]" role="group" aria-label="Stats range">
           <template x-for="r in statsRanges" :key="r">
@@ -5418,7 +5507,7 @@
       </div>
 
       <!-- KPI strip -->
-      <div class="stats-kpis grid grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6 gap-2.5 shrink-0">
+      <div x-show="!statsPluginsOpen" class="stats-kpis grid grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6 gap-2.5 shrink-0">
         <template x-for="k in statsCards()" :key="k.label">
           <div class="stats-card stats-kpi flex-col gap-1.5" :data-tip-t="k.tip">
             <span class="stats-kpi-label font-mono text-[10px] font-semibold tracking-[.12em] uppercase text-tx-4" x-text="k.label"></span>
@@ -5434,7 +5523,7 @@
       </div>
 
       <!-- Activity: heat map | throughput buckets -->
-      <div class="stats-activity stats-card shrink-0">
+      <div x-show="!statsPluginsOpen" class="stats-activity stats-card shrink-0">
         <div class="stats-heat-panel flex flex-col gap-[9px] min-w-0">
           <div class="stats-heat-heading flex items-center gap-[9px]">
             <span class="stats-title" x-text="isMobile ? 'Stage runs per day' : 'stage runs per day'"></span>
@@ -5499,7 +5588,7 @@
       </div>
 
       <!-- Bottom row: stages | agents | projects over right now -->
-      <div class="stats-panels flex-1 min-h-[340px] grid gap-2.5">
+      <div x-show="!statsPluginsOpen" class="stats-panels flex-1 min-h-[340px] grid gap-2.5">
 
         <div class="stats-card flex-col gap-[11px] min-h-0 min-w-0">
           <!-- The toggle redraws this card alone. Both modes come out of the

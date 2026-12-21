@@ -58,7 +58,28 @@ export function statsDerive(payload) {
   return statsCharts().statsDerive(payload);
 }
 
+const traceFields = {
+  trace_id: 'Trace', install_id: 'Install', version: 'Version', ticket_id: 'Ticket', workflow: 'Workflow',
+  execution_id: 'Execution', node_id: 'Node', invocation_id: 'Invocation', wait_id: 'Wait', request_id: 'Request',
+  event_id: 'Event', attempt: 'Attempt', port: 'Port', policy: 'Policy', next_poll: 'Next poll', retry_at: 'Retry at',
+};
+const tracePhases = {
+  registry_queue: 'Registry queue', projection_queue: 'Projection queue', execution: 'Execution',
+  worker_queue: 'Worker queue', startup: 'Startup', handler_entry: 'Handler entry', handler: 'Handler', host: 'Host calls',
+};
+
+async function diagnosticRead(path, signal) {
+  try {
+    const response = await fetch('/api/plugins/' + path, { signal, redirect: 'error', cache: 'no-store' });
+    if (!response.ok) return response;
+    return { data: await response.json() };
+  } catch {
+    return {};
+  }
+}
+
 export function kontoraStats() {
+  let diagnosticRequest;
   let pending = false;
   let missedPoll = false;
   return {
@@ -66,11 +87,89 @@ export function kontoraStats() {
     // question asked from the board is not answered about a window it cannot
     // see.
     statsPageContext() {
-      if (this.currentView !== 'stats') return null;
+      if (this.currentView !== 'stats' || this.statsPluginsOpen) return null;
       const lines = ['Stats window: ' + this.statsRangeLabel(this.statsRange)];
       if (this.statsProject) lines.push('Stats project: ' + this.statsProject);
       if (this.statsPipeline !== 'all') lines.push('Stats pipeline: ' + this.statsPipeline);
       return lines;
+    },
+
+    statsPluginsOpen: false,
+    statsPluginRuntimes: null,
+    statsPluginHistory: null,
+    statsPluginTrace: null,
+    statsPluginSelected: '',
+    statsPluginBusy: false,
+    statsPluginError: '',
+    statsPluginDetailError: '',
+
+    clearStatsPlugins() {
+      diagnosticRequest?.abort();
+      diagnosticRequest = null;
+      this.statsPluginsOpen = false;
+      this.statsPluginRuntimes = this.statsPluginHistory = this.statsPluginTrace = null;
+      this.statsPluginSelected = this.statsPluginError = this.statsPluginDetailError = '';
+      this.statsPluginBusy = false;
+    },
+
+    async openStatsPlugins() {
+      if (this.currentView !== 'stats' || this.needsAuth || this._appDestroyed) return;
+      ++this._statsSeq;
+      pending = this.statsLoading = false;
+      this.statsPluginsOpen = true;
+      await this.readStatsPlugins();
+    },
+
+    async readStatsPlugins({ cursor, trace } = {}) {
+      if (!this.statsPluginsOpen || this.needsAuth || this._appDestroyed) return;
+      diagnosticRequest?.abort();
+      const request = diagnosticRequest = new AbortController();
+      const read = async path => {
+        const result = await diagnosticRead(path, request.signal);
+        if (result.status === 401 && !request.signal.aborted && !this._appDestroyed && !this.needsAuth) {
+          this.rememberBoardAuthMode(result);
+          if (this.pocketIDAuth) {
+            this.closeStats();
+            this.requireBoardSignIn();
+          }
+        }
+        return result;
+      };
+      this.statsPluginBusy = true;
+      this.statsPluginSelected = trace || '';
+      this.statsPluginTrace = null;
+      this.statsPluginDetailError = '';
+      if (!trace) this.statsPluginError = '';
+      if (!cursor && !trace) this.statsPluginRuntimes = this.statsPluginHistory = null;
+      const [result, runtime] = await Promise.all([
+        read(trace ? 'traces/' + encodeURIComponent(trace) : 'history' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : '')),
+        trace || cursor ? null : read('diagnostics'),
+      ]);
+      if (request.signal.aborted || this.currentView !== 'stats' || this.needsAuth || this._appDestroyed) return;
+      this.statsPluginBusy = false;
+      if ([result, runtime].some(r => r?.status === 401 || r?.status === 403)) {
+        this.statsPluginRuntimes = this.statsPluginHistory = this.statsPluginTrace = null;
+        this.statsPluginError = 'Operator authentication required. Connect to an authenticated board to inspect plugins.';
+      } else if (trace) {
+        if (result.data?.trace_id === trace) this.statsPluginTrace = result.data;
+        else this.statsPluginDetailError = result.status === 410 ? 'Trace expired. Refresh to see recent attempts.' : 'Trace unavailable.';
+      } else {
+        if (runtime) this.statsPluginRuntimes = runtime.data?.plugins ?? null;
+        if (result.data) this.statsPluginHistory = result.data;
+        else this.statsPluginError = result.status === 410 ? 'History expired. Refresh to start again.' : 'Attempt history unavailable.';
+      }
+    },
+
+    statsPluginMS(value) {
+      return Number.isFinite(value) ? Number(value.toFixed(2)) + ' ms' : 'Unavailable';
+    },
+
+    statsPluginDetails(trace) {
+      return Object.entries(traceFields).filter(([key]) => trace[key]).map(([key, label]) => [label, trace[key]]);
+    },
+
+    statsPluginTimings(trace) {
+      return Object.entries(tracePhases).map(([key, label]) => [label, this.statsPluginMS(trace.phases_ms?.[key])]);
     },
 
     statsRange: (function() {
@@ -130,6 +229,7 @@ export function kontoraStats() {
     },
 
     closeStats() {
+      this.clearStatsPlugins();
       if (this._statsTimer === null) return;
       missedPoll = false;
       clearInterval(this._statsTimer);
@@ -144,7 +244,7 @@ export function kontoraStats() {
     },
 
     async fetchStats(read) {
-      if (this.currentView !== 'stats' || this._appDestroyed || this.needsAuth) return;
+      if (this.currentView !== 'stats' || this.statsPluginsOpen || this._appDestroyed || this.needsAuth) return;
       if (!this.stats) this.statsLoading = true;
       // Two filter changes in a row leave two requests in flight, and the
       // first can answer last. Only the newest one is allowed to land.

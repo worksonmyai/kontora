@@ -12,10 +12,12 @@ import (
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/plugin/lua"
+	"github.com/worksonmyai/kontora/internal/plugin/observe"
 	"github.com/worksonmyai/kontora/internal/process"
 )
 
 func (p *Plugin) run(ctx context.Context, req request) (message, error) {
+	started := time.Now()
 	exe, err := os.Executable()
 	if err != nil {
 		return message{}, err
@@ -41,7 +43,7 @@ func (p *Plugin) run(ctx context.Context, req request) (message, error) {
 	// Lua checks the load deadline between instructions. The parent also stops
 	// a worker stuck in the compiler or a library function.
 	timer := time.AfterFunc(loadBudget, func() { cancel(context.DeadlineExceeded) })
-	m, err := p.exchange(ctx, req, in, out, timer)
+	m, err := p.exchange(ctx, req, in, out, timer, started)
 	timer.Stop()
 	if err != nil {
 		cancel(err)
@@ -65,7 +67,7 @@ func (p *Plugin) run(ctx context.Context, req request) (message, error) {
 	}
 }
 
-func (p *Plugin) exchange(ctx context.Context, req request, in io.Writer, out io.Reader, timer *time.Timer) (message, error) {
+func (p *Plugin) exchange(ctx context.Context, req request, in io.Writer, out io.Reader, timer *time.Timer, started time.Time) (message, error) {
 	if err := writeFrame(in, p.setup, maxPackageFrame); err != nil {
 		return message{}, err
 	}
@@ -86,6 +88,9 @@ func (p *Plugin) exchange(ctx context.Context, req request, in io.Writer, out io
 	if req.Method != "load" && !bytes.Equal(loaded.Data, p.descriptor) {
 		return message{}, errors.New("package descriptor changed during worker reset; reload the plugin")
 	}
+	collector := observe.From(ctx)
+	collector.Phase(ctx, "startup", time.Since(started))
+	sent := time.Now()
 	if err := send(in, req); err != nil {
 		return message{}, err
 	}
@@ -93,6 +98,7 @@ func (p *Plugin) exchange(ctx context.Context, req request, in io.Writer, out io
 		return loaded, nil
 	}
 	var entered, possibleEffect bool
+	var enteredAt time.Time
 	calls := 0
 	for {
 		var m message
@@ -101,13 +107,18 @@ func (p *Plugin) exchange(ctx context.Context, req request, in io.Writer, out io
 		}
 		switch m.Type {
 		case "result":
+			if entered {
+				collector.Phase(ctx, "handler", time.Since(enteredAt))
+			}
 			return m.callbackResult(req, entered, possibleEffect)
 		case "entered":
 			if entered {
 				return message{}, errors.New("duplicate worker handler entry")
 			}
 			entered = true
+			enteredAt = time.Now()
 			lua.MarkCallbackAttempt(ctx)
+			collector.Phase(ctx, "handler_entry", enteredAt.Sub(sent))
 			continue
 		case "host":
 			if !entered || calls >= maxHostCalls {
@@ -134,6 +145,7 @@ func (p *Plugin) serve(ctx context.Context, req request, m message, in io.Writer
 		value any
 		err   error
 	}
+	started := time.Now()
 	done := make(chan reply, 1)
 	go func() {
 		var r reply
@@ -161,9 +173,11 @@ func (p *Plugin) serve(ctx context.Context, req request, m message, in io.Writer
 		select {
 		case r = <-done:
 		case <-time.After(2 * time.Second):
+			observeHost(ctx, m.Op, started, nil, ctx.Err())
 			return errors.Join(ctx.Err(), process.ErrTerminationUncertain)
 		}
 	}
+	observeHost(ctx, m.Op, started, r.value, r.err)
 	if errors.Is(r.err, process.ErrTerminationUncertain) {
 		return r.err
 	}

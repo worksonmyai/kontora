@@ -4,12 +4,16 @@ import (
 	"cmp"
 	"crypto/rand"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/worksonmyai/kontora/internal/cli/remote"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
@@ -23,8 +27,12 @@ type PluginRunOptions struct {
 	Confirmed                bool
 }
 
+func validPluginTicketID(id string) bool {
+	return ticket.IsSafeID(id) && strings.TrimSpace(id) == id && !strings.ContainsFunc(id, unicode.IsControl)
+}
+
 func discoverPlugins(client *remote.Client, target string) (pluginwire.PluginCatalog, error) {
-	if target != "" && (!ticket.IsSafeID(target) || strings.TrimSpace(target) != target || strings.ContainsFunc(target, unicode.IsControl)) {
+	if target != "" && !validPluginTicketID(target) {
 		return pluginwire.PluginCatalog{}, errors.New("--ticket requires an exact primary ticket ID")
 	}
 	catalog, err := client.PluginCatalog(target)
@@ -172,6 +180,165 @@ func PluginDiagnostics(client *remote.Client, sub, name string, w io.Writer) err
 		}
 	}
 	return fmt.Errorf("unknown configured plugin %q", name)
+}
+
+func PluginHistory(client *remote.Client, q pluginwire.HistoryQuery, w io.Writer) error {
+	page, err := client.PluginHistory(q)
+	if err != nil {
+		return err
+	}
+	return writePluginJSON(w, page)
+}
+
+func PluginTrace(client *remote.Client, id string, w io.Writer) error {
+	trace, err := client.PluginTrace(id)
+	if err != nil {
+		return err
+	}
+	return writePluginJSON(w, trace)
+}
+
+// Decode only saved identifiers, scheduling and status. Ticket detail also
+// contains command lines, probe output, errors, inputs and earlier executions.
+type pluginTicketState struct {
+	ID             string `json:"id"`
+	Status         string `json:"status"`
+	Pipeline       string `json:"pipeline,omitempty"`
+	Stage          string `json:"stage,omitempty"`
+	GraphExecution *struct {
+		ExecutionID string `json:"execution_id"`
+		Revision    uint64 `json:"revision"`
+		CurrentNode string `json:"current_node"`
+		Wait        *struct {
+			ID          string    `json:"id"`
+			ExecutionID string    `json:"execution_id,omitempty"`
+			NodeID      string    `json:"node_id,omitempty"`
+			Kind        string    `json:"kind"`
+			Phase       string    `json:"phase"`
+			PollCount   int       `json:"poll_count"`
+			Disarmed    bool      `json:"disarmed"`
+			RequestedAt time.Time `json:"requested_at,omitzero"`
+			Until       time.Time `json:"until,omitzero"`
+			Deadline    time.Time `json:"deadline,omitzero"`
+			NextPoll    time.Time `json:"next_poll,omitzero"`
+		} `json:"wait,omitempty"`
+	} `json:"graph_execution,omitempty"`
+}
+
+type pluginExplanation struct {
+	Saved               pluginTicketState    `json:"saved"`
+	HistoryStartedAt    time.Time            `json:"history_started_at,omitzero"`
+	HistoryExpired      bool                 `json:"history_expired,omitempty"`
+	Omitted             uint64               `json:"omitted"`
+	Evicted             uint64               `json:"evicted"`
+	CurrentWaitHistory  string               `json:"current_wait_history"`
+	CurrentWaitAttempts []pluginwire.Attempt `json:"current_wait_attempts"`
+	HistoricalAttempts  []pluginwire.Attempt `json:"historical_attempts"`
+}
+
+func PluginExplain(client *remote.Client, id string, w io.Writer) error {
+	if !validPluginTicketID(id) || !utf8.ValidString(id) || len(id) > 255 {
+		return errors.New("--ticket requires an exact primary ticket ID")
+	}
+	saved, err := readPluginTicketState(client, id)
+	if err != nil {
+		return err
+	}
+	// A probe can release one wait and start another while we page. Retry
+	// once from the newest page rather than mixing evidence across waits.
+	for range 2 {
+		out := pluginExplanation{Saved: saved, CurrentWaitAttempts: []pluginwire.Attempt{}, HistoricalAttempts: []pluginwire.Attempt{}}
+		if err := out.loadAttempts(client); err != nil {
+			return err
+		}
+		latest, err := readPluginTicketState(client, id)
+		if err != nil {
+			return err
+		}
+		if reflect.DeepEqual(saved, latest) {
+			out.Saved.filterIdentifiers()
+			return writePluginJSON(w, out)
+		}
+		saved = latest
+	}
+	return errors.New("ticket changed while reading plugin history; retry the explanation")
+}
+
+// Ticket frontmatter can contain free-form text even in identifier fields.
+func (s *pluginTicketState) filterIdentifiers() {
+	s.Status = pluginwire.DiagnosticID(s.Status)
+	s.Pipeline = pluginwire.DiagnosticID(s.Pipeline)
+	s.Stage = pluginwire.DiagnosticID(s.Stage)
+	if g := s.GraphExecution; g != nil {
+		g.ExecutionID = pluginwire.DiagnosticID(g.ExecutionID)
+		g.CurrentNode = pluginwire.DiagnosticID(g.CurrentNode)
+		if wait := g.Wait; wait != nil {
+			wait.ID = pluginwire.DiagnosticID(wait.ID)
+			wait.ExecutionID = pluginwire.DiagnosticID(wait.ExecutionID)
+			wait.NodeID = pluginwire.DiagnosticID(wait.NodeID)
+			wait.Kind = pluginwire.DiagnosticCallback(wait.Kind)
+			wait.Phase = pluginwire.DiagnosticID(wait.Phase)
+		}
+	}
+}
+
+func readPluginTicketState(client *remote.Client, id string) (pluginTicketState, error) {
+	var saved pluginTicketState
+	raw, err := client.ScopedTicket(web.TicketLookupPrimary, id)
+	if err != nil {
+		return saved, err
+	}
+	if err := jsonv2.Unmarshal(raw, &saved); err != nil || saved.ID != id {
+		return pluginTicketState{}, errors.New("invalid saved ticket state")
+	}
+	return saved, nil
+}
+
+// Other callbacks can fill a whole page before the newest probe. Never
+// infer a missing attempt from the first page or from the saved poll count.
+func (out *pluginExplanation) loadAttempts(client *remote.Client) error {
+	var executionID, waitID string
+	out.CurrentWaitHistory = "no_plugin_wait"
+	if g := out.Saved.GraphExecution; g != nil && g.Wait != nil && ticket.IsPluginWaitKind(g.Wait.Kind) {
+		out.CurrentWaitHistory = "missing"
+		if g.ExecutionID == g.Wait.ExecutionID {
+			executionID, waitID = g.ExecutionID, g.Wait.ID
+		}
+	}
+	q := pluginwire.HistoryQuery{TicketID: out.Saved.ID, Limit: 100}
+	seen := make(map[string]bool)
+	// The daemon retains at most 1,000 attempts, or ten full pages.
+	for range 10 {
+		page, err := client.PluginHistory(q)
+		if remote.IsPluginHistoryExpired(err) {
+			out.HistoryExpired = true
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		out.HistoryStartedAt, out.Omitted, out.Evicted = page.StartedAt, page.Omitted, page.Evicted
+		for _, a := range page.Attempts {
+			if a.TicketID != q.TicketID {
+				return errors.New("daemon returned plugin history for a different ticket")
+			}
+			if a.Kind == "probe" && executionID != "" && a.ExecutionID == executionID && waitID != "" && a.WaitID == waitID {
+				out.CurrentWaitHistory = "matched"
+				out.CurrentWaitAttempts = append(out.CurrentWaitAttempts, a)
+			} else {
+				out.HistoricalAttempts = append(out.HistoricalAttempts, a)
+			}
+		}
+		if page.NextCursor == "" {
+			return nil
+		}
+		if seen[page.NextCursor] {
+			return errors.New("daemon repeated a plugin history cursor")
+		}
+		seen[page.NextCursor] = true
+		q.Cursor = page.NextCursor
+	}
+	return errors.New("daemon returned too many plugin history pages")
 }
 
 func PluginDeliveries(client *remote.Client, w io.Writer) error {

@@ -42,6 +42,17 @@ In summary, state what you finished, what you tried, and why you cannot continue
 In next_step, name what would let you resume.
 `
 
+func agentResultPrompt(p spawnAgentParams, epicID string) string {
+	if p.supervisorTurn != nil {
+		return ""
+	}
+	recovery := resultRecoveryPrompt(p.boundExecution != nil, epicID)
+	if p.boundExecution == nil && p.isPipeline && epicID != "" {
+		return stageFailureInstructions + recovery
+	}
+	return recovery
+}
+
 func resultRecoveryPrompt(graph bool, epicID string) string {
 	if graph || epicID != "" {
 		return resultRecoveryInstructions

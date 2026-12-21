@@ -114,7 +114,12 @@ func (e *PluginCandidateError) Unwrap() error { return e.Err }
 type LoadOption func(*loadOptions)
 
 type loadOptions struct {
-	resolve CatalogResolver
+	resolve    CatalogResolver
+	sourceHash *[32]byte
+}
+
+func WithSourceHash(hash *[32]byte) LoadOption {
+	return func(opts *loadOptions) { opts.sourceHash = hash }
 }
 
 func WithCatalogResolver(resolve CatalogResolver) LoadOption {
@@ -131,9 +136,13 @@ func (c *Config) PluginWebViews() []PluginWebViewInfo {
 	return []PluginWebViewInfo{}
 }
 
+func ValidPluginKey(key string) bool {
+	return key != "" && key != "." && key != ".." && strings.TrimSpace(key) == key && !strings.ContainsAny(key, "/\\\x00")
+}
+
 func (c *Config) ValidateWithResolver(resolve CatalogResolver) error {
 	for _, key := range slices.Sorted(maps.Keys(c.Plugins)) {
-		if key == "" || key == "." || key == ".." || strings.TrimSpace(key) != key || strings.ContainsAny(key, "/\\\x00") {
+		if !ValidPluginKey(key) {
 			return fmt.Errorf("invalid key %q under plugins", key)
 		}
 		if path := c.Plugins[key].Path; path != "" && (filepath.Ext(path) != ".lua" || strings.ContainsRune(path, '\x00')) {

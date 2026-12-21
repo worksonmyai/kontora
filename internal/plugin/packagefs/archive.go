@@ -47,9 +47,7 @@ func Pack(source, output string) (string, error) {
 		return "", err
 	}
 	defer dir.Close()
-	if err := publish(dir, filepath.Base(output), func(w io.Writer) error {
-		return writeArchive(w, snapshot.Files)
-	}); err != nil {
+	if _, err := publish(dir, filepath.Base(output), snapshot.Files); err != nil {
 		return "", fmt.Errorf("pack %q: %w", output, err)
 	}
 	return hex.EncodeToString(snapshot.Digest[:]), nil
@@ -81,6 +79,10 @@ func readArchive(parent int, path, expected string) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	defer file.Close()
+	return verifyArchive(file, expected)
+}
+
+func verifyArchive(file *os.File, expected string) (Snapshot, error) {
 	info, err := file.Stat()
 	if err != nil {
 		return Snapshot{}, err

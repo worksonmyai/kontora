@@ -14,6 +14,8 @@ import (
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/plugin/catalog"
 	"github.com/worksonmyai/kontora/internal/plugin/lua"
+	"github.com/worksonmyai/kontora/internal/plugin/packagefs"
+	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
@@ -190,6 +192,72 @@ func TestLoadScripts(t *testing.T) {
 			require.NotNil(t, plugins["ci"].Runtime)
 		})
 	}
+}
+
+func TestConfiguredArchiveLease(t *testing.T) {
+	dir := t.TempDir()
+	plugins := filepath.Join(dir, "plugins")
+	source := filepath.Join(dir, "ci.lua")
+	archive := filepath.Join(dir, "ci.tar")
+	const script = `local k = require('kontora')
+return k.plugin{name='ci', api_version=2, permissions={'provider.exec:checks'},
+  doctor=function()
+    k.exec{profile='checks',args={'inspect'}}
+    return {}
+  end}`
+	require.NoError(t, os.WriteFile(source, []byte(script), 0o600))
+	digest, err := packagefs.Pack(source, archive)
+	require.NoError(t, err)
+	relative, err := packagefs.Install(archive, digest, plugins)
+	require.NoError(t, err)
+	path := filepath.Join(plugins, relative)
+	entry := config.Plugin{Package: relative}
+	_, err = LoadConfigured(t.Context(), "ci", path, entry, lua.Options{})
+	require.ErrorContains(t, err, "no provider binding")
+	require.NoError(t, packagefs.Uninstall(plugins, digest, ""), "failed validation leaked a lease")
+	entry.Providers.Exec = map[string]pluginwire.ExecProfile{"checks": {Binary: "/opt/checks", Args: [][]string{{"inspect"}}}}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = LoadConfigured(ctx, "ci", path, entry, lua.Options{})
+	require.ErrorIs(t, err, context.Canceled)
+	require.NoError(t, packagefs.Uninstall(plugins, digest, ""), "failed worker load leaked a lease")
+
+	started, resume := make(chan struct{}), make(chan struct{})
+	plugin, err := LoadConfigured(t.Context(), "ci", path, entry, lua.Options{
+		Exec: func(context.Context, lua.ExecRequest) (lua.ExecResult, error) {
+			close(started)
+			<-resume
+			return lua.ExecResult{}, nil
+		},
+	})
+	require.NoError(t, err)
+	r := registry.New(t.Context(), "test", "dev", "", nil, nil)
+	defer r.Close(context.Background())
+	require.True(t, r.Replace(map[string]registry.Spec{"ci": plugin.Spec(entry)}))
+	sibling, err := LoadConfigured(t.Context(), "other", path, entry, lua.Options{})
+	require.NoError(t, err)
+	require.NoError(t, sibling.Runtime.Close(t.Context()))
+	require.ErrorIs(t, packagefs.Uninstall(plugins, digest, ""), syscall.EWOULDBLOCK)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.Doctor(t.Context(), "ci")
+		done <- err
+	}()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("doctor returned before provider call: %v", err)
+	}
+	replaced := r.Replace(nil)
+	backup := filepath.Join(dir, "backup.tar")
+	err = packagefs.Uninstall(plugins, digest, backup)
+	close(resume)
+	require.True(t, replaced)
+	require.ErrorIs(t, err, syscall.EWOULDBLOCK, "retirement must not release a running generation")
+	require.NoError(t, r.Close(t.Context()))
+	require.NoError(t, packagefs.Uninstall(plugins, digest, backup))
+	require.NoFileExists(t, path)
 }
 
 func TestConfiguredProviderBindings(t *testing.T) {

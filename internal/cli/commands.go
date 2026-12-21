@@ -265,6 +265,12 @@ var Commands = []Command{
 		{Name: "diff", Args: "OLD NEW", Desc: "Compare two local API 2 packages. Fail on potentially incompatible declarations."},
 		{Name: "describe", Desc: "Load a local descriptor without calling handlers. Use package:PATH for a single API 2 file.", Args: "NAME|PATH", Config: true},
 		{Name: "check", Desc: "Check a Lua script or package (use package:PATH for a single-file package)", Args: "PATH"},
+		{Name: "installed", Desc: "Inspect the local store and saved references without executing Lua", Config: true, Flags: []Flag{{Name: "plugins-dir", Value: "directory", Desc: "Absolute plugin store path"}, {Name: "json", Desc: "Print JSON"}}},
+		{Name: "dependencies", Args: "NAME", Desc: "Show saved bindings, packaged libraries and consumers", Config: true, Flags: []Flag{{Name: "json", Desc: "Print JSON"}}},
+		{Name: "disable", Args: "NAME", Desc: "Preview removal from the first supplied config. Repeat --config for other consumers", Config: true, Flags: []Flag{{Name: "apply", Desc: "Back up and remove the instance"}}},
+		{Name: "uninstall", Args: "DIGEST", Desc: "Preview archive removal. Supply every config sharing the offline store", Config: true, Flags: []Flag{{Name: "plugins-dir", Value: "directory", Desc: "Absolute plugin store path"}, {Name: "apply", Desc: "Remove after backup"}, {Name: "exclusive", Desc: "Confirm exclusive maintenance"}, {Name: "backup", Value: "file", Desc: "New archive backup outside the store"}}},
+		{Name: "export", Desc: "Export a verified package selection without settings or grants", Config: true, Flags: []Flag{{Name: "output", Value: "file", Desc: "New installation manifest"}}},
+		{Name: "import", Args: "FILE", Desc: "Verify and install a selection without activation", Flags: []Flag{{Name: "sha256", Value: "digest", Desc: "Trusted manifest SHA-256"}, {Name: "archives-dir", Value: "directory", Desc: "Archives named by digest"}, {Name: "plugins-dir", Value: "directory", Desc: "Fresh unwatched plugin store"}}},
 		{Name: "pack", Desc: "Pack a local Lua package and print its SHA-256", Args: "PATH", Flags: []Flag{{Name: "output", Value: "file", Desc: "Write to a new file"}}},
 		{Name: "verify", Desc: "Check an offline archive and print its SHA-256", Args: "ARCHIVE", Flags: []Flag{{Name: "sha256", Value: "digest", Desc: "Compare against a trusted digest"}}},
 		{Name: "install", Desc: "Install a verified archive without activating it", Args: "ARCHIVE", Flags: []Flag{

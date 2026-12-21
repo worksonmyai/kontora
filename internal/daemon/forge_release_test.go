@@ -38,6 +38,7 @@ type forgeRelease struct {
 	configPath string
 	sha        string
 	checks     atomic.Int32
+	delay      atomic.Bool
 }
 
 func newForgeRelease(t *testing.T, loop, webhook bool, deploy http.HandlerFunc) *forgeRelease {
@@ -119,11 +120,16 @@ func newForgeRelease(t *testing.T, loop, webhook bool, deploy http.HandlerFunc) 
 		graph.Edges = append(graph.Edges, conditionTestEdge("approve", "approved", "deploy"))
 	}
 	h.cfg.Pipelines["release"] = config.PipelineDefinition{Graph: graph}
-	data, err := yaml.Marshal(h.cfg)
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(f.configPath, data, 0o600))
+	f.saveConfig()
 	h.writeTicket(forgeReleaseID+".md", h.taskMD(forgeReleaseID, "todo", "release"))
 	return f
+}
+
+func (f *forgeRelease) saveConfig() {
+	f.t.Helper()
+	data, err := yaml.Marshal(f.cfg)
+	require.NoError(f.t, err)
+	require.NoError(f.t, os.WriteFile(f.configPath, data, 0o600))
 }
 
 func (f *forgeRelease) start(holdDispatch bool) (*Daemon, func()) {
@@ -134,6 +140,13 @@ func (f *forgeRelease) start(holdDispatch bool) (*Daemon, func()) {
 	cfg.Web.Port = 0
 	d := f.newDaemon(cfg, WithLoadedPlugins(plugins), WithWorkflowWaitClock(f.clock), WithRunner(func(_ context.Context, p RunnerParams) (process.Result, error) {
 		report := session.Result{Outcome: "complete", Summary: "Published", Outputs: &runoutput.Outputs{Commit: runoutput.Commit{SHA: f.sha, Subject: "Published"}}}
+		if p.Env["KONTORA_STAGE"] == "step2" {
+			report = session.Result{Outcome: "complete", Summary: "Ready"}
+			if f.delay.Swap(false) {
+				report = session.Result{Outcome: "waiting", Summary: "Hold deployment", NextStep: "Resume deployment",
+					Wait: &session.WaitRequest{Kind: "timer", Until: f.clock.Now().Add(time.Minute)}}
+			}
+		}
 		return workflowWaitTestResult(f.clock, 0), publishWorkflowWaitTestResult(p, report)
 	}))
 	if holdDispatch {

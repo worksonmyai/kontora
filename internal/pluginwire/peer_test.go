@@ -58,19 +58,19 @@ func TestPeerCatalogTicketScope(t *testing.T) {
 }
 
 func TestPeerFilterViewFeaturesAndBindings(t *testing.T) {
-	supported := ViewFeatures{"chart": false, "action": true}
-	view := ViewDescriptor{ID: "ci/cards", Kind: "card_badge", Commands: []string{"ci/check", "ci/reset"}}
+	supported := PeerViewFeatures()
+	view := ViewDescriptor{ID: "ci/cards", Kind: "ticket_panel", Features: []string{"view_controls"}, Commands: []string{"ci/check", "ci/reset"}}
 	local := PluginCatalog{Views: []ViewDescriptor{view}, TargetRevision: "newer",
 		Commands: []CommandDescriptor{{ID: "ci/check", Scope: "ticket"}, {ID: "ci/reset", Scope: "board"}, {ID: "ci/other", Scope: "ticket"}}}
 	button := Component{Type: "button", Command: "ci/check", Ticket: "one"}
 	form := Component{Type: "form", Command: "ci/check", Ticket: "two"}
-	action := Component{Type: "action", Command: "ci/check", Ticket: "three", Children: []Component{button}}
-	chart := Component{Type: "chart", Text: "Checks"}
+	action := Component{Type: "button", Preset: map[string]any{"branch": "main"}, Command: "ci/check", Ticket: "three", Children: []Component{button}}
+	label := Component{Type: "text", Text: "Checks"}
 	row := Component{Type: "button", Row: 1, Command: "ci/check", Ticket: "four"}
 	table := Component{Type: "table", Columns: []string{"Job"}, Rows: [][]string{{"test"}}, Actions: []Component{row, {Type: "button", Row: 1, Command: "ci/reset"}}}
 	model := ViewResponse{
 		Components: []Component{{Type: "badge", Ticket: "parent", Text: "CI", Children: []Component{
-			chart, button, action, form, table,
+			label, button, action, form, table,
 			// Removing a board control on the same card must not remove the button's revision.
 			{Type: "button", Command: "ci/reset", Ticket: "one", Children: []Component{button}},
 			{Type: "form", Command: "ci/other", Ticket: "parent"},
@@ -85,9 +85,9 @@ func TestPeerFilterViewFeaturesAndBindings(t *testing.T) {
 		children     []Component
 		revisions    map[string]string
 	}{
-		{"read only", "chart,action", false, []Component{chart}, nil},
-		{"unsupported control", "chart", true, []Component{chart, button, form}, map[string]string{"one": "r1", "two": "r2"}},
-		{"negotiated control", "chart,action", true, []Component{chart, button, action, form}, map[string]string{"one": "r1", "two": "r2", "three": "r3"}},
+		{"read only", "view_controls", false, []Component{label}, nil},
+		{"unsupported control", "", true, []Component{label, button, form}, map[string]string{"one": "r1", "two": "r2"}},
+		{"negotiated control", "view_controls", true, []Component{label, button, action, form}, map[string]string{"one": "r1", "two": "r2", "three": "r3"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			catalog := NewPeerCatalog(local, tc.commands, supported.Negotiate(tc.header, tc.commands))
@@ -96,7 +96,10 @@ func TestPeerFilterViewFeaturesAndBindings(t *testing.T) {
 			require.NoError(t, err)
 			wantTable := table
 			wantTable.Actions = []Component{}
-			if tc.commands {
+			if tc.header == "" {
+				require.Empty(t, catalog.Views[0].Features)
+				wantTable.Actions = nil
+			} else if tc.commands {
 				wantTable.Actions = []Component{row}
 				tc.revisions["four"] = "r4"
 			}

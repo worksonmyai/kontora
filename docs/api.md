@@ -943,8 +943,11 @@ Use the [view body](#plugin-views) for `card_badge`, `ticket_panel`,
 IDs per request. On catalog and view reads, only daemons send
 `X-Kontora-View-Features`. The header lists optional features separated by
 commas. Without the header, the owner uses only the baseline components.
-This version has no optional features (`features: []`). The owner removes
-unavailable controls and their bindings. With `views`, no command controls remain.
+To request extended controls, send `X-Kontora-View-Features: view_controls`
+on both reads. Check `features` in the catalog and on the view descriptor
+before using presets, choices, row actions or charts. The owner removes
+unavailable controls and unused target bindings. With `views` access, the
+owner removes all command controls.
 
 Use the [ticket command body and receipt format](#plugin-commands) unchanged.
 For a view command, keep the exact `target_revisions[ticket]` from that view.

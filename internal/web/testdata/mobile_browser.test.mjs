@@ -11990,46 +11990,72 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
     const now = new Date('2026-11-17T10:30:00Z');
     const ago = minutes => new Date(now.getTime() - minutes * 60_000).toISOString();
     const id = 'DEMO-1042', live = 'DEMO-1044';
-    const agent = 'demo-agent';
+    const agent = 'pi';
+    const review = 'DEMO-1049';
+    const branch = 'feature/catalog-page-iterator';
     const catalog = '/demo/projects/catalog-api', sdk = '/demo/projects/web-sdk';
     const stages = ['plan', 'code', 'review'];
     const summaries = [
       'Keep the default page size. Return `next_cursor` when more results exist.',
       'Added cursor pagination to `GET /catalog/items` and tests for invalid cursors.',
-      'Focused tests passed. Requests without a cursor keep the same response format.',
+      'All 18 catalog tests passed. Verified that existing clients can still request the first page without a cursor.',
     ];
     const history = stages.map((stage, i) => ({ stage, run: 0, agent, run_outcome: 'complete', exit_code: 0,
       started_at: ago(30 - i * 3), completed_at: ago(28 - i * 3), summary: summaries[i] }));
-    const outcome = 'Cursor pagination is complete.';
+    const outcome = 'GET /catalog/items now supports cursor pagination.';
     const record = ticket(id, 'Add cursor pagination', { status: 'done', stage: 'review', stages, history,
       agent, path: catalog, branch: 'feature/catalog-pagination', base_branch: 'main',
       last_log: '/demo/logs/DEMO-1042.jsonl', created_at: ago(90), updated_at: ago(22), completed_at: ago(22),
-      summary: summaries[2], final_summary: outcome + '\n\n- Added optional `cursor` and `limit` parameters.\n- Tested invalid cursors and the final page.\n- Kept the first-page response compatible with existing clients.',
+      summary: summaries[2], final_summary: outcome + '\n\n- `items.go` accepts optional `cursor` and `limit` parameters.\n- `store.go` sorts by item ID and omits `next_cursor` on the last page.\n- `items_test.go` covers invalid cursors, page boundaries and the last page.',
       notify: ['human_review', 'done'] });
     const rows = [
       ['DEMO-1038', 'Define the response format', { path: catalog, status: 'done', stage: 'review', completed_at: ago(180) }],
-      [live, 'Add structured request logging', { path: catalog, status: 'in_progress', stage: 'code', started_at: ago(6), can_edit: false }],
-      ['DEMO-1046', 'Test token refresh', { path: sdk, status: 'todo', stage: 'plan' }],
+      [live, 'Log catalog page requests', { path: catalog, status: 'in_progress', stage: 'code', started_at: ago(6), can_edit: false }],
+      ['DEMO-1046', 'Test the page iterator', { path: sdk, status: 'todo', stage: 'plan', blockers: [review],
+        deps: [{ id: review, title: 'Add a page iterator', status: 'human_review', source: 'primary' }] }],
       ['DEMO-1047', 'Add a request timeout', { path: sdk, status: 'open', stage: 'plan' }],
       ['DEMO-1048', 'Document pagination examples', { path: catalog, status: 'open', stage: 'plan' }],
-      ['DEMO-1049', 'Add a health-check endpoint', { path: catalog, status: 'human_review', stage: 'review', finished_at: ago(14) }],
+      [review, 'Add a page iterator', { path: sdk, status: 'human_review', stage: 'review', finished_at: ago(9), branch, base_branch: 'main',
+        deps: [{ id, title: record.title, status: 'done', source: 'primary' }],
+        history: stages.map((stage, i) => ({ stage, agent, run: 0, run_outcome: 'complete', exit_code: 0,
+          started_at: ago(18 - i * 3), completed_at: ago(15 - i * 3) })) }],
       ['DEMO-1050', 'Handle rate-limit responses', { path: sdk, status: 'human_review', stage: 'review', finished_at: ago(38) }],
       ['DEMO-1039', 'Publish typed errors', { path: sdk, status: 'done', stage: 'review', completed_at: ago(100) }],
-      ['DEMO-1051', 'Retry metadata lookups', { path: catalog, status: 'todo', stage: 'plan' }],
-      ['DEMO-1052', 'Show timeout examples', { path: sdk, status: 'open', stage: 'plan' }],
+      ['DEMO-1051', 'Retry failed page requests', { path: sdk, status: 'paused', stage: 'code', attempt: 2,
+        last_error: 'TestRetryBudget failed', pause_hint: 'TestRetryBudget failed twice' }],
+      ['DEMO-1052', 'Add a load more example', { path: sdk, status: 'open', stage: 'plan' }],
+      ['DEMO-1054', 'Benchmark large catalogs', { path: catalog, status: 'open', stage: 'plan' }],
+      ['DEMO-1055', 'Expose page size options', { path: sdk, status: 'open', stage: 'plan' }],
+      ['DEMO-1056', 'Index items by category', { path: catalog, status: 'in_progress', stage: 'review', started_at: ago(12), can_edit: false }],
+      ['DEMO-1043', 'Cap page size at 100', { path: catalog, status: 'human_review', stage: 'review', finished_at: ago(18) }],
+      ['DEMO-1045', 'Parse cursor errors', { path: sdk, status: 'human_review', stage: 'review', finished_at: ago(24) }],
+      ['DEMO-1040', 'Sort items by ID', { path: catalog, status: 'done', stage: 'review', completed_at: ago(76) }],
+      ['DEMO-1041', 'Generate catalog types', { path: sdk, status: 'done', stage: 'review', completed_at: ago(44) }],
       ['DEMO-1053', 'Validate item filters', { path: catalog, status: 'human_review', stage: 'review', finished_at: ago(20) }],
     ];
     const records = [record, ...rows.map(([demoID, title, overrides], i) => {
-      const created_at = ago(240 - i * 17);
+      const created_at = ago(240 - i * 9);
       const { completed_at, finished_at, started_at } = overrides;
       return ticket(demoID, title, { stages, agent, created_at,
         updated_at: completed_at ?? finished_at ?? started_at ?? created_at, ...overrides });
     })];
     const transcript = [
-      '$ go test ./internal/catalog -run TestRequestLogging',
+      '  edit  internal/catalog/items.go',
+      '  edit  internal/catalog/items_test.go',
+      '',
+      '$ go test ./internal/catalog -run TestRequestLogging -v',
+      '=== RUN   TestRequestLogging',
+      '=== RUN   TestRequestLogging/first_page',
+      '=== RUN   TestRequestLogging/next_page',
+      '--- PASS: TestRequestLogging (0.01s)',
       'ok  example.com/catalog/internal/catalog  0.018s',
       '',
-      'Checking the request log fields before review.',
+      '$ git diff --stat',
+      ' internal/catalog/items.go      |  8 ++++++--',
+      ' internal/catalog/items_test.go | 24 ++++++++++++++++++++++++',
+      ' 2 files changed, 30 insertions(+), 2 deletions(-)',
+      '',
+      'Checking that neither log entry contains a raw cursor.',
     ];
     const prices = ['0.28', '1.12', '0.44'];
     const options = {
@@ -12039,10 +12065,22 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
         projects: [{ name: 'Catalog API', path: catalog, agent, pipeline: 'standard' },
           { name: 'Web SDK', path: sdk, agent, pipeline: 'standard' }],
         channels: ['demo-chat'], default_channels: ['demo-chat'] },
+      changes: { [review]: { base: 'main', branch, commits: [
+        { sha: 'b17c90a', subject: 'Stop iterating when the API omits next_cursor' },
+        { sha: '418be42', subject: 'Add an async iterator for catalog pages' },
+      ], files: [
+        { path: 'src/catalog/pages.ts', added: 37, deleted: 4 },
+        { path: 'src/catalog/pages.test.ts', added: 58, deleted: 0 },
+        { path: 'src/index.ts', added: 2, deleted: 1 },
+        { path: 'examples/list-items.ts', added: 12, deleted: 7 },
+      ] } },
       costs: { [id]: { id, cost_usd: '1.84', tracked_runs: 3, priced_runs: 3,
         stages: stages.map((name, i) => ({ name, cost_usd: prices[i], tracked_runs: 1, priced_runs: 1 })),
         runs: history.map((h, i) => ({ history_index: i, stage: h.stage, cost_usd: prices[i], tracked_runs: 1, priced_runs: 1 })) } },
-      terminalSnapshots: { [live]: transcript.join('\r\n') + '\r\n' },
+      terminalSnapshots: { [live]: transcript.join('\r\n')
+        .replaceAll('  edit  ', '  \x1b[36medit\x1b[0m  ')
+        .replaceAll('$ ', '\x1b[33m$\x1b[0m ')
+        .replace('--- PASS:', '\x1b[32m--- PASS:\x1b[0m') + '\r\n' },
     };
     const capture = async (page, theme, scene) => {
       await page.mouse.move(0, page.viewportSize().height - 1);
@@ -12060,7 +12098,7 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
         await inViewport(header);
       }
       for (const { id: ticketID, status, path } of records) {
-        const column = status === 'todo' ? 'in_progress' : status;
+        const column = ['todo', 'paused'].includes(status) ? 'in_progress' : status;
         const card = board.locator(`#col-${column} [data-ticket-id="${ticketID}"]`);
         await expect(card.locator('.kt-foot-project')).toHaveText(path.split('/').at(-1));
         await inViewport(card);
@@ -12070,7 +12108,17 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
       await inViewport(board.getByRole('group', { name: 'Hidden statuses', exact: true })
         .getByRole('button', { name: 'Expand Cancelled column', exact: true }));
       await capture(page, theme, 'readme-board');
-    }, { ...options, height: 520 });
+    }, { ...options, height: 740 });
+
+    await withPage(t, width, 'dark', async page => {
+      await openTicket(page, review);
+      await page.getByRole('button', { name: /^Changes/ }).click();
+      const changes = page.getByRole('region', { name: 'Changes', exact: true });
+      await expect(changes.locator('.detail-commit')).toHaveCount(2);
+      await expect(changes.locator('.detail-file')).toHaveCount(4);
+      await inViewport(changes.locator('.detail-file').last());
+      await capture(page, 'dark', 'readme-review');
+    }, { ...options, height: 920 });
 
     await withPage(t, width, 'dark', async page => {
       await openTicket(page, id);
@@ -12081,7 +12129,7 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
       await inViewport(final);
       await expect(detail.locator('.runs-rail .run-row-name')).toHaveText(['plan', 'code', 'review']);
       await inViewport(detail.locator('[data-overview-run] .overview-run-head'));
-      await inViewport(detail.locator('.runs-rail').getByText('$1.84', { exact: true }));
+      await inViewport(desktopRibbon(page).locator('.stage-ribbon-totals').getByText('$1.84', { exact: true }));
       await capture(page, 'dark', 'readme-summary');
     }, { ...options, height: 820 });
 
@@ -12107,7 +12155,7 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
       const { resizeBefore, resetBefore } = await page.evaluate(() => ({
         resizeBefore: window.termState.term.rows, resetBefore: window.termState.historyResetSeq,
       }));
-      await page.setViewportSize({ width, height: 660 });
+      await page.setViewportSize({ width, height: 540 });
       await expect.poll(() => fixture.messages.findLast(m => m.type === 'resize' && m.rows !== resizeBefore)?.rows).toBeGreaterThan(0);
       await page.waitForFunction(before => window.termState.historyResetSeq > before, resetBefore);
       await waitForTranscript();

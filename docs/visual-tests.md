@@ -85,14 +85,15 @@ Host Chromium output can vary by platform. The capture uses synthetic data
 and does not start Kontora, an agent, or tmux. It does not update the docs
 or visual regression baselines.
 
-Review the four candidates at GitHub README width before copying them:
+Review the five candidates at GitHub README width before copying them:
 
 | Candidate under `$capture_dir` | Size | Destination |
 | --- | --- | --- |
-| `chromium/1280-dark/readme-board.png` | 1280 × 520 | `docs/dark.png` |
-| `chromium/1280-light/readme-board.png` | 1280 × 520 | `docs/light.png` |
+| `chromium/1280-dark/readme-board.png` | 1280 × 740 | `docs/dark.png` |
+| `chromium/1280-light/readme-board.png` | 1280 × 740 | `docs/light.png` |
 | `chromium/1280-dark/readme-summary.png` | 1280 × 820 | `docs/ticket-summary.png` |
-| `chromium/1280-dark/readme-session.png` | 1280 × 660 | `docs/dark-tmux.png` |
+| `chromium/1280-dark/readme-session.png` | 1280 × 540 | `docs/dark-tmux.png` |
+| `chromium/1280-dark/readme-review.png` | 1280 × 920 | `docs/ticket-review.png` |
 
 Preview the shared images in a temporary copy of the landing page:
 

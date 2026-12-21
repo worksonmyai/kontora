@@ -527,11 +527,10 @@ Remote mode uses `--token` or `KONTORA_TOKEN`, not `web.token`. It does not
 check local `tickets_dir`. Paths in `--path` name directories on the daemon host.
 
 Without a URL, commands that need the daemon, such as `run` and `changes`,
-require `web.enabled` and connect over loopback. The local CLI and TUI prefer
-a nonempty literal `web.token`. If it is unset, empty, or a file reference,
-they use `KONTORA_TOKEN`. Neither client opens the referenced file. Before
-replacing a literal with a file reference, set `KONTORA_TOKEN` to the token
-the daemon will use.
+require `web.enabled` and connect over loopback. The local CLI and TUI use a
+nonempty literal `web.token`, then `KONTORA_TOKEN`, then the web token file.
+Set `KONTORA_TOKEN` if this user cannot read the file. With
+`web.trust_loopback`, most commands need no token.
 
 Before acting, local clients check `/api/config` for the same ticket directory.
 A symlink to the same directory counts as a match. If verification fails, a

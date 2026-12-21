@@ -749,6 +749,7 @@ The daemon's dashboard and HTTP API.
 | `listen_hosts` | unset | List of distinct IPv4 or IPv6 addresses, without brackets, ports, zones, or wildcards. |
 | `port` | `8080` | Listen port shared by all addresses. |
 | `token` | `""` | Daemon token as a literal string or file reference. In native Pocket ID mode, it grants loopback bearer access only. |
+| `trust_loopback` | `false` | Let clients on this machine connect without the token. Requires a restart and cannot be used with native Pocket ID. |
 | `allowed_hosts` | `[]` | Extra `Host` header values the server answers. |
 | `bb_origin` | `""` | Exact loopback bb origin, including port, allowed to frame `/embed/bb`. Requires a restart and cannot be used with native Pocket ID. With a legacy shared token, every accepted host can serve `/embed/bb`; a remote daemon needs HTTPS. |
 | `theme` | `system` | Dashboard theme: `system`, `light` or `dark`. |
@@ -760,9 +761,8 @@ still require authentication. With native Pocket ID, the HTTPS board requires
 a browser session even if no token is set.
 
 Local commands such as `run` and `changes` require `web.enabled`. The local
-CLI and TUI connect to `web.port` over loopback. They prefer a nonempty literal
-`web.token` and otherwise use `KONTORA_TOKEN`. Neither client opens a referenced
-token file. If `web.host` is `0.0.0.0`, the CLI connects to `127.0.0.1`. If
+CLI and TUI connect to `web.port` over loopback. They use a nonempty literal
+`web.token`, then `KONTORA_TOKEN`, then the web token file. If `web.host` is `0.0.0.0`, the CLI connects to `127.0.0.1`. If
 `web.host` is `::`, the daemon listens on the IPv6 wildcard and the local CLI
 connects to `::1`. With `web.listen_hosts`, the local CLI, TUI and Assistant
 callbacks prefer the first loopback address in the list. Restart after changing
@@ -781,6 +781,14 @@ loopback `Host`. The HTTPS board hostname does not accept a bearer token.
 In legacy shared-token mode, use `--url` or `KONTORA_URL` if the daemon listens
 only on a non-loopback address. This also applies on the daemon host. Supply
 the token with `--token` or `KONTORA_TOKEN` if the daemon requires one.
+
+With `trust_loopback`, a request needs no token if it comes from a loopback
+address, uses a loopback `Host`, and has no forwarding header or other
+credential. Every process on the machine can then use the board, start agents
+and act on connected servers. Raw Settings also shows it a literal `web.token`,
+so use a token file. Do not set it if a reverse proxy, a TCP tunnel or
+a container on the machine can reach the daemon. Plugin operations that require
+authentication still need the token. Bots cannot run with this setting.
 
 ### Web token file
 
@@ -993,7 +1001,7 @@ restart to apply these changes.
 
 - Web token files: Upgrade the daemon and all clients that read the config before
   adding a file reference. Older versions reject the mapping. Set `KONTORA_TOKEN`
-  for local clients before removing a literal. Remove `KONTORA_WEB_TOKEN` from the
+  for local users who cannot read the file. Remove `KONTORA_WEB_TOKEN` from the
   daemon's startup environment if you want the file to take effect.
 - Epic defaults: Upgrade all clients and daemon binaries that read the config before adding
   `epic_child_pipeline`. Older strict-YAML loaders reject the key.

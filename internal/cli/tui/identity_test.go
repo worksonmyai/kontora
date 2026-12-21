@@ -31,6 +31,8 @@ func TestNewSourceBoardIdentity(t *testing.T) {
 	writeTicket(t, other, "tst-001", "todo", "Other board")
 	file := filepath.Join(requested, "tst-001.md")
 	root := t.TempDir()
+	tokenFile := filepath.Join(root, "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte("file-token\n"), 0o600))
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "branch", "child"), 0o755))
 	require.NoError(t, os.Symlink(filepath.Join(root, "branch", "child"), filepath.Join(root, "link")))
 	require.NoError(t, os.Symlink(requested, filepath.Join(root, "branch", "board")))
@@ -42,10 +44,13 @@ func TestNewSourceBoardIdentity(t *testing.T) {
 		requested   string
 		diagnostic  string
 		configToken config.WebTokenSource
+		noEnv       bool
 	}{
 		{name: "same directory with environment token", advertised: requested, connected: true},
 		{name: "configured token takes precedence", advertised: requested, connected: true, configToken: config.WebTokenSource{Literal: "configured-token"}},
 		{name: "file reference uses environment token", advertised: requested, connected: true, configToken: config.WebTokenSource{File: filepath.Join(root, "daemon-secret")}},
+		{name: "token file", advertised: requested, connected: true, noEnv: true, configToken: config.WebTokenSource{File: tokenFile}},
+		{name: "unreadable token file", advertised: requested, noEnv: true, diagnostic: "web.token file", configToken: config.WebTokenSource{File: filepath.Join(root, "missing-token")}},
 		{name: "directory alias", advertised: alias, connected: true},
 		{name: "different board with identical ID", advertised: other, diagnostic: "does not match requested board"},
 		{name: "symlink before parent", advertised: other, requested: root + "/link/../board", diagnostic: "does not match requested board"},
@@ -59,6 +64,10 @@ func TestNewSourceBoardIdentity(t *testing.T) {
 			wantAuth := "Bearer env-token"
 			if tc.configToken.Literal != "" {
 				wantAuth = "Bearer configured-token"
+			}
+			if tc.noEnv {
+				t.Setenv("KONTORA_TOKEN", "")
+				wantAuth = "Bearer file-token"
 			}
 			var unexpected atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

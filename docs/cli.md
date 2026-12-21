@@ -29,7 +29,7 @@ See [Shell completions](configuration.md#shell-completions) for ticket ID sugges
 |----------|---------|-------------|
 | `KONTORA_CONFIG` | every command | Config file path. The daemon exports it to the agents it spawns, so `kontora note` inside a worktree writes to the daemon's own config. |
 | `KONTORA_URL` | client commands | Remote daemon URL; setting it turns on remote mode. |
-| `KONTORA_TOKEN` | client commands | Default bearer token for remote connections. Local CLI and TUI connections use it unless `web.token` is a nonempty literal. |
+| `KONTORA_TOKEN` | client commands | Default bearer token for remote connections. Local CLI and TUI connections use it unless `web.token` is a nonempty literal. It takes precedence over a [web token file](configuration.md#web-token-file). |
 | `KONTORA_WEB_TOKEN` | `kontora start` only | The daemon trims the value at startup. If nonblank, it overrides a literal or [file-backed `web.token`](configuration.md#web-token-file). |
 | `KONTORA_TICKETS_DIR` | every command that reads the local ticket store | Overrides `tickets_dir` from the config file. The daemon exports its resolved value to the agents it spawns. |
 | `TICKETS_DIR` | the same commands | Compatibility alias for the standalone `ticket` CLI. Read only when `KONTORA_TICKETS_DIR` is unset or blank. |
@@ -81,10 +81,11 @@ Unavailable `KONTORA_LAST_*` values are empty strings.
 ## Local daemon connections
 
 Without a remote URL, commands that need the daemon require `web.enabled` and
-connect over loopback. The local CLI and TUI prefer a nonempty literal
-`web.token`. If it is unset, empty, or a file reference, they use `KONTORA_TOKEN`.
-Neither client opens the referenced file. Before replacing a literal with a
-file reference, set `KONTORA_TOKEN` to the token the daemon will use.
+connect over loopback. The local CLI and TUI use a nonempty literal `web.token`,
+then `KONTORA_TOKEN`, then the [web token file](configuration.md#web-token-file).
+Set `KONTORA_TOKEN` if this user cannot read the file. With
+[`web.trust_loopback`](configuration.md#skip-the-token-on-this-machine), most
+commands need no token.
 
 On the initial connection, the CLI checks `/api/config` to verify that the
 daemon serves the requested `tickets_dir`. If verification fails, the command

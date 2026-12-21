@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Read the `web.token` file from the local CLI and TUI when `KONTORA_TOKEN` is not set, so commands on the daemon host need no extra setup.
+- Add `web.trust_loopback` to open the board and use the API on this machine without the web token. It is off by default. Network clients and plugin commands still need a token, and bots cannot run with it.
 - Connect remote boards over HTTP on Tailscale IPs without a TLS proxy. Set `transport: tailnet-http` on both ends. Owners with native Pocket ID still require loopback.
 - Replace the New ticket page with a dialog over the board. Templates move into a searchable picker that shows whether each one may push. Project, workflow, agent and branch become one row of buttons, and the footer chooses Draft, Queue or Schedule. Optional template inputs stay hidden until you add them.
 - Type `filter` in the command palette to set board filters or apply a saved view. Open the palette with an empty query to change, save, or clear active filters. The board filter bar now includes Agent.

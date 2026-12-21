@@ -54,7 +54,8 @@ func newSource(cfg *config.Config) Source {
 		fallback.diagnostic = "web API disabled; actions and attachment disabled"
 		return fallback
 	}
-	client, err := remote.NewLocal(cfg.Web.LocalClientHost(), cfg.Web.Port, cli.LocalDaemonToken(cfg))
+	token, tokenErr := cli.LocalDaemonToken(cfg)
+	client, err := remote.NewLocal(cfg.Web.LocalClientHost(), cfg.Web.Port, token)
 	if err != nil {
 		fallback.diagnostic = err.Error() + "; actions and attachment disabled"
 		return fallback
@@ -65,6 +66,9 @@ func newSource(cfg *config.Config) Source {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if _, err := remote.VerifyBoard(ctx, client, cfg.TicketsDir); err != nil {
+		if tokenErr != nil && remote.IsUnauthorized(err) {
+			err = tokenErr
+		}
 		fallback.diagnostic = err.Error() + "; actions and attachment disabled"
 		return fallback
 	}

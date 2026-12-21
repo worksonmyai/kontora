@@ -60,7 +60,7 @@ func (d *Daemon) startWebServer(cfg config.Web, pocketID *web.PocketID) (func(),
 		d.log.Warn("web server binds every interface but answers only to loopback and this machine's hostname; list any other name or address you reach it by in web.allowed_hosts",
 			"host", cfg.Host)
 	}
-	options := []web.ServerOption{web.WithBBOrigin(cfg.BBOrigin), web.WithVersion(d.version), web.WithListenHosts(hosts)}
+	options := []web.ServerOption{web.WithBBOrigin(cfg.BBOrigin), web.WithTrustLoopback(cfg.TrustLoopback), web.WithVersion(d.version), web.WithListenHosts(hosts)}
 	if pocketID != nil {
 		options = append(options, web.WithPocketID(pocketID))
 	}

@@ -55,6 +55,7 @@ type Server struct {
 	// browserSessionKey is per server, so a browser credential is not a shared
 	// API token or a credential for another daemon. Cookies still span ports.
 	browserSessionKey []byte
+	trustLoopback     bool
 
 	// wsPatterns is the resolved Host allowlist spelled the way
 	// coder/websocket matches origins.
@@ -111,6 +112,11 @@ func WithBBOrigin(origin string) ServerOption {
 	}
 }
 
+// WithTrustLoopback admits direct loopback requests without the token.
+func WithTrustLoopback(trust bool) ServerOption {
+	return func(s *Server) error { s.trustLoopback = trust; return nil }
+}
+
 func New(svc TicketService, broker *SSEBroker, host string, port int, token string, allowedHosts []string, _ string, log *slog.Logger, options ...ServerOption) (*Server, error) {
 	assets, err := loadAssets()
 	if err != nil {
@@ -142,6 +148,9 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	}
 	if s.pocketID != nil && (s.authority != nil || s.bbFrame.origin != "") {
 		return nil, fmt.Errorf("cannot use Pocket ID with restricted authority or bb embedding")
+	}
+	if s.trustLoopback && (s.authority != nil || s.pocketID != nil) {
+		return nil, fmt.Errorf("web.trust_loopback cannot be used with Pocket ID or operator authority")
 	}
 	if s.token != "" && s.authority == nil && s.pocketID == nil {
 		s.browserSessionKey = make([]byte, 32)
@@ -280,6 +289,9 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 		}
 		if s.browserSessionKey != nil {
 			authenticated = s.browserAuth(authenticated, routes)
+		}
+		if s.trustLoopback && s.token != "" {
+			authenticated = s.loopbackAccess(authenticated, routes)
 		}
 	}
 	resolved := resolveAllowedHosts(s.bindHosts, allowedHosts)

@@ -91,7 +91,7 @@ The session survives a browser restart but expires 30 days after sign-in or when
 
 Cookies are scoped to a hostname, not a port. A service on another port of the same hostname may receive or overwrite the cookie. The cookie cannot sign in to a different daemon instance, but another service that receives it could use it against the daemon that issued it until it expires. Use a dedicated hostname for Kontora, especially when other services are untrusted or you run multiple daemons.
 
-When a token is configured, `/api/*` and `/ws/*` require authentication. The static page and `GET /health` stay public. Without a token, the API is open to clients that can reach it and pass the Host/origin checks.
+When a token is configured, `/api/*` and `/ws/*` require authentication. The static page and `GET /health` stay public. Without a token, the API is open to clients that can reach it and pass the Host/origin checks. To skip sign-in only on the daemon host, set [`web.trust_loopback`](configuration.md#skip-the-token-on-this-machine). Do not set it if a proxy on that host forwards remote requests to Kontora.
 
 ## Use one board for several servers
 

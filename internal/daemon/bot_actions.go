@@ -78,6 +78,10 @@ func (d *Daemon) botLaunchURL() (string, error) {
 	if addr == nil || *addr == "" || d.webToken == "" {
 		return "", fmt.Errorf("%w: bot tools require a running web listener with a web token", web.ErrBotUnavailable)
 	}
+	if d.config().Web.TrustLoopback {
+		// A bot could call the board API directly and skip its own limits.
+		return "", fmt.Errorf("%w: bots cannot run with web.trust_loopback", web.ErrBotUnavailable)
+	}
 	return "http://" + assistantLoopbackAddr(*addr), nil
 }
 

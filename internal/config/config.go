@@ -364,6 +364,9 @@ type Web struct {
 	// to be listed here or the request is refused as a DNS rebinding attempt.
 	AllowedHosts []string `yaml:"allowed_hosts"`
 	BBOrigin     string   `yaml:"bb_origin,omitempty"`
+	// TrustLoopback lets direct loopback requests skip the token. A TCP proxy
+	// on this machine makes its remote clients look like loopback ones.
+	TrustLoopback bool `yaml:"trust_loopback,omitempty"`
 }
 
 const WebThemeSystem = "system"

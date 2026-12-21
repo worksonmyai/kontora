@@ -109,6 +109,7 @@ func TestDaemon_PocketIDStartupFailsClosed(t *testing.T) {
 		{"disabled web", "enable web.enabled to use Pocket ID"},
 		{"missing hostname", "web.allowed_hosts"},
 		{"bb embedding", "cannot use Pocket ID with web.bb_origin"},
+		{"trusted loopback", "cannot use Pocket ID with web.trust_loopback"},
 		{"restricted authority", "cannot use Pocket ID with restricted authority"},
 		{"unverifiable authority", "cannot verify Pocket ID board authority"},
 		{"discovery failure", "Pocket ID discovery"},
@@ -125,6 +126,8 @@ func TestDaemon_PocketIDStartupFailsClosed(t *testing.T) {
 				h.cfg.Web.AllowedHosts = nil
 			case "bb embedding":
 				h.cfg.Web.BBOrigin = "http://127.0.0.1:8888"
+			case "trusted loopback":
+				h.cfg.Web.TrustLoopback = true
 			case "restricted authority":
 				markRestrictedPocketIDBoard(t, h.tasksDir)
 			case "unverifiable authority":
@@ -182,6 +185,7 @@ func TestDaemon_PocketIDConfigMutationGuards(t *testing.T) {
 		{"add hostname", "allowed_hosts: [board.example.test]", "allowed_hosts: [board.example.test, other.example.test]", "exactly one DNS hostname"},
 		{"change hostname", "board.example.test", "other.example.test", "cannot change the Pocket ID board hostname"},
 		{"enable bb embedding", "allowed_hosts: [board.example.test]", "allowed_hosts: [board.example.test]\n  bb_origin: http://127.0.0.1:8888", "cannot use Pocket ID with web.bb_origin"},
+		{"trust loopback", "allowed_hosts: [board.example.test]", "allowed_hosts: [board.example.test]\n  trust_loopback: true", "cannot use Pocket ID with web.trust_loopback"},
 		{"switch to a restricted board", h.tasksDir, restrictedDir, "cannot use Pocket ID with restricted authority"},
 		{"resolve symlink before parent component", h.tasksDir, root + "/link/../board", "cannot use Pocket ID with restricted authority"},
 		{"unverifiable board authority", h.tasksDir, unverifiableDir, "cannot verify Pocket ID board authority"},

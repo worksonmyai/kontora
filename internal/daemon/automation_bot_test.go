@@ -100,7 +100,7 @@ func TestAutomationBotRunUsesFrozenContextAndScopedEnv(t *testing.T) {
 }
 
 func TestAutomationFailedPreparationDoesNotReplaceWork(t *testing.T) {
-	for _, failure := range []string{"launch", "bot snapshot", "bot listener"} {
+	for _, failure := range []string{"launch", "bot snapshot", "bot listener", "bot with trusted loopback"} {
 		t.Run(failure, func(t *testing.T) {
 			_, d, def, cfg := frozenAutomationFixture(t, "repo")
 			spec := def.Spec
@@ -127,6 +127,13 @@ func TestAutomationFailedPreparationDoesNotReplaceWork(t *testing.T) {
 				cfg.Bots = map[string]config.BotProfile{"scout": {Name: "Scout"}}
 				spec.BotID = "scout"
 				want = "bot tools require a running web listener"
+			case "bot with trusted loopback":
+				cfg.Bots = map[string]config.BotProfile{"scout": {Name: "Scout"}}
+				cfg.Web.TrustLoopback = true
+				d.webToken = "web-token-not-for-bots"
+				d.webAddr.Store(new("127.0.0.1:8943"))
+				spec.BotID = "scout"
+				want = "bots cannot run with web.trust_loopback"
 			default:
 				d.agentLookup = func(string) (string, error) { return "", errors.New(want) }
 			}

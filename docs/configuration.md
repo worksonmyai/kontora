@@ -212,6 +212,31 @@ for setup and shell access requirements.
 - Both ends must use the same token for one direction. Use a different token
   for each direction of each connection. Never reuse a web login token.
 
+### Remote plugin access
+
+Set `remote_access.clients[].plugin_access` on the ticket owner. The setting
+applies to every operator on that client board. It controls only the plugin
+API. Even with `off`, the client can start agents and use writable terminals.
+
+| Value | What the client can do |
+|-------|------------------------|
+| `off` (default) | No plugin access. Existing connections keep their ticket access. |
+| `views` | Read package versions and status, display ticket views and receive plugin updates. The owner removes command controls. |
+| `commands` | Everything in `views`, plus all ticket commands and their receipts for this client. |
+
+There is no per-command allowlist. Ticket scope selects the initial target.
+It does not limit the plugin's [grants](#plugin-grants). A command can change
+other tickets, release a workflow wait, start an automation or call a provider
+if its grants permit it.
+
+[Upgrade both daemons](remote.md#use-studios-plugins-on-macbook) and all
+clients that read the owner's config before adding the field. Edit the file
+on disk and restart the owner after each change. Keep `remote_access.id` and
+the client's `name` stable. The owner uses both to separate
+[command receipts](remote.md#recover-a-plugin-command). Never reuse a client's
+name for another client. Changing
+`commands` to `views` or `off` also revokes access to earlier receipts.
+
 ## Bots
 
 Open **Bots** on the board to create a specialist. On a phone, find **Bots** under **More**.

@@ -57,6 +57,8 @@ func (d *Daemon) PluginView(ctx context.Context, req pluginwire.ViewRequest) (pl
 		tickets:    strings.Join(req.Tickets, "\x00"),
 		readsBoard: len(req.Tickets) == 0 && slices.Contains(p.Grants, "tickets.read"),
 	}
+	// Cache the fully bound local view. Peer access and negotiated features
+	// apply to a copy of the result, never to the shared projection.
 	model, err := d.pluginViews.load(ctx, key, func() (pluginwire.ViewResponse, error) {
 		return d.projectView(ctx, desc, req.Tickets, p, catalog.Commands)
 	})
@@ -70,19 +72,17 @@ func (d *Daemon) PluginView(ctx context.Context, req pluginwire.ViewRequest) (pl
 }
 
 func validateViewTargets(kind string, ids []string) error {
-	switch kind {
-	case "card_badge":
-		if len(ids) == 0 || len(ids) > 100 {
-			return invalidPluginRead("a card badge requires 1 to 100 visible tickets")
-		}
-	case "ticket_panel", "ticket_tab", "workflow_evidence":
-		if len(ids) != 1 {
-			return invalidPluginRead("a ticket view requires one ticket")
-		}
-	default:
+	switch {
+	case !pluginwire.TicketView(kind):
 		if len(ids) != 0 {
 			return invalidPluginRead("a board view cannot target individual tickets")
 		}
+	case kind == "card_badge":
+		if len(ids) == 0 || len(ids) > 100 {
+			return invalidPluginRead("a card badge requires 1 to 100 visible tickets")
+		}
+	case len(ids) != 1:
+		return invalidPluginRead("a ticket view requires one ticket")
 	}
 	valid := func(id string) bool { return len(id) <= 255 && ticket.IsSafeID(id) }
 	if pluginwire.CheckList("tickets", ids, valid) != nil {

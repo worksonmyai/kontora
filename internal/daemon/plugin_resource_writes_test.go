@@ -275,6 +275,87 @@ func TestPluginWriteWorkflowRelease(t *testing.T) {
 	require.Equal(t, ticket.StatusDone, after.Status)
 	require.Len(t, after.GraphState.WaitHistory, 1)
 	require.Equal(t, "plugin:reviewer", after.GraphState.WaitHistory[0].Receipt.Operator)
+	require.Equal(t, "plugin:reviewer:release", after.GraphState.WaitHistory[0].Receipt.RequestID)
+}
+
+func TestPluginPeerWorkflowReleaseIDs(t *testing.T) {
+	f := workflowEventFixture(t, "human", true)
+	other := f.tkt.Clone()
+	require.NoError(t, other.SetField("id", "tst-second"))
+	path := f.h.taskPath(other.ID + ".md")
+	saveWorkflowWaitTestTicket(t, path, other)
+	f.d.installTicketLocked(other.ID, newTicketState(other, path))
+	loadPeerCommandPlugin(t, f.d, `
+return k.plugin{name='ci',api_version=2,permissions={'workflows.release'},commands={
+ {id='release',label='Release',scope='ticket',run=function(i)
+   k.workflows.release{id=i.ticket_id,source=i.source,revision=i.revision,request_id='literal',
+     execution_id='execution-release',wait_id='wait-release',reason='Reviewed'}
+   return {}
+ end}
+}}`, "workflows.release")
+	base := startPluginCommandPeer(t, f.d)
+	var ids []string
+	for _, tc := range []struct{ client, ticket string }{{"first", f.tkt.ID}, {"second", other.ID}} {
+		catalog, err := f.d.PluginCatalog(t.Context(), tc.ticket)
+		require.NoError(t, err)
+		req := pluginwire.CommandRequest{Command: "ci/release", Board: catalog.Board, Source: "primary", Ticket: tc.ticket, Revision: catalog.Revision, TargetRevision: catalog.TargetRevision, RequestID: "shared"}
+		out := runPeerPluginCommand(t, base, tc.client, req)
+		require.Equal(t, "complete", out.Status, "%v", out.Error)
+		after := f.h.readTask(tc.ticket + ".md")
+		require.Len(t, after.GraphState.WaitHistory, 1)
+		receipt := after.GraphState.WaitHistory[0].Receipt
+		require.Equal(t, "plugin:ci", receipt.Operator)
+		require.NotEqual(t, "plugin:ci:literal", receipt.RequestID)
+		ids = append(ids, receipt.RequestID)
+	}
+	require.NotEqual(t, ids[0], ids[1])
+}
+
+func TestPluginPeerAutomationStartIDs(t *testing.T) {
+	h, d, def, _ := automationFixture(t)
+	seedPluginEventTicket(h, d, "tst-start", h.taskMD("tst-start", "open", "one-stage"))
+	loadPeerCommandPlugin(t, d, fmt.Sprintf(`
+return k.plugin{name='ci',api_version=2,permissions={'automations.run'},commands={
+ {id='start',label='Start',scope='ticket',result={{name='invocation',type='string'},{name='key',type='string'}},
+ run=function(i)
+   local r=k.automations.run{id=%q,source=i.source,revision='%d',request_id='literal'}
+   return {invocation=r.invocation_id,key=i.request_id}
+ end}
+}}`, def.ID, def.Revision), "automations.run")
+	base := startPluginCommandPeer(t, d)
+	catalog, err := d.PluginCatalog(t.Context(), "tst-start")
+	require.NoError(t, err)
+	req := pluginwire.CommandRequest{Command: "ci/start", Board: catalog.Board, Source: "primary", Ticket: "tst-start", Revision: catalog.Revision, TargetRevision: catalog.TargetRevision, RequestID: "shared"}
+	type result struct{ Invocation, Key string }
+	decode := func(out pluginwire.CommandResponse) result {
+		t.Helper()
+		require.Equal(t, "complete", out.Status, "%v", out.Error)
+		require.Equal(t, req.RequestID, out.RequestID)
+		var r result
+		require.NoError(t, json.Unmarshal(out.Result, &r))
+		require.NotEmpty(t, r.Invocation)
+		require.NotEmpty(t, r.Key)
+		return r
+	}
+	local, err := d.RunPlugin(t.Context(), req)
+	require.NoError(t, err)
+	original := decode(local)
+	require.Equal(t, req.RequestID, original.Key)
+	first := decode(runPeerPluginCommand(t, base, "first", req))
+	second := decode(runPeerPluginCommand(t, base, "second", req))
+	require.NotEqual(t, first.Key, second.Key)
+	require.NotEqual(t, first.Invocation, second.Invocation)
+	require.NotEqual(t, original.Invocation, first.Invocation)
+	require.NotEqual(t, original.Invocation, second.Invocation)
+
+	// A new command from the same caller still replays the literal resource ID.
+	req.RequestID = "another"
+	retried := decode(runPeerPluginCommand(t, base, "first", req))
+	require.Equal(t, first.Invocation, retried.Invocation)
+	require.NotEqual(t, first.Key, retried.Key)
+	runs, err := d.AutomationRuns(def.ID)
+	require.NoError(t, err)
+	require.Len(t, runs, 3)
 }
 
 func TestPluginWriteAutomationRunAndStop(t *testing.T) {

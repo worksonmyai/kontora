@@ -1,8 +1,11 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -12,9 +15,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/runoutput"
 	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/web"
 )
 
 func newViewDaemon(t *testing.T, grants string) (*Daemon, pluginwire.ViewRequest) {
@@ -91,6 +96,85 @@ return k.plugin{
 	catalog, err := d.PluginCatalog(t.Context(), "")
 	require.NoError(t, err)
 	return d, pluginwire.ViewRequest{Board: catalog.Board, Source: "primary", Revision: catalog.Revision}
+}
+
+func newPeerViewClient(t *testing.T, d *Daemon, board string) func(string, pluginwire.ViewRequest, int) pluginwire.ViewResponse {
+	t.Helper()
+	access := config.RemoteAccess{ID: board}
+	for _, level := range []string{"views", "commands"} {
+		path := filepath.Join(t.TempDir(), "token")
+		require.NoError(t, os.WriteFile(path, []byte(level), 0o600))
+		access.Clients = append(access.Clients, config.RemoteClient{Name: level, TokenFile: path, PluginAccess: level})
+	}
+	srv, err := web.New(d, d.broker, "127.0.0.1", 0, "local", nil, d.tmuxSession, testLogger(t), web.WithPeers(access, nil))
+	require.NoError(t, err)
+	require.NoError(t, srv.Start())
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+	return func(level string, view pluginwire.ViewRequest, status int) pluginwire.ViewResponse {
+		t.Helper()
+		data, err := json.Marshal(view)
+		require.NoError(t, err)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+srv.Addr()+"/api/peer/v1/plugins/view", bytes.NewReader(data))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Kontora-Board", board)
+		req.Header.Set("Authorization", "Bearer "+level)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		require.Equal(t, status, resp.StatusCode)
+		var result pluginwire.ViewResponse
+		if status == http.StatusOK {
+			require.NoError(t, json.NewDecoder(resp.Body).Decode(&result))
+		}
+		return result
+	}
+}
+
+func TestPluginViewPeerOwnersAndLocalCache(t *testing.T) {
+	first, a := newViewDaemon(t, "tickets.read, runs.read")
+	second, b := newViewDaemon(t, "tickets.read, runs.read")
+	second.tickets["a"].ticket.History[0].Outputs.Commit.SHA = "def"
+	second.installTicketLocked("a", second.tickets["a"])
+	one := newPeerViewClient(t, first, "one")
+	two := newPeerViewClient(t, second, "two")
+	a.View, a.Tickets = "ci/panel", []string{"a"}
+	b.View, b.Tickets = a.View, a.Tickets
+
+	invalid := a
+	invalid.View = "ci/queue"
+	one("commands", invalid, http.StatusForbidden)
+	invalid.Tickets = nil
+	one("views", invalid, http.StatusForbidden)
+	invalid = a
+	invalid.Tickets = []string{"a", "b"}
+	one("commands", invalid, http.StatusBadRequest)
+	two("commands", a, http.StatusConflict)
+	require.Zero(t, first.ListPlugins()[0].Calls)
+	require.Zero(t, second.ListPlugins()[0].Calls)
+
+	// A read-only miss must still populate the cache with the local controls.
+	readOnly := one("views", a, http.StatusOK)
+	require.Equal(t, pluginwire.ViewResponse{Components: []pluginwire.Component{}}, readOnly)
+	other := two("commands", b, http.StatusOK)
+	got := one("commands", a, http.StatusOK)
+	for _, tc := range []struct {
+		d     *Daemon
+		req   pluginwire.ViewRequest
+		model pluginwire.ViewResponse
+		label string
+	}{
+		{first, a, got, "abc none"},
+		{second, b, other, "def none"},
+	} {
+		require.Equal(t, []pluginwire.Component{{Type: "button", Label: tc.label, Command: "ci/refresh", Ticket: "a"}}, tc.model.Components)
+		require.Equal(t, map[string]string{"a": pluginTicketRevision(tc.d.tickets["a"].ticket)}, tc.model.TargetRevisions)
+		local, err := tc.d.PluginView(t.Context(), tc.req)
+		require.NoError(t, err)
+		require.Equal(t, tc.model, local)
+		require.EqualValues(t, 1, tc.d.ListPlugins()[0].Calls)
+	}
+	require.NotEqual(t, got.TargetRevisions["a"], other.TargetRevisions["a"])
 }
 
 func TestPluginViewBatchesCardsAndInvalidatesCache(t *testing.T) {

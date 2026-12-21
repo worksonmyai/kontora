@@ -140,6 +140,20 @@ func TestSSEPluginStateLiveAndReplay(t *testing.T) {
 	require.Equal(t, replay, readSSEFrames(t, b, "?after="+start, "", 2, nil))
 }
 
+func TestSSEServerTicketInvalidationLiveAndReplay(t *testing.T) {
+	b := NewSSEBroker()
+	start := b.cursor()
+	const event = "server_ticket_invalidated"
+	const data = `{"source":"server-studio","id":"epc-a"}`
+	got := readSSEFrames(t, b, "", "", 1, func(n int) {
+		if n == 0 {
+			b.Broadcast(TicketEvent{Type: event, Ticket: TicketInfo{Source: "server-studio", ID: "epc-a", Title: "Private"}})
+		}
+	})
+	require.Equal(t, "event: "+event+"\ndata: "+data+"\n\n", got)
+	require.Equal(t, wantSSEFrame(event, data, b.cursor()), readSSEFrames(t, b, "?after="+start, "", 1, nil))
+}
+
 func TestSSEReplayIdleReaders(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := NewSSEBroker()

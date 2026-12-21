@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -42,8 +43,27 @@ func (s Spec) PackageIdentity() string {
 func (r *Registry) Interactive() []InteractivePlugin {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	out := make([]InteractivePlugin, 0, len(r.entries))
-	for _, name := range slices.Sorted(maps.Keys(r.entries)) {
+	return r.interactiveLocked(slices.Sorted(maps.Keys(r.entries)))
+}
+
+// InteractiveCatalog reads commands and active package versions under the same lock.
+// The package list also includes plugins that use API 1.
+func (r *Registry) InteractiveCatalog() ([]InteractivePlugin, []pluginwire.PeerPackage) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	names := slices.Sorted(maps.Keys(r.entries))
+	packages := make([]pluginwire.PeerPackage, 0, len(names))
+	for _, name := range names {
+		packages = append(packages, pluginwire.PeerPackage{
+			Name: name, Version: r.entries[name].identity.Version, Status: cmp.Or(r.failures[name].State, "loaded"),
+		})
+	}
+	return r.interactiveLocked(names), packages
+}
+
+func (r *Registry) interactiveLocked(names []string) []InteractivePlugin {
+	out := make([]InteractivePlugin, 0, len(names))
+	for _, name := range names {
 		e := r.entries[name]
 		if e.Descriptor.APIVersion != 2 {
 			continue

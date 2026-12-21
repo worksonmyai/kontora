@@ -122,6 +122,14 @@ func (d *Daemon) publishRemoteChanges(source web.TicketSourceInfo, board map[str
 			d.broker.Broadcast(web.TicketEvent{Type: "secondary_ticket_deleted", Ticket: card})
 		}
 	}
+	// Browsers can cache plugin panels for passive epics even though neither snapshot includes a card.
+	for id := range changes.Tickets {
+		_, visible := board[id]
+		_, wasVisible := old.board[id]
+		if id != "" && !visible && !wasVisible {
+			d.broker.Broadcast(web.TicketEvent{Type: "server_ticket_invalidated", Ticket: web.TicketInfo{Source: source.ID, ID: id}})
+		}
+	}
 }
 
 func (d *Daemon) startRemoteServers(srv *web.Server, servers []config.RemoteServer) func() {
@@ -134,6 +142,24 @@ func (d *Daemon) startRemoteServers(srv *web.Server, servers []config.RemoteServ
 		retry := d.remote[source.ID].retry
 		d.remoteMu.Unlock()
 		client := srv.Peer(source.ID)
+		// Plugins may be disabled or unsupported even when cards are live.
+		// Never consume the card worker's retry signal or change its availability.
+		workers.Go(func() {
+			delay := time.Second
+			for ctx.Err() == nil {
+				started := time.Now()
+				client.WatchPlugins(ctx, d.broker.Broadcast)
+				if time.Since(started) >= 30*time.Second {
+					delay = time.Second
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(delay):
+					delay = min(delay*2, 30*time.Second)
+				}
+			}
+		})
 		workers.Go(func() {
 			delay := time.Second
 			for ctx.Err() == nil {

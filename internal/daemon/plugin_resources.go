@@ -37,8 +37,13 @@ func (h *pluginHost) Resource(ctx context.Context, op string, input json.RawMess
 	if err := json.Unmarshal(input, &ids); err != nil {
 		return nil, &pluginwire.ResourceError{Code: "invalid", Message: "expected a request object"}
 	}
+	// A plugin can supply a literal request ID instead of the command ID.
+	scope, err := h.d.pluginPeerScope(ctx)
+	if err != nil {
+		return nil, err
+	}
 	store := h.d.pluginReceipts()
-	namespace := "resource:" + h.name
+	namespace := scope + "resource:" + h.name
 	record, fresh, err := store.Begin(namespace, ids.RequestID, op, input)
 	if err != nil {
 		return nil, resourceFailure(err)
@@ -52,7 +57,7 @@ func (h *pluginHost) Resource(ctx context.Context, op string, input json.RawMess
 		}
 		return record.Result, nil
 	}
-	result, err := h.writeResource(ctx, op, input)
+	result, err := h.writeResource(ctx, op, input, scope)
 	var failure *pluginwire.ResourceError
 	if err != nil {
 		failure = resourceFailure(err)

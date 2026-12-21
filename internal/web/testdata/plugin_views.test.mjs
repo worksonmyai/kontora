@@ -17,7 +17,7 @@ function setup(t, kind, respond) {
     addEventListener(name, fn) { handlers.set(name, fn); }
     close() {}
   };
-  const emit = (type, id) => handlers.get(type)({ data: JSON.stringify(type === 'plugins_updated' ? id : { id }) });
+  const emit = (type, data) => handlers.get(type)({ data: JSON.stringify(typeof data === 'string' ? { id: data } : data) });
   const calls = [];
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     const body = init.body && JSON.parse(init.body);
@@ -149,6 +149,85 @@ test('a stream gap disables new commands but not receipt lookup', async t => {
   await app.pluginCheckCommand();
   assert.equal(app.pluginDialog.status, 'complete');
   assert.deepEqual(calls.map(c => c.url), ['/api/plugins/run', '/api/plugins/requests/' + id]);
+});
+
+for (const retry of ['state update', 'board refresh']) {
+  test(`${retry} restores a failed peer catalog without closing a local card menu`, async t => {
+    const source = 'server-studio';
+    const { app, emit, calls } = setup(t, 'ticket_panel', (n, ids, url) => {
+      if (n === 1) return Response.json({ error: 'Unavailable' }, { status: 503 });
+      if (url.endsWith('catalog')) return Response.json({ ...app.pluginCatalog, connected: true,
+        protocol: 1, operations: ['catalog', 'view', 'events'] });
+      return text('Studio result');
+    });
+    app.ticketSources = [{ id: source, name: 'Studio', kind: 'server', available: true }];
+    app.selectedTicket = { id: 'a', source };
+    app._openMenuId = 'a';
+    app._closeCardMenu = () => { app._openMenuId = null; };
+    app.pluginSourcesChanged();
+    await setImmediate();
+    assert.match(app.pluginPackageStatus(), /Studio.*Unavailable/);
+    if (retry === 'state update') emit('server_plugins_updated', { source, change: changes.state });
+    else app.pluginInvalidate(80);
+    t.mock.timers.tick(80);
+    await setImmediate();
+    assert.match(app.pluginMarkup('ticket'), /Studio result/);
+    assert.equal(calls.filter(c => c.url.endsWith('/catalog')).length, 2);
+    assert.equal(app._openMenuId, 'a');
+    app._openMenuId = app.ticketKey(app.selectedTicket);
+    emit('server_plugins_disconnected', { source });
+    assert.equal(app._openMenuId, null);
+  });
+}
+
+test('peer updates preserve local drafts and discard reads across stream gaps and deletions', async t => {
+  const source = 'server-studio';
+  const held = Promise.withResolvers();
+  const peer = { connected: true, protocol: 1, operations: ['catalog', 'view', 'events'], board: 'studio', revision: 'r1',
+    views: ['ci', 'docs'].map(name => ({ id: name + '/panel', kind: 'ticket_panel', label: name })) };
+  let reads = 0;
+  const { app, emit, calls } = setup(t, 'ticket_panel', (_, ids, url) => {
+    if (url.endsWith('catalog')) return Response.json(peer);
+    if (url === '/api/plugins/view') return text('local');
+    return ++reads === 3 ? held.promise : text('studio ' + reads);
+  });
+  app.ticketSources = [{ id: source, kind: 'server', available: true }];
+  app.selectedTicket = { id: 'a', source };
+  app.pluginSourcesChanged();
+  await setImmediate();
+  const tick = async () => { t.mock.timers.tick(80); await setImmediate(); };
+  for (let i = 0; i < 4; i++) emit('server_plugins_updated', { source, change: changes.state });
+  await tick();
+  assert.equal(reads, 3);
+  emit('server_plugins_disconnected', { source });
+  assert.equal(calls.at(-1).signal.aborted, true);
+  assert.equal(app.pluginPeers[source].pluginReady, false);
+  emit('server_plugins_connected', { source });
+  await tick();
+  held.resolve(text('obsolete'));
+  await setImmediate();
+  assert.match(app.pluginMarkup('ticket'), /studio 4/);
+  assert.equal(app.pluginPeers[source].pluginReady, true);
+  app.selectedTicket = { id: 'a' };
+  await app.pluginSync();
+  app.pluginCatalog.commands = [{ id: 'ci/retry', scope: 'board', fields: [{ name: 'branch', type: 'string' }] }];
+  await app.pluginOpenCommand('ci/retry');
+  app.pluginDialog.fields[0].input = 'draft';
+  emit('server_plugins_updated', { source, change: changes.state });
+  emit('server_plugins_updated', { source, change: {} });
+  await tick();
+  assert.equal(app.pluginDialog.fields[0].input, 'draft');
+  assert.equal(calls.filter(c => c.url.startsWith('/api/plugins/')).length, 1);
+  app.pluginCloseCommand();
+  app.selectedTicket = { id: 'a', source };
+  await app.pluginSync();
+  app.selectedTicket = null;
+  await app.pluginSync();
+  Object.assign(app, { _markTicketRelationsDirty() {}, deleteSecondaryTicket() {}, _flushTicketRelations() {}, scheduleBoardActivityRefresh() {} });
+  emit('secondary_ticket_deleted', { id: 'a', source });
+  app.selectedTicket = { id: 'a', source };
+  await app.pluginSync();
+  assert.equal(reads, 9);
 });
 
 test('ticket events evict a hidden panel without cancelling the selected ticket', async t => {

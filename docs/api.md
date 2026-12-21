@@ -297,7 +297,8 @@ the board's exact `Origin`.
 These routes send `Cache-Control: no-store`. The `run`, `view`, `redeliver` and `resolve-delivery`
 POSTs accept up to 512 KiB of JSON (`413` above that). Unknown fields, duplicate
 keys and unexpected parameters return `400`. Commands and views require
-`source: "primary"` (`403` for another source).
+`source: "primary"` (`403` for another source). For a connected server, use
+[remote plugin routes](#remote-plugins) and keep `source: "primary"` in the body.
 
 #### Plugin diagnostics
 
@@ -779,7 +780,8 @@ and query parameters as on the owner's board. The owner checks each operation.
 | `POST` | `tickets/{id}/review-complete` | Send the inspected revision for [review completion](#review-completion). On `409`, inspect the new outcome. |
 
 [Note edits and reactions](#notes) also use the same paths relative to this
-prefix. Folder routes, Claim and bulk actions are unavailable here.
+prefix. [Remote plugins](#remote-plugins) require separate access. Folder
+routes, Claim and bulk actions are unavailable here.
 Only `review-complete` can finish Human review on a server. The owner rejects
 `move` to Done and `skip` on the last stage while the ticket is in Human review.
 
@@ -804,6 +806,71 @@ The cards endpoint returns an array of primary cards only. Read it again after
 reconnecting and on each event. For example, `data: {"tickets":{"abc":true,"def":false},"config":true}`
 means `abc` and `def` changed, the terminal for `abc` is ready and the owner
 reloaded its settings. Refresh open details even when the cards look unchanged.
+
+#### Remote plugins
+
+Operators use `/api/servers/{source}/plugins/` with the current board's
+credentials. Daemons use `/api/peer/v1/plugins/` with [peer credentials](#peer-api).
+The owner checks the authenticated client's [plugin access](configuration.md#remote-plugin-access)
+on each request. The default is `off`. Upgrade both daemons before enabling access.
+
+| Method | Path under either prefix | Minimum access |
+|--------|--------------------------|----------------|
+| `GET` | `catalog` or `catalog?ticket=ID` | `views` |
+| `POST` | `view` | `views` |
+| `GET` | `events` | `views` |
+| `POST` | `run` | `commands` |
+| `GET` | `requests/{id}?board=<board>` | `commands` |
+
+Keep these identifiers separate:
+
+- `{source}` selects a directly configured server, for example `server-studio`.
+  The daemon sends `X-Kontora-Board: studio` to that owner.
+- `board` is the opaque value from that owner's plugin catalog. Copy it into
+  both POST bodies. For receipt lookup, URL-encode the original `board` as a
+  required query parameter. Omit it on local `GET /api/plugins/requests/{id}`.
+- `source` in both bodies must be `"primary"`. The ticket must belong to the
+  owner. You cannot target a folder or another server through the owner.
+
+The catalog includes `protocol: 1`, `operations`, `features`, `packages`
+(`name`, `version`, `status`), `board`, `revision`, `views` and `commands`.
+Offer commands only if `operations` includes `run` and `requests`.
+With `commands` access, `?ticket=ID` also returns `target_revision`.
+The owner omits settings forms, grants, logs and raw errors. An incompatible
+catalog disables plugins only for that server.
+
+Use the [view body](#plugin-views) for `card_badge`, `ticket_panel`,
+`ticket_tab` and `workflow_evidence` only. Batch badges by owner, up to 100
+IDs per request. On catalog and view reads, only daemons send
+`X-Kontora-View-Features`. The header lists optional features separated by
+commas. Without the header, the owner uses only the baseline components.
+This version has no optional features (`features: []`). The owner removes
+unavailable controls and their bindings. With `views`, no command controls remain.
+
+Use the [ticket command body and receipt format](#plugin-commands) unchanged.
+For a view command, keep the exact `target_revisions[ticket]` from that view.
+The owner checks ticket scope and revisions before admission and again after
+waiting for the plugin. On conflict, refresh the view and ask for confirmation
+again. The owner limits execution to one minute. For `run`, the connecting
+daemon waits up to 75 seconds and the browser waits up to 85 seconds.
+
+Before sending, save the source, plugin board, ticket, command and `request_id`.
+Do not save the arguments. If the reply is missing or invalid, look up the original
+request on the same source. Never replay `run` automatically or try the local
+route. The owner separates receipts and downstream writes by `remote_access.id`,
+plugin board and authenticated client name. The response keeps the original `request_id`.
+
+Lookup still works after plugin removal, but requires current `commands` access.
+See [Check status](remote.md#recover-a-plugin-command) for browser recovery.
+
+The connecting daemon subscribes to `GET /api/peer/v1/plugins/events`
+separately from card events. Each `data` frame contains a [plugin change](#ticket-event-stream)
+from the owner. The owner never forwards changes from another server.
+
+On `GET /api/servers/{source}/plugins/catalog`, `connected` reports whether
+the daemon had that subscription when it started the read. Card updates can
+continue with `connected: false`. Disable commands until the stream reconnects
+and you refresh the catalog and visible views.
 
 ### Secondary ticket sources
 
@@ -1851,6 +1918,20 @@ the event. Pass the owner and change to `pluginRefresh(owner, change)` in the
 web client or `refreshPlugins(owner, change)` in the TUI. The local adapters
 use `primary`. Go clients read `TicketEvent.PluginChange` (`pluginwire.PluginChange`),
 not `TicketEvent.Ticket`. When combining events, keep every changed instance.
+
+For [remote plugins](#remote-plugins), the connecting daemon adds `source`
+from the configured connection. For example, `server_plugins_updated` can contain
+`{"source":"server-studio","change":{"kind":"state","plugin":"forge"}}`.
+Refresh only Studio's `forge` views. An empty `change` refreshes Studio's
+catalog and views. `server_plugins_disconnected` and `server_plugins_connected`
+use the same envelope with `change: {}`. For server ticket edits and deletions,
+use `(source, id)` from the secondary ticket events even if the catalog did not
+change. Folder events do not affect plugin views.
+
+If a changed server ticket had no card before or after the change, the daemon
+sends `server_ticket_invalidated` with only `source` and `id`. For example,
+a passive epic can have an open panel without a card. Refresh the matching
+detail and plugin views without adding a card.
 
 Ticket update events omit `body`, `description`, and `description_tail`.
 Fetch `GET /api/tickets/{id}` for primary detail, `GET /api/sources/{source}/tickets/{id}`

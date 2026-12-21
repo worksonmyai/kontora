@@ -493,7 +493,8 @@ func TestPocketIDWebSocketAdmission(t *testing.T) {
 		sessions: map[string]time.Time{"session": time.Now().Add(time.Hour)}}
 	srv := pocketTestServer(t, svc, p)
 	owner := pocketTestServer(t, svc, p)
-	owner.boardID, owner.peerTokens = "studio", []string{"secret-peer"}
+	access := config.RemoteAccess{ID: "studio", Clients: []config.RemoteClient{{Name: "laptop", TokenFile: peerTokenFile(t, "secret-peer")}}}
+	require.NoError(t, WithPeers(access, nil)(owner))
 	studio := httptest.NewServer(owner.httpSrv.Handler)
 	t.Cleanup(studio.Close)
 	srv.peers = peerBoard(t, studio.URL, &mockService{}).peers

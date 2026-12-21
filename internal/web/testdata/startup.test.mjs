@@ -1047,7 +1047,8 @@ for (const [view, width] of [['desktop', 1200], ['phone-home', 390]]) {
     assert.deepEqual(inputCounts(), [0, 0, 0]);
     assert.equal(remote(), undefined);
     assert.equal(app.sourceTicketById(card.id, {}).title, 'Primary');
-    assert.ok(!h.requests.some(url => /^\/api\/(sources|servers)\//.test(url)));
+    const direct = h.requests.filter(url => /^\/api\/(sources|servers)\//.test(url));
+    assert.deepEqual([...new Set(direct)], ['/api/servers/server-studio/plugins/catalog']);
   });
 }
 
@@ -1111,6 +1112,48 @@ test('New refreshes recovered servers and terminal readiness uses the source-qua
   h.streams[0].emit('terminal_ready', { id: 'same', source: server.id });
   h.streams[0].emit('terminal_ready', { id: 'same' });
   assert.deepEqual(keys, ['server-studio/same', 'same']);
+});
+
+test('a remote epic change refreshes its open or cached panel without adding a card', async () => {
+  const source = 'server-studio';
+  const base = `/api/servers/${source}`;
+  const epic = { source, id: 'kon-1', kind: 'epic', status: 'open', title: 'First brief' };
+  const view = { id: 'example/brief', kind: 'ticket_panel', label: 'Brief' };
+  const h = harness({ read(url) {
+    if (url === CATALOG) return json({ board: 'primary', revision: 'r1', views: [view] });
+    if (url === '/api/plugins/view') return json({ components: [{ type: 'text', text: 'Local brief' }] });
+    if (url === `${base}/plugins/catalog`) return json({ board: 'studio', revision: 'r1', views: [view],
+      protocol: 1, connected: true, operations: ['catalog', 'view', 'events'] });
+    if (url === `${base}/plugins/view`) return json({ components: [{ type: 'text', text: epic.title }] });
+    if (url === `${base}/tickets/${epic.id}`) return json(epic);
+  } });
+  h.sources.push({ id: source, kind: 'server', name: 'Studio', available: true });
+  await openStartup(h);
+  await h.flushWork();
+  const select = async ticket => {
+    h.state.selectedTicket = { ...ticket };
+    await h.state.pluginSync();
+    return h.state.pluginMarkup('ticket');
+  };
+  const invalidate = () => h.streams[0].emit('server_ticket_invalidated', { source, id: epic.id });
+  assert.match(await select(epic), /First brief/);
+  assert.match(await select(h.tickets.get(epic.id)), /Local brief/);
+  const before = h.requests.length;
+  epic.title = 'Second brief';
+  invalidate();
+  await h.flushWork();
+  assert.deepEqual(h.requests.slice(before), []);
+  assert.match(h.state.pluginMarkup('ticket'), /Local brief/);
+  assert.match(await select(epic), /Second brief/);
+  epic.title = 'Third brief';
+  invalidate();
+  await h.flushWork();
+  assert.match(h.state.pluginMarkup('ticket'), /Third brief/);
+  assert.equal(h.state.selectedTicket.title, 'Third brief');
+  assert.equal(h.count(`${base}/plugins/catalog`), 1);
+  assert.equal(h.count(`${base}/plugins/view`), 3);
+  assert.deepEqual(ids(h.state.secondaryTickets), ['sec-1']);
+  assert.equal(h.state.tickets[0].title, 'Primary');
 });
 
 test('retry from an offline server detail requests only its source without loading board windows', async () => {

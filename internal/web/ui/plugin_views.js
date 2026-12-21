@@ -104,8 +104,12 @@ export function viewCommand(app, view, model, id, ticket) {
   if (!model || model.error || !allowed(view, id)) return null;
   const targets = model.controls.get(id);
   if (!targets && !implicitActions(view)) return null;
-  const command = app.pluginCatalog?.commands?.find(c => c.id === id);
-  if (command?.scope === 'board') return { command, view };
+  const remote = model.owner && model.owner !== 'primary';
+  if (remote && (!ticketKinds.includes(view.kind) || app.currentView !== 'board' ||
+      app.selectedTicket?.source !== model.owner || app.selectedTicket.id !== ticket)) return null;
+  const commands = remote ? app.pluginCommands(app.selectedTicket) : app.pluginCatalog?.commands;
+  const command = commands?.find(c => c.id === id);
+  if (!remote && command?.scope === 'board') return { command, view };
   if (command?.scope !== 'ticket') return null;
   if (view.kind === 'queue') {
     if (ticket && ticket !== app.pluginQueueID) return null;
@@ -116,7 +120,7 @@ export function viewCommand(app, view, model, id, ticket) {
   const targetRevision = model.targetRevisions.get(ticket);
   if (!ticket || !validTargetRevision(targetRevision)) return null;
   const target = ticket === app.selectedTicket?.id && app.currentView === 'board' ? app.selectedTicket : { id: ticket };
-  return !app.isSecondary(target) && app.ticketCanControl(target) ? { command, view, target, targetRevision } : null;
+  return (remote || !app.isSecondary(target)) && app.ticketCanControl(target) ? { command, view, target, targetRevision } : null;
 }
 
 export function projectionMarkup(app, view, model) {
@@ -125,6 +129,7 @@ export function projectionMarkup(app, view, model) {
     const binding = viewCommand(app, view, model, id, ticket);
     if (!binding) return '';
     const target = binding.target?.id || '';
+    if (label && binding.target && app.isServer(binding.target)) label += ' on ' + app.sourceName(binding.target);
     return `<button type="button" class="${controlClass}" data-plugin-command="${esc(id)}" data-target="${esc(target)}">${esc(label || binding.command.label)}</button>`;
   };
   const render = c => {

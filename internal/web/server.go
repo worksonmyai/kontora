@@ -45,11 +45,12 @@ type Server struct {
 	bbFrame      bbFrame
 	pocketID     *PocketID
 	version      string
-	boardID      string
-	peerTokens   []string
-	peers        map[string]*PeerClient
-	peerStop     context.Context
-	stopPeers    context.CancelFunc
+
+	boardID         string
+	peerCredentials []peerCredential
+	peers           map[string]*PeerClient
+	peerStop        context.Context
+	stopPeers       context.CancelFunc
 
 	// browserSessionKey is per server, so a browser credential is not a shared
 	// API token or a credential for another daemon. Cookies still span ports.
@@ -155,6 +156,7 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	s.peerStop, s.stopPeers = context.WithCancel(context.Background())
 	mux.HandleFunc("GET /api/servers/{source}/tickets", s.handleRemoteCards)
 	s.registerPeerOperations(mux, false)
+	s.registerPeerPluginRoutes(mux, false)
 	s.registerAutomationRoutes(mux)
 	s.registerBotRoutes(mux)
 	mux.HandleFunc("POST /api/bootstrap", s.handleBootstrap)

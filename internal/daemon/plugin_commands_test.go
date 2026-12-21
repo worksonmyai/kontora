@@ -1,9 +1,12 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -11,8 +14,197 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/configload"
+	"github.com/worksonmyai/kontora/internal/plugin/lua"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
+	"github.com/worksonmyai/kontora/internal/web"
 )
+
+func startPluginCommandPeer(t *testing.T, d *Daemon) string {
+	t.Helper()
+	return startPluginCommandOwner(t, d, "owner")
+}
+
+func startPluginCommandOwner(t *testing.T, svc web.TicketService, owner string) string {
+	t.Helper()
+	access := config.RemoteAccess{ID: owner}
+	for _, name := range []string{"first", "second"} {
+		path := filepath.Join(t.TempDir(), "token")
+		require.NoError(t, os.WriteFile(path, []byte(name), 0o600))
+		access.Clients = append(access.Clients, config.RemoteClient{Name: name, TokenFile: path, PluginAccess: "commands"})
+	}
+	srv, err := web.New(svc, web.NewSSEBroker(), "127.0.0.1", 0, "local", nil, "", testLogger(t), web.WithPeers(access, nil))
+	require.NoError(t, err)
+	require.NoError(t, srv.Start())
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+	return "http://" + srv.Addr() + "/api/peer/v1/plugins/"
+}
+
+func runPeerPluginCommand(t *testing.T, base, client string, req pluginwire.CommandRequest) pluginwire.CommandResponse {
+	t.Helper()
+	api := remoteActionAPI{base: base, token: client}
+	var response pluginwire.CommandResponse
+	api.requestWithHeaders(t, "POST", "run", req, http.Header{"X-Kontora-Board": {"owner"}}, http.StatusOK, &response)
+	return response
+}
+
+func loadPeerCommandPlugin(t *testing.T, d *Daemon, source string, grants ...string) {
+	t.Helper()
+	path := writeHookPlugin(t, t.TempDir(), "ci", source)
+	entry := config.Plugin{Package: path, Grants: grants}
+	cfg := d.config()
+	cfg.Plugins = map[string]config.Plugin{"ci": entry}
+	plugin, err := configload.LoadConfigured(t.Context(), "ci", path, entry, lua.Options{})
+	require.NoError(t, err)
+	stop, err := d.startPlugins(t.Context(), cfg, configload.Plugins{"ci": plugin})
+	require.NoError(t, err)
+	t.Cleanup(stop)
+}
+
+func holdPluginCommand(t *testing.T, d *Daemon, command string) context.CancelFunc {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	r := d.pluginRuntime.Load()
+	held := make(chan struct{})
+	go func() {
+		_, _ = r.Invoke(ctx, "command", command, r.Interactive()[0].Generation, func(ctx context.Context, _ pluginwire.PluginContext) (json.RawMessage, error) {
+			close(held)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		})
+	}()
+	select {
+	case <-held:
+	case <-time.After(4 * time.Second):
+		cancel()
+		t.Fatal("registry busy")
+	}
+	return cancel
+}
+
+func TestPluginPeerCommandOwnerIDs(t *testing.T) {
+	h := newHarness(t)
+	d := h.newDaemon(h.cfg)
+	seedPluginEventTicket(h, d, "tst-check", h.taskMD("tst-check", "open", "one-stage"))
+	loadPeerCommandPlugin(t, d, `
+return k.plugin{name='ci',api_version=2,commands={
+ {id='check',label='Check',scope='ticket',result={{name='key',type='string',required=true}},
+  run=function(i) return {key=i.request_id} end}
+}}`)
+	catalog, err := d.PluginCatalog(t.Context(), "tst-check")
+	require.NoError(t, err)
+	req := pluginwire.CommandRequest{
+		Command: "ci/check", Board: catalog.Board, Source: "primary", Ticket: "tst-check",
+		Revision: catalog.Revision, TargetRevision: catalog.TargetRevision, RequestID: "shared",
+	}
+	// Both servers share a daemon so only the authenticated owner ID differs.
+	var keys []string
+	for _, owner := range []string{"studio", "office"} {
+		api := remoteActionAPI{base: startPluginCommandOwner(t, d, owner), token: "first"}
+		headers := http.Header{"X-Kontora-Board": {owner}}
+		path := "requests/shared?board=" + req.Board
+		api.requestWithHeaders(t, "GET", path, nil, headers, http.StatusNotFound, nil)
+		var result, receipt pluginwire.CommandResponse
+		api.requestWithHeaders(t, "POST", "run", req, headers, http.StatusOK, &result)
+		require.Equal(t, "complete", result.Status, "%v", result.Error)
+		require.Equal(t, req.RequestID, result.RequestID)
+		var value struct{ Key string }
+		require.NoError(t, json.Unmarshal(result.Result, &value))
+		require.NotEmpty(t, value.Key)
+		keys = append(keys, value.Key)
+		api.requestWithHeaders(t, "GET", path, nil, headers, http.StatusOK, &receipt)
+		require.Equal(t, result, receipt)
+	}
+	require.NotEqual(t, keys[0], keys[1])
+}
+
+type reloadAfterCatalog struct{ *Daemon }
+
+func (d reloadAfterCatalog) PluginCatalog(ctx context.Context, id string) (pluginwire.PluginCatalog, error) {
+	catalog, err := d.Daemon.PluginCatalog(ctx, id)
+	d.pluginRuntime.Load().Replace(nil)
+	return catalog, err
+}
+
+func TestPluginPeerCatalogGeneration(t *testing.T) {
+	h := newHarness(t)
+	d := h.newDaemon(h.cfg)
+	loadPeerCommandPlugin(t, d, `
+return k.plugin{name='ci',version='1',api_version=2,commands={
+ {id='check',label='Check',scope='ticket',run=function() return {} end}
+}}`)
+	d.pluginRuntime.Load().ReloadFailed("ci", "", errors.New("bad update"))
+	api := remoteActionAPI{base: startPluginCommandOwner(t, reloadAfterCatalog{d}, "studio"), token: "first"}
+	var catalog pluginwire.PeerCatalog
+	body, _ := api.requestWithHeaders(t, "GET", "catalog", nil, http.Header{"X-Kontora-Board": {"studio"}}, http.StatusOK, &catalog)
+	require.NotContains(t, string(body), "bad update")
+	require.Empty(t, d.ListPlugins())
+	require.Len(t, catalog.Commands, 1)
+	require.Equal(t, "ci/check", catalog.Commands[0].ID)
+	require.Equal(t, []pluginwire.PeerPackage{{Name: "ci", Version: "1", Status: "error"}}, catalog.Packages)
+}
+
+func TestPluginPeerCommandScopeAndQueue(t *testing.T) {
+	h := newHarness(t)
+	d := h.newDaemon(h.cfg)
+	seedPluginEventTicket(h, d, "tst-check", h.taskMD("tst-check", "open", "one-stage"))
+	loadPeerCommandPlugin(t, d, `
+return k.plugin{name='ci',api_version=2,commands={
+ {id='board',label='Board',scope='board',run=function() return {} end},
+ {id='check',label='Check',scope='ticket',run=function() return {} end}
+}}`)
+	base := startPluginCommandPeer(t, d)
+	ctx := t.Context()
+	catalog, err := d.PluginCatalog(ctx, "tst-check")
+	require.NoError(t, err)
+	req := pluginwire.CommandRequest{Command: "ci/board", Board: catalog.Board, Source: "primary", Ticket: "tst-check", Revision: catalog.Revision, TargetRevision: catalog.TargetRevision, RequestID: "shared"}
+	api := remoteActionAPI{base: base, token: "first"}
+	api.requestWithHeaders(t, "POST", "run", req, http.Header{"X-Kontora-Board": {"owner"}}, http.StatusForbidden, nil)
+	require.Zero(t, d.ListPlugins()[0].Calls)
+
+	// Hold the callback slot until the owner records the request and we edit the ticket.
+	req.Command = "ci/check"
+	release := holdPluginCommand(t, d, req.Command)
+	data, err := json.Marshal(req)
+	require.NoError(t, err)
+	post, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"run", bytes.NewReader(data))
+	require.NoError(t, err)
+	post.Header.Set("X-Kontora-Board", "owner")
+	post.Header.Set("Authorization", "Bearer first")
+	post.Header.Set("Content-Type", "application/json")
+	lookup, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"requests/shared?board="+req.Board, nil)
+	require.NoError(t, err)
+	lookup.Header = post.Header.Clone()
+	done := make(chan error, 1)
+	go func() {
+		resp, err := http.DefaultClient.Do(post)
+		if err == nil {
+			defer resp.Body.Close()
+			var reply pluginwire.CommandResponse
+			if err = json.NewDecoder(resp.Body).Decode(&reply); err == nil && (reply.Error == nil || reply.Error.Code != "conflict") {
+				err = fmt.Errorf("expected conflict, got %+v", reply)
+			}
+		}
+		done <- err
+	}()
+	require.Eventually(t, func() bool {
+		resp, err := http.DefaultClient.Do(lookup.Clone(ctx))
+		if err != nil {
+			return false
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode == http.StatusOK
+	}, 4*time.Second, 10*time.Millisecond)
+	require.Equal(t, "uncertain", runPeerPluginCommand(t, base, "first", req).Status)
+	h.writeTicket("tst-check.md", h.taskMD("tst-check", "paused", "one-stage"))
+	release()
+	require.NoError(t, <-done)
+	replayed := runPeerPluginCommand(t, base, "first", req)
+	require.Equal(t, "failed", replayed.Status)
+	require.Equal(t, "conflict", replayed.Error.Code)
+	require.EqualValues(t, 2, d.ListPlugins()[0].Calls, "slot holder and one queued dispatch")
+}
 
 func TestPluginCommandRefusal(t *testing.T) {
 	h := newReloadHarness(t)
@@ -147,23 +339,7 @@ return k.plugin{name='ci',api_version=2,permissions={'state.read','state.write',
 	require.Equal(t, "failed", out.Status)
 	require.Empty(t, out.Result)
 
-	r := d.pluginRuntime.Load()
-	held, release := make(chan struct{}), make(chan struct{})
-	go func() {
-		_, _ = r.Invoke(ctx, "command", req.Command, r.Interactive()[0].Generation, func(context.Context, pluginwire.PluginContext) (json.RawMessage, error) {
-			close(held)
-			select {
-			case <-release:
-			case <-ctx.Done():
-			}
-			return nil, context.Canceled
-		})
-	}()
-	select {
-	case <-held:
-	case <-time.After(4 * time.Second):
-		t.Fatal("registry busy")
-	}
+	release := holdPluginCommand(t, d, req.Command)
 	quick := pluginwire.CommandRequest{Command: "sample/quick", Board: req.Board, Source: req.Source, Revision: req.Revision, RequestID: "timeout"}
 	timedOut, err := d.RunPlugin(ctx, quick)
 	require.NoError(t, err)
@@ -186,7 +362,7 @@ return k.plugin{name='ci',api_version=2,permissions={'state.read','state.write',
 		return err == nil && status.Status == "uncertain"
 	}, 4*time.Second, 10*time.Millisecond)
 	h.writeTicket("tst-check.md", h.taskMD("tst-check", "paused", "one-stage"))
-	close(release)
+	release()
 	require.NoError(t, <-done)
 	replayed, err := d.RunPlugin(ctx, quick)
 	require.NoError(t, err)
@@ -206,7 +382,7 @@ return k.plugin{name='ci',api_version=2,permissions={'state.read','state.write',
 	_, err = d.RunPlugin(ctx, changed)
 	require.ErrorContains(t, err, "request_id already used with different input")
 	view("1")
-	r.Replace(nil)
+	d.pluginRuntime.Load().Replace(nil)
 	for _, check := range []func() (pluginwire.CommandResponse, error){func() (pluginwire.CommandResponse, error) { return d.PluginRequest(ctx, "one") }, func() (pluginwire.CommandResponse, error) { return d.RunPlugin(ctx, req) }} {
 		got, err := check()
 		require.NoError(t, err)

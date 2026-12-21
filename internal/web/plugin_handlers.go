@@ -190,43 +190,53 @@ func writeDeliveryResult(w http.ResponseWriter, err error) {
 }
 
 func handleRunPlugin(w http.ResponseWriter, r *http.Request, svc InteractivePluginService) {
-	var req pluginwire.CommandRequest
-	if !decodePluginRequest(w, r, &req) {
-		return
-	}
-	if !checkPluginTarget(w, req.Board, req.Revision, req.Source, req.Command) {
-		return
-	}
-	if !ValidPluginRequestID(req.RequestID) {
-		writeJSONError(w, http.StatusBadRequest, "invalid plugin request ID")
-		return
-	}
-	if (req.Ticket != "" || req.TargetRevision != "") && (!validPluginTicket(req.Ticket) || !validPluginIdentity(req.TargetRevision)) {
-		writeJSONError(w, http.StatusBadRequest, "ticket and target_revision must be supplied together")
-		return
-	}
-	if len(req.Args) > 32<<10 || len(req.Args) != 0 && req.Args.Kind() != '{' {
-		writeJSONError(w, http.StatusBadRequest, "args must be a JSON object of at most 32 KiB")
+	req, ok := decodePluginCommand(w, r)
+	if !ok {
 		return
 	}
 	result, err := svc.RunPlugin(r.Context(), req)
 	writePluginResponse(w, result, err)
 }
 
+func decodePluginCommand(w http.ResponseWriter, r *http.Request) (pluginwire.CommandRequest, bool) {
+	var req pluginwire.CommandRequest
+	if !decodePluginRequest(w, r, &req) || !checkPluginTarget(w, req.Board, req.Revision, req.Source, req.Command) {
+		return req, false
+	}
+	if !ValidPluginRequestID(req.RequestID) {
+		writeJSONError(w, http.StatusBadRequest, "invalid plugin request ID")
+		return req, false
+	}
+	if (req.Ticket != "" || req.TargetRevision != "") && (!validPluginTicket(req.Ticket) || !validPluginIdentity(req.TargetRevision)) {
+		writeJSONError(w, http.StatusBadRequest, "ticket and target_revision must be supplied together")
+		return req, false
+	}
+	if len(req.Args) > 32<<10 || len(req.Args) != 0 && req.Args.Kind() != '{' {
+		writeJSONError(w, http.StatusBadRequest, "args must be a JSON object of at most 32 KiB")
+		return req, false
+	}
+	return req, true
+}
+
 func handlePluginView(w http.ResponseWriter, r *http.Request, svc InteractivePluginService) {
-	var req pluginwire.ViewRequest
-	if !decodePluginRequest(w, r, &req) {
-		return
-	}
-	if !checkPluginTarget(w, req.Board, req.Revision, req.Source, req.View) {
-		return
-	}
-	if len(req.Tickets) > 100 || pluginwire.CheckList("tickets", req.Tickets, validPluginTicket) != nil {
-		writeJSONError(w, http.StatusBadRequest, "expected at most 100 distinct primary ticket IDs")
+	req, ok := decodePluginView(w, r)
+	if !ok {
 		return
 	}
 	model, err := svc.PluginView(r.Context(), req)
 	writePluginResponse(w, model, err)
+}
+
+func decodePluginView(w http.ResponseWriter, r *http.Request) (pluginwire.ViewRequest, bool) {
+	var req pluginwire.ViewRequest
+	if !decodePluginRequest(w, r, &req) || !checkPluginTarget(w, req.Board, req.Revision, req.Source, req.View) {
+		return req, false
+	}
+	if len(req.Tickets) > 100 || pluginwire.CheckList("tickets", req.Tickets, validPluginTicket) != nil {
+		writeJSONError(w, http.StatusBadRequest, "expected at most 100 distinct primary ticket IDs")
+		return req, false
+	}
+	return req, true
 }
 
 func validPluginIdentity(id string) bool {

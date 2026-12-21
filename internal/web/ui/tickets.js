@@ -1687,6 +1687,7 @@ export function kontoraTickets() {
       if (!this.loading && !this._appDestroyed) {
         this.pluginStaleCommand?.();
         this.pluginCatalogStale?.();
+        for (const owner of Object.keys(this.pluginPeers || {})) this.pluginPeerDisconnected(owner);
       }
       this._eventSource.close();
       this._eventSource = null;
@@ -1745,7 +1746,10 @@ export function kontoraTickets() {
           this.automationsRefresh();
           void this.botsRefreshActivity?.();
           this.assistantChatUpdated?.({ bots: false });
-          if (!this.loading) void this.pluginLoadCatalog?.(true);
+          if (!this.loading) {
+            void this.pluginLoadCatalog?.(true);
+            for (const owner of Object.keys(this.pluginPeers || {})) this.pluginRefresh(owner, {});
+          }
           // A reconnect may reach a daemon with a different instance name.
           this.invalidateConfigReads();
           void this.invalidateOwnerConfig?.();
@@ -1789,17 +1793,38 @@ export function kontoraTickets() {
         try { change = JSON.parse(e.data); } catch { /* Refresh the catalog for an unreadable scope. */ }
         this.pluginRefresh?.('primary', change);
       });
+      for (const type of ['server_plugins_connected', 'server_plugins_disconnected', 'server_plugins_updated']) {
+        on(type, e => {
+          const { source, change } = JSON.parse(e.data);
+          if (!this.pluginPeers?.[source] || !this.isServer({ source })) return;
+          if (type === 'server_plugins_disconnected') this.pluginPeerDisconnected(source);
+          else this.pluginRefresh(source, type === 'server_plugins_updated' ? change : {});
+        });
+      }
       on('ticket_updated', (e) => {
         const ticket = stampPluginRelease(JSON.parse(e.data));
         this.pluginTicketChanged?.(ticket.id);
         this.queueTicketUpdate(ticket, { fromEvent: true });
         this.scheduleBoardActivityRefresh({ ticketEvent: true });
       });
+      on('server_ticket_invalidated', e => {
+        const ticket = JSON.parse(e.data);
+        if (!this.isServer(ticket) || !ticket.id) return;
+        this.pluginTicketChanged?.(ticket.id, ticket.source);
+        this._touchTicket(ticket);
+        if (!this.sameTicket(this.selectedTicket, ticket)) return;
+        ++this._selectedTicketUpdateSeq;
+        // An unscoped detail refresh would add the epic to the card list.
+        if (this.boardScoped && !this.detailLoading) void this.reloadTicketDetail();
+      });
       on('secondary_ticket_updated', (e) => {
         var payload = JSON.parse(e.data);
         var ticket = payload.ticket || payload;
         this.queueTicketUpdate(ticket, { fromEvent: true });
-        if (this.isServer(ticket)) this.scheduleBoardActivityRefresh({ ticketEvent: true });
+        if (this.isServer(ticket)) {
+          this.pluginTicketChanged?.(ticket.id, ticket.source);
+          this.scheduleBoardActivityRefresh({ ticketEvent: true });
+        }
       });
       on('secondary_ticket_deleted', (e) => {
         var payload = JSON.parse(e.data);
@@ -1808,6 +1833,7 @@ export function kontoraTickets() {
         if (this.boardScoped) this.ticketLookupRefresh?.(ticket);
         this.deleteSecondaryTicket(ticket);
         if (this.isServer(ticket)) {
+          this.pluginTicketChanged?.(ticket.id, ticket.source);
           if (this.initModal && this.initForm.ticketId === this.ticketKey(ticket)) this.closeInitModal();
           else this.refreshInitContext(ticket);
           this.scheduleBoardActivityRefresh({ ticketEvent: true });
@@ -1851,7 +1877,10 @@ export function kontoraTickets() {
       });
       on('server_config_reloaded', e => {
         const { source } = JSON.parse(e.data);
-        if (this.isServer({ source })) void this.invalidateOwnerConfig(source);
+        if (this.isServer({ source })) {
+          void this.invalidateOwnerConfig(source);
+          this.pluginRefresh?.(source, {});
+        }
       });
       on('config_reloaded', () => {
         if (!this.loading) void this.pluginLoadCatalog?.();

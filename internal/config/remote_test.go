@@ -29,6 +29,9 @@ remote_access:
   clients:
     - name: studio
       token_file: ~/.kontora/tokens/from-studio
+    - {name: tablet, token_file: /tokens/tablet, plugin_access: off}
+    - {name: desktop, token_file: /tokens/desktop, plugin_access: views}
+    - {name: laptop, token_file: /tokens/laptop, plugin_access: commands}
 `))
 	require.NoError(t, err)
 	require.Len(t, cfg.RemoteServers, 2)
@@ -37,7 +40,15 @@ remote_access:
 	assert.Equal(t, "~/.kontora/tokens/studio", cfg.RemoteServers[0].TokenFile)
 	assert.Equal(t, "mauve", cfg.RemoteServers[0].Color)
 	assert.Equal(t, "linux-1", cfg.RemoteServers[1].BoardID())
-	assert.Equal(t, RemoteAccess{ID: "macbook", Clients: []RemoteClient{{Name: "studio", TokenFile: "~/.kontora/tokens/from-studio"}}}, cfg.RemoteAccess)
+	require.Equal(t, RemoteAccess{ID: "macbook", Clients: []RemoteClient{
+		{Name: "studio", TokenFile: "~/.kontora/tokens/from-studio"},
+		{Name: "tablet", TokenFile: "/tokens/tablet", PluginAccess: "off"},
+		{Name: "desktop", TokenFile: "/tokens/desktop", PluginAccess: "views"},
+		{Name: "laptop", TokenFile: "/tokens/laptop", PluginAccess: "commands"},
+	}}, cfg.RemoteAccess)
+	for i, want := range []string{"off", "off", "views", "commands"} {
+		assert.Equal(t, want, cfg.RemoteAccess.Clients[i].EffectivePluginAccess())
+	}
 
 	data, err := yaml.Marshal(cfg)
 	require.NoError(t, err)
@@ -75,6 +86,7 @@ func TestLoadRemoteConnectionsInvalid(t *testing.T) {
 		{"missing token", "remote_servers: [{name: studio, url: https://studio}]", "token_file"},
 		{"relative token", "remote_servers: [{name: studio, url: https://studio, token_file: private-value}]", "token_file"},
 		{"inline server token", "remote_servers: [{name: studio, url: https://studio, token_file: /token, token: private-value}]", "field token"},
+		{"outbound plugin access", "remote_servers: [{name: studio, url: https://studio, token_file: /token, plugin_access: commands}]", "field plugin_access"},
 		{"unexpected server field", "remote_servers: [{name: studio, url: https://studio, token_file: /token, insecure: 'yes'}]", "field insecure"},
 		{"bad color", "remote_servers: [{name: studio, url: https://studio, token_file: /token, color: black}]", "color"},
 		{"name needs explicit ID", "remote_servers: [{name: Mac Book, url: https://mac, token_file: /token}]", "board ID"},
@@ -96,6 +108,13 @@ func TestLoadRemoteConnectionsInvalid(t *testing.T) {
 		{"relative client token", "remote_access: {id: studio, clients: [{name: laptop, token_file: ./private-value}]}", "token_file"},
 		{"inline client token", "remote_access: {id: studio, clients: [{name: laptop, token: private-value}]}", "field token"},
 		{"inline access token", "remote_access: {id: studio, token: private-value}", "field token"},
+		{"plugin access without credential", "remote_access: {id: studio, clients: [{name: laptop, plugin_access: commands}]}", "token_file"},
+		{"invalid plugin access", "remote_access: {id: studio, clients: [{name: laptop, token_file: /token, plugin_access: private-value}]}", "remote_access.clients[0].plugin_access"},
+		{"empty plugin access", "remote_access: {id: studio, clients: [{name: laptop, token_file: /token, plugin_access: ''}]}", "plugin_access"},
+		{"null plugin access", "remote_access: {id: studio, clients: [{name: laptop, token_file: /token, plugin_access: null}]}", "plugin_access"},
+		{"boolean plugin access", "remote_access: {id: studio, clients: [{name: laptop, token_file: /token, plugin_access: false}]}", "plugin_access"},
+		{"uppercase plugin access", "remote_access: {id: studio, clients: [{name: laptop, token_file: /token, plugin_access: Commands}]}", "plugin_access"},
+		{"padded plugin access", "remote_access: {id: studio, clients: [{name: laptop, token_file: /token, plugin_access: ' views '}]}", "plugin_access"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := LoadReader(strings.NewReader(remoteBase + tc.input))

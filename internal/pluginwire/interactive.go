@@ -15,6 +15,7 @@ type PluginCatalog struct {
 	Commands       []CommandDescriptor `json:"commands"`
 	Views          []ViewDescriptor    `json:"views"`
 	Forms          []SettingsForm      `json:"forms"`
+	Packages       []PeerPackage       `json:"-"` // Only peer catalogs expose package versions.
 }
 
 type SettingsForm struct {

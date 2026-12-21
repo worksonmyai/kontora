@@ -62,11 +62,15 @@ func packageRequire(k *glua.LTable, modules map[string]*glua.FunctionProto) glua
 
 // The state module binds this method before the daemon calls SetHost.
 func (o *Options) AccessState(ctx context.Context, op, key string, data, previous json.RawMessage) (json.RawMessage, error) {
-	if o.MemoryState != nil {
-		return o.MemoryState.access(ctx, op, key, data, previous)
+	r, err := newStateOperation(o.StateVersion, op, key, data, previous)
+	if err != nil {
+		return nil, err
 	}
 	observer, _ := o.Host.(stateObserver)
-	return stateAccess(ctx, o.StateDir, op, key, data, previous, observer)
+	if o.MemoryState != nil {
+		return o.memoryAccess(ctx, r, observer)
+	}
+	return o.stateAccess(ctx, r, observer)
 }
 
 func (o Options) Execute(ctx context.Context, request ExecRequest) (ExecResult, error) {

@@ -58,7 +58,9 @@ Copy the printed `package: packages/…` line into the plugin entry **in place o
 
 ### Choose grants
 
-Only exact matches between the package's `permissions` and the operator's `grants` are available, subject to the callback's restrictions. Without `grants`, no requested permissions take effect. A package can load successfully and still get a denial when it makes a call. Review each new release's requests before changing the grants. Use `kontora plugin permissions NAME` to compare requests and grants on the running daemon. `grants` is not available for `path` or bundled scripts.
+For named providers, the operator binds each requested `provider.http:NAME` or `provider.exec:NAME` under `providers`. A binding grants only the configured methods or argument forms. Keep credentials in the daemon environment and reference them by name. Changing a binding replaces the runtime. A rejected reload leaves the previous bindings active.
+
+For other permissions, only exact matches between the package's `permissions` and the operator's `grants` are available, subject to the callback's restrictions. A package can load successfully and still get a denial when it makes a call. Review each new release's requests before changing the grants. Use `kontora plugin permissions NAME` to compare requests and grants on the running daemon. `grants` is not available for `path` or bundled scripts.
 
 For example, `http:https://ci.example.org` permits requests to that origin, not just one API path. `credential:CI_TOKEN` lets Lua read the value of `CI_TOKEN` from the daemon environment. A credential setting takes the **name**, not the token. Check where a plugin can send what it reads. An executable grant allows the script to choose arguments; `exec:*` amounts to full host trust. See [API 2 permissions and resources](plugin-development.md#api-2-permissions-and-resources) for the complete list.
 
@@ -66,7 +68,7 @@ For example, `http:https://ci.example.org` permits requests to that origin, not 
 
 Use the web controls, the connected TUI's **Plugins** menu or `kontora plugin run PLUGIN/COMMAND`. For example, `kontora plugin run flags/set --ticket TICKET_ID --args '{"flag":"watch"}'` saves a flag for the selected ticket in the example plugin's state. Review any confirmation prompt and repeat with the flags it prints. Invocation requires an authenticated daemon and the primary source. The file-only TUI cannot invoke commands. `plugin call` runs a local callback, not a daemon command.
 
-Upgrade the daemon, web client and TUI together. View commands use the ticket revision you inspected. If the ticket changes, refresh the view and confirm again. In a queue, select a listed ticket first. The highlighted board card does not set the queue target.
+Upgrade the daemon, web client and TUI together. View commands use the ticket revision you inspected. If the ticket changes, refresh the view and confirm again. A table action targets its own row. For other queue actions, select a listed ticket first. The highlighted board card does not set the queue target. If a preset, choice or disabled reason changes while a form is open, inspect it again before confirming. In the TUI table, use `/` to search, `o` to sort and `[` or `]` to change pages.
 
 Views read snapshots. Opening a panel or loading card badges cannot refresh an external service. Run the package's refresh command if it provides one. The web settings forms use the applied field declarations. On a save conflict, reload the latest config before editing again. If a save succeeded but reload failed, fix the saved config; the daemon still uses the previous version.
 
@@ -210,9 +212,27 @@ See [graph workflows](configuration.md#workflow-graphs) for agent result require
 
 ### Use the GitHub script as an API 2 package
 
-The bundled `github: {}` entry and `path` keep the behavior above. To opt in separately, copy `plugins/github/plugin.lua` to `github.lua` under `plugins_dir` and use `package: github.lua`. The package requires an absolute `with.gh` path. Set `with.gh_config_dir` to the absolute directory holding the authenticated GitHub CLI configuration. The worker does not inherit the daemon's environment. The script requests `exec:*` because it sets child environment variables. Grant this only if you trust it with full host access.
+The bundled `github: {}` entry and `path` still use `gh`. To use the GitHub REST API instead, copy `plugins/github/plugin.lua` to `github.lua` under `plugins_dir`. Bind the `github` provider to the API origin:
 
-On the package wait, set `with.repo: HOST/OWNER/REPO` and **replace** `with.commit_source` with node-level `inputs: [commit]` or `inputs: [delivery.commit]`. There is no repository discovery. If `delivery.commit` comes from a pull request, `with.repo` must match that pull request's repository. A completed check with non-ignored results reports an aggregate `outputs.ci` entry. Do not change the bindings of a parked wait.
+```yaml
+plugins:
+  github:
+    package: github.lua
+    providers:
+      http:
+        github:
+          origin: https://api.github.com
+          methods: [GET]
+          credential: GITHUB_CHECKS_TOKEN
+```
+
+Set `GITHUB_CHECKS_TOKEN` in the daemon environment. Give the token read access to checks, commit statuses and repository contents. The daemon sends the token as a bearer credential. The binding grants `provider.http:github` without a separate `grants` entry. The package does not run `gh` or fetch job logs.
+
+Only the provider binding selects where to send requests. The API must serve `/repos/OWNER/REPO/...`. The package's doctor callback checks `GET /rate_limit` for API access. A successful response does not confirm access to a specific repository.
+
+Finish affected waits before changing their bindings. On the wait node, replace `with.commit_source` with `inputs: [commit]` or `inputs: [delivery.commit]`. Set `with.repo: HOST/OWNER/REPO`, for example `github.com/example/project`. The package uses the host for commit links and repository comparisons. If `delivery.commit` comes from a pull request, `with.repo` must match that pull request's repository. A completed check with non-ignored results reports an aggregate `outputs.ci` entry.
+
+If you use an older copy of the package, keep its config until you replace the file. When you replace the file, remove the `exec:*` grant, `with.gh` and `with.gh_config_dir`. Add the provider binding in the same config change.
 
 ## Migrate one plugin at a time
 
@@ -220,6 +240,22 @@ On the package wait, set `with.repo: HOST/OWNER/REPO` and **replace** `with.comm
 2. Port a copy using the [API 2 migration checklist](plugin-development.md#port-a-script-to-api-2). Test it on a scratch board. Do not enable both copies on the live board to compare them: both can send notifications, run hooks or handle events.
 3. Finish affected executions before changing node bindings or ports. Inspect `kontora plugin deliveries` and resolve outstanding durable work before replacing a package. A change to the source, path, plugin settings or grants can quarantine old deliveries and start a new schedule. A pending delivery is not transferred to the replacement.
 4. Change the plugin entry and its references together. Keep the key if you need the same qualified names and compatible local state. Check the candidate config, reload and verify the applied version. A failed reload does not fix a broken file on disk. Repair it before restarting.
+
+### Migrate stored state
+
+An instance keeps its data across package changes. If `state.json` exists, the package's `state_version` must match it. Version 0 means the original JSON object. A new instance writes its declared version on the first write. Validation and reload never migrate data.
+
+Stop every writer first. Use the actual instance directory, not the package source. These offline commands do not read board configuration. For example, to keep the existing values and adopt version 1:
+
+```sh
+kontora plugin state inspect ~/.kontora/plugins/flags
+kontora plugin state migrate ~/.kontora/plugins/flags --from 0 --to 1
+kontora plugin state inspect ~/.kontora/plugins/flags
+```
+
+Inspection prints the version, size and live and expired key counts without values. The target must be positive and different from the source. If the new schema needs changes, add `--changes FILE` with a JSON array of [batch operations](plugin-development.md#store-state). Migration discards expired entries, checks the result and saves a separate `state.json.backup-*` before replacing `state.json`. Keep the backup path printed by the command. Verify the new package and config before restarting.
+
+To restore the previous format, stop the daemon, save a copy of the current file, then copy the backup over `state.json` and restore the old package. This loses changes made after migration. Keep backups private until the rollback window closes. Do not run an older daemon against a versioned file.
 
 ### Roll back a package or downgrade Kontora
 
@@ -253,7 +289,11 @@ A restart clears traces. For recovery, check `kontora plugin request REQUEST_ID`
 
 The daemon watches the config, scripts and package contents, including added, edited or removed modules. Save the config or send `SIGHUP` to load a new entry. Use `kontora plugin reload NAME` for a plugin the daemon already knows; the command reloads the entire config. Changing `plugins_dir` requires a restart.
 
-If validation fails, the previous runtime, grants, commands, views and subscriptions stay active. On successful replacement, queued calls tied to the old package cannot run against the new one. An external effect already in progress may still have happened. Kontora discards stale probe results. Later probes can use the new code without a graph fingerprint change. An armed wait keeps its saved poll interval, deadline and input requirements. If required evidence is missing, Kontora can disarm the wait.
+If validation fails, the previous runtime, grants, commands, views and subscriptions stay active. On successful replacement, queued calls tied to the old package cannot run against the new one. An external effect already in progress may still have happened. Kontora discards stale probe results. For nodes outside a result binding, later probes can use the new code without a graph fingerprint change. For nodes that exchange `data`, the fingerprint includes both packages, their policies and contracts. Finish the execution before replacing either package. If a replacement interrupts a wait or invalidates saved evidence, restore the original packages and bindings or restart the workflow. Check for external effects first. An armed wait keeps its saved poll interval, deadline and input requirements. If required evidence is missing, Kontora can disarm the wait.
+
+Upgrade Kontora before enabling a package that requires `plugin_tools`. Only [opted-in Pi stages](configuration.md#read-only-pi-tools) can invoke these tools. Finish active workflows before replacing the package or changing bindings. A replacement revokes the running invocation's credential even if the new package has the same tool name. Before downgrading, remove `plugin_tools` and its agent bindings together and restore a compatible package.
+
+For [typed events and webhooks](configuration.md#plugin-event-delivery), upgrade the daemon before installing a package that requires `plugin_events`. Configure the receiving subscription before routing a publisher to it. Keep the event journal when restarting. Before downgrading, stop senders, finish or reconcile deliveries and allow the 24-hour retry window to expire. Older daemons cannot recover topic payloads and admissions from the new records. Do not open a journal with those records on an older daemon.
 
 Pending [best-effort events](plugin-development.md#subscribe-to-lifecycle-events) can be lost when a script is removed or replaced. Durable events have separate delivery records. Only failed deliveries for the same subscription identity are eligible for explicit redelivery.
 
@@ -268,7 +308,7 @@ The queue delays show where calls waited:
 
 Each delay shows the last sample Kontora observed for that queue. The two samples can come from different calls. Kontora omits each delay until it has a sample.
 
-`events` lists the event names in the active `on` table. `subscriptions` lists active API 2 declarations, for example `{"id":"ci/watch","event":"note_added","durable":false}`. The ID starts with the configured plugin name. `durable: false` means best-effort delivery.
+`events` lists the event names in the active `on` table. `subscriptions` lists active API 2 declarations, for example `{"id":"ci/watch","event":"note_added","durable":false}`. The ID starts with the configured plugin name. Typed subscriptions report `topic` instead of `event`. `durable: false` means best-effort delivery.
 
 In `kontora plugin list` and `kontora plugin inspect`, `events_dropped` counts deliveries that full best-effort queues reject. These events never reach Lua and have no trace. In `plugin inspect ci`, `queue_drops` separates the shared `on` queue (`plugin:ci`) from each best-effort subscription (`subscription:ci/watch`).
 

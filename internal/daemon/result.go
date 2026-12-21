@@ -611,6 +611,10 @@ func applyLiveAgentCompletion(ctx context.Context, runnerErr error, attempt *age
 	}
 }
 
+func sameWorkflowEvidence(a, b *ticket.GraphState) bool {
+	return maps.Equal(a.FrozenBindings, b.FrozenBindings) && maps.Equal(a.PluginResults, b.PluginResults)
+}
+
 func executionGraphMatches(t *ticket.Ticket, rec *executionRecord) bool {
 	before, current := rec.GraphBefore, t.GraphState
 	if before == nil || current == nil {
@@ -619,6 +623,7 @@ func executionGraphMatches(t *ticket.Ticket, rec *executionRecord) bool {
 	return current.Version == before.Version && current.ExecutionID == before.ExecutionID &&
 		current.Revision == before.Revision && current.DefinitionFingerprint == before.DefinitionFingerprint &&
 		current.VisitID == before.VisitID && current.Visit == before.Visit &&
+		sameWorkflowEvidence(current, before) &&
 		rec.Invocation.WorkflowExecutionID == before.ExecutionID && rec.Invocation.NodeVisitID == before.VisitID &&
 		rec.Invocation.DefinitionFingerprint == before.DefinitionFingerprint
 }
@@ -763,6 +768,7 @@ func newRunHistory(t *ticket.Ticket, run agentRun, agent, stage string, index in
 	if run.Outcome == "complete" && !run.ForcePause {
 		h.Outputs = run.Outputs.Clone()
 		h.Captures = slices.Clone(run.Captures)
+		h.PluginResult = run.AcceptedResult.Clone()
 	}
 	setGraphHistoryProvenance(&h, run.Execution)
 	return &h

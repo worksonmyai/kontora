@@ -2,6 +2,7 @@ package pluginwire
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"slices"
 )
@@ -23,6 +24,14 @@ func (d Descriptor) ValidateFieldSchemas() error {
 	for _, a := range d.Actions {
 		if err := ValidateFieldSchema(a.Fields, d.APIVersion); err != nil {
 			return fmt.Errorf("action %q: %w", a.Name, err)
+		}
+	}
+	if len(d.Tools) > 0 && d.APIVersion != 2 {
+		return errors.New("tools require API 2")
+	}
+	for _, tool := range d.Tools {
+		if err := tool.Validate(); err != nil {
+			return fmt.Errorf("tool %q: %w", tool.ID, err)
 		}
 	}
 	for _, c := range d.Commands {

@@ -36,24 +36,29 @@ func ValidateFields(fields []Field, raw json.RawMessage) (json.RawMessage, error
 	if err := v.schema(fields, 2, 1); err != nil {
 		return nil, err
 	}
+	return v.validateFields(fields, raw, "with")
+}
+
+func (v *fieldValidator) validateFields(fields []Field, raw json.RawMessage, path string) (json.RawMessage, error) {
 	values := make(map[string]any)
 	if len(raw) != 0 {
 		dec := json.NewDecoder(bytes.NewReader(raw))
 		dec.UseNumber()
 		if !raw.IsValid() || dec.Decode(&values) != nil || values == nil {
-			return nil, errors.New("with must be a mapping with string keys")
+			return nil, fmt.Errorf("%s must be a mapping with string keys", path)
 		}
 	}
-	if err := v.object(fields, values, "with", false); err != nil {
+	if err := v.object(fields, values, path, false); err != nil {
 		return nil, err
 	}
 	return json.Marshal(values)
 }
 
 type fieldValidator struct {
-	patterns  map[string]*regexp.Regexp
-	defaults  map[*Field][]byte
-	remaining int
+	patterns   map[string]*regexp.Regexp
+	defaults   map[*Field][]byte
+	remaining  int
+	publicOnly bool
 }
 
 func newFieldValidator() *fieldValidator {
@@ -82,6 +87,9 @@ func (v *fieldValidator) schema(fields []Field, version, depth int) error {
 func (v *fieldValidator) field(f *Field, version, depth int) error {
 	if depth > MaxFieldDepth {
 		return fmt.Errorf("field nesting exceeds %d levels", MaxFieldDepth)
+	}
+	if v.publicOnly && (f.Sensitive || f.Type == "credential") {
+		return errors.New("contracts cannot contain sensitive fields or credentials")
 	}
 	if err := f.checkConstraints(version); err != nil {
 		return err
@@ -205,6 +213,10 @@ func (v *fieldValidator) object(fields []Field, values map[string]any, path stri
 	for _, name := range slices.Sorted(maps.Keys(values)) {
 		f := byName[name]
 		if f == nil {
+			// A plugin can put private data in an undeclared key as well as a value.
+			if v.publicOnly {
+				return fmt.Errorf("unknown %s field", path)
+			}
 			if sensitive {
 				return fmt.Errorf("%s contains an unknown field", path)
 			}

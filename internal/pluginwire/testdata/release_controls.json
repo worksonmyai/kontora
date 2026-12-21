@@ -1,0 +1,25 @@
+{
+  "fields": [
+    {"name":"commit", "type":"string", "required":true},
+    {"name":"region", "type":"string", "default":"unavailable"},
+    {"name":"note", "type":"string"},
+    {"name":"publish", "type":"bool", "default":true},
+    {"name":"attempt", "type":"int", "default":1}
+  ],
+  "components": [
+    {
+      "type":"table", "columns":["Build"], "rows":[["Zulu"],["Alpha"],["Bravo"]],
+      "searchable":true, "sortable":true, "page_size":1,
+      "actions":[
+        {"type":"form", "command":"ci/retry", "ticket":"one", "label":"Deploy build", "row":1,
+         "preset":{"commit":"zzz", "publish":false, "attempt":0}, "choices":{"region":["east","west"]}},
+        {"type":"form", "command":"ci/retry", "ticket":"one", "label":"Deploy build", "row":2,
+         "preset":{"commit":"aaa", "publish":false, "attempt":0}, "choices":{"region":["east","west"]}},
+        {"type":"form", "command":"ci/retry", "ticket":"one", "label":"Deploy build", "row":3,
+         "preset":{"commit":"bbb", "publish":false, "attempt":0}, "choices":{"region":["east","west"]},
+         "disabled_reason":"Waiting for approval"}
+      ]
+    },
+    {"type":"chart", "label":"Build counts", "columns":["State","Total"], "rows":[["Ready","2"]]}
+  ]
+}

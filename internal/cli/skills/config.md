@@ -506,6 +506,13 @@ that the package requests and the operator approves. Match strings exactly:
 full host trust. See [Plugin grants](https://worksonmyai.github.io/kontora/configuration/#plugin-grants).
 Workers isolate failures, not hostile code. Legacy scripts run inside the daemon.
 
+For `provider.http:ci`, set `providers.http.ci` on the package instead of adding a grant:
+`{origin: https://ci.example.org, methods: [GET], credential: CI_TOKEN}`.
+The parent attaches the bearer token. For `provider.exec:checks`, set
+`providers.exec.checks` with `binary`, allowed `args` lists and fixed `env`.
+Replacing a binding changes the package identity. Finish workflows that use
+that package's result bindings before replacing it.
+
 Put each use's settings in its own `with`: plugin, channel, action or wait.
 Set required fields even when they have defaults. For a credential, supply the
 name, never its value. Web Settings uses the applied API 2 declarations. On a

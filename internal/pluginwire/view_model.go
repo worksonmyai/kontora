@@ -18,6 +18,26 @@ import (
 	"unicode/utf8"
 )
 
+type ViewTicket struct {
+	ID             string         `json:"id"`
+	Source         string         `json:"source"`
+	Title          string         `json:"title"`
+	Status         string         `json:"status"`
+	Stage          string         `json:"stage"`
+	Pipeline       string         `json:"pipeline"`
+	Branch         string         `json:"branch,omitempty"`
+	Revision       string         `json:"revision,omitempty"`
+	History        []RunInfo      `json:"history,omitempty"`
+	GraphExecution *ViewExecution `json:"graph_execution,omitempty"`
+}
+
+type ViewExecution struct {
+	GraphExecution
+	WaitHistory []WorkflowWait    `json:"wait_history,omitempty"`
+	Transitions []GraphTransition `json:"transitions,omitempty"`
+	Overrides   []GraphOverride   `json:"overrides,omitempty"`
+}
+
 const (
 	maxDisplayBytes   = 256 << 10
 	maxViewTextBytes  = 4096
@@ -86,10 +106,19 @@ func checkDisplayJSON(data json.RawMessage, view bool, limit int) error {
 				return errors.New("display JSON contains markup or non-printing characters")
 			}
 		case view && tok.Kind() == '{' && dec.StackDepth() > 1:
-			// Every object below the root is a component. Count them before allocating the tree.
+			// Only arrays contain components. Presets and choices are objects inside controls.
+			if parent, _ := dec.StackIndex(dec.StackDepth() - 1); parent != '[' {
+				continue
+			}
 			components++
 			if components > maxViewComponents {
 				return fmt.Errorf("view exceeds %d components", maxViewComponents)
+			}
+		case view && tok.Kind() == '0':
+			// Check the original number before a fractional preset can round to an integer in float64.
+			n, err := strconv.ParseInt(tok.String(), 10, 64)
+			if err != nil || n < -maxFieldInteger || n > maxFieldInteger {
+				return errors.New("view numbers must be safe integers")
 			}
 		case view && tok.Kind() == 'n':
 			return errors.New("view fields must not be null")
@@ -124,7 +153,13 @@ func decodeView(data json.RawMessage, desc ViewDescriptor, tickets map[string]bo
 	if plugin == "" || !plainDisplayText(plugin) || !ValidLocalID(id) {
 		return ViewModel{}, errors.New("view ID must be qualified")
 	}
-	v := viewValidator{commands: make(map[string]string), tickets: tickets, card: desc.Kind == "card_badge"}
+	if err := desc.validateFeatures(); err != nil {
+		return ViewModel{}, err
+	}
+	v := viewValidator{
+		commands: make(map[string]string), tickets: tickets, card: desc.Kind == "card_badge",
+		controls: slices.Contains(desc.Features, "view_controls"),
+	}
 	for _, command := range desc.Commands {
 		owner, name, _ := strings.Cut(command, "/")
 		if owner != plugin || !ValidLocalID(name) {
@@ -156,7 +191,7 @@ func RevalidateView(response ViewResponse, desc ViewDescriptor, commands []Comma
 			if strings.HasPrefix(c.Command, prefix) {
 				limit += len(encoded) - 2 // The command already had JSON quotes.
 			}
-			if ticketCommands[c.Command] && c.Ticket != "" && c.Ticket == parent {
+			if c.Row == 0 && ticketCommands[c.Command] && c.Ticket != "" && c.Ticket == parent {
 				id, _ := json.Marshal(c.Ticket)
 				limit += len(`,"ticket":`) + len(id)
 			}
@@ -164,6 +199,9 @@ func RevalidateView(response ViewResponse, desc ViewDescriptor, commands []Comma
 	}
 	model, err := decodeView(data, desc, tickets, limit)
 	if err != nil {
+		return ViewResponse{}, err
+	}
+	if err := ValidateViewControls(model, desc, commands); err != nil {
 		return ViewResponse{}, err
 	}
 	return BindView(model, desc, commands, detail, response.TargetRevisions), nil
@@ -187,21 +225,24 @@ func walkView(items []Component, parent string, depth int, visit func(*Component
 		c := &items[i]
 		id := cmp.Or(c.Ticket, parent)
 		visit(c, parent)
+		for j := range c.Actions {
+			visit(&c.Actions[j], "")
+		}
 		walkView(c.Children, id, depth+1, visit)
 	}
 }
 
-// BindView resolves controls in a validated model. Queue clients must also
-// match the selected list entry before enabling a ticket command.
+// BindView resolves controls in a validated model. A row action always names its
+// own ticket. Other queue controls must match the selected list entry.
 func BindView(model ViewModel, desc ViewDescriptor, commands []CommandDescriptor, detail string, revisions map[string]string) ViewResponse {
 	out := ViewResponse{Components: model.Components}
 	ticketCommands := viewTicketCommands(desc, commands)
 	bind := func(id string) {
-		if id != "" && revisions[id] != "" && len(ticketCommands) != 0 {
+		if rev := revisions[id]; id != "" && len(ticketCommands) != 0 && validCallbackText(rev) {
 			if out.TargetRevisions == nil {
 				out.TargetRevisions = make(map[string]string)
 			}
-			out.TargetRevisions[id] = revisions[id]
+			out.TargetRevisions[id] = rev
 		}
 	}
 	bind(detail)
@@ -209,7 +250,7 @@ func BindView(model ViewModel, desc ViewDescriptor, commands []CommandDescriptor
 		switch {
 		case ticketCommands[c.Command]:
 			c.Ticket = cmp.Or(c.Ticket, parent)
-			if desc.Kind != "queue" {
+			if c.Row != 0 || desc.Kind != "queue" {
 				bind(c.Ticket)
 			}
 		case desc.Kind == "card_badge":
@@ -230,6 +271,7 @@ type viewValidator struct {
 	commands map[string]string
 	tickets  map[string]bool
 	card     bool
+	controls bool
 }
 
 func (v viewValidator) components(items []Component, depth int) error {
@@ -241,8 +283,16 @@ func (v viewValidator) components(items []Component, depth int) error {
 		if v.card && depth == 1 && c.Ticket == "" {
 			return fmt.Errorf("components[%d]: card badge requires a ticket", i+1)
 		}
+		if c.Row != 0 {
+			return fmt.Errorf("components[%d]: row requires a table action", i+1)
+		}
 		if err := v.component(c); err != nil {
 			return fmt.Errorf("components[%d]: %w", i+1, err)
+		}
+		for j := range c.Actions {
+			if err := v.rowAction(&c.Actions[j], len(c.Rows)); err != nil {
+				return fmt.Errorf("components[%d].actions[%d]: %w", i+1, j+1, err)
+			}
 		}
 		if err := v.components(c.Children, depth+1); err != nil {
 			return fmt.Errorf("components[%d].children: %w", i+1, err)
@@ -262,12 +312,15 @@ func (v viewValidator) component(c *Component) error {
 		return errors.New("ticket is outside the view snapshot")
 	case c.URL != "" && c.Type != "link":
 		return errors.New("url requires a link")
-	case c.Command != "" && c.Type != "button" && c.Type != "form":
+	case c.Command != "" && !c.isControl():
 		return errors.New("command requires a button or form")
 	case c.Tickets != nil && c.Type != "ticket_list":
 		return errors.New("only a ticket_list can specify tickets")
-	case (c.Columns != nil || c.Rows != nil) && c.Type != "table":
-		return errors.New("columns and rows require a table")
+	case (c.Columns != nil || c.Rows != nil) && c.Type != "table" && c.Type != "chart":
+		return errors.New("columns and rows require a table or chart")
+	}
+	if err := v.controlOptions(c); err != nil {
+		return err
 	}
 	return v.content(c)
 }
@@ -284,7 +337,17 @@ func (v viewValidator) content(c *Component) error {
 			return errors.New("control requires a command declared by the view")
 		}
 		c.Command = command
-	case "table":
+		// The wire omits empty options. Keep the same control identity after a JSON round trip.
+		if len(c.Preset) == 0 {
+			c.Preset = nil
+		}
+		if len(c.Choices) == 0 {
+			c.Choices = nil
+		}
+		if len(c.Children) == 0 {
+			c.Children = nil
+		}
+	case "table", "chart":
 		return validateViewTable(c)
 	case "ticket_list":
 		if len(c.Tickets) > maxViewRows {
@@ -307,6 +370,9 @@ func (v viewValidator) content(c *Component) error {
 }
 
 func validateViewTable(c *Component) error {
+	if c.PageSize < 0 || c.PageSize > maxViewRows {
+		return fmt.Errorf("page_size must be between 0 and %d", maxViewRows)
+	}
 	if len(c.Columns) == 0 || len(c.Columns) > maxViewColumns || len(c.Rows) > maxViewRows {
 		return fmt.Errorf("table requires 1 to %d columns and at most %d rows", maxViewColumns, maxViewRows)
 	}

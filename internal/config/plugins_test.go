@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
+
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
 func TestPluginIntegerSettings(t *testing.T) {
@@ -90,6 +92,103 @@ func TestPluginPackageYAML(t *testing.T) {
 	require.Equal(t, "path: \"old.lua\"\n", string(legacy))
 }
 
+func TestPluginProviderYAML(t *testing.T) {
+	const input = `package: dev/ci
+grants: [tickets.read]
+providers:
+  http:
+    ci: {origin: https://ci.example.org, methods: [POST, GET, GET], credential: CI_TOKEN}
+  exec:
+    checks:
+      binary: /usr/bin/check
+      args: [[show, "{sha}"], [list], [list]]
+      env: {NO_COLOR: "1"}
+`
+	var plugin Plugin
+	require.NoError(t, yaml.Unmarshal([]byte(input), &plugin))
+	require.Equal(t, []string{"tickets.read"}, plugin.Grants)
+	require.Equal(t, []string{"tickets.read", "provider.http:ci", "provider.exec:checks"}, plugin.RuntimeGrants())
+	require.Equal(t, pluginwire.HTTPProvider{
+		Origin: "https://ci.example.org", Methods: []string{"GET", "POST"}, Credential: "CI_TOKEN",
+	}, plugin.Providers.HTTP["ci"])
+	require.Equal(t, pluginwire.ExecProfile{
+		Binary: "/usr/bin/check", Args: [][]string{{"list"}, {"show", "{sha}"}}, Env: map[string]string{"NO_COLOR": "1"},
+	}, plugin.Providers.Exec["checks"])
+	data, err := yaml.Marshal(plugin)
+	require.NoError(t, err)
+	var again Plugin
+	require.NoError(t, yaml.Unmarshal(data, &again))
+	require.Equal(t, plugin, again)
+
+	// Existing workflow fingerprints include the JSON representation of action plugins.
+	legacy, err := json.Marshal(Plugin{Package: "ci", Grants: []string{"state.read"}})
+	require.NoError(t, err)
+	require.Equal(t, `{"Path":"","package":"ci","grants":["state.read"]}`, string(legacy))
+}
+
+func TestPluginEventYAML(t *testing.T) {
+	t.Setenv("BUILD_SECRET", "private-webhook-secret")
+	const input = `package: dev/ci
+grants: [events.publish:build, events.subscribe:approved]
+event_routes: {build: [approval/check, log/record]}
+webhooks:
+  review: {subscription: review, secret_env: BUILD_SECRET, wake_mode: check}
+  record: {subscription: record, secret_env: OTHER_SECRET}
+with: {project: docs}
+`
+	var plugin Plugin
+	require.NoError(t, yaml.Unmarshal([]byte(input), &plugin))
+	require.Equal(t, []string{"approval/check", "log/record"}, plugin.EventRoutes["build"])
+	require.Equal(t, PluginWebhook{Subscription: "review", SecretEnv: "BUILD_SECRET", WakeMode: "check"}, plugin.Webhooks["review"])
+	require.Empty(t, plugin.Webhooks["record"].WakeMode)
+	require.JSONEq(t, `{"project":"docs"}`, string(plugin.With))
+	require.Equal(t, plugin.Grants, plugin.RuntimeGrants())
+	data, err := yaml.Marshal(plugin)
+	require.NoError(t, err)
+	require.NotContains(t, string(data), "private-webhook-secret")
+	var again Plugin
+	require.NoError(t, yaml.Unmarshal(data, &again))
+	require.Equal(t, plugin, again)
+	data, err = json.Marshal(plugin)
+	require.NoError(t, err)
+	require.NotContains(t, string(data), "private-webhook-secret")
+}
+
+func TestPluginEventYAMLErrors(t *testing.T) {
+	for _, tc := range []struct{ name, input, want string }{
+		{"script", "path: ci.lua, event_routes: {}", "require package"},
+		{"bundled", "webhooks: {}", "require package"},
+		{"null routes", "package: ci, event_routes: null", "event_routes must map"},
+		{"scalar route", "package: ci, event_routes: {build: log/record}", "event_routes must map"},
+		{"null target", "package: ci, event_routes: {build: [log/record, null]}", "event_routes must map"},
+		{"reserved topic", "package: ci, event_routes: {wait_released: [log/record]}", "valid topic"},
+		{"no grant", "package: ci, event_routes: {build: [log/record]}", "requires grant events.publish:build"},
+		{"no route", "package: ci, grants: [events.publish:build]", "no event_routes entry"},
+		{"no targets", "package: ci, grants: [events.publish:build], event_routes: {build: []}", "at least one subscription"},
+		{"duplicate", "package: ci, grants: [events.publish:build], event_routes: {build: [log/record, log/record]}", "duplicate value"},
+		{"local target", "package: ci, grants: [events.publish:build], event_routes: {build: [record]}", "plugin/subscription"},
+		{"nested target", "package: ci, grants: [events.publish:build], event_routes: {build: [log/record/one]}", "plugin/subscription"},
+		{"null webhooks", "package: ci, webhooks: null", "webhooks must map"},
+		{"bad endpoint", "package: ci, webhooks: {ci/test: {subscription: record, secret_env: KEY}}", "endpoint ID"},
+		{"bad subscription", "package: ci, webhooks: {test: {subscription: log/record, secret_env: KEY}}", "local subscription ID"},
+		{"bad wait", "package: ci, webhooks: {test: {subscription: record, secret_env: KEY, wake_mode: ci/check}}", "local wait mode"},
+		{"missing secret", "package: ci, webhooks: {test: {subscription: record}}", "secret_env"},
+		{"inline secret", "package: ci, webhooks: {test: {subscription: record, secret: private-value}}", "field secret not found"},
+		{"bad name", "package: ci, webhooks: {test: {subscription: record, secret_env: private-value}}", "secret_env"},
+		{"secret array", "package: ci, webhooks: {test: {subscription: record, secret_env: [private-value]}}", "webhooks must map"},
+		{"boolean secret", "package: ci, webhooks: {test: {subscription: record, secret_env: true}}", "webhooks must map"},
+		{"duplicate secret", "package: ci, webhooks: {test: {subscription: record, secret_env: KEY, secret_env: private-value}}", "webhooks must map"},
+		{"duplicate endpoint", "package: ci, webhooks: {test: {subscription: record, secret_env: KEY}, test: {subscription: record, secret_env: OTHER}}", "webhooks must map"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var plugin Plugin
+			err := yaml.Unmarshal([]byte("{"+tc.input+"}"), &plugin)
+			require.ErrorContains(t, err, tc.want)
+			require.NotContains(t, err.Error(), "private-value")
+		})
+	}
+}
+
 func TestPluginConfigYAML(t *testing.T) {
 	for _, tc := range []struct {
 		name, yaml, wantErr string
@@ -117,6 +216,18 @@ func TestPluginConfigYAML(t *testing.T) {
 		{"duplicate grants", `plugins: {ci: {package: ci, grants: [state.read, state.read]}}`, "grants: duplicate"},
 		{"unknown grant", `plugins: {ci: {package: ci, grants: [tickets.*]}}`, "grants: unsupported"},
 		{"unsafe HTTP grant", `plugins: {ci: {package: ci, grants: ["http:https://host/path"]}}`, "grants: unsupported"},
+		{"legacy providers", `plugins: {ci: {path: x.lua, providers: {}}}`, "providers require package"},
+		{"bundled providers", `plugins: {ci: {providers: {http: {}}}}`, "providers require package"},
+		{"explicit HTTP grant", `plugins: {ci: {package: ci, grants: [provider.http:ci]}}`, "bind named providers"},
+		{"explicit exec grant", `plugins: {ci: {package: ci, grants: [provider.exec:checks]}}`, "bind named providers"},
+		{"null providers", `plugins: {ci: {package: ci, providers: null}}`, "providers must map"},
+		{"unknown provider kind", `plugins: {ci: {package: ci, providers: {https: {}}}}`, "field https not found"},
+		{"unknown HTTP field", `plugins: {ci: {package: ci, providers: {http: {ci: {token: first-secret}}}}}`, "field token not found"},
+		{"unknown exec field", `plugins: {ci: {package: ci, providers: {exec: {check: {shell: first-secret}}}}}`, "field shell not found"},
+		{"origin with userinfo", `plugins: {ci: {package: ci, providers: {http: {ci: {origin: "https://first-secret@host", methods: [GET]}}}}}`, "providers.http.ci"},
+		{"malformed credential", `plugins: {ci: {package: ci, providers: {http: {ci: {origin: https://host, methods: [GET], credential: [first-secret]}}}}}`, "providers: invalid"},
+		{"missing argument", `plugins: {ci: {package: ci, providers: {exec: {check: {binary: /bin/check, args: [[show, null]]}}}}}`, "providers must map"},
+		{"numeric env", `plugins: {ci: {package: ci, providers: {exec: {check: {binary: /bin/check, args: [[]], env: {A: 1}}}}}}`, "providers must map"},
 		{"empty path", `plugins: {bundled: {path: ""}}`, "path must be a non-empty string"},
 		{"null path", `plugins: {bundled: {path: null}}`, "path must be a non-empty string"},
 		{"inherited empty path", "plugins:\n  bundled:\n    <<: {path: ''}", "path must be a non-empty string"},

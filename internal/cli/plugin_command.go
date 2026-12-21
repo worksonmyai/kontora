@@ -174,7 +174,11 @@ func PluginDiagnostics(client *remote.Client, sub, name string, w io.Writer) err
 		case "logs":
 			return writePluginJSON(w, plugin.Logs)
 		case "permissions":
-			return writePluginJSON(w, map[string]any{"name": name, "permissions": plugin.Permissions, "grants": plugin.Grants})
+			out := map[string]any{"name": name, "permissions": plugin.Permissions, "grants": plugin.Grants}
+			if len(plugin.Providers) != 0 {
+				out["providers"] = plugin.Providers
+			}
+			return writePluginJSON(w, out)
 		default:
 			return writePluginJSON(w, plugin)
 		}

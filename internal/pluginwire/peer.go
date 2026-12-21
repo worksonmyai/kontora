@@ -137,6 +137,13 @@ func (catalog PeerCatalog) FilterView(desc ViewDescriptor, model ViewResponse) (
 				c.Rows[i] = slices.Clone(row)
 			}
 			c.Tickets = slices.Clone(c.Tickets)
+			if c.Actions != nil {
+				actions, err := filter(c.Actions)
+				if err != nil {
+					return nil, err
+				}
+				c.Actions = actions
+			}
 			if c.Children != nil {
 				children, err := filter(c.Children)
 				if err != nil {

@@ -42,6 +42,15 @@ func cmdPlugin() {
 	case "call":
 		cmdPluginCall(fs)
 		return
+	case "dev":
+		cmdPluginDev(fs)
+		return
+	case "state":
+		cmdPluginState(fs)
+		return
+	case "new":
+		cmdPluginNew(fs)
+		return
 	case "pack", "verify", "install", "rollback":
 		cmdPluginPackage(fs, sub)
 		return
@@ -50,20 +59,19 @@ func cmdPlugin() {
 	if command.Config {
 		fs.StringVar(&configPath, "config", defaultConfigPath(), "path to config file")
 	}
-	var wait, channel, action, lua bool
-	arity := 1
+	var lua bool
+	minArgs, maxArgs := 1, 1
 	switch sub {
 	case "test":
-		arity = 2
+		maxArgs = 2
+	case "diff":
+		minArgs, maxArgs = 2, 2
 	case "schema":
+		minArgs = 0
 		fs.BoolVar(&lua, "lua", false, "generate Lua language server definitions")
-	case "new":
-		fs.BoolVar(&wait, "wait", false, "write a wait plugin (default)")
-		fs.BoolVar(&channel, "channel", false, "write a notification channel plugin")
-		fs.BoolVar(&action, "action", false, "write an action plugin")
 	}
-	args := parseArgs(fs, os.Args[3:], arity)
-	if sub != "schema" && len(args) != arity {
+	args := parseArgs(fs, os.Args[3:], maxArgs)
+	if len(args) < minArgs {
 		fs.Usage()
 		os.Exit(1)
 	}
@@ -71,26 +79,57 @@ func cmdPlugin() {
 	var err error
 	switch sub {
 	case "test":
-		err = cli.TestPlugin(ctx, os.Stdout, args[0], args[1])
+		if len(args) == 1 {
+			err = cli.TestPluginDir(ctx, os.Stdout, args[0])
+		} else {
+			err = cli.TestPlugin(ctx, os.Stdout, args[0], args[1])
+		}
+	case "lint":
+		err = cli.LintPlugin(ctx, os.Stdout, args[0])
+	case "diff":
+		err = cli.DiffPlugins(ctx, os.Stdout, args[0], args[1])
 	case "schema":
 		err = cli.PluginSchema(ctx, os.Stdout, configPath, strings.Join(args, ""), lua)
 	case "describe":
 		err = cli.DescribePlugin(ctx, os.Stdout, configPath, args[0])
 	case "check":
 		err = cli.CheckPlugin(ctx, os.Stdout, args[0])
-	case "new":
-		kind := "wait"
-		switch {
-		case wait && (channel || action), channel && action:
-			log.Fatal("use only one of --wait, --channel, or --action")
-		case channel:
-			kind = "channel"
-		case action:
-			kind = "action"
-		}
-		err = cli.NewPlugin(args[0], kind)
 	}
 	if err != nil {
+		log.Fatal(err)
+	}
+}
+
+func cmdPluginNew(fs *flag.FlagSet) {
+	dir := nonEmptyStringFlag(fs, "package", "create an API 2 package in a new `directory`")
+	template := nonEmptyStringFlag(fs, "template", "API 2 template `kind`: "+strings.Join(cli.PluginTemplates, ", "))
+	wait := fs.Bool("wait", false, "write a legacy wait plugin (default)")
+	channel := fs.Bool("channel", false, "write a legacy notification channel plugin")
+	action := fs.Bool("action", false, "write a legacy action plugin")
+	args := parseArgs(fs, os.Args[3:], 1)
+	if *dir != "" || *template != "" {
+		if len(args) != 0 || *wait || *channel || *action || *dir == "" || *template == "" {
+			log.Fatal("use --package DIR --template KIND without a script path or legacy flags")
+		}
+		if err := cli.NewPluginPackage(*dir, *template); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(args) != 1 {
+		fs.Usage()
+		os.Exit(1)
+	}
+	kind := "wait"
+	switch {
+	case *wait && (*channel || *action), *channel && *action:
+		log.Fatal("use only one of --wait, --channel, or --action")
+	case *channel:
+		kind = "channel"
+	case *action:
+		kind = "action"
+	}
+	if err := cli.NewPlugin(args[0], kind); err != nil {
 		log.Fatal(err)
 	}
 }

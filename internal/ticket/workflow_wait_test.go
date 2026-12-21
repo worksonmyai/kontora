@@ -92,6 +92,7 @@ func TestWaitStatePersistence(t *testing.T) {
 	for _, format := range []string{"yaml", "json"} {
 		t.Run(format, func(t *testing.T) {
 			state := waitWorkflowState()
+			state.Wait.PollNotBefore = state.Wait.RequestedAt.Add(30 * time.Second)
 			var decoded GraphState
 			var data []byte
 			var err error
@@ -105,7 +106,7 @@ func TestWaitStatePersistence(t *testing.T) {
 				require.NoError(t, json.Unmarshal(data, &decoded))
 			}
 			require.Equal(t, state, &decoded)
-			for _, field := range []string{"wait_history", "wake_count", "continuation", "requested_at", "next_poll", "output_truncated", "required_commit", "accepted_at", "request_id"} {
+			for _, field := range []string{"wait_history", "wake_count", "continuation", "requested_at", "next_poll", "poll_not_before", "output_truncated", "required_commit", "accepted_at", "request_id"} {
 				require.Contains(t, string(data), field)
 			}
 			require.NotContains(t, string(data), "WaitHistory")

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
 type PipelineDefinition struct {
@@ -155,6 +157,30 @@ type WorkflowNode struct {
 	With         json.RawMessage    `yaml:"-" json:"with,omitempty"`
 	FinalOutcome bool               `yaml:"final_outcome,omitempty" json:",omitempty"`
 	Completion   string             `yaml:"completion,omitempty" json:"completion,omitempty"` // empty requires an agent report
+
+	Bindings map[string]WorkflowBinding `yaml:"bindings,omitempty" json:"bindings,omitempty"`
+	// Only the configured plugin catalog can supply contracts and package identities.
+	Produces        map[string]pluginwire.Contract `yaml:"-" json:"-"`
+	Accepts         map[string]pluginwire.Contract `yaml:"-" json:"-"`
+	PackageIdentity string                         `yaml:"-" json:"-"`
+}
+
+type WorkflowBinding struct {
+	Node string `yaml:"node" json:"node"`
+	Port string `yaml:"port" json:"port"`
+}
+
+func (b *WorkflowBinding) UnmarshalYAML(value *yaml.Node) error {
+	type plain WorkflowBinding
+	if err := decodeWorkflowYAML(value, (*plain)(b), "node", "port"); err != nil {
+		return err
+	}
+	for i := 1; i < len(value.Content); i += 2 {
+		if value.Content[i].ShortTag() != "!!str" {
+			return fmt.Errorf("workflow binding on line %d: node and port must be strings", value.Line)
+		}
+	}
+	return nil
 }
 
 func (n WorkflowNode) Executable() bool {
@@ -242,10 +268,10 @@ type workflowNodeYAML struct {
 type workflowNodePlain WorkflowNode
 
 var workflowNodeFields = map[string][]string{
-	"agent":     {"stage", "agent", "verdicts", "wake", "handoff", "final_outcome", "completion"},
-	"wait":      {"mode", "timeout", "environment", "poll", "inputs", "with"},
+	"agent":     {"stage", "agent", "verdicts", "wake", "handoff", "final_outcome", "completion", "bindings"},
+	"wait":      {"mode", "timeout", "environment", "poll", "inputs", "bindings", "with"},
 	"check":     {"command", "timeout"},
-	"action":    {"mode", "timeout", "inputs", "with"},
+	"action":    {"mode", "timeout", "inputs", "bindings", "with"},
 	"condition": {"when", "command", "timeout"},
 	"loop":      {"max"},
 	"end":       {"status"},
@@ -267,16 +293,8 @@ func (n *WorkflowNode) UnmarshalYAML(value *yaml.Node) error {
 	}
 	for i := 0; i < len(value.Content); i += 2 {
 		key := value.Content[i].Value
-		if key == "inputs" {
-			list := value.Content[i+1]
-			if list.ShortTag() != "!!seq" || len(list.Content) == 0 {
-				return fmt.Errorf("node %q: inputs must be a nonempty list of binding names", n.ID)
-			}
-			for _, input := range list.Content {
-				if input.Kind != yaml.ScalarNode || input.ShortTag() != "!!str" {
-					return fmt.Errorf("node %q: inputs must contain only strings", n.ID)
-				}
-			}
+		if err := n.validateInputYAMLField(key, value.Content[i+1]); err != nil {
+			return fmt.Errorf("node %q: %w", n.ID, err)
 		}
 		if key == "poll" && n.Poll == nil {
 			return fmt.Errorf("node %q: poll must be a duration", n.ID)
@@ -334,7 +352,7 @@ func (n WorkflowNode) validateYAMLFields(value *yaml.Node) error {
 			switch key.Value {
 			case "environment":
 				allowed = !IsPluginType(n.Mode)
-			case "poll", "inputs", "with":
+			case "poll", "inputs", "bindings", "with":
 				allowed = IsPluginType(n.Mode)
 			}
 			if !allowed {
@@ -357,6 +375,25 @@ func isWorkflowNodeField(key string) bool {
 		}
 	}
 	return false
+}
+
+func (n WorkflowNode) validateInputYAMLField(key string, value *yaml.Node) error {
+	switch key {
+	case "bindings":
+		if value.ShortTag() != "!!map" || len(n.Bindings) == 0 {
+			return fmt.Errorf("bindings must be a nonempty mapping of names to node and port")
+		}
+	case "inputs":
+		if value.ShortTag() != "!!seq" || len(value.Content) == 0 {
+			return fmt.Errorf("inputs must be a nonempty list of binding names")
+		}
+		for _, input := range value.Content {
+			if input.Kind != yaml.ScalarNode || input.ShortTag() != "!!str" {
+				return fmt.Errorf("inputs must contain only strings")
+			}
+		}
+	}
+	return nil
 }
 
 func (n WorkflowNode) validateConditionYAMLField(key string) error {
@@ -592,28 +629,45 @@ func (c *Config) validateWorkflow(g *WorkflowGraph) error {
 			node.Timeout.Duration = time.Minute
 		}
 	}
+	// Doctor validates the same graph with descriptors, then without them.
+	// Keep partial resolutions out of the fallback and retain valid ones for preflight.
+	resolved := *g
+	resolved.Nodes = slices.Clone(g.Nodes)
 	ports := make(map[string]workflowPortPolicy, len(g.Nodes))
-	nodes, err := c.validateWorkflowNodes(g, ports)
+	nodes, err := c.validateWorkflowNodes(&resolved, ports)
 	if err != nil {
 		return err
 	}
 	if _, ok := nodes[g.Entry]; !ok {
 		return fmt.Errorf("entry %q: unknown node", g.Entry)
 	}
-	adjacent, err := validateWorkflowEdges(g, nodes, ports)
+	adjacent, err := validateWorkflowEdges(&resolved, nodes, ports)
 	if err != nil {
 		return err
 	}
-	if err := validateWorkflowReachability(g, adjacent); err != nil {
+	if err := validateWorkflowReachability(&resolved, adjacent); err != nil {
 		return err
 	}
-	if err := validateWorkflowCycles(g, nodes, adjacent); err != nil {
+	if err := validateWorkflowCycles(&resolved, nodes, adjacent); err != nil {
 		return err
 	}
-	if err := validateWorkflowFinalOutcomes(g, nodes, adjacent); err != nil {
+	if err := validateWorkflowFinalOutcomes(&resolved, nodes, adjacent); err != nil {
 		return err
 	}
-	return validateWorkflowProducers(g, nodes, adjacent)
+	if err := validateWorkflowBindings(&resolved, nodes, ports, adjacent); err != nil {
+		return err
+	}
+	if err := validateWorkflowProducers(&resolved, nodes, adjacent); err != nil {
+		return err
+	}
+	for i, node := range resolved.Nodes {
+		// Agents have fixed ports even when their tool descriptors are deferred.
+		if ports[node.ID].descriptorDeferred || (node.Type == "agent" && len(node.Accepts) < len(node.Bindings)) {
+			continue
+		}
+		g.Nodes[i] = node
+	}
+	return nil
 }
 
 func (n WorkflowNode) requiresProducer() bool {
@@ -695,6 +749,9 @@ func (g *WorkflowGraph) ValidateStart(id string) error {
 	case "condition":
 		return fmt.Errorf("node %q: a condition needs a predecessor result and cannot start an execution", id)
 	}
+	if err := g.validateBindingPaths(id, nodes, adjacent); err != nil {
+		return err
+	}
 	return walkWorkflowResultPaths(id, nodes, adjacent, func(node WorkflowNode, from WorkflowPort) error {
 		return checkWorkflowProducer(nodes, node, from)
 	})
@@ -713,6 +770,10 @@ func (g *WorkflowGraph) index() (map[string]WorkflowNode, map[string][]WorkflowE
 }
 
 func walkWorkflowResultPaths(entry string, nodes map[string]WorkflowNode, adjacent map[string][]WorkflowEdge, visit func(WorkflowNode, WorkflowPort) error) error {
+	return walkProducerPaths(entry, nodes, adjacent, WorkflowNode.Executable, WorkflowNode.requiresProducer, visit)
+}
+
+func walkProducerPaths(entry string, nodes map[string]WorkflowNode, adjacent map[string][]WorkflowEdge, produces, consumes func(WorkflowNode) bool, visit func(WorkflowNode, WorkflowPort) error) error {
 	type point struct {
 		node string
 		from WorkflowPort
@@ -722,7 +783,7 @@ func walkWorkflowResultPaths(entry string, nodes map[string]WorkflowNode, adjace
 	reached := make(map[point]map[string]bool)
 	var pending []point
 	enqueue := func(p point, prior map[string]bool, repeat string) {
-		if node := nodes[p.node]; node.Executable() && !node.requiresProducer() {
+		if node := nodes[p.node]; produces(node) && !consumes(node) {
 			p.from = WorkflowPort{}
 		}
 		loops, seen := reached[p]
@@ -752,7 +813,7 @@ func walkWorkflowResultPaths(entry string, nodes map[string]WorkflowNode, adjace
 		p := pending[0]
 		pending = pending[1:]
 		node := nodes[p.node]
-		if node.requiresProducer() {
+		if consumes(node) {
 			if err := visit(node, p.from); err != nil {
 				return err
 			}
@@ -760,7 +821,7 @@ func walkWorkflowResultPaths(entry string, nodes map[string]WorkflowNode, adjace
 		loops := reached[p]
 		for _, edge := range adjacent[p.node] {
 			next := point{edge.To, p.from}
-			if node.Executable() {
+			if produces(node) {
 				next.from = edge.From
 			}
 			var repeat string
@@ -779,20 +840,21 @@ func walkWorkflowResultPaths(entry string, nodes map[string]WorkflowNode, adjace
 
 func (c *Config) validateWorkflowNodes(g *WorkflowGraph, ports map[string]workflowPortPolicy) (map[string]WorkflowNode, error) {
 	nodes := make(map[string]WorkflowNode, len(g.Nodes))
-	for _, node := range g.Nodes {
+	for i, node := range g.Nodes {
 		if !workflowIDPattern.MatchString(node.ID) || reservedStageKey(node.ID) || node.ID == ReworkStageName {
 			return nil, fmt.Errorf("invalid or reserved workflow node ID %q", node.ID)
 		}
 		if _, exists := nodes[node.ID]; exists {
 			return nil, fmt.Errorf("duplicate workflow node ID %q", node.ID)
 		}
-		nodes[node.ID] = node
 		if err := c.validateWorkflowNode(node); err != nil {
 			return nil, fmt.Errorf("node %q: %w", node.ID, err)
 		}
 		var policy workflowPortPolicy
 		var err error
 		switch {
+		case node.Type == "agent":
+			policy, err = c.agentToolPorts(node)
 		case node.Type == "action":
 			policy, err = c.pluginActionPorts(node)
 		case node.Type == "wait" && IsPluginType(node.Mode):
@@ -803,6 +865,12 @@ func (c *Config) validateWorkflowNodes(g *WorkflowGraph, ports map[string]workfl
 		if err != nil {
 			return nil, fmt.Errorf("node %q: %w", node.ID, err)
 		}
+		node.Produces, node.Accepts, node.PackageIdentity = nil, nil, ""
+		if len(policy.produces) != 0 || len(policy.accepts) != 0 {
+			node.Produces, node.Accepts, node.PackageIdentity = policy.produces, policy.accepts, policy.packageIdentity
+		}
+		g.Nodes[i] = node
+		nodes[node.ID] = node
 		ports[node.ID] = policy
 	}
 	return nodes, nil
@@ -813,6 +881,9 @@ type workflowPortPolicy struct {
 	optional           []string
 	descriptorDeferred bool
 	excluded           []string
+	produces           map[string]pluginwire.Contract
+	accepts            map[string]pluginwire.Contract
+	packageIdentity    string
 }
 
 func (p workflowPortPolicy) allows(port string) bool {
@@ -1066,6 +1137,9 @@ func (c *Config) validateWorkflowAgent(node WorkflowNode) error {
 	agent, ok := c.Agents[node.Agent]
 	if !ok {
 		return fmt.Errorf("unknown agent %q", node.Agent)
+	}
+	if err := c.ValidateStageTools(stage, agent); err != nil {
+		return fmt.Errorf("stage %q agent %q: %w", node.Stage, node.Agent, err)
 	}
 	model, effort := stage.Model.For(node.Agent, agent), stage.Effort.For(node.Agent, agent)
 	if agent.Kind() == "" && (model != "" || effort != "") {

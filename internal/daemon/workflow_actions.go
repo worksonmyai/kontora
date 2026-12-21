@@ -265,7 +265,14 @@ func (d *Daemon) retryTicketRequest(ctx context.Context, id string, explicit boo
 		if err := d.checkWorkflowActionLocked(t, true); err != nil {
 			return err
 		}
-		if err := validateSavedActionInputs(t, cfg.Pipelines[t.Pipeline].Graph); err != nil {
+		graph := cfg.Pipelines[t.Pipeline].Graph
+		if s := t.GraphState; s != nil && s.Wait == nil && (len(s.PluginResults) != 0 || len(s.FrozenBindings) != 0) {
+			fingerprint, err := workflowFingerprint(cfg, t, graph)
+			if err != nil || fingerprint != s.DefinitionFingerprint {
+				return fmt.Errorf("%w: workflow definition changed after accepting plugin results; restore the definition or use workflow-restart", app.ErrInvalidState)
+			}
+		}
+		if err := validateSavedActionInputs(t, graph); err != nil {
 			return fmt.Errorf("%w: %w", app.ErrInvalidState, err)
 		}
 		if err := checkSavedActionCheckout(t); err != nil {
@@ -341,23 +348,47 @@ func savedDeploymentDestination(graph *config.WorkflowGraph, t *ticket.Ticket) *
 		h.InvocationID != p.InvocationID || h.RunOutcome == ticket.RunOutcomeComplete && h.ExitCode != 0 {
 		return nil
 	}
-	// Replay only the pure graph traversal. Different ports can lead to the
-	// same wait, including through conditions and loops in this revision.
-	before := &ticket.GraphState{Version: s.Version, ExecutionID: s.ExecutionID, DefinitionFingerprint: s.DefinitionFingerprint,
-		Visit: s.Visit, VisitID: s.VisitID, Revision: s.Revision - 1, LoopCounts: p.LoopCountsBefore}
-	after := pipeline.AdvanceGraph(graph, h.Stage, before, &pipeline.GraphCompletion{
-		NodeID: h.Stage, VisitID: h.NodeVisitID, InvocationID: h.InvocationID, Outcome: string(h.RunOutcome),
-		ExitCode: h.ExitCode, Verdict: h.Verdict, Port: p.ActionPort,
-	})
 	first := len(s.Transitions)
 	for first > 0 && s.Transitions[first-1].Revision == s.Revision {
 		first--
 	}
+	// Replay only the pure graph traversal. Different ports can lead to the
+	// same wait, including through conditions and loops in this revision.
+	before := &ticket.GraphState{Version: s.Version, ExecutionID: s.ExecutionID, DefinitionFingerprint: s.DefinitionFingerprint,
+		Visit: s.Visit, VisitID: s.VisitID, Revision: s.Revision - 1, LoopCounts: p.LoopCountsBefore}
+	if node, ok := graph.Node(h.Stage); ok && len(node.Bindings) != 0 {
+		// Only control nodes ran between this invocation and the deployment wait.
+		before.PluginResults, before.Transitions, before.Overrides = s.PluginResults, s.Transitions[:first], s.Overrides
+		before.FrozenBindings = make(map[string]ticket.PluginResult, len(node.Bindings))
+		for name, binding := range node.Bindings {
+			before.FrozenBindings[name] = s.PluginResults[binding.Node]
+		}
+		if _, err := app.ValidateWorkflowBindings(graph, t, before, node); err != nil {
+			return nil
+		}
+	}
+	completion := &pipeline.GraphCompletion{
+		NodeID: h.Stage, VisitID: h.NodeVisitID, InvocationID: h.InvocationID, Outcome: string(h.RunOutcome),
+		ExitCode: h.ExitCode, Verdict: h.Verdict, Port: p.ActionPort,
+	}
+	if h.PluginResult != nil && h.PluginResult.Data != "" {
+		completion.Data = []byte(h.PluginResult.Data)
+	}
+	after := pipeline.AdvanceGraph(graph, h.Stage, before, completion)
 	if after.Wait == nil || after.Wait.Mode != "deployment" || after.Stage != t.Stage || !reflect.DeepEqual(after.State.LastResult, s.LastResult) ||
+		!deploymentActionResultMatches(h, s, after.State) ||
 		!reflect.DeepEqual(after.Edges, s.Transitions[first:]) || !maps.Equal(after.State.LoopCounts, s.LoopCounts) {
 		return nil
 	}
 	return after.Wait
+}
+
+func deploymentActionResultMatches(h ticket.HistoryEntry, saved, replay *ticket.GraphState) bool {
+	result, ok := replay.PluginResults[h.Stage]
+	if !ok {
+		return h.PluginResult == nil
+	}
+	return h.PluginResult != nil && result == *h.PluginResult && result == saved.PluginResults[h.Stage]
 }
 
 func (d *Daemon) settleOpenWorkflowInvocation(ctx context.Context, id string) error {
@@ -736,7 +767,8 @@ func workflowAcknowledgementMatches(t *ticket.Ticket, rec *executionRecord) bool
 			return false
 		}
 	}
-	return after.Revision-1 == rec.GraphBefore.Revision && after.ExecutionID == rec.GraphBefore.ExecutionID &&
+	return sameWorkflowEvidence(state, after) && sameWorkflowEvidence(after, rec.GraphBefore) &&
+		after.Revision-1 == rec.GraphBefore.Revision && after.ExecutionID == rec.GraphBefore.ExecutionID &&
 		after.VisitID == rec.GraphBefore.VisitID && after.DefinitionFingerprint == rec.GraphBefore.DefinitionFingerprint &&
 		state.ExecutionID == after.ExecutionID && state.VisitID == after.VisitID &&
 		state.DefinitionFingerprint == after.DefinitionFingerprint && executionLifecycleMatches(identity, rec) &&

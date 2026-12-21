@@ -74,14 +74,18 @@ func CheckPlugin(ctx context.Context, w io.Writer, path string) error {
 		return err
 	}
 	defer func() { _ = plugin.Runtime.Close(context.Background()) }()
-	for _, mode := range plugin.Descriptor.WaitModes {
+	return writePluginCheck(w, path, plugin.Descriptor)
+}
+
+func writePluginCheck(w io.Writer, path string, d pluginwire.Descriptor) error {
+	for _, mode := range d.WaitModes {
 		if minPoll, _ := time.ParseDuration(mode.MinPoll); minPoll < 10*time.Second {
 			if _, err := fmt.Fprintf(w, "Warning: wait mode %q has min_poll %s (below 10s)\n", mode.Mode, mode.MinPoll); err != nil {
 				return err
 			}
 		}
 	}
-	_, err = fmt.Fprintf(w, "OK: %s\n", path)
+	_, err := fmt.Fprintf(w, "OK: %s\n", path)
 	return err
 }
 
@@ -120,7 +124,10 @@ func loadPluginTarget(ctx context.Context, configPath, target, stateDir string) 
 	if name == "" {
 		name = plugin.Descriptor.Name
 	}
-	return name, registry.Spec{Path: path, Descriptor: plugin.Descriptor, Runtime: plugin.Runtime, With: configured.With, Grants: configured.Grants}, nil
+	return name, registry.Spec{
+		Path: path, Descriptor: plugin.Descriptor, Runtime: plugin.Runtime,
+		With: configured.With, Grants: plugin.Grants, Providers: plugin.Providers,
+	}, nil
 }
 
 type PluginCallOptions struct {
@@ -271,8 +278,9 @@ func formatProbeResult(probe pluginwire.ProbeResult) any {
 		Summary    string             `json:"summary,omitempty"`
 		Output     string             `json:"output,omitempty"`
 		Outputs    *runoutput.Outputs `json:"outputs,omitempty"`
+		Data       json.RawMessage    `json:"data,omitempty"`
 		RetryAfter string             `json:"retry_after,omitempty"`
-	}{probe.Port, probe.Summary, probe.Output, probe.Outputs, durationString(probe.RetryAfter)}
+	}{probe.Port, probe.Summary, probe.Output, probe.Outputs, probe.Data, durationString(probe.RetryAfter)}
 }
 
 func writePluginCallResult(w io.Writer, result any, callErr error) (bool, error) {

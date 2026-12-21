@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -91,15 +90,19 @@ func validateRemoteMutation(cur, next *config.Config) error {
 	return nil
 }
 
+func (d *Daemon) reloadContext() context.Context {
+	if d.reloadCtx != nil {
+		return d.reloadCtx
+	}
+	return context.Background()
+}
+
 func (d *Daemon) reloadConfigLocked() (_ *config.Config, err error) {
 	if d.configPath == "" {
 		return nil, errNoConfigPath
 	}
 
-	ctx := d.reloadCtx
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	ctx := d.reloadContext()
 	started := time.Now()
 	loader := d.configLoader()
 	loader.WatchScripts = func(paths []string) { d.refreshConfigWatch(paths, true) }
@@ -201,6 +204,30 @@ func (d *Daemon) reloadConfigLocked() (_ *config.Config, err error) {
 	return next, nil
 }
 
+// InitializePluginState serializes only the first rename with publication.
+// A legacy call can finish after retirement, and a cancelled worker may still
+// have a write pending. Neither may establish an incompatible on-disk version.
+func (h *pluginHost) InitializePluginState(ctx context.Context, version int, commit func() error) error {
+	h.d.mu.Lock()
+	defer h.d.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if r := h.d.pluginRuntime.Load(); r != nil {
+		active := 0 // Legacy scripts have no state_version.
+		for _, plugin := range r.Interactive() {
+			if plugin.Name == h.name {
+				active = plugin.Descriptor.StateVersion
+				break
+			}
+		}
+		if active != version {
+			return fmt.Errorf("plugin %q state version changed from %d to %d during reload", h.name, version, active)
+		}
+	}
+	return commit()
+}
+
 func (d *Daemon) applyReloadConfig(next *config.Config) error {
 	return d.publishReloadConfig(next, nil, nil)
 }
@@ -218,6 +245,11 @@ func (d *Daemon) publishReloadConfig(next *config.Config, specs map[string]regis
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if installPlugins != nil {
+		// Check before any durable changes. InitializePluginState holds this
+		// same lock for the rename that establishes a file's version.
+		if err := configload.CheckPluginStates(d.reloadContext(), next.PluginsDir, specs); err != nil {
+			return err
+		}
 		finish, prepareErr := d.prepareSubscriptionReload(specs)
 		if prepareErr != nil {
 			return fmt.Errorf("reconciling plugin subscriptions; repair storage and restart: %w", prepareErr)
@@ -256,6 +288,7 @@ func (d *Daemon) publishReloadConfig(next *config.Config, specs map[string]regis
 		installPlugins()
 	}
 	d.cfg.Store(next)
+	d.retirePluginTools()
 	for _, ts := range d.tickets {
 		t := ts.ticket
 		d.warnWorkflowMismatch(t, app.WorkflowAssignmentMismatch(cur, t), app.WorkflowAssignmentMismatch(next, t))
@@ -631,28 +664,9 @@ func planConfigWatch(sources []string) configWatchPlan {
 
 // Watch directories even when a missing or invalid module prevents the package from loading.
 func (p configWatchPlan) addPackage(root string, info os.FileInfo) {
-	p.dirs[root] = info
-	p.packageDirs[configWatchPathKey(root)] = true
-	// Match the directory limit in packagefs so an invalid package cannot exhaust the daemon's watches.
-	remaining := 256
-	for _, subtree := range []string{"lib", "tests"} {
-		_ = filepath.WalkDir(filepath.Join(root, subtree), func(path string, entry fs.DirEntry, err error) error {
-			if err != nil {
-				return fs.SkipDir
-			}
-			if !entry.IsDir() {
-				return nil
-			}
-			if remaining == 0 {
-				return fs.SkipAll
-			}
-			remaining--
-			if info, err := entry.Info(); err == nil {
-				p.dirs[path] = info
-				p.packageDirs[configWatchPathKey(path)] = true
-			}
-			return nil
-		})
+	for path, dir := range watcher.PackageDirs(root, info) {
+		p.dirs[path] = dir
+		p.packageDirs[configWatchPathKey(path)] = true
 	}
 }
 

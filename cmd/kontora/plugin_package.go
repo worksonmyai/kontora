@@ -15,7 +15,7 @@ func cmdPluginPackage(fs *flag.FlagSet, sub string) {
 	usesStore := sub == "install" || sub == "rollback"
 	var output, digest, pluginsDir string
 	if sub == "pack" {
-		fs.StringVar(&output, "output", "", "write the package to a new `file` (required)")
+		fs.StringVar(&output, "output", "", "check dependencies.json if present and write the package to a new `file` (required)")
 	}
 	if sub == "verify" || sub == "install" {
 		fs.StringVar(&digest, "sha256", "", "expected SHA-256 `digest` from a trusted source (required for install)")

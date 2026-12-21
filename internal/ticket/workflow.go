@@ -35,6 +35,10 @@ type GraphState struct {
 	WakeCount          int               `yaml:"wake_count,omitempty" json:"wake_count,omitempty"`
 	WaitHistory        []WorkflowWait    `yaml:"wait_history,omitempty" json:"wait_history,omitempty"`
 	Continuation       bool              `yaml:"continuation,omitempty" json:"continuation,omitempty"`
+	// PluginResults keeps the latest occurrence per producer node. FrozenBindings
+	// keeps the occurrence selected at entry for each consumer binding.
+	PluginResults  map[string]PluginResult `yaml:"plugin_results,omitempty" json:"plugin_results,omitempty"`
+	FrozenBindings map[string]PluginResult `yaml:"frozen_bindings,omitempty" json:"frozen_bindings,omitempty"`
 	// PendingDeployment blocks ordinary pickup even if the status or cursor changes.
 	PendingDeployment *DeploymentRegistration `yaml:"pending_deployment,omitempty" json:"pending_deployment,omitempty"`
 }
@@ -71,6 +75,28 @@ type GraphEvidence struct {
 	WakeCount             int               `yaml:"wake_count,omitempty" json:"wake_count,omitempty"`
 	WaitHistory           []WorkflowWait    `yaml:"wait_history,omitempty" json:"wait_history,omitempty"`
 	Continuation          bool              `yaml:"continuation,omitempty" json:"continuation,omitempty"`
+}
+
+// PluginResult identifies one action invocation or wait release. If the producer
+// returned no data, Data stays empty. Storing JSON as text prevents YAML from
+// changing field types or rounding numbers.
+type PluginResult struct {
+	ExecutionID           string `yaml:"execution_id" json:"execution_id"`
+	DefinitionFingerprint string `yaml:"definition_fingerprint" json:"definition_fingerprint"`
+	Mode                  string `yaml:"mode" json:"mode"`
+	NodeID                string `yaml:"node_id" json:"node_id"`
+	Port                  string `yaml:"port" json:"port"`
+	VisitID               string `yaml:"visit_id,omitempty" json:"visit_id,omitempty"`
+	InvocationID          string `yaml:"invocation_id,omitempty" json:"invocation_id,omitempty"`
+	WaitID                string `yaml:"wait_id,omitempty" json:"wait_id,omitempty"`
+	Data                  string `yaml:"data,omitempty" json:"data,omitempty"`
+}
+
+func (r *PluginResult) Clone() *PluginResult {
+	if r == nil {
+		return nil
+	}
+	return new(*r)
 }
 
 type WorkflowInputs struct {
@@ -110,6 +136,7 @@ type WorkflowWait struct {
 	Until           time.Time        `yaml:"until,omitempty" json:"until,omitzero"`
 	Deadline        time.Time        `yaml:"deadline,omitempty" json:"deadline,omitzero"`
 	NextPoll        time.Time        `yaml:"next_poll,omitempty" json:"next_poll,omitzero"`
+	PollNotBefore   time.Time        `yaml:"poll_not_before,omitempty" json:"poll_not_before,omitzero"`
 	Command         string           `yaml:"command,omitempty" json:"command,omitempty"`
 	Poll            time.Duration    `yaml:"poll,omitempty" json:"poll,omitempty"`
 	PollID          string           `yaml:"poll_id,omitempty" json:"poll_id,omitempty"`
@@ -127,6 +154,8 @@ type WorkflowWait struct {
 	Environment     string           `yaml:"environment,omitempty" json:"environment,omitempty"`
 	Disarmed        bool             `yaml:"disarmed,omitempty" json:"disarmed,omitempty"`
 	Receipt         *WorkflowReceipt `yaml:"receipt,omitempty" json:"receipt,omitempty"`
+	// Each wait owns its bindings because consecutive waits can share a visit.
+	FrozenBindings map[string]PluginResult `yaml:"frozen_bindings,omitempty" json:"frozen_bindings,omitempty"`
 	// DeliveryCommitRequired keeps Retry from losing the entry requirement if the definition is edited.
 	DeliveryCommitRequired bool `yaml:"delivery_commit_required,omitempty" json:"delivery_commit_required,omitempty"`
 }
@@ -194,6 +223,7 @@ func (w *WorkflowWait) Clone() *WorkflowWait {
 	out := *w
 	out.Receipt = w.Receipt.Clone()
 	out.Inputs = w.Inputs.Clone()
+	out.FrozenBindings = maps.Clone(w.FrozenBindings)
 	return &out
 }
 
@@ -287,6 +317,7 @@ func (h *GraphHandoff) Clone() *GraphHandoff {
 }
 
 type GraphTransition struct {
+	PluginResult *PluginResult      `yaml:"plugin_result,omitempty" json:"plugin_result,omitempty"`
 	Outputs      *runoutput.Outputs `yaml:"outputs,omitempty" json:"outputs,omitempty"`
 	From         string             `yaml:"from" json:"from"`
 	Port         string             `yaml:"port" json:"port"`
@@ -306,6 +337,7 @@ type GraphOverride struct {
 func cloneTransitions(src []GraphTransition) []GraphTransition {
 	out := slices.Clone(src)
 	for i := range out {
+		out[i].PluginResult = src[i].PluginResult.Clone()
 		out[i].Outputs = src[i].Outputs.Clone()
 	}
 	return out
@@ -319,6 +351,8 @@ func (s *GraphState) Clone() *GraphState {
 	out.NodeTemplates = maps.Clone(s.NodeTemplates)
 	out.LoopLimits = maps.Clone(s.LoopLimits)
 	out.LoopCounts = maps.Clone(s.LoopCounts)
+	out.PluginResults = maps.Clone(s.PluginResults)
+	out.FrozenBindings = maps.Clone(s.FrozenBindings)
 	out.Transitions = cloneTransitions(s.Transitions)
 	out.Overrides = slices.Clone(s.Overrides)
 	out.Handoff = s.Handoff.Clone()

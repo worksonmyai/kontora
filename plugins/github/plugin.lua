@@ -6,8 +6,7 @@ local function gh_options(plugin, dir, ...)
   return {
     cmd = {plugin.settings.gh or "gh", ...},
     dir = dir,
-    env = {GH_PROMPT_DISABLED = "1", GH_REPO = "", CLICOLOR_FORCE = "0", NO_COLOR = "1",
-      GH_CONFIG_DIR = packaged and plugin.settings.gh_config_dir or nil},
+    env = {GH_PROMPT_DISABLED = "1", GH_REPO = "", CLICOLOR_FORCE = "0", NO_COLOR = "1"},
   }
 end
 
@@ -15,23 +14,22 @@ local function run(...)
   return k.exec(gh_options(...))
 end
 
-local function command_error(command, result)
+local function gh_failure(command, result)
   local detail = result.stderr:match("[^\r\n]+")
-  return command .. " exited with code " .. result.code .. (detail and ": " .. detail or "")
+  return {
+    status = tonumber(result.stderr:match("%(HTTP (%d%d%d)%)") or ""),
+    message = result.stderr,
+    summary = command .. " exited with code " .. result.code .. (detail and ": " .. detail or ""),
+  }
 end
 
-local function http_status(result)
-  return result.stderr:match("%(HTTP (%d%d%d)%)")
-end
-
-local function rate_limited(result)
-  local detail = result.stderr:lower()
+local function rate_limited(failure)
+  local detail = failure.message:lower()
   return detail:find("rate limit", 1, true) or detail:find("abuse detection", 1, true)
 end
 
-local function repository_denied(result)
-  local status = http_status(result)
-  return status == "404" or (status == "403" and not rate_limited(result))
+local function repository_denied(failure)
+  return failure.status == 404 or (failure.status == 403 and not rate_limited(failure))
 end
 
 local function valid_host(host)
@@ -80,11 +78,11 @@ local function repository(input)
   if configured ~= "" then args[#args + 1] = configured end
   local result = run(input.plugin, input.worktree, unpack(args))
   if result.code ~= 0 then
-    local message = command_error("gh repo view", result)
-    if repository_denied(result) or result.stderr:find("Could not resolve to a Repository with the name", 1, true) then
-      error(k.permanent(message))
+    local failure = gh_failure("gh repo view", result)
+    if repository_denied(failure) or result.stderr:find("Could not resolve to a Repository with the name", 1, true) then
+      error(k.permanent(failure.summary))
     end
-    error(message)
+    error(failure.summary)
   end
   local ok, repo = pcall(k.json.decode, result.stdout)
   local name, host
@@ -100,31 +98,52 @@ local function repository(input)
   return resolved
 end
 
-local function api(input, repo, suffix, ...)
-  return run(input.plugin, input.worktree, "api", "--hostname", repo.host, "repos/" .. repo.name .. suffix, ...)
+local function get(path)
+  return k.http.request{provider = "github", path = path, method = "GET"}
 end
 
-local function unknown_sha(result)
-  return http_status(result) == "422" and result.stderr:lower():find("no commit found for sha", 1, true)
+local api_name = packaged and "GitHub " or "gh api "
+
+local function api(input, repo, suffix, source, ...)
+  local path = "repos/" .. repo.name .. suffix
+  if not packaged then
+    local result = run(input.plugin, input.worktree, "api", "--hostname", repo.host, path, ...)
+    if result.code ~= 0 then return nil, gh_failure(source, result) end
+    return result.stdout
+  end
+
+  local response = get("/" .. path)
+  if response.body_error then error(source .. ": " .. response.body_error) end
+  if response.status == 200 then return response.body end
+  -- Use GitHub's message to classify errors without copying the response into the ticket.
+  local ok, body = pcall(k.json.decode, response.body)
+  local message = ok and type(body) == "table" and body.message
+  return nil, {
+    status = response.status,
+    message = type(message) == "string" and message or "",
+    summary = source .. ": HTTP " .. response.status,
+  }
 end
 
-local function commit_is_missing(input, repo, path, result)
-  if unknown_sha(result) then return true end
-  local status = http_status(result)
-  if status ~= "404" and (status ~= "403" or rate_limited(result)) then return false end
+local function unknown_sha(failure)
+  return failure.status == 422 and failure.message:lower():find("no commit found for sha", 1, true)
+end
+
+local function commit_is_missing(input, repo, path, failure)
+  if unknown_sha(failure) then return true end
+  if failure.status ~= 404 and (failure.status ~= 403 or rate_limited(failure)) then return false end
 
   -- A 404 or 403 from a checks endpoint does not tell us whether the repository is accessible.
-  local info = api(input, repo, "", "--silent")
-  if info.code ~= 0 then
-    local message = command_error("gh api repository " .. repo.name, info)
-    if repository_denied(info) then error(k.permanent(message)) end
-    error(message)
+  local _, repo_error = api(input, repo, "", api_name .. "repository " .. repo.name, "--silent")
+  if repo_error then
+    if repository_denied(repo_error) then error(k.permanent(repo_error.summary)) end
+    error(repo_error.summary)
   end
-  if status == "403" then return false end
-  local commit = api(input, repo, path, "--silent")
-  if commit.code == 0 then return false end
-  if http_status(commit) == "404" or unknown_sha(commit) then return true end
-  error(command_error("gh api commit " .. input.commit, commit))
+  if failure.status == 403 then return false end
+  local _, commit_error = api(input, repo, path, api_name .. "commit " .. input.commit, "--silent")
+  if not commit_error then return false end
+  if commit_error.status == 404 or unknown_sha(commit_error) then return true end
+  error(commit_error.summary)
 end
 
 local page_size = 100
@@ -158,22 +177,27 @@ local function read_checks(input, repo)
   local function collect(endpoint, query, project, parse)
     local page = 1
     while true do
-      -- Keep the projection in gh: k.exec captures only the first 1 MiB of stdout by default.
-      local result = api(input, repo, path .. endpoint .. "?per_page=" .. page_size .. "&page=" .. page .. query,
-        "--jq", project)
-      local source = "gh api " .. endpoint:sub(2) .. " page " .. page
-      if result.code ~= 0 then
-        if commit_is_missing(input, repo, path, result) then
+      local source = api_name .. endpoint:sub(2) .. " page " .. page
+      local suffix = path .. endpoint .. "?per_page=" .. page_size .. "&page=" .. page .. query
+      local body, failure = api(input, repo, suffix, source, "--jq", project)
+      if failure then
+        if commit_is_missing(input, repo, path, failure) then
           if #checks > 0 then
             error(source .. ": GitHub reported the commit missing, but an earlier response in this probe returned valid checks.")
           end
           return false
         end
-        error(command_error(source, result))
+        error(failure.summary)
       end
-      local ok, items = pcall(k.json.decode, result.stdout)
+      local ok, items = pcall(k.json.decode, body)
       if not ok then error("Invalid JSON from " .. source) end
-      if getmetatable(items) ~= array_marker then error("Expected an array in projected output from " .. source) end
+      -- gh projects both endpoints to arrays to stay within the stdout limit. HTTP returns the original JSON.
+      if packaged and endpoint == "/check-runs" then
+        items = type(items) == "table" and items.check_runs
+      end
+      if getmetatable(items) ~= array_marker then
+        error((packaged and "Expected an array from " or "Expected an array in projected output from ") .. source)
+      end
       for i, item in ipairs(items) do
         local row = source .. " row " .. i
         if type(item) ~= "table" or getmetatable(item) == array_marker then error("Expected an object from " .. row) end
@@ -245,7 +269,7 @@ end
 
 local function failure_output(input, repo, failed, budget)
   local output, truncated = failure_list(failed, budget)
-  if truncated then return output end
+  if packaged or truncated then return output end
   local jobs = {}
   for _, check in ipairs(failed) do
     if type(check.job) == "string" and check.job:match("^%d+$") then jobs[#jobs + 1] = check end
@@ -311,9 +335,15 @@ local function probe(input)
 end
 
 local function doctor(plugin)
+  if packaged then
+    local response = get("/rate_limit")
+    local ok = response.status == 200 and not response.body_error
+    return {{level = ok and "ok" or "fail", name = "GitHub API",
+      detail = response.body_error or "GET /rate_limit: HTTP " .. response.status}}
+  end
   local ok, version = pcall(run, plugin, nil, "--version")
   if not ok or version.code ~= 0 then
-    local detail = ok and command_error("gh --version", version) or tostring(version)
+    local detail = ok and gh_failure("gh --version", version).summary or tostring(version)
     return {{level = "fail", name = "gh executable", detail = detail}}
   end
   local auth_ok, auth = pcall(run, plugin, nil, "auth", "status")
@@ -328,7 +358,6 @@ end
 local descriptor = {
   name = "github",
   version = "1",
-  settings = {{name = "gh", type = "string", default = "gh", doc = "Path to the GitHub CLI"}},
   waits = {{
     mode = "checks",
     doc = "Wait for GitHub checks on a commit frozen at entry. Push that commit to the target repository before entering this wait.",
@@ -350,19 +379,15 @@ local descriptor = {
 local checks = descriptor.waits[1]
 if packaged then
   descriptor.api_version = 2
-  descriptor.required_features = {"workflow_inputs"}
-  -- Configurable executables with environment overrides require full host trust.
-  descriptor.permissions = {"exec:*"}
-  descriptor.settings = {
-    {name = "gh", type = "string", required = true, pattern = "^/", doc = "Absolute path to the GitHub CLI"},
-    {name = "gh_config_dir", type = "string", pattern = "^/", doc = "Absolute path to the authenticated GitHub CLI configuration directory"},
-  }
+  descriptor.required_features = {"workflow_inputs", "providers"}
+  descriptor.permissions = {"provider.http:github"}
   checks.inputs = {"commit", "delivery.commit"}
   table.insert(checks.settings, 1, {name = "repo", type = "string", required = true,
     pattern = "^[a-zA-Z0-9.-]+/[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+$",
     doc = "GitHub repository in HOST/OWNER/REPO format. Bind commit or delivery.commit on the wait."
       .. " If delivery.commit comes from a pull request, use the pull request's repository."})
 else
+  descriptor.settings = {{name = "gh", type = "string", default = "gh", doc = "Path to the GitHub CLI"}}
   checks.needs = {"worktree", "commit"}
   table.insert(checks.settings, 1, {name = "repo", type = "string",
     doc = "GitHub repository in [HOST/]OWNER/REPO format. If unset, gh repo view selects a repository from the worktree. Kontora caches the result for this wait. Set repo if you push elsewhere."})

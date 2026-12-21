@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -658,6 +659,7 @@ type Daemon struct {
 	botStore                  *bot.Store
 	botCapabilities           sync.Map
 	supervisorCapabilities    sync.Map
+	pluginToolCapabilities    sync.Map
 	supervisorPullRequests    SupervisorPullRequests
 	botActions                sync.Map
 
@@ -2841,6 +2843,8 @@ type agentRun struct {
 	ForcePause      bool
 	Verdict         string
 	ActionPort      string
+	ActionData      json.RawMessage
+	AcceptedResult  *ticket.PluginResult
 	WaitRequest     *session.WaitRequest
 	WaitState       *ticket.WorkflowWait
 	PendingQuestion *waitingState
@@ -3547,6 +3551,11 @@ func agentEnv(cfg *config.Config, agentCfg config.Agent, configPath, agentName, 
 			delete(env, k)
 		} else {
 			env[k] = v
+		}
+	}
+	for _, key := range []string{pluginToolsEnv, pluginToolURLEnv, pluginToolTokenEnv} {
+		if env[key] != "" || os.Getenv(key) != "" {
+			env[key] = ""
 		}
 	}
 	return env

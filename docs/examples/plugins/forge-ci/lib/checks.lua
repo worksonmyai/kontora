@@ -9,8 +9,9 @@ local function fetch(input, sha)
   if type(sha) ~= "string" or (#sha ~= 40 and #sha ~= 64) or not sha:match("^%x+$") then
     error(k.permanent("Expected a full delivery commit SHA"))
   end
-  local base = input.plugin.settings.endpoint:gsub("/+$", "")
-  local response = k.http.request { url = base .. "/checks/" .. sha, timeout = "5s" }
+  local response = k.http.request {
+    provider = "ci", path = "/checks/" .. sha, method = "GET", timeout = "5s",
+  }
   if response.status ~= 200 then error("Forge CI returned HTTP " .. response.status) end
   if response.body_error then error(response.body_error) end
 
@@ -40,10 +41,19 @@ function checks.probe(input)
   local check = fetch(input, input.commit)
   local summary = checks.summary(check)
   if check.status == "pending" then return { summary = summary } end
-  return {
-    port = check.status == "passed" and "pass" or "fail",
-    summary = summary, outputs = { ci = { check } },
-  }
+  local result = { port = "fail", summary = summary, outputs = { ci = { check } } }
+  if check.status == "passed" then
+    result.port = "pass"
+    result.data = { commit = check.sha, check = check.name, url = check.url }
+  end
+  return result
+end
+
+function checks.explain(input)
+  local passed = input.snapshot
+  local summary = passed.check .. " passed for commit " .. passed.commit .. "."
+  if input.args.detail then return summary .. " Build: " .. passed.url end
+  return summary
 end
 
 local function reported_commit(rows)

@@ -1790,8 +1790,15 @@ These subcommands run locally. For new Lua code, read
 | Command | What it does |
 |---------|--------------|
 | `kontora plugin schema [--lua] [NAME\|PATH]` | Print API 2 signatures and permissions, optionally with a local package's declarations, as JSON or Lua. |
-| `kontora plugin test PACKAGE FILE` | Test a local API 2 path with a version 2 JSON fixture. No configured aliases. |
-| `kontora plugin pack PATH --output FILE` | Pack a local package. |
+| `kontora plugin new --package DIR --template KIND` | Create an API 2 package and fixture in a new directory. Choose `action`, `channel`, `command`, `hook`, `schedule`, `subscription`, `view` or `wait`. |
+| `kontora plugin test DIR` | Run `tests/**/*.json` in path order. Each fixture starts with fresh state. An empty suite fails. |
+| `kontora plugin test PACKAGE FILE` | Test a local API 2 path with one version 2 JSON fixture. |
+| `kontora plugin lint PACKAGE` | Check API 2 declarations offline without running handlers. |
+| `kontora plugin diff OLD NEW` | Compare API 2 declarations. Exit with status 1 on potentially incompatible changes. |
+| `kontora plugin dev DIR` | Preview the fixture board on loopback without live configuration. |
+| `kontora plugin state inspect DIR` | Inspect a local instance's `state.json` without showing values. |
+| `kontora plugin state migrate DIR --from N --to N [--changes FILE]` | Stop the daemon first. Migrate offline and print the backup path. |
+| `kontora plugin pack PATH --output FILE` | Verify local dependency pins and pack a local package. |
 | `kontora plugin verify FILE [--sha256 DIGEST]` | Check an archive. |
 | `kontora plugin install FILE --sha256 DIGEST` | Install without activating. Use an independently verified digest. Set `--plugins-dir` if the daemon uses a nondefault store. |
 | `kontora plugin rollback DIGEST` | Verify an installed version under `--plugins-dir` and print the setting to restore. |
@@ -1799,6 +1806,9 @@ These subcommands run locally. For new Lua code, read
 | `kontora plugin check PATH` | Check the script and descriptor. Warn if `min_poll` is below 10 seconds. |
 | `kontora plugin call NAME\|PATH METHOD` | Run `probe`, `action`, `deliver`, or `doctor`. Add `--fixture FILE` to run offline. `event` requires `--fixture`. |
 | `kontora plugin new [--wait\|--channel\|--action] PATH` | Write a legacy `.lua` script. Defaults to a wait plugin. Refuses an existing file. |
+
+`test`, `lint` and `diff` take local API 2 paths, not configured aliases.
+They cannot verify your settings, grants, provider bindings, stored state or workflow routes.
 
 For `describe` and `call`, use a configured name, bundled name or local path.
 A configured name takes priority over a file with the same name. For `check`,

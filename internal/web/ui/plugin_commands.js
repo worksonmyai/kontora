@@ -1,4 +1,4 @@
-import { validTargetRevision, viewCommand } from './plugin_views.js';
+import { pluginProjection, validTargetRevision, viewCommand } from './plugin_views.js';
 
 const structured = field => ['object', 'list', 'string_list'].includes(field.type);
 const sensitive = field => field.sensitive || field.fields?.some(sensitive) || (field.items && sensitive(field.items));
@@ -33,32 +33,75 @@ export async function pluginRequest(path, { body, signal, owner = 'primary' } = 
   }
 }
 
-function commandField(field) {
-  const secret = sensitive(field);
-  const initial = secret || field.default == null ? '' : structured(field) ? JSON.stringify(field.default) : String(field.default);
-  const options = field.type === 'bool' ? ['true', 'false'] : secret ? [] : field.enum || [];
-  return { ...field, input: initial, secret, options, structured: structured(field) };
+let fieldKey = 0;
+
+function commandField(field, control, label = field.name, value = field.default, inheritedSecret = false) {
+  const key = ++fieldKey;
+  const secret = inheritedSecret || sensitive(field) || field.type === 'credential';
+  const locked = Object.hasOwn(control?.preset || {}, field.name);
+  const choices = Object.hasOwn(control?.choices || {}, field.name) ? control.choices[field.name] : null;
+  const initial = locked ? control.preset[field.name] : secret ? null : value;
+  if (control && structured(field)) {
+    const group = { ...field, key, label, children: [], secret: inheritedSecret || field.sensitive, enabled: !!(field.required || initial) };
+    if (field.type === 'object') {
+      group.children = field.fields.map(child => commandField(child, {}, `${label}.${child.name}`,
+        Object.hasOwn(initial || {}, child.name) ? initial[child.name] : undefined, group.secret));
+    } else {
+      group.item = field.items || { type: 'string' };
+      for (const item of initial || []) appendItem(group, item);
+    }
+    return group;
+  }
+  let input = initial == null ? '' : structured(field) ? JSON.stringify(initial) : String(initial);
+  if (choices && !choices.includes(input)) input = '';
+  const options = locked ? [] : choices ? [...choices] : field.type === 'bool' ? ['true', 'false'] : secret ? [] : field.enum || [];
+  return { ...field, key, label, required: !!(field.required || choices), input, secret, locked, options, structured: structured(field) };
 }
 
-export function commandArgs(fields) {
-  const args = Object.create(null);
-  for (const field of fields) {
-    const input = field.input;
-    if (input === '') {
-      if (field.required) throw new Error(`Enter ${field.name}.`);
-      continue;
+function appendItem(group, value) {
+  if (group.children.length >= group.max_items) return;
+  const label = `${group.label}[${group.children.length + 1}]`;
+  group.children.push(commandField({ ...group.item, required: true }, {}, label, value, group.secret));
+  group.enabled = true;
+}
+
+function commandValue(field) {
+  if (field.children) {
+    if (!field.enabled) return;
+    if (!field.item) return commandArgs(field.children);
+    if (field.children.length < field.min_items) throw new Error(`Add at least ${field.min_items} items to ${field.label}.`);
+    return field.children.map(commandValue);
+  }
+  const input = field.input;
+  if (input === '') {
+    if (field.required) throw new Error(`Enter ${field.label}.`);
+    return;
+  }
+  if (structured(field)) {
+    let value;
+    try { value = JSON.parse(input); } catch { throw new Error(`Enter valid JSON for ${field.name}.`); }
+    if (field.type === 'object' ? !value || typeof value !== 'object' || Array.isArray(value) : !Array.isArray(value)) {
+      throw new Error(`Enter a JSON ${field.type === 'object' ? 'object' : 'list'} for ${field.name}.`);
     }
-    let value = input;
-    if (structured(field)) {
-      try { value = JSON.parse(input); } catch { throw new Error(`Enter valid JSON for ${field.name}.`); }
-      if (field.type === 'object' ? !value || typeof value !== 'object' || Array.isArray(value) : !Array.isArray(value)) {
-        throw new Error(`Enter a JSON ${field.type === 'object' ? 'object' : 'list'} for ${field.name}.`);
-      }
-    } else if (field.type === 'int') {
-      value = Number(input);
-      if (!Number.isSafeInteger(value)) throw new Error(`Enter an integer for ${field.name}.`);
-    } else if (field.type === 'bool') value = input === 'true';
-    args[field.name] = value;
+    return value;
+  }
+  if (field.type === 'int') {
+    const value = Number(input);
+    if (!Number.isSafeInteger(value)) throw new Error(`Enter an integer for ${field.label}.`);
+    return value;
+  }
+  return field.type === 'bool' ? input === 'true' : input;
+}
+
+export function commandArgs(fields, control) {
+  const args = Object.assign(Object.create(null), control?.preset);
+  for (const field of fields) {
+    if (Object.hasOwn(args, field.name)) continue;
+    const value = commandValue(field);
+    if (value !== undefined) args[field.name] = value;
+  }
+  for (const [name, options] of Object.entries(control?.choices || {})) {
+    if (!options.includes(args[name])) throw new Error(`Choose a value for ${name}.`);
   }
   return args;
 }
@@ -78,25 +121,46 @@ const dialogMarkup = `
       <p role="status" x-show="pluginDialog.status === 'loading'" class="text-tx-3">Checking the command…</p>
       <form x-show="pluginDialog.status === 'ready'" @submit.prevent="pluginRunCommand()" class="space-y-3" autocomplete="off">
         <p x-show="pluginDialog.command.effects?.length" class="text-tx-2" x-text="'Effects: ' + (pluginDialog.command.effects || []).join(', ')"></p>
-        <template x-for="field in pluginDialog.fields" :key="field.name">
-          <label class="block space-y-1">
-            <span class="font-medium text-tx-hi" x-text="field.name + (field.required ? ' (required)' : '')"></span>
-            <span class="block text-xs text-tx-3" x-text="[field.doc, field.structured ? field.type + ' · JSON' : field.type === 'credential' ? 'Credential name' : field.type].filter(Boolean).join(' · ')"></span>
-            <template x-if="field.options.length">
-              <select x-model="field.input" :required="field.required" class="w-full min-h-11 rounded-md px-2 bg-surface-950 text-base border border-edge-input">
-                <option value="">Choose…</option>
-                <template x-for="choice in field.options" :key="choice"><option :value="choice" :selected="choice === field.input" x-text="choice"></option></template>
-              </select>
+        <template x-for="field in pluginCommandRows()" :key="field.key">
+          <div>
+            <template x-if="field.children">
+              <div class="space-y-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="font-medium text-tx-hi" x-text="field.label"></span>
+                  <template x-if="field.item">
+                    <div class="flex flex-wrap gap-2">
+                      <button type="button" class="btn-outline min-h-11 disabled:opacity-50" :aria-label="'Add item to ' + field.label" :disabled="field.children.length >= field.max_items" @click="pluginAddCommandItem(field)">Add item</button>
+                      <button type="button" class="min-h-11 px-2 text-tx-3 disabled:opacity-50" :aria-label="'Remove last item from ' + field.label" :disabled="!field.children.length" @click="field.children.pop()">Remove last</button>
+                    </div>
+                  </template>
+                  <template x-if="!field.item && !field.required">
+                    <label class="flex items-center gap-2 min-h-11"><input type="checkbox" x-model="field.enabled" :aria-label="'Include ' + field.label">Include</label>
+                  </template>
+                </div>
+                <p class="text-xs text-tx-3" x-text="field.doc"></p>
+              </div>
             </template>
-            <template x-if="!field.options.length && field.structured && !field.secret">
-              <textarea x-model="field.input" :required="field.required" spellcheck="false" rows="3" class="w-full p-2 rounded-md bg-surface-950 font-mono text-base border border-edge-input"></textarea>
+            <template x-if="!field.children">
+              <label class="block space-y-1">
+                <span class="font-medium text-tx-hi" x-text="field.label + (field.locked ? ' (preset)' : field.required ? ' (required)' : '')"></span>
+                <span class="block text-xs text-tx-3" x-text="[field.doc, field.structured ? field.type + ' · JSON' : field.type === 'credential' ? 'Credential name' : field.type].filter(Boolean).join(' · ')"></span>
+                <template x-if="field.options.length">
+                  <select x-model="field.input" :required="field.required" class="w-full min-h-11 rounded-md px-2 bg-surface-950 text-base border border-edge-input">
+                    <option value="">Choose…</option>
+                    <template x-for="choice in field.options" :key="choice"><option :value="choice" :selected="choice === field.input" x-text="choice"></option></template>
+                  </select>
+                </template>
+                <template x-if="!field.options.length && field.structured && !field.secret">
+                  <textarea x-model="field.input" :required="field.required" spellcheck="false" rows="3" class="w-full p-2 rounded-md bg-surface-950 font-mono text-base border border-edge-input"></textarea>
+                </template>
+                <template x-if="!field.options.length && (!field.structured || field.secret)">
+                  <input :type="field.secret ? 'password' : field.type === 'int' ? 'number' : 'text'" :min="field.min" :max="field.max"
+                         :disabled="field.locked" :required="field.required" x-model="field.input" spellcheck="false" autocomplete="off"
+                         class="w-full min-h-11 px-2 rounded-md bg-surface-950 text-base border border-edge-input">
+                </template>
+              </label>
             </template>
-            <template x-if="!field.options.length && (!field.structured || field.secret)">
-              <input :type="field.secret ? 'password' : field.type === 'int' ? 'number' : 'text'" :min="field.min" :max="field.max"
-                     :required="field.required" x-model="field.input" spellcheck="false" autocomplete="off"
-                     class="w-full min-h-11 px-2 rounded-md bg-surface-950 text-base border border-edge-input">
-            </template>
-          </label>
+          </div>
         </template>
         <label x-show="pluginDialog.command.confirmation" class="flex items-start gap-2 min-h-11 py-2 text-warn">
           <input type="checkbox" class="mt-1 shrink-0" x-model="pluginDialog.confirmed" :required="!!pluginDialog.command.confirmation">
@@ -119,11 +183,23 @@ const dialogMarkup = `
   </section>
 </template>`;
 
-function viewTargetCurrent(app, session) {
-  const { view, id, target, targetRevision } = session;
+function sameValue(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(k => Object.hasOwn(b, k) && sameValue(a[k], b[k]));
+}
+
+function viewTargetCurrent(app, session, model) {
+  const { view, id, target, targetRevision, inspection } = session;
   if (!view) return true;
-  const binding = viewCommand(app, view, app.pluginState(session.source)?.pluginModels[view.id], id, target);
-  return binding && (!target || binding.targetRevision === targetRevision);
+  model ??= app.pluginState(session.source)?.pluginModels[view.id];
+  const matches = index => {
+    const binding = viewCommand(app, view, model, id, target, index);
+    return binding && (binding.target?.id || '') === target && (!target || binding.targetRevision === targetRevision) &&
+      sameValue(binding.inspection, inspection);
+  };
+  return inspection ? model?.actions?.some((_, index) => matches(index)) : matches();
 }
 
 function refreshCommand(app, { source, id }) {
@@ -213,6 +289,20 @@ export function kontoraPluginCommands() {
         ['run', 'requests'].every(op => state.pluginCatalog.operations?.includes(op));
     },
 
+    pluginCommandRows() {
+      const rows = [];
+      function visit(field) {
+        rows.push(field);
+        if (field.enabled) field.children?.forEach(visit);
+      }
+      this.pluginDialog?.fields.forEach(visit);
+      return rows;
+    },
+
+    pluginAddCommandItem(field) {
+      appendItem(field);
+    },
+
     pluginCommands(ticket) {
       if (ticket && (this.isFolder(ticket) || !this.ticketCanControl(ticket) || ticket.status === 'archived')) return [];
       const source = ticket?.source || 'primary';
@@ -250,13 +340,14 @@ export function kontoraPluginCommands() {
       const { board, revision } = this.pluginState(source).pluginCatalog;
       const target = ticket?.id || '';
       const session = owner = { source, board, revision, id, target, view: binding?.view, targetRevision: binding?.targetRevision,
+        inspection: binding?.inspection && JSON.parse(JSON.stringify(binding.inspection)),
         navigation: this._navigationSeq, lookup: new AbortController(),
         key: 'kontora-plugin:' + JSON.stringify([board, id, target]) };
       const saved = source === 'primary' ? recall(session.key) : this.pluginPendingFor(ticket).find(r => r.id === id && r.board === board)?.request;
       const pending = validRequest(saved) ? saved : '';
       session.recovery = source !== 'primary' && !!pending;
       this.rememberDialogTrigger?.('plugin-command', trigger);
-      this.pluginDialog = { command, source, ticket: target, fields: (command.fields || []).map(commandField), confirmed: false,
+      this.pluginDialog = { command, source, ticket: target, fields: (command.fields || []).map(field => commandField(field, session.inspection?.control)), confirmed: false,
         status: pending ? 'uncertain' : 'loading', request: pending || '', error: '', result: '' };
       this.pluginCommandOpen = true;
       if (pending) return;
@@ -271,8 +362,9 @@ export function kontoraPluginCommands() {
               !catalog.commands?.some(c => c.id === id && c.scope === 'ticket')) {
             throw new Error('The ticket or command changed. Refresh the page before trying again.');
           }
-          if (session.targetRevision !== catalog.target_revision || !viewTargetCurrent(this, session)) return staleView(this);
+          if (session.targetRevision !== catalog.target_revision) return staleView(this);
         }
+        if (!viewTargetCurrent(this, session)) return staleView(this);
         this.pluginDialog.status = 'ready';
       } catch (error) {
         if (!current(this, session)) return;
@@ -282,24 +374,42 @@ export function kontoraPluginCommands() {
       }
     },
 
-    pluginRunCommand() {
+    async pluginRunCommand() {
       const dialog = this.pluginDialog;
       if (this.daemonConnected === false || dialog?.status !== 'ready' || !this.pluginCommandReady(owner.source) || !current(this, owner) || (dialog.command.confirmation && !dialog.confirmed)) return;
       if (!viewTargetCurrent(this, owner)) return staleView(this);
       let args;
-      try { args = commandArgs(dialog.fields); } catch (error) { dialog.error = error.message; return; }
-      const { board, revision, id, target, targetRevision } = owner;
+      try { args = commandArgs(dialog.fields, owner.inspection?.control); } catch (error) { dialog.error = error.message; return; }
+      const session = owner;
+      const { board, revision, id, target, targetRevision, inspection } = session;
+      if (inspection) {
+        dialog.status = 'loading';
+        dialog.error = '';
+        try {
+          const { view, tickets } = inspection;
+          const data = await pluginRequest('view', { owner: session.source, signal: session.lookup.signal, body: { board, revision, source: 'primary', view, tickets } });
+          if (!current(this, session)) return;
+          if (this.daemonConnected === false || !this.pluginCommandReady(session.source)) return staleView(this);
+          const fresh = pluginProjection(session.view, data, tickets);
+          fresh.owner = session.source;
+          if (!viewTargetCurrent(this, session, fresh) || !viewTargetCurrent(this, session)) return staleView(this);
+        } catch {
+          if (current(this, session)) return staleView(this);
+          return;
+        }
+      }
       const request = requestID();
-      if (!remember(this, owner, request)) {
+      if (!remember(this, session, request)) {
+        dialog.status = 'ready';
         dialog.error = 'Command not sent. The browser could not save the request ID for recovery. Check session storage and try again.';
         return;
       }
       dialog.request = request;
       // Once sent, the owner can still answer for this request after removing the plugin.
-      owner.recovery = owner.source !== 'primary';
+      session.recovery = session.source !== 'primary';
       dialog.fields = [];
       return this._pluginSubmit('run', { board, revision, source: 'primary', command: id, args,
-        request_id: dialog.request, confirmed: dialog.confirmed,
+        request_id: dialog.request, confirmed: dialog.confirmed, inspection,
         ...(target && { ticket: target, target_revision: targetRevision }) });
     },
 

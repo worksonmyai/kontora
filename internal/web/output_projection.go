@@ -33,6 +33,7 @@ func (t *TicketInfo) outputsRevision() string {
 		add := func(index int, id string, transitions []ticket.GraphTransition) {
 			for i, edge := range transitions {
 				if edge.Outputs != nil {
+					edge.PluginResult = nil
 					addReport("wait", index, id, i, edge)
 				}
 			}
@@ -93,6 +94,7 @@ func eventTransitions(edges []ticket.GraphTransition) []ticket.GraphTransition {
 	edges = slices.Clone(edges)
 	for i := range edges {
 		edges[i].Outputs = nil
+		edges[i].PluginResult = nil
 	}
 	return edges
 }
@@ -106,11 +108,15 @@ func eventWaitHistory(waits []ticket.WorkflowWait) []ticket.WorkflowWait {
 }
 
 func eventWait(w *ticket.WorkflowWait) *ticket.WorkflowWait {
-	if w == nil || w.Inputs == nil || w.Inputs.Outputs == nil {
+	if w == nil || (len(w.FrozenBindings) == 0 && (w.Inputs == nil || w.Inputs.Outputs == nil)) {
 		return w
 	}
-	wait, inputs := *w, *w.Inputs
-	inputs.Outputs = nil
-	wait.Inputs = &inputs
+	wait := *w
+	wait.FrozenBindings = nil
+	if w.Inputs != nil {
+		inputs := *w.Inputs
+		inputs.Outputs = nil
+		wait.Inputs = &inputs
+	}
 	return &wait
 }

@@ -481,7 +481,33 @@ func checkPluginScript(ctx context.Context, cfg *config.Config, name, stateDir s
 		return registry.Spec{}, false
 	}
 	check("OK", label+" descriptor", "valid")
-	return registry.Spec{Path: path, Descriptor: plugin.Descriptor, Runtime: plugin.Runtime, With: cfg.Plugins[name].With, Grants: cfg.Plugins[name].Grants}, true
+	checkPluginProviders(label, plugin.Providers, check)
+	return registry.Spec{
+		Path: path, Descriptor: plugin.Descriptor, Runtime: plugin.Runtime,
+		With: cfg.Plugins[name].With, Grants: plugin.Grants, Providers: plugin.Providers,
+	}, true
+}
+
+// The daemon can have a different environment, so missing local prerequisites are warnings.
+func checkPluginProviders(label string, providers pluginwire.ProviderPolicy, check checkFunc) {
+	for _, name := range slices.Sorted(maps.Keys(providers.HTTP)) {
+		binding := providers.HTTP[name]
+		key := label + " provider.http:" + name
+		if binding.Credential != "" && os.Getenv(binding.Credential) == "" {
+			check("WARN", key, "configured credential is missing or empty")
+			continue
+		}
+		check("OK", key, "allowed methods: "+strings.Join(binding.Methods, ", "))
+	}
+	for _, name := range slices.Sorted(maps.Keys(providers.Exec)) {
+		profile := providers.Exec[name]
+		key := label + " provider.exec:" + name
+		if _, err := exec.LookPath(profile.Binary); err != nil {
+			check("WARN", key, "configured binary is missing or not executable")
+			continue
+		}
+		check("OK", key, fmt.Sprintf("allowed argument forms: %d", len(profile.Args)))
+	}
 }
 
 // doctorCatalog defers descriptor checks only where doctor has already

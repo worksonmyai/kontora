@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/process"
 	glua "github.com/yuin/gopher-lua"
 )
@@ -55,6 +56,45 @@ type ExecResult struct {
 	Stderr string `json:"stderr"`
 }
 
+func packageExec(opts Options) glua.LGFunction {
+	command := execCommand(opts.Env, opts.Exec)
+	return func(L *glua.LState) int {
+		options := L.CheckTable(1)
+		if options.RawGetString("profile") == glua.LNil {
+			return command(L)
+		}
+		checkHostOptionKeys(L, options, "profile", "args", "timeout")
+		if opts.ProviderExec == nil {
+			L.RaiseError("executable profile unavailable")
+		}
+		profile := hostOption[glua.LString](L, options, "profile")
+		args := execArgs(L, options, "args")
+		ctx, cancel := hostTimeout(L, options, 0)
+		defer cancel()
+		got, err := opts.ProviderExec(ctx, pluginwire.ProviderExecRequest{Profile: string(profile), Args: args})
+		return pushExecResult(L, got, err)
+	}
+}
+
+func execArgs(state *glua.LState, options *glua.LTable, name string) []string {
+	list := hostOption[*glua.LTable](state, options, name)
+	if list == nil {
+		if name == "cmd" {
+			state.RaiseError("cmd must be a nonempty list of strings")
+		}
+		state.RaiseError("args must be a list of strings")
+	}
+	items, err := tableArray[glua.LString](state.Context(), list, name)
+	if err != nil {
+		state.RaiseError("%s", err)
+	}
+	args := make([]string, len(items))
+	for i, item := range items {
+		args[i] = string(item)
+	}
+	return args
+}
+
 func execCommand(baseEnv []string, scripted func(context.Context, ExecRequest) (ExecResult, error)) glua.LGFunction {
 	return func(L *glua.LState) int {
 		options := checkHostOptions(L, "cmd", "dir", "env", "stdin", "timeout", "stdout_tail")
@@ -62,20 +102,9 @@ func execCommand(baseEnv []string, scripted func(context.Context, ExecRequest) (
 		if options.RawGetString("stdout_tail") != glua.LNil && (tail < 1 || tail > maxExecStream || tail != glua.LNumber(int(tail))) {
 			L.RaiseError("stdout_tail must be an integer from 1 to %d bytes", maxExecStream)
 		}
-		cmdList := hostOption[*glua.LTable](L, options, "cmd")
-		if cmdList == nil {
-			L.RaiseError("cmd must be a nonempty list of strings")
-		}
-		items, err := tableArray[glua.LString](L.Context(), cmdList, "cmd")
-		if err != nil {
-			L.RaiseError("%s", err)
-		}
-		if len(items) == 0 || items[0] == "" {
+		args := execArgs(L, options, "cmd")
+		if len(args) == 0 || args[0] == "" {
 			L.RaiseError("cmd[1] must be a nonempty executable name or path")
-		}
-		args := make([]string, len(items))
-		for i, item := range items {
-			args[i] = string(item)
 		}
 		dir := hostOption[glua.LString](L, options, "dir")
 		if strings.ContainsRune(string(dir), '\x00') {
@@ -107,24 +136,29 @@ func execCommand(baseEnv []string, scripted func(context.Context, ExecRequest) (
 		}
 		request := ExecRequest{Args: args, Dir: string(dir), Env: vars, Stdin: string(stdin), Timeout: timeout, StdoutTail: int(tail)}
 		var got ExecResult
+		var err error
 		if scripted != nil {
 			got, err = scripted(ctx, request)
 		} else {
 			got, err = runLiveExec(ctx, baseEnv, request)
 		}
-		if err != nil {
-			if state, _ := ctx.Value(execCallKey{}).(*execCallState); state != nil && errors.Is(err, process.ErrTerminationUncertain) {
-				state.uncertain = err
-			}
-			L.RaiseError("k.exec: %s", err)
-		}
-		result := L.CreateTable(0, 3)
-		result.RawSetString("code", glua.LNumber(got.Code))
-		result.RawSetString("stdout", glua.LString(got.Stdout))
-		result.RawSetString("stderr", glua.LString(got.Stderr))
-		L.Push(result)
-		return 1
+		return pushExecResult(L, got, err)
 	}
+}
+
+func pushExecResult(state *glua.LState, got ExecResult, err error) int {
+	if err != nil {
+		if call, _ := state.Context().Value(execCallKey{}).(*execCallState); call != nil && errors.Is(err, process.ErrTerminationUncertain) {
+			call.uncertain = err
+		}
+		state.RaiseError("k.exec: %s", err)
+	}
+	result := state.CreateTable(0, 3)
+	result.RawSetString("code", glua.LNumber(got.Code))
+	result.RawSetString("stdout", glua.LString(got.Stdout))
+	result.RawSetString("stderr", glua.LString(got.Stderr))
+	state.Push(result)
+	return 1
 }
 
 func runLiveExec(ctx context.Context, baseEnv []string, r ExecRequest) (ExecResult, error) {

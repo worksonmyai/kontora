@@ -1116,6 +1116,7 @@ stages:
 | Field | Required | Description |
 |-------|----------|-------------|
 | `prompt` | yes | Go template rendered before passing to the agent. |
+| `plugin_tools` | no | Map up to eight aliases to [read-only Pi tools](#read-only-pi-tools). Graph agent nodes only. |
 | `timeout` | no | Maximum duration for the agent (e.g., `10m`, `1h30m`). Must not be negative. `0s` disables the stage timeout. |
 | `model` | no | Model this stage runs on, passed to the agent as `--model`. Either one pattern, or a map from agent name or agent kind (`claude`, `pi`) to a pattern. It replaces any `--model` in the agent's own `args`. Only `claude` and `pi` take the flag: a stage that resolves a model for any other agent fails to load, or pauses the ticket when the ticket's own `agent` field picks that agent. |
 | `effort` | no | Reasoning effort this stage runs on, passed as `--effort` to `claude` and `--thinking` to `pi`. Same two forms and the same agent-name-over-kind rule as `model`, and the same failure for an agent that takes no flag for it. It overrides the agent's own `effort`. |
@@ -1645,6 +1646,52 @@ Pending or late probes and manual releases publish no outputs. Reports never
 authorize a push or deployment. To test a binding offline, supply `outputs` on
 the producing event in a simulation. Preflight can flag paths without a suitable
 producer, but cannot verify the actual checkout or report.
+
+### Plugin result bindings
+
+Use `bindings` to pass an accepted result from a specific action or wait to another plugin. Keep `inputs` for the built-in values above.
+
+```yaml
+- id: deploy
+  type: action
+  mode: release/deploy
+  bindings:
+    checks: {node: ci, port: pass}
+    approval: {node: approve, port: approved}
+```
+
+Each name must match an `accepts` entry on the consumer or a `plugin_tools` alias for a Pi agent. Its version and fields must match `produces` on the selected port. Every path to the consumer must pass through that port. This also applies when you restart from a node.
+
+The host freezes the selected objects when the consumer starts. A refresh cannot change them. A manual release cannot supply a missing result, and the host never substitutes a result from a previous loop. If evidence is missing, the workflow pauses before the callback.
+
+Use public data only. Results stay in ticket history and recovery records. Each object can contain up to 32 KiB of JSON, with 64 KiB total per consumer. Finish active workflows before changing a participating package or provider policy. Back up the ticket store before downgrading.
+
+### Read-only Pi tools
+
+To let Pi explain a CI decision, select the [Forge CI tool](plugin-development.md#explain-accepted-evidence) on a stage. Enable the web listener on loopback. The agent must still be Pi after any ticket override.
+
+```yaml
+web: {enabled: true, host: 127.0.0.1, port: 8080}
+agents:
+  pi: {binary: pi}
+stages:
+  inspect:
+    prompt: Explain the accepted check using kontora_plugin_ci.
+    plugin_tools: {ci: forge/explain}
+```
+
+Bind each alias to one accepted result on the graph node. For example, route `ci.pass` to the following node and connect its `complete` and `failed` edges:
+
+```yaml
+- id: explain
+  type: agent
+  agent: pi
+  stage: inspect
+  bindings:
+    ci: {node: ci, port: pass}
+```
+
+Aliases start with a lowercase ASCII letter. Use up to 40 lowercase letters, digits or underscores. Pi registers `kontora_plugin_ALIAS` only for this invocation. The package receives the bound object and arguments, not the rest of the ticket. Use public fields only. Pi can include tool results in its transcript. This setting does not restrict Pi's other tools.
 
 ### Command conditions
 
@@ -2813,6 +2860,7 @@ failures; they do not make untrusted code safe.
 | `path` | A `.lua` file for an unversioned or API 1 script. Omit both `path` and `package` for the bundled script with the same key. |
 | `package` | An API 2 script, development directory or installed `packages/<sha256>` archive. Cannot be combined with `path`. |
 | `grants` | List of distinct [permissions](#plugin-grants) for a `package` only. Defaults to none. |
+| `providers` | [HTTP origins and executable profiles](#plugin-providers) for an API 2 package. Omit this field if the package requests no providers. |
 | `with` | Map of settings declared by the plugin. A default does not replace a required setting. |
 
 Relative paths use `plugins_dir`, which must then resolve to an absolute path
@@ -2837,21 +2885,82 @@ plugins:
       - workflows.read
       - state.read
       - state.write
-      - http:http://127.0.0.1:8081
-    with:
-      endpoint: http://127.0.0.1:8081
+    providers:
+      http:
+        ci:
+          origin: http://127.0.0.1:8081
+          methods: [GET]
 ```
+
+### Plugin providers
+
+Forge CI requests `provider.http:ci`. The `providers.http.ci` binding above
+allows `GET` requests to that origin. To switch services, change the binding
+and reload the config. You do not need to edit or repack the package.
+
+Bind every requested provider by kind and name. Kontora rejects missing or
+unused bindings. A binding grants the permission. Do not list `provider.http:NAME`
+or `provider.exec:NAME` in `grants`.
+
+For HTTP, set `origin` to an exact HTTP or HTTPS origin, including any
+explicit port. Omit the path and trailing slash. List at least one method:
+`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` or `OPTIONS`. The package
+chooses a path on that origin. Kontora rejects redirects and destination
+overrides.
+
+For an authenticated service, use HTTPS and add `credential: FORGE_CI_TOKEN`
+beside `methods`. Set `FORGE_CI_TOKEN` in the daemon environment. Kontora
+sends its value as a bearer token. The binding does not grant Lua access to
+the variable or the token. Local `plugin call` and `doctor --run-plugin-doctor`
+use the environment of the process that runs the command.
+
+For a package that requests `provider.exec:checks`, bind an absolute binary
+path and list the allowed argument sequences:
+
+```yaml
+plugins:
+  build:
+    package: dev/build
+    providers:
+      exec:
+        checks:
+          binary: /opt/ci/bin/checks
+          args:
+            - [inspect, "{repo}", "{sha}"]
+            - [version]
+          env: {NO_COLOR: "1"}
+```
+
+Each argument must match its position in one complete sequence. `{repo}` accepts
+an `OWNER/REPO` slug. `{sha}` accepts 40 or 64 lowercase hexadecimal digits.
+Other arguments match literally. Use `args: [[]]` for a program that takes no
+arguments. Quote numeric and boolean strings. The program starts with only
+the fixed environment variables in `env`. Review what the binary can do
+with each allowed sequence.
+
+Use `kontora plugin permissions NAME` to check the active grants by name.
+`kontora doctor` warns about missing credentials and unavailable executables
+on the local machine. It does not contact the provider unless you run a
+plugin callback with `--run-plugin-doctor`.
+
+Local `kontora config` masks credential references, argument lists and
+environment values. The raw YAML still contains them. Keep secrets out of
+arguments and `env`.
 
 ### Plugin grants
 
-The parent allows a host call only if the package requests the permission in
-`permissions`, the operator lists the same string in `grants` and the callback
-allows it. Grant only what the integration needs. A grant does not bypass
-ownership, revision or workflow checks. Secondary sources remain read-only.
+For permissions other than named providers, list the same string in the
+package's `permissions` and the operator's `grants`. The callback must also
+allow the call. A grant does not bypass ownership, revision or workflow
+checks. Secondary sources remain read-only.
 
 | Grant | Allows |
 |-------|--------|
 | `tickets.read` | Read and query tickets. Required for ticket views, badges, queues and board filters. |
+| `tickets.note` | Add notes. |
+| `tickets.edit` | Edit ticket fields. |
+| `tickets.relations` | Change dependencies, links and parents. |
+| `tickets.pause` | Pause work. |
 | `tickets.write` | Create drafts, edit tickets and relations, add notes and pause work. |
 | `tickets.run` | Run, schedule, retry or complete an inspected review. Creating a non-draft also needs `tickets.write`. |
 | `runs.read`, `workflows.read` | Read run evidence and costs, or graph state, waits and history, respectively. |
@@ -2859,6 +2968,7 @@ ownership, revision or workflow checks. Secondary sources remain read-only.
 | `automations.read`, `automations.run` | Read automations and history, or start and stop runs, respectively. |
 | `config.read` | List project, pipeline and agent summaries. |
 | `state.read`, `state.write` | Read or change this plugin's stored state. |
+| `events.publish:TOPIC`, `events.subscribe:TOPIC` | Publish to configured subscriptions or receive a declared topic. See [plugin event delivery](#plugin-event-delivery). |
 | `env:NAME`, `credential:NAME` | Read one named environment variable with `os.getenv` or one named credential with `k.credentials.get`, respectively. The daemon looks up credentials by environment variable name. |
 | `http:https://host[:port]` | Send requests to an exact HTTP or HTTPS origin, including any explicit port. No path, trailing slash or wildcard. Requests do not follow redirects. |
 | `exec:/absolute/path` | Run that executable with plugin-supplied arguments, without custom environment overrides. Review what the executable itself can do. |
@@ -2886,6 +2996,30 @@ your edits. A saved config that failed to reload is different: fix the file
 before restarting, since the daemon still serves the previous configuration.
 
 ### Plugin event delivery
+
+To send a [typed event](plugin-development.md#publish-a-topic) from `source` to the Forge CI example, add these entries under `plugins`. Keep the [HTTP provider binding](#plugin-providers) on `forge`.
+
+```yaml
+source:
+  package: dev/source
+  grants: ['events.publish:build']
+  event_routes:
+    build: [forge/notify]
+forge:
+  package: dev/forge-ci
+  grants: [state.read, state.write, tickets.read, workflows.read, runs.read, 'events.subscribe:build']
+  providers:
+    http:
+      ci: {origin: 'http://127.0.0.1:8081', methods: [GET]}
+  webhooks:
+    updates: {subscription: notify, secret_env: FORGE_WEBHOOK_KEY, wake_mode: checks}
+```
+
+Each publisher needs an explicit route. A target must name another instance's durable subscription with the same topic, version and field schema. Both packages must request their respective grants. A subscriber can also receive [signed webhooks](api.md#plugin-webhooks) without a publisher. Omit `webhooks` to disable inbound requests. To enable them, enable the web server and set the signing key in the daemon environment. Do not grant the package access to the key.
+
+`wake_mode` is optional. It names a local wait mode that accepts `commit` or `delivery.commit`. The topic must require a string `commit`. After the handler succeeds, the scheduler can advance a pending poll for that commit. It respects `min_poll` and `retry_after` across restarts. A wait saved before the upgrade keeps its next poll until the first new probe records a minimum time.
+
+The journal keeps up to 8,192 topic and webhook request IDs for 24 hours, independently of completed deliveries. A full journal refuses new admissions rather than deleting unexpired IDs. Retry with the same ID and payload. After 24 hours the same ID can create new work. Keep using the event ID to deduplicate effects on delivery.
 
 A package declares subscriptions, synchronous [hooks](#scope-and-order) and
 schedules in Lua, not in the plugin's YAML. `on` handlers and subscriptions
@@ -2931,13 +3065,16 @@ Upgrade all daemons and clients that read the config or ticket store first.
 Keep legacy entries unchanged and migrate one plugin at a time. Review the
 package and verify its SHA-256 against an independent source. Installing it
 does not activate it. Set `package` to the returned `packages/<sha256>` path,
-review grants and reload. An unsupported host requirement or invalid module
-leaves the running config, catalog and subscriptions unchanged.
+review grants and provider bindings, then reload. If Kontora rejects the reload,
+the previous config, provider bindings, catalog and subscriptions stay active.
 
-Before replacing a package, changing its settings or grants, or removing it,
-check active workflows and drain pending deliveries. Those changes can give a
-subscription a new identity and quarantine old work. To roll back, restore the
-previous verified package path, grants and settings and reload. This does not
+A package can require a [state version](plugins.md#migrate-stored-state). The version belongs in the Lua descriptor, not in `plugins` YAML. A mismatch rejects activation without rewriting the state file. Stop the daemon before migrating or restoring state. For [local libraries](plugin-development.md#preview-a-package-with-local-libraries), the source tree and archive must match the package's `dependencies.json` pins. The operator still binds named providers in the config.
+
+Before replacing or removing a package, check active workflows and drain pending
+deliveries. Do the same before changing settings, grants or provider bindings.
+Those changes can give a subscription a new identity and quarantine old work.
+To roll back, restore the verified package path, grants, bindings and settings,
+then reload. This does not
 undo external effects or restore plugin state. Before downgrading the binary,
 finish workflows that depend on API 2 and restore a compatible config without
 API 2 packages, grants, node inputs or references to their modes and channels.

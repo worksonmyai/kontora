@@ -10,12 +10,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/automation"
-	"github.com/worksonmyai/kontora/internal/logfmt"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
@@ -33,10 +31,7 @@ func pluginTicketRevision(t *ticket.Ticket) string {
 	return hex.EncodeToString(sum[:])
 }
 
-type pluginReadTarget struct {
-	ID     string `json:"id"`
-	Source string `json:"source,omitempty"`
-}
+type pluginReadTarget = pluginwire.ReadRequest
 
 func invalidPluginRead(message string) error {
 	return &pluginwire.ResourceError{Code: "invalid", Message: message}
@@ -84,9 +79,7 @@ func (h *pluginHost) readResourceValue(ctx context.Context, op string, input jso
 	case "tickets.query":
 		return d.pluginQueryTickets(ctx, input)
 	case "tickets.list":
-		var options struct {
-			IncludeHidden bool `json:"include_hidden"`
-		}
+		var options pluginwire.ListTicketsRequest
 		if err := decodePluginRead(input, &options); err != nil {
 			return nil, err
 		}
@@ -94,9 +87,7 @@ func (h *pluginHost) readResourceValue(ctx context.Context, op string, input jso
 	case "runs.get", "runs.outputs", "runs.activity":
 		return d.pluginReadRun(ctx, op, input)
 	case "projects.list", "pipelines.list", "agents.list", "automations.list":
-		var options struct {
-			Source string `json:"source"`
-		}
+		var options pluginwire.ListRequest
 		if err := decodePluginRead(input, &options); err != nil {
 			return nil, err
 		}
@@ -119,13 +110,14 @@ func (h *pluginHost) readResourceValue(ctx context.Context, op string, input jso
 		}
 		switch op {
 		case "runs.cost":
-			return d.GetTicketCost(target.ID)
+			cost, err := d.GetTicketCost(target.ID)
+			return pluginTicketCost(cost), err
 		case "automations.get":
 			def, err := d.GetAutomation(target.ID)
 			return pluginAutomationInfo(def), err
 		default:
 			runs, err := d.AutomationRuns(target.ID)
-			rows := make([]pluginAutomationRun, len(runs))
+			rows := make([]pluginwire.AutomationRun, len(runs))
 			for i, run := range runs {
 				rows[i] = pluginRunInfo(run)
 			}
@@ -179,25 +171,13 @@ func (d *Daemon) pluginReadTicket(ctx context.Context, target pluginReadTarget) 
 	return info, nil
 }
 
-// Run history and graph state have separate grants in API 2.
-func pluginTicketInfo(info web.TicketInfo) web.TicketInfo {
-	info.GraphDefinition, info.GraphExecution, info.PluginRelease = nil, nil, nil
-	info.History, info.ActionRun, info.RunPreview = nil, nil, nil
-	info.LastLog, info.LastError, info.PauseHint = "", "", ""
-	if info.Source != "primary" {
-		info.CanClaim, info.CanEdit, info.CanControl = false, false, false
-		info.ClaimWarnings, info.MoveStatuses, info.RefusalReason = nil, nil, ""
-	}
-	return info
-}
-
-func (d *Daemon) pluginListTickets(ctx context.Context, includeHidden bool) ([]web.TicketInfo, error) {
+func (d *Daemon) pluginListTickets(ctx context.Context, includeHidden bool) ([]pluginwire.TicketInfo, error) {
 	if err := lockWithContext(ctx, &d.mu); err != nil {
 		return nil, err
 	}
 	defer d.mu.Unlock()
 	cfg := d.config()
-	rows := make([]web.TicketInfo, 0, len(d.tickets))
+	rows := make([]pluginwire.TicketInfo, 0, len(d.tickets))
 	for _, ts := range d.tickets {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -215,13 +195,14 @@ func (d *Daemon) pluginListTickets(ctx context.Context, includeHidden bool) ([]w
 	return rows, nil
 }
 
-func (d *Daemon) pluginTicketRows(ctx context.Context, rows []web.TicketInfo) ([]web.TicketInfo, error) {
+func (d *Daemon) pluginTicketRows(ctx context.Context, tickets []web.TicketInfo) ([]pluginwire.TicketInfo, error) {
 	if err := lockWithContext(ctx, &d.mu); err != nil {
 		return nil, err
 	}
 	defer d.mu.Unlock()
 	cfg := d.config()
-	for i, row := range rows {
+	rows := make([]pluginwire.TicketInfo, len(tickets))
+	for i, row := range tickets {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -244,18 +225,7 @@ func (d *Daemon) pluginTicketRows(ctx context.Context, rows []web.TicketInfo) ([
 }
 
 func (d *Daemon) pluginQueryTickets(ctx context.Context, input json.RawMessage) (any, error) {
-	var opts struct {
-		Source  string   `json:"source"`
-		Text    string   `json:"text"`
-		Column  string   `json:"column"`
-		Project string   `json:"project"`
-		Agent   string   `json:"agent"`
-		Epic    string   `json:"epic"`
-		Flags   []string `json:"flags"`
-		Limit   int      `json:"limit"`
-		Cursor  string   `json:"cursor"`
-	}
-	opts.Limit = 50
+	opts := pluginwire.QueryTicketsRequest{Limit: 50}
 	if err := decodePluginRead(input, &opts); err != nil {
 		return nil, err
 	}
@@ -290,33 +260,11 @@ func (d *Daemon) pluginQueryTickets(ctx context.Context, input json.RawMessage) 
 	if err != nil {
 		return nil, err
 	}
-	return struct {
-		Tickets []web.TicketInfo `json:"tickets"`
-		Total   int              `json:"total"`
-		Cursor  string           `json:"cursor,omitempty"`
-	}{rows, page.Total, page.Continue}, nil
-}
-
-func pluginRunHistory(history []web.HistoryInfo) []web.HistoryInfo {
-	rows := make([]web.HistoryInfo, len(history))
-	// Older tickets stored zero for every run. GetActivity and GetTicketCost count stage occurrences.
-	counts := make(map[string]int)
-	for i, row := range history {
-		row.Run = counts[row.Stage]
-		counts[row.Stage]++
-		row.Wait, row.Wake, row.Captures = nil, nil, nil
-		rows[i] = row
-	}
-	return rows
+	return pluginwire.TicketPage{Tickets: rows, Total: page.Total, Cursor: page.Continue}, nil
 }
 
 func (d *Daemon) pluginReadRun(ctx context.Context, op string, input json.RawMessage) (any, error) {
-	var opts struct {
-		pluginReadTarget
-		Stage        string `json:"stage"`
-		Run          *int   `json:"run"`
-		InvocationID string `json:"invocation_id"`
-	}
+	var opts pluginwire.RunRequest
 	if err := decodePluginRead(input, &opts); err != nil {
 		return nil, err
 	}
@@ -327,7 +275,7 @@ func (d *Daemon) pluginReadRun(ctx context.Context, op string, input json.RawMes
 	if op == "runs.activity" && opts.Source != "" && opts.Source != "primary" {
 		return nil, invalidPluginRead("activity is only available on the primary source")
 	}
-	info, err := d.pluginReadTicket(ctx, opts.pluginReadTarget)
+	info, err := d.pluginReadTicket(ctx, pluginReadTarget{ID: opts.ID, Source: opts.Source})
 	if err != nil {
 		return nil, err
 	}
@@ -359,101 +307,80 @@ func (d *Daemon) pluginReadRun(ctx context.Context, op string, input json.RawMes
 	return nil, &pluginwire.ResourceError{Code: "not_found", Message: "run not found"}
 }
 
-func (d *Daemon) pluginActivity(id, stage string, run int) (web.ActivityInfo, error) {
+func (d *Daemon) pluginActivity(id, stage string, run int) (pluginwire.ActivityInfo, error) {
 	if !session.SafeStage(stage) {
-		return web.ActivityInfo{}, invalidPluginRead("invalid stage")
+		return pluginwire.ActivityInfo{}, invalidPluginRead("invalid stage")
 	}
 	activity, err := d.GetActivity(web.ActivityQuery{ID: id, Stage: stage, Run: run, LogTailBytes: 1})
 	if err != nil {
-		return web.ActivityInfo{}, err
+		return pluginwire.ActivityInfo{}, err
 	}
-	// Logs, tool arguments and responses can contain credentials. Expose timing and usage only.
-	activity.Content = ""
-	if activity.Tape != nil {
-		tape := *activity.Tape
-		tape.Events = make([]logfmt.Event, len(activity.Tape.Events))
-		for i, e := range activity.Tape.Events {
-			tape.Events[i] = logfmt.Event{Time: e.Time, Kind: e.Kind, Tool: e.Tool, Model: e.Model, ResultState: e.ResultState, IsError: e.IsError, Usage: e.Usage}
-		}
-		activity.Tape = &tape
-	}
-	return activity, nil
+	return pluginActivityInfo(activity), nil
 }
 
 func pluginWorkflowInfo(op string, info web.TicketInfo) any {
-	result := map[string]any{"id": info.ID, "source": info.Source, "revision": info.Revision}
-	if info.PluginRelease != nil {
-		result["plugin_release"] = info.PluginRelease
-	}
-	if info.GraphExecution == nil {
-		return result
-	}
-	g := *info.GraphExecution
-	g.Wait = pluginWaitInfo(g.Wait)
-	g.Wake = nil
-	result["execution_id"] = g.ExecutionID
+	g := info.GraphExecution
+	release := (*pluginwire.PluginReleaseInfo)(info.PluginRelease)
 	switch op {
 	case "workflows.waits":
-		result["wait"] = g.Wait
-		result["wait_history"] = pluginWaitHistory(g.WaitHistory)
-	case "workflows.history":
-		previous := slices.Clone(g.PreviousExecutions)
-		for i := range previous {
-			p := &previous[i]
-			p.Wait, p.Wake = pluginWaitInfo(p.Wait), nil
-			p.WaitHistory = pluginWaitHistory(p.WaitHistory)
+		out := pluginwire.WorkflowWaits{ID: info.ID, Source: info.Source, Revision: info.Revision, PluginRelease: release}
+		if g != nil {
+			out.ExecutionID, out.Wait, out.WaitHistory = g.ExecutionID, pluginWaitInfo(g.Wait), pluginWaitHistory(g.WaitHistory)
 		}
-		result["transitions"] = g.Transitions
-		result["overrides"] = g.Overrides
-		result["previous_executions"] = previous
+		return out
+	case "workflows.history":
+		out := pluginwire.WorkflowHistory{ID: info.ID, Source: info.Source, Revision: info.Revision, PluginRelease: release}
+		if g == nil {
+			return out
+		}
+		out.ExecutionID, out.Transitions, out.Overrides = g.ExecutionID, pluginTransitions(g.Transitions), pluginOverrides(g.Overrides)
+		if g.PreviousExecutions != nil {
+			out.PreviousExecutions = make([]pluginwire.GraphEvidence, len(g.PreviousExecutions))
+		}
+		for i, p := range g.PreviousExecutions {
+			out.PreviousExecutions[i] = pluginwire.GraphEvidence{
+				ExecutionID: p.ExecutionID, DefinitionFingerprint: p.DefinitionFingerprint, StartNode: p.StartNode,
+				NodeTemplates: p.NodeTemplates, LoopLimits: p.LoopLimits, LoopCounts: p.LoopCounts,
+				Transitions: pluginTransitions(p.Transitions), Overrides: pluginOverrides(p.Overrides),
+				Wait: pluginWaitInfo(p.Wait), WakeCount: p.WakeCount, WaitHistory: pluginWaitHistory(p.WaitHistory), Continuation: p.Continuation,
+			}
+		}
+		return out
 	default:
-		g.Transitions, g.Overrides, g.PreviousExecutions, g.WaitHistory = nil, nil, nil, nil
-		result["graph_execution"] = g
+		out := pluginwire.WorkflowInfo{ID: info.ID, Source: info.Source, Revision: info.Revision, PluginRelease: release}
+		if g != nil {
+			out.ExecutionID, out.GraphExecution = g.ExecutionID, new(pluginGraphExecution(g))
+		}
+		return out
 	}
-	return result
-}
-
-func pluginWaitInfo(w *ticket.WorkflowWait) *ticket.WorkflowWait {
-	if w == nil {
-		return nil
-	}
-	out := w.Clone()
-	out.Command, out.LogPath, out.Output, out.ProbeError = "", "", "", ""
-	if out.Inputs != nil {
-		out.Inputs.Outputs = nil
-	}
-	return out
-}
-
-func pluginWaitHistory(history []ticket.WorkflowWait) []ticket.WorkflowWait {
-	rows := make([]ticket.WorkflowWait, len(history))
-	for i := range history {
-		rows[i] = *pluginWaitInfo(&history[i])
-	}
-	return rows
 }
 
 func (d *Daemon) pluginListConfig(op string) (any, error) {
 	switch op {
 	case "projects.list":
-		return d.GetConfig().Projects, nil
+		projects := d.GetConfig().Projects
+		rows := make([]pluginwire.ProjectInfo, len(projects))
+		for i, p := range projects {
+			rows[i] = pluginwire.ProjectInfo(p)
+		}
+		return rows, nil
 	case "agents.list":
-		return d.GetConfig().AgentInfos, nil
+		agents := d.GetConfig().AgentInfos
+		rows := make([]pluginwire.AgentInfo, len(agents))
+		for i, a := range agents {
+			rows[i] = pluginwire.AgentInfo(a)
+		}
+		return rows, nil
 	case "pipelines.list":
-		rows := d.GetConfig().PipelineInfos
-		for i := range rows {
-			rows[i].Inputs = nil
-			if g := rows[i].GraphDefinition; g != nil {
-				for j := range g.Nodes {
-					n := &g.Nodes[j]
-					n.Command, n.With, n.When = "", nil, nil
-				}
-			}
+		pipelines := d.GetConfig().PipelineInfos
+		rows := make([]pluginwire.PipelineInfo, len(pipelines))
+		for i, p := range pipelines {
+			rows[i] = pluginPipelineInfo(p)
 		}
 		return rows, nil
 	default:
 		defs, err := d.ListAutomations()
-		rows := make([]pluginAutomation, len(defs))
+		rows := make([]pluginwire.AutomationInfo, len(defs))
 		for i, def := range defs {
 			rows[i] = pluginAutomationInfo(def)
 		}
@@ -461,25 +388,8 @@ func (d *Daemon) pluginListConfig(op string) (any, error) {
 	}
 }
 
-type pluginAutomation struct {
-	Source     string               `json:"source"`
-	ID         string               `json:"id"`
-	Key        string               `json:"key"`
-	Name       string               `json:"name"`
-	Revision   string               `json:"revision"`
-	Project    string               `json:"project"`
-	Agent      string               `json:"agent"`
-	Enabled    bool                 `json:"enabled"`
-	Running    bool                 `json:"running"`
-	Schedule   string               `json:"schedule"`
-	Timezone   string               `json:"timezone"`
-	Next       time.Time            `json:"next,omitzero"`
-	CurrentRun *pluginAutomationRun `json:"current_run,omitempty"`
-	LastRun    *pluginAutomationRun `json:"last_run,omitempty"`
-}
-
-func pluginAutomationInfo(def automation.Definition) pluginAutomation {
-	row := pluginAutomation{Source: "primary", ID: def.ID, Key: def.Key, Name: def.Name, Revision: strconv.FormatUint(def.Revision, 10),
+func pluginAutomationInfo(def automation.Definition) pluginwire.AutomationInfo {
+	row := pluginwire.AutomationInfo{Source: "primary", ID: def.ID, Key: def.Key, Name: def.Name, Revision: strconv.FormatUint(def.Revision, 10),
 		Project: def.Project, Agent: def.Agent, Enabled: def.Enabled, Running: def.Running, Schedule: def.Schedule, Timezone: def.Timezone, Next: def.Next}
 	if def.CurrentRun != nil {
 		row.CurrentRun = new(pluginRunInfo(*def.CurrentRun))
@@ -490,24 +400,8 @@ func pluginAutomationInfo(def automation.Definition) pluginAutomation {
 	return row
 }
 
-type pluginAutomationRun struct {
-	Source       string    `json:"source"`
-	AutomationID string    `json:"automation_id"`
-	N            uint64    `json:"n"`
-	Revision     string    `json:"revision"`
-	InvocationID string    `json:"invocation_id"`
-	Phase        string    `json:"phase"`
-	Outcome      string    `json:"outcome"`
-	Trigger      string    `json:"trigger"`
-	AcceptedAt   time.Time `json:"accepted_at"`
-	StartedAt    time.Time `json:"started_at,omitzero"`
-	CompletedAt  time.Time `json:"completed_at,omitzero"`
-	ExitCode     *int      `json:"exit_code,omitempty"`
-	Cost         *string   `json:"cost,omitempty"`
-}
-
-func pluginRunInfo(run automation.Run) pluginAutomationRun {
-	return pluginAutomationRun{Source: "primary", AutomationID: run.AutomationID, N: run.N, Revision: strconv.FormatUint(run.Revision, 10),
+func pluginRunInfo(run automation.Run) pluginwire.AutomationRun {
+	return pluginwire.AutomationRun{Source: "primary", AutomationID: run.AutomationID, N: run.N, Revision: strconv.FormatUint(run.Revision, 10),
 		InvocationID: run.InvocationID, Phase: run.Phase, Outcome: run.Outcome, Trigger: run.Trigger, AcceptedAt: run.AcceptedAt,
 		StartedAt: run.StartedAt, CompletedAt: run.CompletedAt, ExitCode: run.ExitCode, Cost: run.Cost}
 }

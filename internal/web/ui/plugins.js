@@ -1,5 +1,5 @@
 import { pluginRequest } from './plugin_commands.js';
-import { badgeMarkup, pluginProjection, projectionMarkup, ticketKinds, viewCommand } from './plugin_views.js';
+import { badgeMarkup, changeTable, pluginProjection, projectionMarkup, supportedView, ticketKinds, viewCommand } from './plugin_views.js';
 
 const pages = ['page', 'queue', 'board_filter', 'command_menu'];
 const ownerOf = ticket => ticket?.source || 'primary';
@@ -240,7 +240,7 @@ export function kontoraPlugins() {
 
     pluginViews(...kinds) {
       const owner = kinds.some(kind => ticketKinds.includes(kind)) ? ownerOf(this.selectedTicket) : 'primary';
-      return (this.pluginState(owner)?.pluginCatalog?.views || []).filter(view => kinds.includes(view.kind));
+      return (this.pluginState(owner)?.pluginCatalog?.views || []).filter(view => kinds.includes(view.kind) && supportedView(view));
     },
 
     pluginBoardErrors() {
@@ -318,7 +318,7 @@ export function kontoraPlugins() {
           if (view.kind === 'ticket_tab' && (this.isMobile ? this.detailTab : this.activeTab) !== 'plugin:' + view.id) continue;
           add(view, [ticket.id]);
         }
-        const badges = catalog.views.filter(view => view.kind === 'card_badge');
+        const badges = catalog.views.filter(view => view.kind === 'card_badge' && supportedView(view));
         if (badges.length) {
           const ids = [...new Set(this.pluginVisibleCards().filter(t => ownerOf(t) === owner).map(t => t.id))];
           for (const view of badges) for (let i = 0; i < ids.length; i += 100) add(view, ids.slice(i, i + 100));
@@ -434,7 +434,7 @@ export function kontoraPlugins() {
     },
 
     pluginViewClick(event) {
-      const button = event.target.closest('button');
+      const button = event.type === 'input' ? event.target : event.target.closest('button');
       const section = button?.closest('[data-plugin-view]');
       const id = section?.dataset.pluginView;
       const owner = section?.dataset.pluginOwner || 'primary';
@@ -446,6 +446,21 @@ export function kontoraPlugins() {
       if ('pluginRetry' in data) return this.pluginLoadCatalog(false, owner);
       // Alpine can still show the old controls while it applies a refreshed view.
       if (model.error || section.dataset.pluginSnapshot !== String(model.snapshot)) return;
+      if (data.tableAction) {
+        if (event.isComposing || button.disabled) return;
+        const container = section.parentElement;
+        const { selectionStart, selectionEnd } = button;
+        changeTable(model.rows[data.pluginTable], data.tableAction, button.value);
+        this.$nextTick?.(() => {
+          const table = [...container.querySelectorAll('[data-plugin-table]')].filter(el =>
+            el.dataset.pluginTable === data.pluginTable && el.closest('[data-plugin-view]').dataset.pluginSnapshot === String(model.snapshot));
+          const next = table.find(el => el.dataset.tableAction === data.tableAction && !el.disabled) ||
+            table.find(el => !el.disabled && ['previous', 'next'].includes(el.dataset.tableAction));
+          next?.focus({ preventScroll: true });
+          if (selectionStart != null) next?.setSelectionRange(selectionStart, selectionEnd);
+        });
+        return;
+      }
       if (data.pluginTicket && model.tickets.includes(data.pluginTicket)) {
         return this.navigateDestination({ view: 'board', ticketId: data.pluginTicket, source: owner });
       }
@@ -456,7 +471,7 @@ export function kontoraPlugins() {
         this.$nextTick(() => [...container.querySelectorAll('[data-plugin-pick]')].find(el => el.dataset.pluginPick === data.pluginPick)?.focus());
       }
       if (data.pluginCommand) {
-        const binding = viewCommand(this, view, model, data.pluginCommand, data.target);
+        const binding = viewCommand(this, view, model, data.pluginCommand, data.target, data.pluginControl);
         if (!binding || data.target !== (binding.target?.id || '')) return;
         return this.pluginOpenCommand(binding.command.id, binding.target, button, binding);
       }

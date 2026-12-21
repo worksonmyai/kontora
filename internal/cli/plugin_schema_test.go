@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -29,10 +30,10 @@ func TestPluginSchema(t *testing.T) {
 	root := s.Defs["Descriptor"]
 	require.ElementsMatch(t, []string{"name", "api_version"}, root.Required)
 	require.Equal(t, 2, root.Properties["api_version"].Const)
-	require.ElementsMatch(t, []string{"api_version", "name", "version", "min_host_version", "required_features", "permissions", "settings", "actions", "channels", "waits", "commands", "views", "web_views", "hooks", "schedules", "subscriptions", "doctor", "on"}, slices.Collect(maps.Keys(root.Properties)))
+	require.ElementsMatch(t, []string{"api_version", "name", "version", "min_host_version", "required_features", "state_version", "permissions", "settings", "actions", "channels", "waits", "commands", "tools", "views", "web_views", "hooks", "schedules", "subscriptions", "topics", "doctor", "on"}, slices.Collect(maps.Keys(root.Properties)))
 	for _, tc := range []struct{ group, callback string }{
 		{"actions", "run"}, {"waits", "probe"}, {"channels", "deliver"}, {"commands", "run"},
-		{"views", "render"}, {"hooks", "run"}, {"schedules", "run"}, {"subscriptions", "handle"},
+		{"tools", "run"}, {"views", "render"}, {"hooks", "run"}, {"schedules", "run"}, {"subscriptions", "handle"},
 	} {
 		name := strings.TrimPrefix(root.Properties[tc.group].Items.Ref, "#/$defs/")
 		require.NotEmpty(t, root.Properties[tc.group].Description, tc.group)
@@ -85,12 +86,12 @@ func TestPluginSchema(t *testing.T) {
 	require.Equal(t, "#/$defs/CIRun", s.Defs["Outputs"].Properties["ci"].Items.Ref)
 	require.Equal(t, "#/$defs/Field", s.Defs["Field"].Properties["items"].Ref)
 	require.ElementsMatch(t, []string{"source", "id", "revision", "request_id", "wait_id", "execution_id", "reason"}, s.Defs["ReleaseRequest"].Required)
-	for op, call := range s.Host {
-		if grant, write := pluginwire.ResourcePermissions(op); grant != "" {
-			require.Equal(t, grant, call.Permission, op)
-			require.Equal(t, write, call.Mutation, op)
-		}
-	}
+	require.Contains(t, s.Host["http.request"].Permission, "provider.http:NAME")
+	require.Contains(t, s.Host["http.request"].Signature, "{provider: string, path: string, method?: string")
+	require.Contains(t, s.Host["http.request"].Signature, "|{url: string")
+	require.Contains(t, s.Host["exec"].Permission, "provider.exec:NAME")
+	require.Contains(t, s.Host["exec"].Signature, "{profile: string, args: string[]")
+	require.Contains(t, s.Host["exec"].Signature, "|{cmd: string[]")
 
 	// Compare the help to the actual worker surface without calling any host function.
 	path := filepath.Join(t.TempDir(), "api.lua")
@@ -101,12 +102,105 @@ for key,value in pairs(k) do
     for method in pairs(value) do table.insert(names,key..'.'..method) end
   else table.insert(names,key) end
 end
-return k.plugin{name='api',api_version=2,version=table.concat(names,',')}`), 0o600))
+return k.plugin{name='api',api_version=2,version=table.concat(names,','),
+  permissions={'provider.http:ci','provider.exec:checks'}}`), 0o600))
 	out.Reset()
 	require.NoError(t, PluginSchema(t.Context(), &out, "", path, false))
 	var got pluginSchema
 	require.NoError(t, json.Unmarshal(out.Bytes(), &got))
 	require.ElementsMatch(t, strings.Split(got.Descriptor.Version, ","), slices.Collect(maps.Keys(s.Host)))
+	require.Equal(t, []string{"provider.http:ci", "provider.exec:checks"}, got.Descriptor.Permissions)
+}
+
+func TestPluginSchemaResources(t *testing.T) {
+	var out bytes.Buffer
+	require.NoError(t, PluginSchema(t.Context(), &out, "", "", false))
+	var s pluginSchema
+	require.NoError(t, json.Unmarshal(out.Bytes(), &s))
+	out.Reset()
+	require.NoError(t, PluginSchema(t.Context(), &out, "", "", true))
+	text := out.String()
+	for _, op := range pluginwire.ResourceDefinitions() {
+		call := s.Host[op.Name]
+		require.Equal(t, op.Grant, call.Permission, op.Name)
+		require.Equal(t, op.NarrowGrant, call.NarrowPermission, op.Name)
+		require.Equal(t, op.Mutation, call.Mutation, op.Name)
+		require.Equal(t, schemaRef(op.Request.Name()), call.Request, op.Name)
+		result := op.Response
+		if result.Kind() == reflect.Slice {
+			result = result.Elem()
+		}
+		for _, typ := range []reflect.Type{op.Request, result} {
+			var keys, required []string
+			for field := range typ.Fields() {
+				key, options, _ := strings.Cut(field.Tag.Get("json"), ",")
+				if key == "" || key == "-" {
+					continue
+				}
+				keys = append(keys, key)
+				if options == "" {
+					required = append(required, key)
+				}
+			}
+			d := s.Defs[typ.Name()]
+			require.ElementsMatch(t, keys, slices.Collect(maps.Keys(d.Properties)), op.Name)
+			require.ElementsMatch(t, required, d.Required, op.Name)
+		}
+		lua := "Kontora." + result.Name()
+		if op.Response.Kind() == reflect.Slice {
+			lua += "[]"
+		}
+		if op.Nullable {
+			lua += "|Kontora.JSONNull"
+		}
+		require.Equal(t, lua, call.Response.luaType(), op.Name)
+		require.True(t, strings.HasSuffix(call.Signature, "): "+lua), call.Signature)
+		module, method, _ := strings.Cut(op.Name, ".")
+		_, class, _ := strings.Cut(text, "---@class Kontora."+module+"\n")
+		class, _, _ = strings.Cut(class, "\n\n")
+		require.Contains(t, class, "---@field "+method+" "+call.Signature, op.Name)
+	}
+	require.Equal(t, "fun(id: string): Kontora.TicketInfo", s.Host["tickets.get"].Signature)
+	require.Equal(t, "fun(options?: Kontora.ListTicketsRequest): Kontora.TicketInfo[]", s.Host["tickets.list"].Signature)
+	require.Equal(t, "fun(options: Kontora.RunRequest): Kontora.Outputs|Kontora.JSONNull", s.Host["runs.outputs"].Signature)
+	require.Equal(t, "null", s.Defs["JSONNull"].Type)
+	require.Equal(t, "Kontora.JSONNull", s.Host["json.null"].Signature)
+	require.Equal(t, []string{"primary"}, s.Defs["NoteRequest"].Properties["source"].Enum)
+	require.NotContains(t, s.Defs["TicketInfo"].Properties, "graph_execution")
+	require.NotContains(t, s.Defs["WorkflowWait"].Properties, "probe_error")
+	for _, tc := range []struct {
+		name, field string
+		value       *pluginType
+		required    bool
+	}{
+		{"WorkflowWaits", "wait", schemaRef("WorkflowWait"), false},
+		{"WorkflowHistory", "transitions", &pluginType{Type: "array", Items: schemaRef("GraphTransition")}, false},
+		{"WorkflowHistory", "overrides", &pluginType{Type: "array", Items: schemaRef("GraphOverride")}, false},
+		{"WorkflowHistory", "previous_executions", &pluginType{Type: "array", Items: schemaRef("GraphEvidence")}, false},
+		{"TicketCostInfo", "cost_usd", &pluginType{Type: "string"}, true},
+		{"StageCost", "cost_usd", &pluginType{Type: "string"}, true},
+		{"RunCost", "cost_usd", &pluginType{Type: "string"}, true},
+		{"RunCost", "history_index", &pluginType{Type: "integer"}, true},
+	} {
+		d := s.Defs[tc.name]
+		require.Equal(t, tc.required, slices.Contains(d.Required, tc.field), "%s.%s", tc.name, tc.field)
+		require.Equal(t, []*pluginType{tc.value, schemaRef("JSONNull")}, d.Properties[tc.field].OneOf, "%s.%s", tc.name, tc.field)
+	}
+	require.Equal(t, schemaRef("WorkflowWait"), s.Defs["GraphExecution"].Properties["wait"])
+	require.Equal(t, schemaRef("Outputs"), s.Defs["RunInfo"].Properties["outputs"])
+	for _, line := range []string{
+		"---@field note fun(options: Kontora.NoteRequest): Kontora.TicketChange # Requires tickets.note or tickets.write",
+		"---@field waits fun(options: Kontora.ReadRequest): Kontora.WorkflowWaits",
+		"---@field wait? Kontora.WorkflowWait|Kontora.JSONNull\n", "---@field poll? integer\n",
+		"---@field transitions? Kontora.GraphTransition[]|Kontora.JSONNull\n",
+		"---@field overrides? Kontora.GraphOverride[]|Kontora.JSONNull\n",
+		"---@field previous_executions? Kontora.GraphEvidence[]|Kontora.JSONNull\n",
+		"---@field history_index integer|Kontora.JSONNull\n",
+		"---@field cost_usd string|Kontora.JSONNull\n", "---@field outputs? Kontora.Outputs\n",
+		"---@field model_usage? table<string,Kontora.TokenUsage>\n",
+	} {
+		require.True(t, strings.Contains(text, line), "missing %s", line)
+	}
 }
 
 func TestPluginSchemaPublicPackage(t *testing.T) {
@@ -122,15 +216,26 @@ local fields = {
   {name='branch',type='string',enum={'main','next'},required=true},
 }
 local function unused() error('must not run') end
-return k.plugin{name='ci',api_version=2,settings=fields,
+return k.plugin{name='ci',api_version=2,settings=fields,permissions={'provider.http:ci','provider.exec:checks'},
   waits={{mode='poll',settings=fields,default_poll='1m',probe=unused}},
   actions={{name='report',ports={'done'},settings=fields,run=unused}},
   channels={{type='post',settings=fields,deliver=unused}},
   commands={{id='refresh-ci',label='Refresh',scope='ticket',fields=fields,result=fields,
-    refusals={no_report='No CI report.'},run=unused}}}`
+    refusals={no_report='No CI report.'},run=unused},
+    {id='refresh_ci',label='Refresh all',scope='board',fields={{name='all',type='bool'}},
+     result={{name='count',type='int'}},run=unused}}}`
 	require.NoError(t, os.WriteFile(path, []byte(script), 0o600))
 	cfgPath := filepath.Join(dir, "config.yaml")
-	cfg := fmt.Appendf(nil, "agents: {claude: {binary: 'true'}}\nplugins_dir: %q\nplugins: {checks: {package: ci.lua, with: {token: PRIVATE_CONFIG}}}\n", dir)
+	cfg := fmt.Appendf(nil, `agents: {claude: {binary: 'true'}}
+plugins_dir: %q
+plugins:
+  checks:
+    package: ci.lua
+    with: {token: PRIVATE_CONFIG}
+    providers:
+      http: {ci: {origin: 'https://private.invalid', methods: [GET], credential: PRIVATE_CREDENTIAL}}
+      exec: {checks: {binary: /PRIVATE_TOOL, args: [[list]], env: {KEY: PRIVATE_ENV}}}
+`, dir)
 	require.NoError(t, os.WriteFile(cfgPath, cfg, 0o600))
 	var out bytes.Buffer
 	require.NoError(t, DescribePlugin(t.Context(), &out, cfgPath, "checks"))
@@ -138,6 +243,7 @@ return k.plugin{name='ci',api_version=2,settings=fields,
 	out.Reset()
 	require.NoError(t, PluginSchema(t.Context(), &out, cfgPath, "checks", false))
 	require.NotContains(t, out.String(), "PRIVATE_")
+	require.NotContains(t, out.String(), "private.invalid")
 	var s pluginSchema
 	require.NoError(t, json.Unmarshal(out.Bytes(), &s))
 	require.Equal(t, "ci", s.Descriptor.Name)
@@ -151,13 +257,39 @@ return k.plugin{name='ci',api_version=2,settings=fields,
 		require.Equal(t, 5, *d.Properties["retry-count"].Max)
 		require.Equal(t, "Retry limit\nfor checks", d.Properties["retry-count"].Description)
 	}
+	commands := s.Defs["Descriptor"].Properties["commands"].Items.OneOf
+	require.Equal(t, []*pluginType{schemaRef("CommandDescriptor_refresh__ci"), schemaRef("CommandDescriptor_refresh_ci")}, commands)
+	for _, tc := range []struct{ group, key, id, callback, input, property, fields string }{
+		{"waits", "mode", "poll", "probe", "ProbeInput_poll", "settings", "WaitSettings_poll"},
+		{"actions", "name", "report", "run", "ActionInput_report", "settings", "ActionSettings_report"},
+		{"channels", "type", "post", "deliver", "Channel_post", "settings", "ChannelSettings_post"},
+		{"commands", "id", "refresh-ci", "run", "CommandInput_refresh__ci", "args", "CommandArgs_refresh__ci"},
+	} {
+		variant := s.Defs["Descriptor"].Properties[tc.group].Items.OneOf[0]
+		props := s.Defs[strings.TrimPrefix(variant.Ref, "#/$defs/")].Properties
+		require.Equal(t, []string{tc.id}, props[tc.key].Enum)
+		require.Contains(t, props[tc.callback].Lua, "Kontora."+tc.input)
+		require.Equal(t, schemaRef(tc.fields), s.Defs[tc.input].Properties[tc.property])
+		require.Equal(t, schemaRef("PluginContext"), s.Defs[tc.input].Properties["plugin"])
+	}
 	out.Reset()
 	require.NoError(t, PluginSchema(t.Context(), &out, "", "package:"+path, true))
 	text := out.String()
 	require.NotContains(t, text, "PRIVATE_")
 	require.Contains(t, text, "---@field refusals? table<string,string>")
 	require.Contains(t, text, "---@field refuse fun(id: string): userdata # API 2 commands only")
-	require.Contains(t, text, "---@field run fun(input: Kontora.CommandInput): table|userdata")
+	for _, line := range []string{
+		"---@field commands? (Kontora.CommandDescriptor_refresh__ci|Kontora.CommandDescriptor_refresh_ci)[]",
+		"---@field run fun(input: Kontora.CommandInput_refresh__ci): Kontora.CommandResult_refresh__ci|userdata\n",
+		"---@field run fun(input: Kontora.CommandInput_refresh_ci): Kontora.CommandResult_refresh_ci\n",
+		"---@field args Kontora.CommandArgs_refresh__ci\n",
+		"---@field args Kontora.CommandArgs_refresh_ci\n",
+		"---@field settings Kontora.ChannelSettings_post\n",
+		"---@field settings Kontora.ActionSettings_report\n",
+		"---@field settings Kontora.WaitSettings_poll\n",
+	} {
+		require.True(t, strings.Contains(text, line), "missing %s", line)
+	}
 	for _, want := range []string{"---@meta", "---@field plugin fun(declaration: Kontora.Descriptor)", "---@field settings Kontora.Settings", "---@class Kontora.CommandResult_refresh__ci", `---@field ["retry-count"]? integer # Retry limit for checks (default: 3)`, `---@field branch "main"|"next"`, "---@field previous_outputs? Kontora.Outputs", "---@field retry_after? string", "---@field release fun(options: Kontora.ReleaseRequest)", "---@field workflow_inputs boolean", "return k"} {
 		require.Contains(t, text, want)
 	}

@@ -102,7 +102,7 @@ func TestJournalResolveRefused(t *testing.T) {
 	t.Run("active", func(t *testing.T) {
 		j := Journal{
 			records: []record{{Deliveries: []Delivery{target}}},
-			active:  map[string]string{target.Subscription: target.Event.ID},
+			active:  map[string]*deliveryClaim{target.Subscription: {eventID: target.Event.ID}},
 		}
 		require.ErrorIs(t, j.Resolve(target.Route, target.Event.ID, now, true), ErrNotResolvable)
 	})

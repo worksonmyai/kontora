@@ -90,7 +90,7 @@ func TestWorkerResourceCancellation(t *testing.T) {
 				if want == pluginwire.Canceled {
 					time.AfterFunc(time.Millisecond, cancel)
 				}
-				require.NoError(t, p.serve(ctx, request{}, message{Op: "tickets.get", Data: []byte(`"ticket"`)}, io.Discard))
+				require.NoError(t, p.serve(ctx, request{Method: "action"}, message{Op: "tickets.get", Data: []byte(`"ticket"`)}, io.Discard))
 				trace := finish()
 				require.Len(t, trace.Host, 1)
 				require.Equal(t, want, trace.Host[0].Status)

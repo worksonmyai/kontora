@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"os"
@@ -26,9 +27,11 @@ type pluginSubscription struct {
 	event.Route
 	name, generation string
 	kind             event.Kind
+	topic            string
 }
 
 type pluginSubscriptions struct {
+	plugins map[string]registry.InteractivePlugin
 	byID    map[string]pluginSubscription
 	durable []pluginSubscription
 }
@@ -57,14 +60,15 @@ func (d *Daemon) openPluginJournal(dir string) error {
 }
 
 func (d *Daemon) installedSubscriptions() *pluginSubscriptions {
-	routes := &pluginSubscriptions{byID: make(map[string]pluginSubscription)}
+	routes := &pluginSubscriptions{byID: make(map[string]pluginSubscription), plugins: make(map[string]registry.InteractivePlugin)}
 	if r := d.pluginRuntime.Load(); r != nil {
 		for _, plugin := range r.Interactive() {
+			routes.plugins[plugin.Name] = plugin
 			for _, sub := range plugin.Descriptor.Subscriptions {
 				id := plugin.Name + "/" + sub.ID
 				s := pluginSubscription{
 					Subscription: id, Identity: plugin.Identity,
-					name: plugin.Name, generation: plugin.Generation, kind: event.Kind(sub.Event),
+					name: plugin.Name, generation: plugin.Generation, kind: event.Kind(sub.Event), topic: sub.Topic,
 				}
 				routes.byID[id] = s
 				if sub.Durable {
@@ -132,6 +136,9 @@ func finishBestEffortEvent(c *observe.Collector, err error) {
 
 func (d *Daemon) invokeSubscription(ctx context.Context, s pluginSubscription, e event.Event, attempt int) error {
 	ctx = subscriptionContext(ctx, s.name, e)
+	if s.topic != "" {
+		ctx = context.WithValue(ctx, topicSubscriptionKey{}, true)
+	}
 	_, err := d.pluginRuntime.Load().Invoke(ctx, "subscription", s.Subscription, s.generation, func(_ context.Context, info pluginwire.PluginContext) (json.RawMessage, error) {
 		return json.Marshal(struct {
 			Plugin  pluginwire.PluginContext `json:"plugin"`
@@ -177,7 +184,7 @@ func (s *pluginSubscriptions) deliveries(events []event.Event) []event.Delivery 
 			e.At = time.Now().UTC()
 		}
 		for _, sub := range s.durable {
-			if sub.kind == e.Kind && acceptsPluginEvent(sub.name, *e) {
+			if sub.topic == "" && sub.kind == e.Kind && acceptsPluginEvent(sub.name, *e) {
 				deliveries = append(deliveries, event.Delivery{Route: sub.Route, Event: *e})
 			}
 		}
@@ -295,6 +302,23 @@ func (d *Daemon) deliverPluginEvent(ctx context.Context, item event.Delivery) {
 	} else {
 		d.pluginRuntime.Load().RecordDeliveryAttempt(s.name, time.Since(item.Event.At), item.Attempts)
 		err := d.invokeSubscription(ctx, s, item.Event, item.Attempts)
+		if s.topic != "" {
+			// Reload skips active claims. Do not wake or acknowledge for a retired subscriber.
+			if lockWithContext(ctx, &d.reloadMu) != nil {
+				c.Finish(pluginwire.Resolution{Decision: pluginwire.Canceled, Policy: "durable"})
+				return
+			}
+			defer d.reloadMu.Unlock()
+			outcome.Stale = d.pluginSubscriptions.Load().byID[item.Subscription].Identity != item.Identity
+			if err == nil && !outcome.Stale && item.WakeMode != "" {
+				var hint struct {
+					Commit string `json:"commit"`
+				}
+				if err = jsonv2.Unmarshal(item.Event.Data, &hint); err == nil && hint.Commit != "" {
+					err = d.wakePluginWait(ctx, item.WakeMode, hint.Commit)
+				}
+			}
+		}
 		if ctx.Err() != nil {
 			c.Finish(pluginwire.Resolution{Decision: pluginwire.Canceled, Policy: "durable"})
 			return

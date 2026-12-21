@@ -42,7 +42,8 @@ func TestPluginWriteDraftAndExplicitRun(t *testing.T) {
 	input := json.RawMessage(fmt.Sprintf(`{"request_id":"draft","title":"Draft","path":%q}`, h.repoDir))
 	raw, err := host.Resource(t.Context(), "tickets.create", input)
 	require.NoError(t, err)
-	var draft pluginTicketChange
+	requirePluginResourceResponse(t, "tickets.create", raw)
+	var draft pluginwire.TicketChange
 	require.NoError(t, json.Unmarshal(raw, &draft))
 	require.Equal(t, "open", draft.Status)
 	require.Equal(t, "primary", draft.Source)
@@ -54,7 +55,8 @@ func TestPluginWriteDraftAndExplicitRun(t *testing.T) {
 	note := pluginWriteInput(draft.ID, draft.Revision, "note", `"body":"Ready"`)
 	raw, err = host.Resource(t.Context(), "tickets.note", note)
 	require.NoError(t, err)
-	var saved pluginTicketChange
+	requirePluginResourceResponse(t, "tickets.note", raw)
+	var saved pluginwire.TicketChange
 	require.NoError(t, json.Unmarshal(raw, &saved))
 	require.NotEqual(t, draft.Revision, saved.Revision)
 	replayed, err := host.Resource(t.Context(), "tickets.note", note)
@@ -67,8 +69,9 @@ func TestPluginWriteDraftAndExplicitRun(t *testing.T) {
 	_, err = host.Resource(t.Context(), "tickets.run", pluginWriteInput(draft.ID, draft.Revision, "stale", ""))
 	requirePluginWriteError(t, err, "conflict")
 	require.Empty(t, d.queued)
-	_, err = host.Resource(t.Context(), "tickets.run", pluginWriteInput(draft.ID, saved.Revision, "start", ""))
+	raw, err = host.Resource(t.Context(), "tickets.run", pluginWriteInput(draft.ID, saved.Revision, "start", ""))
 	require.NoError(t, err)
+	requirePluginResourceResponse(t, "tickets.run", raw)
 	require.True(t, d.queued[draft.ID])
 	require.Equal(t, ticket.StatusTodo, h.readTask(draft.ID+".md").Status)
 }
@@ -200,8 +203,9 @@ func TestPluginWriteRelationsAndSchedule(t *testing.T) {
 	change := func(request, op, fields string) *ticket.Ticket {
 		t.Helper()
 		input := pluginWriteInput(id, pluginTicketRevision(h.readTask(id+".md")), request, fields)
-		_, err := host.Resource(t.Context(), "tickets."+op, input)
+		raw, err := host.Resource(t.Context(), "tickets."+op, input)
 		require.NoError(t, err)
+		requirePluginResourceResponse(t, "tickets."+op, raw)
 		return h.readTask(id + ".md")
 	}
 	require.Contains(t, change("edit", "update", `"body":"Updated"`).Body, "Updated")
@@ -245,8 +249,9 @@ func TestPluginWritePauseRetryAndReview(t *testing.T) {
 		{reviewTestID, "tickets.complete_review", ticket.StatusDone},
 	} {
 		revision := pluginTicketRevision(h.readTask(tc.id + ".md"))
-		_, err := host.Resource(t.Context(), tc.op, pluginWriteInput(tc.id, revision, tc.op, ""))
+		raw, err := host.Resource(t.Context(), tc.op, pluginWriteInput(tc.id, revision, tc.op, ""))
 		require.NoError(t, err)
+		requirePluginResourceResponse(t, tc.op, raw)
 		require.Equal(t, tc.status, h.readTask(tc.id+".md").Status)
 	}
 	d.background.Wait()
@@ -265,8 +270,9 @@ func TestPluginWriteWorkflowRelease(t *testing.T) {
 	require.NotNil(t, fresh.GraphState.Wait)
 	out := capturePluginEvents(t, f.d)
 	ctx := subscriptionContext(t.Context(), "reviewer", event.Event{TriggerChain: []string{"plugin:origin"}})
-	_, err = host.Resource(ctx, "workflows.release", pluginWriteInput(id, pluginTicketRevision(fresh), "release", release))
+	raw, err := host.Resource(ctx, "workflows.release", pluginWriteInput(id, pluginTicketRevision(fresh), "release", release))
 	require.NoError(t, err)
+	requirePluginResourceResponse(t, "workflows.release", raw)
 	changed := receivePluginEvent(t, out, "workflow release")
 	require.Equal(t, event.StatusChanged, changed.Kind)
 	require.Equal(t, "reviewer", changed.Plugin)
@@ -367,7 +373,8 @@ func TestPluginWriteAutomationRunAndStop(t *testing.T) {
 	raw, err := host.Resource(t.Context(), "automations.run", pluginWriteInput(def.ID, strconv.FormatUint(def.Revision, 10), "start", `"input":{"text":"private"}`))
 	require.NoError(t, err)
 	require.NotContains(t, string(raw), "private")
-	var run pluginAutomationRun
+	requirePluginResourceResponse(t, "automations.run", raw)
+	var run pluginwire.AutomationRun
 	require.NoError(t, json.Unmarshal(raw, &run))
 	require.NotZero(t, run.N)
 	n := fmt.Sprintf(`"n":%d`, run.N)
@@ -376,6 +383,7 @@ func TestPluginWriteAutomationRunAndStop(t *testing.T) {
 	stopper := &pluginHost{d: d, name: "stopper"}
 	stopped, err := stopper.Resource(t.Context(), "automations.stop", pluginWriteInput(def.ID, run.Revision, "stop", n))
 	require.NoError(t, err)
+	requirePluginResourceResponse(t, "automations.stop", stopped)
 	require.Contains(t, string(stopped), `"phase":"stopping"`)
 	require.True(t, automationTakeJob(t, d).run(t.Context()))
 	runs, err := d.AutomationRuns(def.ID)

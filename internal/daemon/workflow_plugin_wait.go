@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -61,6 +62,9 @@ func armPluginWait(cfg *config.Config, node config.WorkflowNode, t *ticket.Ticke
 		w.Poll = node.Poll.Duration
 	}
 	w.NextPoll = now
+	if _, err := app.ValidateWorkflowBindings(cfg.Pipelines[t.Pipeline].Graph, t, state, node); err != nil {
+		return &waitInputError{err}
+	}
 	if len(node.Inputs) != 0 {
 		inputs, err := freezeWorkflowInputs(t, state, node.Inputs, w.Worktree)
 		if err != nil {
@@ -159,6 +163,68 @@ func claimRearmedPluginWait(instance string, before, after *ticket.Ticket) error
 	return after.SetField("claimed_by", instance)
 }
 
+func pluginWaitWakeTime(t *ticket.Ticket, mode, commit string, now time.Time) time.Time {
+	w := workflowWait(t)
+	if w == nil || t.Status != ticket.StatusPaused || w.Kind != mode || w.RequiredCommit != commit || w.Disarmed || w.Phase != "pending" {
+		return time.Time{}
+	}
+	// Older waits only saved NextPoll. A retry delay can account for the entire interval.
+	if w.PollNotBefore.IsZero() {
+		return time.Time{}
+	}
+	if now.Before(w.PollNotBefore) {
+		now = w.PollNotBefore
+	}
+	if !now.Before(w.NextPoll) || !now.Before(w.Deadline) {
+		return time.Time{}
+	}
+	return now
+}
+
+func (d *Daemon) wakePluginWait(ctx context.Context, mode, commit string) error {
+	if !ticket.IsPluginWaitKind(mode) || commit == "" {
+		return nil
+	}
+	if err := lockWithContext(ctx, &workflowEventsMu); err != nil {
+		return err
+	}
+	defer workflowEventsMu.Unlock()
+
+	now := d.waitNow()
+	var matches []*ticketState
+	if err := lockWithContext(ctx, &d.mu); err != nil {
+		return err
+	}
+	for id, ts := range d.tickets {
+		t := ts.ticket
+		if d.workflowPluginPolls[id] != nil || pluginWaitWakeTime(t, mode, commit, now).IsZero() ||
+			!d.ownsControlSource(t, t.GraphState.Wait) || d.workflowWaitRetries[currentWorkflowWaitKey(t)].After(now) {
+			continue
+		}
+		matches = append(matches, &ticketState{ticket: t.Clone(), filePath: ts.filePath})
+	}
+	d.mu.Unlock()
+
+	// The notification changes the schedule. The ticket keeps the ancestry of the run that entered the wait.
+	ctx = context.WithValue(ctx, botTriggerChainKey{}, []string{})
+	var errs []error
+	for _, ts := range matches {
+		_, err := d.patchWorkflowWaitContext(ctx, ts.ticket, ts.filePath, func(current *ticket.Ticket) error {
+			at := pluginWaitWakeTime(current, mode, commit, d.waitNow())
+			if at.IsZero() || d.pluginReleasePending(ts.ticket) {
+				return errExecutionChanged
+			}
+			// Saving the ticket signals the wait scheduler. Only the scheduler starts probes.
+			current.GraphState.Wait.NextPoll = at
+			return nil
+		})
+		if err != nil && !errors.Is(err, errExecutionChanged) && !errors.Is(err, app.ErrNotFound) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func pluginWaitProbeContext(pollCtx context.Context, t *ticket.Ticket, remaining time.Duration) (context.Context, context.CancelFunc) {
 	ctx := context.WithValue(pollCtx, botTriggerChainKey{}, t.RunTriggerChain())
 	return context.WithTimeout(ctx, min(remaining, registry.ProbeBudget))
@@ -188,7 +254,8 @@ func (d *Daemon) startPluginWaitPoll(ctx context.Context, t *ticket.Ticket, path
 		if d.pluginReleasePending(st.Ticket) {
 			return errExecutionChanged
 		}
-		if err := validatePluginWaitEvidence(cfg, graph, st.Ticket); err != nil {
+		bindings, err := pluginWaitBindings(cfg, graph, st.Ticket, node)
+		if err != nil {
 			st.Ticket.GraphState.Revision++
 			if err := disarmDeclaredWait(st.Ticket, err.Error()); err != nil {
 				return err
@@ -202,7 +269,7 @@ func (d *Daemon) startPluginWaitPoll(ctx context.Context, t *ticket.Ticket, path
 		callCtx, cancelCall := pluginWaitProbeContext(pollCtx, st.Ticket, remaining)
 		d.workflowPluginPolls[t.ID] = &pluginWaitPoll{waitID: w.ID, cancel: cancel, callCtx: callCtx, cancelCall: cancelCall}
 		input := pluginwire.ProbeInput{
-			Mode: w.Kind, Settings: node.With, WaitID: w.ID, TicketID: t.ID, NodeID: w.NodeID,
+			Mode: w.Kind, Settings: node.With, Bindings: bindings, WaitID: w.ID, TicketID: t.ID, NodeID: w.NodeID,
 			ExecutionID: w.ExecutionID, PollCount: w.PollCount, EnteredAt: w.RequestedAt, Deadline: w.Deadline,
 			Worktree: w.Worktree, RepoPath: expandTilde(t.Path), Repository: w.Repository,
 			Branch: w.Branch, BaseBranch: ticketBase(st.Ticket), Commit: w.RequiredCommit,
@@ -238,23 +305,23 @@ func (d *Daemon) startPluginWaitPoll(ctx context.Context, t *ticket.Ticket, path
 	}
 }
 
-func validatePluginWaitEvidence(cfg *config.Config, graph *config.WorkflowGraph, t *ticket.Ticket) error {
+func pluginWaitBindings(cfg *config.Config, graph *config.WorkflowGraph, t *ticket.Ticket, node config.WorkflowNode) (map[string]json.RawMessage, error) {
 	if err := app.ValidateWorkflowWaitEvidence(graph, t, t.GraphState); err != nil {
-		return err
+		return nil, err
 	}
 	w := t.GraphState.Wait
 	mode, err := pluginWaitMode(cfg, w.Kind)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	needsCommit := slices.Contains(mode.Needs, "commit")
 	if err := requirePluginWorktree(w, needsCommit || slices.Contains(mode.Needs, "worktree")); err != nil {
-		return fmt.Errorf("%w; use workflow-restart to arm the wait again", err)
+		return nil, fmt.Errorf("%w; use workflow-restart to arm the wait again", err)
 	}
 	if w.RequiredCommit == "" && needsCommit {
-		return fmt.Errorf("plugin wait %q requires a commit frozen at entry; use workflow-restart to arm the wait again", w.Kind)
+		return nil, fmt.Errorf("plugin wait %q requires a commit frozen at entry; use workflow-restart to arm the wait again", w.Kind)
 	}
-	return nil
+	return pipeline.ValidateFrozenBindings(t.GraphState, node)
 }
 
 type pluginProbeFunc func(context.Context) (pluginwire.ProbeResult, error)
@@ -383,25 +450,34 @@ func (d *Daemon) checkPluginWaitLaunchInputs(ctx context.Context, cfg *config.Co
 func (d *Daemon) applyPluginWaitResult(t *ticket.Ticket, graph *config.WorkflowGraph, result pluginwire.ProbeResult, probeErr error, now time.Time) error {
 	w := t.GraphState.Wait
 	w.PollCount++
+	var retryAfter time.Duration
 	if probeErr != nil {
 		w.ProbeError = probeErr.Error()
-		var delay time.Duration
 		if callErr, ok := errors.AsType[*pluginwire.CallError](probeErr); ok {
 			if callErr.Permanent {
 				return disarmDeclaredWait(t, w.ProbeError)
 			}
-			delay = callErr.RetryAfter
+			retryAfter = callErr.RetryAfter
 		}
-		w.NextPoll = now.Add(max(w.Poll, delay))
-		return nil
+	} else {
+		w.ProbeError = ""
+		w.ProbeSummary, w.Output, w.OutputTruncated = pluginWaitOutput(result.Summary, result.Output)
+		if result.Port != "" {
+			return d.releasePluginWait(t, graph, result.Port, result.Outputs, result.Data)
+		}
+		if len(result.Data) != 0 {
+			return disarmDeclaredWait(t, "a pending probe cannot publish result data")
+		}
+		retryAfter = result.RetryAfter
 	}
-	w.ProbeError = ""
-	w.ProbeSummary, w.Output, w.OutputTruncated = pluginWaitOutput(result.Summary, result.Output)
-	if result.Port == "" {
-		w.NextPoll = now.Add(max(w.Poll, result.RetryAfter))
-		return nil
+	mode, err := pluginWaitMode(d.config(), w.Kind)
+	if err != nil {
+		return disarmDeclaredWait(t, err.Error())
 	}
-	return d.releasePluginWait(t, graph, result.Port, result.Outputs)
+	minimum := max(mode.MinPoll, retryAfter)
+	w.PollNotBefore = now.Add(minimum)
+	w.NextPoll = now.Add(max(w.Poll, minimum))
+	return nil
 }
 
 func (d *Daemon) expirePluginWait(t *ticket.Ticket, graph *config.WorkflowGraph) error {
@@ -412,7 +488,7 @@ func (d *Daemon) expirePluginWait(t *ticket.Ticket, graph *config.WorkflowGraph)
 	if w.PollCount == 0 {
 		return disarmDeclaredWait(t, "plugin wait reached its deadline without a completed probe")
 	}
-	return d.releasePluginWait(t, graph, "timeout", nil)
+	return d.releasePluginWait(t, graph, "timeout", nil, nil)
 }
 
 func disarmDeclaredWait(t *ticket.Ticket, reason string) error {
@@ -426,12 +502,12 @@ func disarmDeclaredWait(t *ticket.Ticket, reason string) error {
 	return t.SetField("status", string(ticket.StatusPaused))
 }
 
-func (d *Daemon) releasePluginWait(t *ticket.Ticket, graph *config.WorkflowGraph, port string, outputs *runoutput.Outputs) error {
+func (d *Daemon) releasePluginWait(t *ticket.Ticket, graph *config.WorkflowGraph, port string, outputs *runoutput.Outputs, data json.RawMessage) error {
 	w := t.GraphState.Wait
 	if err := app.ValidateWorkflowWaitEvidence(graph, t, t.GraphState); err != nil {
 		return disarmDeclaredWait(t, err.Error())
 	}
-	after := pipeline.ReleaseGraphWait(graph, t.Stage, t.GraphState, port)
+	after := pipeline.ReleaseGraphWaitWithData(graph, t.Stage, t.GraphState, port, data)
 	if after.Rejected {
 		return disarmDeclaredWait(t, fmt.Sprintf("release plugin wait through %q: %s", port, after.Reason))
 	}

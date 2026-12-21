@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { explainCI, pluginToolServer } from "./pi_plugin_tools.mjs";
 
 // ─── Fake ExtensionAPI ──────────────────────────────────────────────────────
 
@@ -142,7 +143,8 @@ function loadExtension(source, ticketID, resultEnv = {}) {
   const env = { ...resultEnv, KONTORA_TICKET_ID: ticketID };
   const keys = [...RESULT_ENV_KEYS, "KONTORA_UNATTENDED", "KONTORA_RESULT_AUTOMATION", "KONTORA_RESULT_RUN_NUMBER", "KONTORA_TICKET_ID",
     "KONTORA_RESULT_VERDICTS", "KONTORA_RESULT_ALLOW_OUTPUTS", "KONTORA_WORKFLOW_EXECUTION_ID", "KONTORA_NODE_VISIT_ID", "KONTORA_DEFINITION_FINGERPRINT",
-    "KONTORA_WAKE_MAX", "KONTORA_CHECK_TIMEOUT", "KONTORA_EXIT_CODE_COMPLETION"];
+    "KONTORA_WAKE_MAX", "KONTORA_CHECK_TIMEOUT", "KONTORA_EXIT_CODE_COMPLETION",
+    "KONTORA_PLUGIN_TOOLS", "KONTORA_PLUGIN_TOOL_TOKEN", "KONTORA_PLUGIN_TOOL_URL"];
   const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
   try {
     for (const key of keys) {
@@ -585,6 +587,119 @@ function waitFixture(t, overrides = {}, source = ENABLED_SOURCE) {
     ...overrides,
   });
   return { ...fixture, wait: (params, signal) => fixture.api.tools.kontora_wait.execute("wait-call", params, signal, undefined, fixture.ctx) };
+}
+
+const graphAgent = {
+  KONTORA_RESULT_VERSION: "2", KONTORA_RESULT_VERDICTS: "[]", KONTORA_RESULT_ALLOW_OUTPUTS: "1",
+  KONTORA_WORKFLOW_EXECUTION_ID: "workflow-1", KONTORA_NODE_VISIT_ID: "visit-2",
+};
+
+for (const version of [2, 3]) {
+  test(`graph v${version} registers only selected plugin tools and uses the captured invocation`, async (t) => {
+    const { env, requests } = await pluginToolServer(t);
+    const tools = [explainCI, { ...explainCI, name: "other",
+      parameters: { type: "object", additionalProperties: false, properties: {}, required: [] } }];
+    const grant = { ...env, KONTORA_PLUGIN_TOOLS: JSON.stringify(tools), KONTORA_RESULT_ALLOW_OUTPUTS: "1" };
+    const { api, ctx, submit } = version === 3 ? waitFixture(t, grant) : resultFixture(t, DISABLED_SOURCE, { ...graphAgent, ...grant });
+    assert.deepEqual(Object.keys(api.tools).filter((key) => key.startsWith("kontora_plugin_")),
+      ["kontora_plugin_explain_ci", "kontora_plugin_other"]);
+    for (const [index, descriptor] of tools.entries()) {
+      const args = index === 0 ? { format: "short", passed: false, limit: 3 } : {};
+      const tool = api.tools["kontora_plugin_" + descriptor.name];
+      assert.equal(tool.label, descriptor.label);
+      assert.equal(tool.description, descriptor.description);
+      assert.deepEqual(tool.parameters, descriptor.parameters);
+      const result = await tool.execute("call", args);
+      assert.deepEqual(result, { content: [{ type: "text", text: "CI passed. 雪" }], details: undefined });
+      const request = requests[index];
+      assert.equal(request.method, "POST");
+      assert.equal(request.url, "/api/plugin-tools");
+      assert.equal(request.headers.authorization, "Bearer " + env.KONTORA_PLUGIN_TOOL_TOKEN);
+      assert.equal(request.headers["content-type"], "application/json");
+      assert.deepEqual(request.body, { ticket_id: "result-ticket", invocation_id: "invocation-123",
+        visit_id: "visit-2", tool: descriptor.name, args });
+    }
+    assert.deepEqual(api.execCalls, []);
+    const prompt = await api.fire("before_agent_start", { systemPrompt: "Start" }, ctx);
+    assert.doesNotMatch(JSON.stringify({ prompt, tools: api.tools, entries: api.entries }), /ktool_offline|api\/plugin-tools/);
+    await submit();
+    await assert.rejects(api.tools.kontora_plugin_explain_ci.execute("late", { format: "short" }), /no longer available/);
+    assert.equal(requests.length, tools.length);
+  });
+}
+
+test("plugin tools require a graph agent, a complete grant and the dedicated loopback route", async (t) => {
+  const { env } = await pluginToolServer(t);
+  const { env: stage } = resultFixture(t, DISABLED_SOURCE, graphAgent);
+  const automation = { ...stage, ...automationResultEnv(t), KONTORA_RESULT_TICKET: "", KONTORA_RESULT_STAGE: "", KONTORA_RESULT_VERSION: "2" };
+  for (const [kind, context] of [
+    ["automation", automation], ["supervisor", { ...stage, KONTORA_RESULT_VERSION: "4" }],
+    ["legacy ticket", { ...stage, KONTORA_RESULT_VERSION: "1" }], ["check", { ...stage, KONTORA_RESULT_ALLOW_OUTPUTS: "" }],
+    ["no grant", { ...stage, KONTORA_PLUGIN_TOOLS: undefined }], ["no token", { ...stage, KONTORA_PLUGIN_TOOL_TOKEN: "" }],
+    ["no visit", { ...stage, KONTORA_NODE_VISIT_ID: "" }], ["no URL", { ...stage, KONTORA_PLUGIN_TOOL_URL: "" }],
+    ["remote", { ...stage, KONTORA_PLUGIN_TOOL_URL: "http://127.0.0.1.example.org/api/plugin-tools" }],
+    ["operator route", { ...stage, KONTORA_PLUGIN_TOOL_URL: "http://127.0.0.1/api/tickets" }],
+    ["invalid JSON", { ...stage, KONTORA_PLUGIN_TOOLS: "{" }],
+    ["duplicate", { ...stage, KONTORA_PLUGIN_TOOLS: JSON.stringify([explainCI, explainCI]) }],
+    ["qualified ID", { ...stage, KONTORA_PLUGIN_TOOLS: JSON.stringify([explainCI, { ...explainCI, name: "ci/explain" }]) }],
+  ]) {
+    const api = loadExtension(DISABLED_SOURCE, undefined, { ...env, ...context });
+    assert.deepEqual(Object.keys(api.tools).filter((key) => key.startsWith("kontora_plugin_")), [], kind);
+    assert.ok(api.tools.kontora_result, kind);
+  }
+});
+
+test("plugin tools refuse scope overrides, invalid scalars and retired calls before dispatch", async (t) => {
+  const { env, requests } = await pluginToolServer(t);
+  const stage = resultFixture(t, ENABLED_SOURCE, { ...graphAgent, ...env });
+  const tool = stage.api.tools.kontora_plugin_explain_ci;
+  const args = { format: "full" };
+  for (const extra of [{ ticket_id: "other" }, { tool: "other" }, { snapshot: {} }, { limit: 1.5 },
+    { passed: "false" }, { passed: null }, { format: "😀".repeat(2048) }]) {
+    await assert.rejects(tool.execute("bad", { ...args, ...extra }), /arguments/);
+  }
+  await assert.rejects(tool.execute("aborted", args, AbortSignal.abort()), /no longer available/);
+  writeFileSync(stage.env.KONTORA_RESULT_FILE, "{}");
+  await assert.rejects(tool.execute("late", args), /no longer available/);
+  assert.deepEqual(requests, []);
+});
+
+test("a terminal report discards a plugin response already in flight", async (t) => {
+  const { env } = await pluginToolServer(t, (res) => {
+    writeFileSync(stage.env.KONTORA_RESULT_FILE, "{}");
+    res.end(JSON.stringify({ text: "Late reply" }));
+  });
+  const stage = resultFixture(t, ENABLED_SOURCE, { ...graphAgent, ...env });
+  await assert.rejects(stage.api.tools.kontora_plugin_explain_ci.execute("call", { format: "short" }), /no longer available/);
+});
+
+for (const cancel of ["agent", "session"]) {
+  test(`plugin tool cancels an in-flight call on ${cancel} cancellation`, { timeout: 2000 }, async (t) => {
+    const controller = new AbortController();
+    const { env, requests } = await pluginToolServer(t, () => {
+      if (cancel === "agent") controller.abort();
+      else void api.fire("session_shutdown");
+    });
+    const { api } = resultFixture(t, DISABLED_SOURCE, { ...graphAgent, ...env });
+    await assert.rejects(api.tools.kontora_plugin_explain_ci.execute("call", { format: "short" }, controller.signal), /could not return/);
+    assert.equal(requests.length, 1);
+  });
+}
+
+for (const [name, status, body] of [
+  ["denied", 403, '{"text":"ktool_offline"}'], ["redirect", 307, ""], ["malformed", 200, "ktool_offline"],
+  ["wrong type", 200, '{"text":{}}'], ["over 8 KiB", 200, JSON.stringify({ text: "😀".repeat(2049) })],
+]) {
+  test(`plugin tool does not expose or retry a failed response: ${name}`, async (t) => {
+    const { env, requests } = await pluginToolServer(t, (res) => {
+      res.writeHead(status, { Location: "/api/tickets" });
+      res.end(body);
+    });
+    const { api } = resultFixture(t, DISABLED_SOURCE, { ...graphAgent, ...env });
+    await assert.rejects(api.tools.kontora_plugin_explain_ci.execute("call", { format: "short" }),
+      { message: "Kontora could not return a plugin tool result." });
+    assert.equal(requests.length, 1);
+  });
 }
 
 const deliverySHA = "a".repeat(40);

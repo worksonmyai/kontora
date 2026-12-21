@@ -18,17 +18,29 @@ import (
 const DefaultPluginsDir = "~/.kontora/plugins"
 
 type Plugin struct {
-	Path    string          `yaml:"path,omitempty"`
-	Package string          `yaml:"package,omitempty" json:"package,omitempty"`
-	Grants  []string        `yaml:"grants,omitempty" json:"grants,omitempty"`
-	With    json.RawMessage `yaml:"-" json:"with,omitempty"`
+	Path        string                    `yaml:"path,omitempty"`
+	Package     string                    `yaml:"package,omitempty" json:"package,omitempty"`
+	Grants      []string                  `yaml:"grants,omitempty" json:"grants,omitempty"`
+	Providers   pluginwire.ProviderPolicy `yaml:"providers,omitempty" json:"providers,omitzero"`
+	EventRoutes map[string][]string       `yaml:"event_routes,omitempty" json:"event_routes,omitempty"`
+	Webhooks    map[string]PluginWebhook  `yaml:"webhooks,omitempty" json:"webhooks,omitempty"`
+	With        json.RawMessage           `yaml:"-" json:"with,omitempty"`
+}
+
+type PluginWebhook struct {
+	Subscription string `yaml:"subscription" json:"subscription"`
+	SecretEnv    string `yaml:"secret_env" json:"secret_env"`
+	WakeMode     string `yaml:"wake_mode,omitempty" json:"wake_mode,omitempty"`
 }
 
 type pluginYAML struct {
-	Path    yaml.Node `yaml:"path,omitempty"`
-	Package yaml.Node `yaml:"package,omitempty"`
-	Grants  yaml.Node `yaml:"grants,omitempty"`
-	With    yaml.Node `yaml:"with,omitempty"`
+	Path        yaml.Node `yaml:"path,omitempty"`
+	Package     yaml.Node `yaml:"package,omitempty"`
+	Grants      yaml.Node `yaml:"grants,omitempty"`
+	Providers   yaml.Node `yaml:"providers,omitempty"`
+	EventRoutes yaml.Node `yaml:"event_routes,omitempty"`
+	Webhooks    yaml.Node `yaml:"webhooks,omitempty"`
+	With        yaml.Node `yaml:"with,omitempty"`
 }
 
 func (p *Plugin) UnmarshalYAML(node *yaml.Node) error {
@@ -71,7 +83,32 @@ func (p *Plugin) UnmarshalYAML(node *yaml.Node) error {
 			plugin.Grants[i] = value.Value
 		}
 	}
-	if err := plugin.ValidateSource(); err != nil {
+	if !input.Providers.IsZero() {
+		if plugin.Package == "" {
+			return fmt.Errorf("line %d: providers require package", input.Providers.Line)
+		}
+		if err := decodeProviders(&input.Providers, &plugin.Providers); err != nil {
+			return fmt.Errorf("line %d: %w", input.Providers.Line, err)
+		}
+	}
+	if !input.EventRoutes.IsZero() {
+		routes := yamlTarget(&input.EventRoutes)
+		if !yamlStrings(routes, make(map[*yaml.Node]bool)) || routes.Decode(&plugin.EventRoutes) != nil {
+			return fmt.Errorf("line %d: event_routes must map topics to lists of subscriptions", input.EventRoutes.Line)
+		}
+	}
+	if !input.Webhooks.IsZero() {
+		hooks := yamlTarget(&input.Webhooks)
+		if !yamlStrings(hooks, make(map[*yaml.Node]bool)) || hooks.Decode(&plugin.Webhooks) != nil {
+			return fmt.Errorf("line %d: webhooks must map endpoints to bindings with string values", input.Webhooks.Line)
+		}
+		for i := 1; i < len(hooks.Content); i += 2 {
+			if err := checkYAMLFields(hooks.Content[i], "config.PluginWebhook", webhookFields); err != nil {
+				return err
+			}
+		}
+	}
+	if err := plugin.NormalizeSource(); err != nil {
 		return fmt.Errorf("line %d: %w", node.Line, err)
 	}
 	with, err := decodeSettings(input.With)
@@ -90,8 +127,16 @@ func (p Plugin) SourcePath() string {
 	return p.Path
 }
 
-func (p Plugin) ValidateSource() error {
+func (p Plugin) ValidateSource() error { return p.NormalizeSource() }
+
+func (p *Plugin) NormalizeSource() error {
 	if p.Package == "" {
+		if p.EventRoutes != nil || p.Webhooks != nil {
+			return errors.New("event_routes and webhooks require package")
+		}
+		if !p.Providers.Empty() {
+			return errors.New("providers require package")
+		}
 		if p.Grants != nil {
 			return errors.New("grants require package")
 		}
@@ -103,7 +148,35 @@ func (p Plugin) ValidateSource() error {
 	if strings.TrimSpace(p.Package) == "" || strings.ContainsRune(p.Package, '\x00') || slices.Contains(strings.Split(p.Package, "/"), "..") {
 		return errors.New("package must name a file or directory without parent traversal")
 	}
-	return pluginwire.CheckList("grants", p.Grants, pluginwire.ValidPermission)
+	for _, grant := range p.Grants {
+		if strings.HasPrefix(grant, "provider.") {
+			return errors.New("grants: bind named providers under providers instead")
+		}
+	}
+	if err := pluginwire.CheckList("grants", p.Grants, pluginwire.ValidPermission); err != nil {
+		return err
+	}
+	if err := p.validateEventSettings(); err != nil {
+		return err
+	}
+	normalized, err := p.Providers.Normalize()
+	if err != nil {
+		return err
+	}
+	p.Providers = normalized
+	return nil
+}
+
+// RuntimeGrants includes the permissions that the operator grants by binding a provider.
+func (p Plugin) RuntimeGrants() []string {
+	grants := slices.Clone(p.Grants)
+	for _, name := range slices.Sorted(maps.Keys(p.Providers.HTTP)) {
+		grants = append(grants, "provider.http:"+name)
+	}
+	for _, name := range slices.Sorted(maps.Keys(p.Providers.Exec)) {
+		grants = append(grants, "provider.exec:"+name)
+	}
+	return grants
 }
 
 func (c *Config) validatePluginSources() error {
@@ -129,12 +202,84 @@ func (p Plugin) MarshalYAML() (any, error) {
 			return nil, err
 		}
 	}
+	if !p.Providers.Empty() {
+		if err := out.Providers.Encode(p.Providers); err != nil {
+			return nil, err
+		}
+	}
+	if p.EventRoutes != nil {
+		if err := out.EventRoutes.Encode(p.EventRoutes); err != nil {
+			return nil, err
+		}
+	}
+	if p.Webhooks != nil {
+		if err := out.Webhooks.Encode(p.Webhooks); err != nil {
+			return nil, err
+		}
+	}
 	with, err := settingsYAML(p.With)
 	out.With = with
 	return out, err
 }
 
-var pluginFields = map[string]bool{"path": true, "package": true, "grants": true, "with": true}
+var pluginFields = map[string]bool{
+	"path": true, "package": true, "grants": true, "providers": true, "with": true,
+	"event_routes": true, "webhooks": true,
+}
+
+var webhookFields = map[string]bool{"subscription": true, "secret_env": true, "wake_mode": true}
+
+var providerFields = map[string]map[string]bool{
+	"http": {"origin": true, "methods": true, "credential": true},
+	"exec": {"binary": true, "args": true, "env": true},
+}
+
+func decodeProviders(node *yaml.Node, policy *pluginwire.ProviderPolicy) error {
+	root := yamlTarget(node)
+	var groups map[string]map[string]yaml.Node
+	if !yamlStrings(root, make(map[*yaml.Node]bool)) || root.Decode(&groups) != nil {
+		return errors.New("providers must map http or exec names to bindings with string values")
+	}
+	for kind, group := range groups {
+		fields, ok := providerFields[kind]
+		if !ok {
+			return fmt.Errorf("field %s not found in providers", kind)
+		}
+		for _, binding := range group {
+			if err := checkYAMLFields(&binding, "providers."+kind, fields); err != nil {
+				return err
+			}
+		}
+	}
+	if root.Decode(policy) != nil {
+		// YAML type errors can include credentials or environment values.
+		return errors.New("providers: invalid HTTP binding or executable profile")
+	}
+	return nil
+}
+
+// The YAML decoder converts numbers and booleans to strings and skips nulls.
+// A skipped argument can authorize a different command.
+func yamlStrings(node *yaml.Node, seen map[*yaml.Node]bool) bool {
+	node = yamlTarget(node)
+	if seen[node] {
+		return true
+	}
+	seen[node] = true
+	switch node.ShortTag() {
+	case "!!str":
+		return node.Kind == yaml.ScalarNode
+	case "!!map", "!!seq":
+		for _, child := range node.Content {
+			if !yamlStrings(child, seen) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
 
 func checkYAMLFields(node *yaml.Node, typeName string, allowed map[string]bool) error {
 	return checkYAMLFieldKeys(node, typeName, allowed, make(map[*yaml.Node]bool))

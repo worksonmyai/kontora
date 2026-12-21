@@ -31,9 +31,13 @@ type Options struct {
 	Name            string
 	SourcePath      string
 	StateDir        string
+	StateVersion    int
 	PackageFiles    map[string][]byte
 	State           stateStore
 	Credential      func(string) (string, error)
+	Providers       pluginwire.ProviderPolicy
+	ProviderHTTP    func(context.Context, pluginwire.ProviderHTTPRequest) (HTTPResult, error)
+	ProviderExec    func(context.Context, pluginwire.ProviderExecRequest) (ExecResult, error)
 	HTTPClient      *http.Client
 	HTTPRequest     func(*http.Request) (HTTPResult, error)
 	Host            pluginwire.Host
@@ -53,32 +57,38 @@ type Plugin struct {
 	hash    [sha256.Size]byte
 	onReset func()
 	// VM resets reuse the compiled entry point and modules.
-	chunk      *glua.FunctionProto
-	modules    map[string]*glua.FunctionProto
-	descriptor []byte
-	logSlot    chan struct{}
-	lock       chan struct{}
-	vm         *vm
+	chunk       *glua.FunctionProto
+	modules     map[string]*glua.FunctionProto
+	descriptor  []byte
+	publishable map[string]pluginwire.Contract
+	logSlot     chan struct{}
+	lock        chan struct{}
+	vm          *vm
+	toolOnly    bool
 }
 
 type vm struct {
-	L         *glua.LState
-	logger    *slog.Logger
-	logSlot   chan struct{}
-	inCall    bool
-	panicked  error
-	waits     map[string]portHandler
-	actions   map[string]portHandler
-	events    map[event.Kind]*glua.LFunction
-	channels  map[string]*glua.LFunction
-	doctor    *glua.LFunction
-	callbacks map[callbackKey]callback
-	json      jsonValues
+	L           *glua.LState
+	logger      *slog.Logger
+	logSlot     chan struct{}
+	inCall      bool
+	toolOnly    bool
+	panicked    error
+	waits       map[string]portHandler
+	actions     map[string]portHandler
+	events      map[event.Kind]*glua.LFunction
+	channels    map[string]*glua.LFunction
+	doctor      *glua.LFunction
+	callbacks   map[callbackKey]callback
+	emitTopics  map[string]pluginwire.Contract
+	credentials map[string]bool
+	json        jsonValues
 }
 
 type portHandler struct {
-	fn    *glua.LFunction
-	ports []string
+	fn                *glua.LFunction
+	ports             []string
+	produces, accepts map[string]pluginwire.Contract
 }
 
 func Load(ctx context.Context, fsys fs.FS, path string, opts Options) (*Plugin, pluginwire.Descriptor, error) {
@@ -154,6 +164,14 @@ func load(ctx context.Context, fsys fs.FS, path string, opts Options) (plugin *P
 		return nil, pluginwire.Descriptor{}, err
 	}
 	p.vm = state
+	for _, permission := range desc.Permissions {
+		if topic, ok := strings.CutPrefix(permission, "events.publish:"); ok {
+			if p.publishable == nil {
+				p.publishable = make(map[string]pluginwire.Contract)
+			}
+			p.publishable[topic] = desc.Topics[topic]
+		}
+	}
 	p.descriptor, err = json.Marshal(desc)
 	if err != nil {
 		p.discard()
@@ -225,6 +243,7 @@ func (r contextReader) Read(b []byte) (int, error) {
 func (p *Plugin) start(ctx context.Context) (_ *vm, desc pluginwire.Descriptor, err error) {
 	v := newVM(p.opts)
 	v.logSlot = p.logSlot
+	v.toolOnly = p.toolOnly
 	defer func() {
 		if failure := recover(); failure != nil {
 			err = fmt.Errorf("recovered Go panic: %v", failure)
@@ -301,6 +320,7 @@ func (p *Plugin) start(ctx context.Context) (_ *vm, desc pluginwire.Descriptor, 
 			return nil, desc, fmt.Errorf("%s descriptor changed during VM reset; reload the plugin", location)
 		}
 	}
+	p.opts.StateVersion = desc.StateVersion
 	return v, desc, nil
 }
 
@@ -353,11 +373,20 @@ func (v *vm) openLibraries(opts *Options) *glua.LTable {
 	osLib.ForEach(func(name, _ glua.LValue) {
 		switch name {
 		case glua.LString("time"), glua.LString("date"), glua.LString("clock"), glua.LString("difftime"):
+			// Package code can save a clock function in a local before the callback starts.
+			if v.toolOnly {
+				osLib.RawSet(name, v.deniedToolCall("os."+name.String()))
+			}
 		default:
 			osLib.RawSet(name, glua.LNil)
 		}
 	})
-	if opts.FixtureClock != nil {
+	if v.toolOnly {
+		mathLib := L.GetGlobal("math").(*glua.LTable)
+		for _, name := range []string{"random", "randomseed"} {
+			mathLib.RawSetString(name, v.deniedToolCall("math."+name))
+		}
+	} else if opts.FixtureClock != nil {
 		opts.FixtureClock.install(L, osLib)
 	}
 	osLib.RawSetString("getenv", L.NewFunction(pluginGetenv(opts.LookupEnv)))
@@ -375,6 +404,9 @@ func (v *vm) openLibraries(opts *Options) *glua.LTable {
 			value, err := opts.Credential(checkHostString(L, 1))
 			if err != nil {
 				L.RaiseError("%s", err)
+			}
+			if value != "" && v.credentials != nil {
+				v.credentials[value] = true
 			}
 			L.Push(glua.LString(value))
 			return 1
@@ -443,7 +475,17 @@ func livePluginEnv(key string) string {
 	return ""
 }
 
+func (v *vm) deniedToolCall(name string) *glua.LFunction {
+	return v.L.NewFunction(func(L *glua.LState) int {
+		L.RaiseError("%s is denied in plugin tools", name)
+		return 0
+	})
+}
+
 func (v *vm) callOnly(name string, fn glua.LGFunction) *glua.LFunction {
+	if v.toolOnly {
+		return v.deniedToolCall(name)
+	}
 	return v.L.NewFunction(func(L *glua.LState) int {
 		if !v.inCall {
 			L.RaiseError("%s is only available during a call, not during plugin load", name)

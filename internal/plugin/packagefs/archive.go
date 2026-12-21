@@ -126,7 +126,7 @@ func decode(data []byte, digest [sha256.Size]byte) (Snapshot, error) {
 			return Snapshot{}, err
 		}
 	}
-	snapshot, err := b.snapshot()
+	snapshot, err := b.snapshot(packedPackage)
 	if err != nil {
 		return Snapshot{}, err
 	}

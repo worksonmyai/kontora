@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -35,19 +34,21 @@ func loadResourceProbe(t *testing.T, body string) *Plugin {
 }
 
 func TestResourceOperations(t *testing.T) {
-	for op := range strings.FieldsSeq(`
-		tickets.query tickets.create tickets.update tickets.depend tickets.undepend tickets.link tickets.unlink
-		tickets.parent tickets.schedule tickets.pause tickets.retry tickets.complete_review tickets.note tickets.run
-		workflows.release automations.run automations.stop runs.list runs.get runs.outputs runs.activity runs.cost
-		workflows.get workflows.waits workflows.history automations.list automations.get automations.history
-		projects.list pipelines.list agents.list`) {
-		t.Run(op, func(t *testing.T) {
-			grant, _ := pluginwire.ResourcePermissions(op)
-			require.NotEmpty(t, grant)
-			p := loadResourceProbe(t, `local reply = k.`+op+` {
+	for _, d := range pluginwire.ResourceDefinitions() {
+		t.Run(d.Name, func(t *testing.T) {
+			method := d.Name
+			args := `{
 				id='target', source='primary', revision='9007199254740992', request_id='r1',
 				input={k.json.null, {}, k.json.array({})}
+			}`
+			want := `{"id":"target","source":"primary","revision":"9007199254740992","request_id":"r1","input":[null,{},[]]}`
+			switch method {
+			case "tickets.get":
+				method, args, want = "get", `('target')`, ""
+			case "tickets.list":
+				method, args, want = "list", `()`, `{}`
 			}
+			p := loadResourceProbe(t, `local reply = k.`+d.Name+args+`
 			return {output=k.json.encode(reply)}`)
 			h := new(resourceProbeHost)
 			h.result = json.RawMessage(`{"values":[null,{},[],false]}`)
@@ -56,9 +57,13 @@ func TestResourceOperations(t *testing.T) {
 			require.NoError(t, err)
 			require.JSONEq(t, string(h.result), result.Output)
 			require.Len(t, h.calls, 1)
-			require.Equal(t, op, h.calls[0].method)
+			require.Equal(t, method, h.calls[0].method)
 			require.Equal(t, hostProbeTicket, h.calls[0].ticket)
-			require.JSONEq(t, `{"id":"target","source":"primary","revision":"9007199254740992","request_id":"r1","input":[null,{},[]]}`, string(h.calls[0].data))
+			if want == "" {
+				require.Equal(t, "target", h.calls[0].first)
+			} else {
+				require.JSONEq(t, want, string(h.calls[0].data))
+			}
 		})
 	}
 }

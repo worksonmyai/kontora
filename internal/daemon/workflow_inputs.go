@@ -4,14 +4,69 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"reflect"
 	"slices"
 
+	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/runoutput"
 	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/ticket/app"
 	"github.com/worksonmyai/kontora/internal/worktree"
 )
+
+func validateWaitReplayInputs(graph *config.WorkflowGraph, t *ticket.Ticket, after *ticket.GraphState, stage string, status ticket.Status) error {
+	before := t.GraphState
+	if after.ExecutionID != before.ExecutionID || after.DefinitionFingerprint != before.DefinitionFingerprint {
+		return errors.New("saved workflow release belongs to a different execution or definition")
+	}
+	i := len(before.WaitHistory)
+	if i >= len(after.WaitHistory) || after.WaitHistory[i].ID != before.Wait.ID || !maps.Equal(after.WaitHistory[i].FrozenBindings, before.Wait.FrozenBindings) {
+		return errors.New("workflow wait bindings changed after the release decision")
+	}
+	if !matchesWaitReplayProducers(before, after) {
+		return errors.New("workflow producer evidence changed after the release decision")
+	}
+	// A disarmed wait or paused action can record a missing input. Replay must preserve that decision.
+	if w := after.Wait; w != nil && !w.Disarmed {
+		if err := app.ValidateWorkflowWaitEvidence(graph, t, after); err != nil {
+			return fmt.Errorf("arm workflow wait %q: %w", w.NodeID, err)
+		}
+	}
+	if status == ticket.StatusTodo {
+		if node, ok := graph.Node(stage); ok && node.Type == "action" {
+			_, err := app.ValidateWorkflowBindings(graph, t, after, node)
+			return err
+		}
+	}
+	return nil
+}
+
+// A release can carry earlier results through an unbound human wait. Only
+// the releasing wait's own edge can publish a new result or replace one.
+func matchesWaitReplayProducers(before, after *ticket.GraphState) bool {
+	n := len(before.Transitions)
+	if n >= len(after.Transitions) || (n > 0 && !reflect.DeepEqual(before.Transitions, after.Transitions[:n])) {
+		return false
+	}
+	edge := after.Transitions[n]
+	w := before.Wait
+	if edge.From != w.NodeID || edge.Revision != after.Revision {
+		return false
+	}
+	expected := before.PluginResults
+	if result := edge.PluginResult; result != nil {
+		if !ticket.IsPluginWaitKind(w.Kind) || result.WaitID != w.ID || result.NodeID != w.NodeID || result.Port != edge.Port {
+			return false
+		}
+		expected = make(map[string]ticket.PluginResult, len(before.PluginResults)+1)
+		maps.Copy(expected, before.PluginResults)
+		expected[w.NodeID] = *result
+	}
+	return maps.Equal(expected, after.PluginResults)
+}
 
 func freezeWorkflowInputs(t *ticket.Ticket, state *ticket.GraphState, bindings []string, path string) (*ticket.WorkflowInputs, error) {
 	if len(bindings) == 0 {

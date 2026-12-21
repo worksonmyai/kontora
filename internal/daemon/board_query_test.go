@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -325,7 +326,9 @@ func TestBoardPauseHint(t *testing.T) {
 			assert.Equal(t, tc.want, card.PauseHint)
 			assert.Empty(t, card.History)
 			assert.Empty(t, card.LastError)
-			assert.Empty(t, pluginTicketInfo(card).PauseHint)
+			data, err := json.Marshal(pluginTicketInfo(card))
+			require.NoError(t, err)
+			assert.NotContains(t, string(data), `"pause_hint"`)
 		})
 	}
 }

@@ -10,6 +10,21 @@ import (
 	"unicode/utf8"
 )
 
+// Redelivery resets the attempt count. Only the worker that holds the current
+// claim can acknowledge that attempt, even if an earlier attempt had the same number.
+type deliveryClaim struct {
+	sequence uint64
+	index    int
+	eventID  string
+}
+
+func (d Delivery) clone() Delivery {
+	d.Event.Data = slices.Clone(d.Event.Data)
+	d.Event.TriggerChain = slices.Clone(d.Event.TriggerChain)
+	d.Chain = d.Event.TriggerChain
+	return d
+}
+
 func (j *Journal) Wake() <-chan struct{} { return j.wake }
 
 func (j *Journal) signal() {
@@ -26,7 +41,7 @@ func (j *Journal) Snapshot() ([]Delivery, error) {
 	for _, r := range j.records {
 		for _, d := range r.Deliveries {
 			if d.State != "cancelled" || !d.ResolvedAt.IsZero() {
-				out = append(out, d)
+				out = append(out, d.clone())
 			}
 		}
 	}
@@ -54,7 +69,10 @@ func (j *Journal) Reconcile(routes map[string]string) error {
 	}
 	for i, r := range j.records {
 		for k, d := range r.Deliveries {
-			if (d.State != "pending" && d.State != "failed") || routes[d.Subscription] == d.Identity || j.active[d.Subscription] == d.Event.ID {
+			if (d.State != "pending" && d.State != "failed") || routes[d.Subscription] == d.Identity {
+				continue
+			}
+			if c := j.active[d.Subscription]; c != nil && c.sequence == r.Sequence && c.index == k {
 				continue
 			}
 			d.State, d.Reason = "quarantined", "subscription removed or changed"
@@ -77,7 +95,7 @@ func (j *Journal) Claim(now time.Time) (Delivery, bool, error) {
 	seen := make(map[string]bool)
 	for i, r := range j.records {
 		for k, d := range r.Deliveries {
-			if d.State != "pending" || seen[d.Subscription] || j.active[d.Subscription] != "" {
+			if d.State != "pending" || seen[d.Subscription] || j.active[d.Subscription] != nil {
 				continue
 			}
 			seen[d.Subscription] = true
@@ -89,8 +107,9 @@ func (j *Journal) Claim(now time.Time) (Delivery, bool, error) {
 			if err := j.update(i, k, d, "attempt"); err != nil {
 				return Delivery{}, false, err
 			}
-			j.active[d.Subscription] = d.Event.ID
-			return d, true, nil
+			d.claim = &deliveryClaim{sequence: r.Sequence, index: k, eventID: d.Event.ID}
+			j.active[d.Subscription] = d.claim
+			return d.clone(), true, nil
 		}
 	}
 	return Delivery{}, false, nil
@@ -113,32 +132,35 @@ func (j *Journal) FinishAndReport(d Delivery, now time.Time, result Outcome) (De
 	if j.failure != nil {
 		return Delivery{}, j.failure
 	}
-	if j.active[d.Subscription] != d.Event.ID {
+	if d.claim == nil || j.active[d.Subscription] != d.claim {
 		return Delivery{}, errors.New("no active plugin delivery")
 	}
 	for i, r := range j.records {
-		for k, saved := range r.Deliveries {
-			if saved.State != "pending" || saved.Route != d.Route || saved.Event.ID != d.Event.ID || saved.Attempts != d.Attempts {
-				continue
-			}
-			delete(j.active, d.Subscription)
-			switch {
-			case result.Stale:
-				saved.State, saved.Reason = "quarantined", "subscription removed or changed"
-			case !result.Failed:
-				saved.State, saved.Reason = "acked", ""
-			case result.Permanent || saved.Attempts >= maxAttempts:
-				saved.State, saved.Reason = "failed", "callback failed"
-			default:
-				saved.Reason = "callback failed; retry scheduled"
-				saved.Next = now.Add(max(time.Second<<(saved.Attempts-1), result.RetryAfter))
-			}
-			if err := j.update(i, k, saved, "ack"); err != nil {
-				return Delivery{}, err
-			}
-			j.signal()
-			return saved, nil
+		if r.Sequence != d.claim.sequence {
+			continue
 		}
+		k := d.claim.index
+		saved := r.Deliveries[k]
+		if saved.State != "pending" || saved.Route != d.Route || saved.Event.ID != d.Event.ID || saved.Attempts != d.Attempts {
+			break
+		}
+		delete(j.active, d.Subscription)
+		switch {
+		case result.Stale:
+			saved.State, saved.Reason = "quarantined", "subscription removed or changed"
+		case !result.Failed:
+			saved.State, saved.Reason = "acked", ""
+		case result.Permanent || saved.Attempts >= maxAttempts:
+			saved.State, saved.Reason = "failed", "callback failed"
+		default:
+			saved.Reason = "callback failed; retry scheduled"
+			saved.Next = now.Add(max(time.Second<<(saved.Attempts-1), result.RetryAfter))
+		}
+		if err := j.update(i, k, saved, "ack"); err != nil {
+			return Delivery{}, err
+		}
+		j.signal()
+		return saved.clone(), nil
 	}
 	return Delivery{}, errors.New("plugin delivery attempt not found")
 }
@@ -216,11 +238,12 @@ func (j *Journal) QuarantinedEvent(route Route, id string) (Event, bool) {
 	if !ok || j.failure != nil {
 		return Event{}, false
 	}
-	return j.records[row].Deliveries[col].Event, true
+	return j.records[row].Deliveries[col].clone().Event, true
 }
 
 func (j *Journal) quarantine(route Route, id string) (int, int, bool) {
-	if !validResolutionTarget(route, id) || j.active[route.Subscription] == id {
+	active := j.active[route.Subscription]
+	if !validResolutionTarget(route, id) || active != nil && active.eventID == id {
 		return 0, 0, false
 	}
 	row, col := -1, -1

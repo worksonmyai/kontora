@@ -29,6 +29,7 @@ func (t *Ticket) Clone() *Ticket {
 		out.History[i].Wake = t.History[i].Wake.Clone()
 		out.History[i].Wait = t.History[i].Wait.Clone()
 		out.History[i].Outputs = t.History[i].Outputs.Clone()
+		out.History[i].PluginResult = t.History[i].PluginResult.Clone()
 		out.History[i].Captures = slices.Clone(t.History[i].Captures)
 		out.History[i].Action = t.History[i].Action.Clone()
 	}

@@ -90,6 +90,10 @@ func prepareFixtureCall(f *fixture.Fixture, name, method string, desc pluginwire
 		if err := validateFixtureWith("with", f.With, wait.Fields); err != nil {
 			return nil, err
 		}
+		input.Bindings, err = pluginwire.ValidateBindings(wait.Accepts, input.Bindings)
+		if err != nil {
+			return nil, fmt.Errorf("fixture input.bindings: %w", err)
+		}
 		input.Mode, input.Settings = mode, f.With
 		return func(ctx context.Context, r *registry.Registry) (any, error) {
 			result, err := r.Probe(ctx, input)
@@ -106,6 +110,10 @@ func prepareFixtureCall(f *fixture.Fixture, name, method string, desc pluginwire
 		}
 		if err := validateFixtureWith("with", f.With, action.Fields); err != nil {
 			return nil, err
+		}
+		input.Bindings, err = pluginwire.ValidateBindings(action.Accepts, input.Bindings)
+		if err != nil {
+			return nil, fmt.Errorf("fixture input.bindings: %w", err)
 		}
 		input.Settings = f.With
 		return func(ctx context.Context, r *registry.Registry) (any, error) { return r.Action(ctx, mode, input) }, nil
@@ -196,10 +204,16 @@ func decodeFixtureInput(raw json.RawMessage, method string, dst any) error {
 	if err := decodeFixtureObject(raw, "input", &fields); err != nil {
 		return err
 	}
+	if method == "event" && (fields["version"] != nil || fields["data"] != nil) {
+		return errors.New("fixture input.version and input.data require a topic subscription")
+	}
+	if bindings, ok := fields["bindings"]; ok && !bytes.HasPrefix(bytes.TrimSpace(bindings), []byte("{")) {
+		return errors.New("fixture input.bindings must be a JSON object")
+	}
 	for _, key := range []string{"plugin", "settings"} {
 		if _, ok := fields[key]; ok {
 			setting := "plugin_with or with"
-			if method == "event" {
+			if method == "event" || method == "subscription" {
 				setting = "plugin_with"
 			}
 			return fmt.Errorf("fixture input.%s is not allowed; set %s at the fixture root", key, setting)

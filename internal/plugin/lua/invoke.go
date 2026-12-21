@@ -18,18 +18,22 @@ type callback struct {
 	fn       *glua.LFunction
 	timeout  time.Duration
 	refusals map[string]string
+	tool     *pluginwire.ToolDescriptor
 }
 
 type commandKey struct{}
 
 type commandCall struct {
-	refusals map[string]string
-	logged   bool
+	refusals       map[string]string
+	possibleEffect bool
 }
 
 type refusalID string
 
 func (p *Plugin) Invoke(ctx context.Context, kind, id string, input json.RawMessage) (json.RawMessage, error) {
+	if kind == "tool" {
+		return p.invokeTool(ctx, id, input)
+	}
 	key := callbackKey{kind, p.localType(id)}
 	execState := new(execCallState)
 	ctx = context.WithValue(ctx, execCallKey{}, execState)
@@ -47,6 +51,9 @@ func (p *Plugin) Invoke(ctx context.Context, kind, id string, input json.RawMess
 			defer cancel()
 			v.L.SetContext(ctx)
 		}
+		if kind == "command" || kind == "schedule" {
+			v.enablePublishing(p)
+		}
 		var command commandCall
 		if kind == "command" {
 			command.refusals = handler.refusals
@@ -56,8 +63,8 @@ func (p *Plugin) Invoke(ctx context.Context, kind, id string, input json.RawMess
 		err := v.invoke(handler.fn, []any{settingsOrEmpty(input)}, 1, func(value glua.LValue) error {
 			if data, ok := value.(*glua.LUserData); ok && kind == "command" {
 				if id, ok := data.Value.(refusalID); ok && command.refusals[string(id)] != "" {
-					if command.logged {
-						return errors.New("uncertain: command logged before refusing")
+					if command.possibleEffect {
+						return errors.New("uncertain: command refused after a possible effect")
 					}
 					refusal = &pluginwire.CommandRefusal{ID: string(id)}
 					return nil

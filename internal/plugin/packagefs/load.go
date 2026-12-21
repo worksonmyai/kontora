@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -62,7 +63,7 @@ func load(path string) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
-	return b.snapshot()
+	return b.snapshot(sourcePackage)
 }
 
 // Open each child relative to its open parent. A symlink swapped in between
@@ -123,6 +124,7 @@ func (b *builder) readChild(parent *os.File, base, name string) error {
 	if !validName(name, true) {
 		return fmt.Errorf("invalid directory %q", name)
 	}
+	b.seen[strings.ToLower(name)+"/"] = name
 	b.dirs++
 	if b.dirs > maxFiles {
 		return errors.New("too many package directories")
@@ -133,6 +135,11 @@ func (b *builder) readChild(parent *os.File, base, name string) error {
 func (b *builder) addFile(name string, file *os.File, info fs.FileInfo) error {
 	if !info.Mode().IsRegular() {
 		return errors.New("expected a regular file")
+	}
+	if name == manifestName || strings.HasPrefix(name, "deps/") {
+		if stat, ok := info.Sys().(*syscall.Stat_t); !ok || stat.Nlink != 1 {
+			return errors.New("dependency files must not be hard links")
+		}
 	}
 	return b.add(name, info.Size(), file)
 }
@@ -145,18 +152,28 @@ func validName(name string, dir bool) bool {
 	}
 	root, _, nested := strings.Cut(name, "/")
 	switch root {
-	case "lib":
+	case "lib", "deps":
 		return dir || nested && strings.HasSuffix(name, ".lua")
 	case "tests":
 		return dir || nested
 	default:
-		return !dir && name == entry
+		return !dir && (name == entry || name == manifestName)
 	}
+}
+
+// Linux and macOS must agree on which file a module name selects.
+func (b *builder) reserve(name string) error {
+	key := strings.ToLower(name)
+	if prev, ok := b.seen[key]; ok {
+		return fmt.Errorf("duplicate package path %q (already saw %q)", name, prev)
+	}
+	b.seen[key] = name
+	return nil
 }
 
 func (b *builder) add(name string, size int64, src io.Reader) error {
 	if !validName(name, false) {
-		return fmt.Errorf("invalid package path %q: expected plugin.lua, lib/**/*.lua or tests/**", name)
+		return fmt.Errorf("invalid package path %q: expected plugin.lua, lib/**/*.lua, tests/**, dependencies.json or deps/**/*.lua", name)
 	}
 	if len(b.files) >= maxFiles {
 		return fmt.Errorf("package exceeds %d files", maxFiles)
@@ -164,12 +181,9 @@ func (b *builder) add(name string, size int64, src io.Reader) error {
 	if size < 0 || size > b.left {
 		return fmt.Errorf("package exceeds %d bytes", maxBytes)
 	}
-	// Linux and macOS must agree on which file a module name selects.
-	key := strings.ToLower(name)
-	if prev, ok := b.seen[key]; ok {
-		return fmt.Errorf("duplicate package path %q (already saw %q)", name, prev)
+	if err := b.reserve(name); err != nil {
+		return err
 	}
-	b.seen[key] = name
 	data, err := io.ReadAll(io.LimitReader(src, size+1))
 	if err != nil {
 		return err
@@ -182,9 +196,12 @@ func (b *builder) add(name string, size int64, src io.Reader) error {
 	return nil
 }
 
-func (b *builder) snapshot() (Snapshot, error) {
+func (b *builder) snapshot(form packageForm) (Snapshot, error) {
 	if _, ok := b.files[entry]; !ok {
 		return Snapshot{}, errors.New("package is missing plugin.lua")
+	}
+	if err := b.dependencies(form); err != nil {
+		return Snapshot{}, fmt.Errorf("%s: %w", manifestName, err)
 	}
 	h := sha256.New()
 	if err := writeArchive(h, b.files); err != nil {

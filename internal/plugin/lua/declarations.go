@@ -26,6 +26,9 @@ func (v *vm) admit(k *glua.LTable, desc pluginwire.Descriptor, packaged bool) er
 	if desc.APIVersion != 2 {
 		return errors.New("package requires api_version = 2")
 	}
+	if err := desc.ValidateEventDeclarations(); err != nil {
+		return err
+	}
 	if err := desc.ValidateRequirements(); err != nil {
 		return err
 	}
@@ -47,14 +50,58 @@ func (d *declaration) workflowInputs(api2 bool, keys ...string) []string {
 		d.err = pluginwire.ErrLegacyNeeds
 		return nil
 	}
-	d.checkKeys(append(keys, "inputs")...)
+	d.checkKeys(append(keys, "inputs", "produces", "accepts")...)
 	return stringList(d, "inputs")
+}
+
+func (d *declaration) contracts(key string) map[string]pluginwire.Contract {
+	t := field[*glua.LTable](d, key)
+	if t == nil {
+		return nil
+	}
+	out := make(map[string]pluginwire.Contract)
+	t.ForEach(func(k, v glua.LValue) {
+		if d.err != nil {
+			return
+		}
+		if d.err = d.ctx.Err(); d.err != nil {
+			return
+		}
+		name, keyOK := k.(glua.LString)
+		table, valueOK := v.(*glua.LTable)
+		if !keyOK || !valueOK {
+			d.err = fmt.Errorf("%s must map string keys to contract tables", key)
+			return
+		}
+		contract, err := d.contract(table)
+		if err != nil {
+			d.err = fmt.Errorf("%s[%q]: %w", key, name, err)
+			return
+		}
+		out[string(name)] = contract
+	})
+	return out
+}
+
+func (d *declaration) contract(table *glua.LTable) (pluginwire.Contract, error) {
+	item := declaration{ctx: d.ctx, table: table}
+	item.checkKeys("version", "fields")
+	version := item.bound("version")
+	fields, err := item.fields("fields", 1)
+	if err != nil {
+		return pluginwire.Contract{}, err
+	}
+	if version == nil {
+		return pluginwire.Contract{}, errors.New("version is required")
+	}
+	return pluginwire.Contract{Version: *version, Fields: fields}, nil
 }
 
 func (v *vm) describePackage(d *declaration, desc *pluginwire.Descriptor, names map[string]bool) error {
 	desc.MinHostVersion = d.text("min_host_version")
 	desc.RequiredFeatures = stringList(d, "required_features")
 	desc.Permissions = stringList(d, "permissions")
+	desc.Topics = d.contracts("topics")
 	if d.err != nil {
 		return d.err
 	}
@@ -79,6 +126,7 @@ func (v *vm) describePackage(d *declaration, desc *pluginwire.Descriptor, names 
 	commands := make(map[string]bool)
 	for _, group := range []struct{ field, kind, handler string }{
 		{"commands", "command", "run"},
+		{"tools", "tool", "run"},
 		{"views", "view", "render"},
 		{"hooks", "hook", "run"},
 		{"schedules", "schedule", "run"},
@@ -116,8 +164,11 @@ func (v *vm) describePackage(d *declaration, desc *pluginwire.Descriptor, names 
 				return fmt.Errorf("%s (%s): %w", path, id, err)
 			}
 			handler := callback{fn: fn, timeout: limit}
-			if group.kind == "command" {
+			switch group.kind {
+			case "command":
 				handler.refusals = desc.Commands[len(desc.Commands)-1].Refusals
+			case "tool":
+				handler.tool = &desc.Tools[len(desc.Tools)-1]
 			}
 			v.callbacks[callbackKey{group.kind, id}] = handler
 		}
@@ -174,9 +225,21 @@ func (d *declaration) describeCallback(desc *pluginwire.Descriptor, kind, id, ti
 		}
 		desc.Commands = append(desc.Commands, c)
 		commands[id] = true
+	case "tool":
+		tool, err := d.describeTool(id)
+		if err != nil {
+			return err
+		}
+		desc.Tools = append(desc.Tools, tool)
 	case "view":
-		d.checkKeys("id", "label", "kind", "commands", "render")
-		view := pluginwire.ViewDescriptor{ID: id, Label: d.text("label"), Kind: d.text("kind"), Commands: stringList(d, "commands")}
+		d.checkKeys("id", "label", "kind", "commands", "features", "render")
+		view := pluginwire.ViewDescriptor{
+			ID: id, Label: d.text("label"), Kind: d.text("kind"),
+			Commands: stringList(d, "commands"),
+		}
+		if d.table.RawGetString("features") != glua.LNil {
+			view.Features = stringList(d, "features")
+		}
 		if d.err != nil {
 			return d.err
 		}
@@ -219,13 +282,13 @@ func (d *declaration) describeCallback(desc *pluginwire.Descriptor, kind, id, ti
 		}
 		desc.Schedules = append(desc.Schedules, s)
 	case "subscription":
-		d.checkKeys("id", "event", "durable", "timeout", "handle")
-		s := pluginwire.SubscriptionDescriptor{ID: id, Event: d.text("event"), Durable: d.flag("durable"), Timeout: timeout}
+		d.checkKeys("id", "event", "topic", "durable", "timeout", "handle")
+		s := pluginwire.SubscriptionDescriptor{ID: id, Event: d.text("event"), Topic: d.text("topic"), Durable: d.flag("durable"), Timeout: timeout}
 		if d.err != nil {
 			return d.err
 		}
-		if err := s.Validate(); err != nil {
-			return err
+		if t := d.table; t.RawGetString("event") != glua.LNil && t.RawGetString("topic") != glua.LNil {
+			return errors.New("subscription requires exactly one of event or topic")
 		}
 		desc.Subscriptions = append(desc.Subscriptions, s)
 	}

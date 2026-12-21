@@ -199,6 +199,15 @@ func withFallbackTimeout(ctx context.Context, fallback time.Duration) (context.C
 	return context.WithTimeout(ctx, fallback)
 }
 
+type publisherKey struct{}
+
+// PublisherGeneration identifies the installation that entered the callback.
+// A reload can retire it before the worker makes its first host call.
+func PublisherGeneration(ctx context.Context) string {
+	generation, _ := ctx.Value(publisherKey{}).(string)
+	return generation
+}
+
 type callback[T any] func(context.Context, *entry, pluginwire.PluginContext) (T, error)
 
 func call[T any](ctx context.Context, r *Registry, name, method string, route *NotificationRoute, expected *entry, invoke callback[T]) (T, error) {
@@ -207,7 +216,13 @@ func call[T any](ctx context.Context, r *Registry, name, method string, route *N
 
 // Interactive calls start waiting before they acquire the lock to pin a generation.
 func callQueued[T any](ctx context.Context, r *Registry, start time.Time, name, method string, route *NotificationRoute, expected *entry, invoke callback[T]) (result T, err error) {
-	slot := callbackSlot{name: name, background: method == "subscription" || method == "schedule"}
+	slot := callbackSlot{name: name}
+	switch method {
+	case "subscription", "schedule":
+		slot.group = "background"
+	case "tool":
+		slot.group = "tool"
+	}
 	e, counts, err := r.dispatch(ctx, slot, route, expected)
 	if counts != nil {
 		defer r.drain.Done()
@@ -244,11 +259,18 @@ func callQueued[T any](ctx context.Context, r *Registry, start time.Time, name, 
 	if e.life.Err() != nil {
 		return result, context.Canceled
 	}
+	ctx = e.trackHandlerEntry(ctx, c, execution, &attempted)
+	if method == "tool" {
+		return invoke(ctx, e, pluginwire.PluginContext{})
+	}
 	settings, err := e.settings(e.With, e.Descriptor.Settings)
 	if err != nil {
 		return result, err
 	}
-	ctx = e.trackHandlerEntry(ctx, c, execution, &attempted)
+	switch method {
+	case "action", "command", "schedule":
+		ctx = context.WithValue(ctx, publisherKey{}, e.identity.InstallID)
+	}
 	return invoke(ctx, e, pluginwire.PluginContext{Name: name, Instance: r.instance, KontoraVersion: r.version, APIVersion: e.Descriptor.APIVersion, Settings: settings})
 }
 

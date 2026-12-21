@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -37,9 +38,15 @@ func WorkflowSimulate(out io.Writer, opts WorkflowSimulationOptions) error {
 		if slices.ContainsFunc(graph.Nodes, config.WorkflowNode.CommandCondition) {
 			fmt.Fprintln(report, "Preflight uses only synthetic exit codes 0 and 1 for command conditions.")
 		}
+		if slices.ContainsFunc(graph.Nodes, func(n config.WorkflowNode) bool { return len(n.Bindings) != 0 }) {
+			fmt.Fprintln(report, "Preflight assumes each producer supplies valid data. Use --scenario to test missing or invalid data.")
+		}
 		for _, node := range graph.Nodes {
 			if len(node.Inputs) != 0 {
 				fmt.Fprintf(report, "Inputs at %q: %s\n", node.ID, strings.Join(node.Inputs, ", "))
+			}
+			for _, name := range slices.Sorted(maps.Keys(node.Bindings)) {
+				writeSimulationBinding(report, pipeline.GraphScenarioPluginBinding{Node: node.ID, Name: name, Source: node.Bindings[name]})
 			}
 		}
 		result := pipeline.PreflightGraph(graph, catalog, pipeline.GraphPreflightLimit)
@@ -102,6 +109,9 @@ func WorkflowSimulate(out io.Writer, opts WorkflowSimulationOptions) error {
 			}
 			fmt.Fprintln(report)
 		}
+		for _, binding := range result.PluginBindings {
+			writeSimulationBinding(report, binding)
+		}
 		fmt.Fprintf(report, "Final: %s (%s, status=%s)", result.Cursor, result.Stop, result.Status)
 		if result.Reason != "" {
 			fmt.Fprintf(report, ": %s", result.Reason)
@@ -156,6 +166,14 @@ func simulationGraph(opts WorkflowSimulationOptions) (*config.WorkflowGraph, con
 		return nil, nil, fmt.Errorf("pipeline %q is not a graph", opts.Pipeline)
 	}
 	return definition.Graph, cfg.PluginCatalog(), nil
+}
+
+func writeSimulationBinding(w io.Writer, b pipeline.GraphScenarioPluginBinding) {
+	fmt.Fprintf(w, "Binding %q at %q: node %q, port %q", b.Name, b.Node, b.Source.Node, b.Source.Port)
+	if b.Occurrence != "" {
+		fmt.Fprintf(w, " (%s)", b.Occurrence)
+	}
+	fmt.Fprintln(w)
 }
 
 func writeSimulationWitness(w io.Writer, entry string, path []ticket.GraphTransition) {

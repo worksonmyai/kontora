@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "steps": [
+    {
+      "method": "deliver",
+      "input": { "channel": { "name": "demo" }, "event": { "text": "Checks passed" } },
+      "result": {}
+    }
+  ]
+}

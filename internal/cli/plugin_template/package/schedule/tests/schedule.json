@@ -1,0 +1,8 @@
+{
+  "version": 2,
+  "grants": ["state.write"],
+  "clock": "2025-01-01T00:00:00Z",
+  "steps": [
+    { "method": "schedule", "advance": "5m", "state": { "last_run": "2025-01-01T00:05:00Z" } }
+  ]
+}

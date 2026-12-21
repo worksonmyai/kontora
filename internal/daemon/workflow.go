@@ -24,6 +24,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/metrics"
 	"github.com/worksonmyai/kontora/internal/notify"
 	"github.com/worksonmyai/kontora/internal/pipeline"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/prompt"
 	"github.com/worksonmyai/kontora/internal/session"
@@ -74,8 +75,19 @@ func workflowFingerprint(cfg *config.Config, t *ticket.Ticket, graph *config.Wor
 			node.When = &when
 		}
 	}
+	type boundMode struct {
+		Identity          string
+		Produces, Accepts map[string]pluginwire.Contract
+	}
+	bound := make(map[string]boundMode)
 	actionPlugins := make(map[string]config.Plugin)
 	for _, node := range normalized.Nodes {
+		if len(node.Bindings) != 0 {
+			bound[node.ID] = boundMode{}
+			for _, binding := range node.Bindings {
+				bound[binding.Node] = boundMode{}
+			}
+		}
 		if node.Type == "action" {
 			name, _, _ := strings.CutLast(node.Mode, "/")
 			actionPlugins[name] = cfg.Plugins[name]
@@ -92,7 +104,19 @@ func workflowFingerprint(cfg *config.Config, t *ticket.Ticket, graph *config.Wor
 		if !ok {
 			return "", fmt.Errorf("unknown workflow agent %q", name)
 		}
+		if err := cfg.ValidateStageTools(stages[node.Stage], agent); err != nil {
+			return "", fmt.Errorf("workflow node %q, agent %q: %w", node.ID, name, err)
+		}
 		agents[name] = agent
+	}
+	// Pin only participants. An unrelated wait can still pick up new code.
+	for _, node := range normalized.Nodes {
+		if _, ok := bound[node.ID]; ok {
+			if node.PackageIdentity == "" {
+				return "", fmt.Errorf("workflow node %q has no package identity for bindings", node.ID)
+			}
+			bound[node.ID] = boundMode{node.PackageIdentity, node.Produces, node.Accepts}
+		}
 	}
 	hooks := make(map[string][]config.Hook)
 	for _, event := range []string{config.HookWorktreeCreated, config.HookStageStart, config.HookStageEnd} {
@@ -108,7 +132,8 @@ func workflowFingerprint(cfg *config.Config, t *ticket.Ticket, graph *config.Wor
 		ResumePrompt  string
 		Environment   map[string]string
 		ActionPlugins map[string]config.Plugin `json:",omitempty"`
-	}{normalized, stages, agents, t.Agent, hooks, cfg.SystemPrompt, cfg.ResumePrompt, cfg.Environment, actionPlugins})
+		BoundModes    map[string]boundMode     `json:",omitempty"`
+	}{normalized, stages, agents, t.Agent, hooks, cfg.SystemPrompt, cfg.ResumePrompt, cfg.Environment, actionPlugins, bound})
 	if err != nil {
 		return "", err
 	}
@@ -201,6 +226,9 @@ func workflowPickupCursor(t *ticket.Ticket, graph *config.WorkflowGraph, fingerp
 		}
 		if state.Inputs != nil {
 			return nil, "", errors.New("workflow definition changed after freezing action inputs; restore the definition or use workflow-restart")
+		}
+		if len(state.PluginResults) != 0 || len(state.FrozenBindings) != 0 {
+			return nil, "", errors.New("workflow definition changed after accepting plugin results; restore the definition or use workflow-restart")
 		}
 		state = adoptWorkflowDefinition(state, graph, fingerprint)
 	}
@@ -331,6 +359,13 @@ func (d *Daemon) runAgentLaunch(ctx context.Context, t *ticket.Ticket, p spawnAg
 		}
 	}
 	if !p.annotation {
+		if len(p.stageCfg.PluginTools) != 0 {
+			revoke, err := d.bindPluginTools(ctx, t, p, &params, rec)
+			if err != nil {
+				return process.Result{ExitCode: -1, ExitedAt: time.Now(), Termination: process.TerminationNotStarted}, fmt.Errorf("%w: %w", errWorkflowLaunchScope, err)
+			}
+			defer revoke()
+		}
 		d.bindStageStart(ctx, p.cfg, t, &params)
 	}
 	return d.runTicketLaunch(ctx, t, p.filePath, params, ticketLaunchBinding{annotation: p.annotation})
@@ -775,6 +810,7 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 		Summary: run.ResultSummary, NextStep: run.NextStep, HookWarnings: hookWarnings}
 	if node.Type == "action" && run.Outcome == "complete" {
 		completion.Summary = run.OutcomeReason
+		completion.Data = run.ActionData
 	}
 	var after pipeline.GraphAdvance
 	if run.Outcome == "waiting" && !run.ForcePause {
@@ -788,6 +824,8 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 	applyGraphPauseReason(&after, &run)
 	if after.Rejected {
 		run.Outputs = nil
+	} else if result, ok := after.State.PluginResults[node.ID]; ok && result.InvocationID == rec.Invocation.ID {
+		run.AcceptedResult = &result
 	}
 	finish := func(saved *ticket.Ticket) {
 		// Recovery invokes this callback after commit, when the task context may already be cancelled.
@@ -850,7 +888,7 @@ func (d *Daemon) finishStageAdvance(current *ticket.Ticket, after pipeline.Graph
 }
 
 func applyGraphPauseReason(after *pipeline.GraphAdvance, run *agentRun) {
-	if after.PausedInPlace && (run.OutcomeReason == "" || run.OutcomeReason == fmt.Sprintf("agent exited with code %d", run.Result.ExitCode)) {
+	if after.PausedInPlace && len(after.Edges) == 0 && (run.OutcomeReason == "" || run.OutcomeReason == fmt.Sprintf("agent exited with code %d", run.Result.ExitCode)) {
 		if run.OutcomeReason == "" {
 			run.OutcomeReason = after.Reason
 		}

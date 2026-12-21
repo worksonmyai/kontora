@@ -40,6 +40,8 @@ func childOptions(opts *lua.Options, call func(op string, input, output any) err
 	opts.Host = op
 	opts.Env = []string{}
 	opts.HTTPRequest = op.httpRequest
+	opts.ProviderHTTP = op.providerHTTP
+	opts.ProviderExec = op.providerExec
 	opts.LookupEnv = func(key string) string {
 		var value string
 		if err := call("env", key, &value); err != nil {
@@ -180,6 +182,10 @@ func parentCall(ctx context.Context, opts lua.Options, allowed map[string]bool, 
 			lookup = os.Getenv
 		}
 		return lookup(name), nil
+	case "provider.http":
+		return providerHTTP(ctx, opts, allowed, input)
+	case "provider.exec":
+		return providerExec(ctx, opts, allowed, input)
 	case "http":
 		var req httpRequest
 		if err := json.Unmarshal(input, &req); err != nil {
@@ -212,13 +218,16 @@ func stateCall(ctx context.Context, opts lua.Options, allowed map[string]bool, i
 	if err := json.Unmarshal(input, &req); err != nil {
 		return nil, err
 	}
+	if (req.Op == "batch" || req.Op == "scan") && opts.StateVersion <= 0 {
+		return nil, errDenied
+	}
 	switch req.Op {
-	case "get":
+	case "get", "scan":
 		if !allowed["state.read"] {
 			return nil, errDenied
 		}
-	case "set", "update", "delete":
-		if !allowed["state.write"] || (req.Op != "delete" && !json.Valid(req.Data)) {
+	case "set", "update", "delete", "batch":
+		if !allowed["state.write"] || (req.Op == "update" && !allowed["state.read"]) || (req.Op != "delete" && !json.Valid(req.Data)) {
 			return nil, errDenied
 		}
 	default:
@@ -229,9 +238,16 @@ func stateCall(ctx context.Context, opts lua.Options, allowed map[string]bool, i
 }
 
 func resourceCall(ctx context.Context, host pluginwire.Host, allowed map[string]bool, op string, input json.RawMessage) (any, error) {
-	grant, _ := pluginwire.ResourcePermissions(op)
-	if grant == "" || !allowed[grant] {
+	def, known := pluginwire.LookupResource(op)
+	if !known || !def.Granted(allowed) {
 		return nil, &pluginwire.ResourceError{Code: "denied", Message: op + ": permission denied"}
+	}
+	// The daemon records invalid writes under their request ID. The original
+	// tickets.get bridge sends the ID as a string instead of an options table.
+	if !def.Mutation && op != "tickets.get" {
+		if err := def.ValidateRequest(input); err != nil {
+			return nil, &pluginwire.ResourceError{Code: "invalid", Message: err.Error()}
+		}
 	}
 	if op == "tickets.create" {
 		var fields map[string]json.RawMessage
@@ -269,14 +285,6 @@ func resourceCall(ctx context.Context, host pluginwire.Host, allowed map[string]
 		}
 		return host.GetTicket(ctx, id)
 	case "tickets.list":
-		var options struct {
-			IncludeHidden bool `json:"include_hidden"`
-		}
-		dec := json.NewDecoder(bytes.NewReader(input))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&options); err != nil {
-			return nil, err
-		}
 		return host.ListTickets(ctx, input)
 	default:
 		if resources, ok := host.(pluginwire.ResourceHost); ok {
@@ -287,7 +295,7 @@ func resourceCall(ctx context.Context, host pluginwire.Host, allowed map[string]
 }
 
 func (b bridge) Resource(_ context.Context, op string, input json.RawMessage) (json.RawMessage, error) {
-	if grant, _ := pluginwire.ResourcePermissions(op); grant == "" {
+	if _, ok := pluginwire.LookupResource(op); !ok {
 		return nil, errDenied
 	}
 	var out json.RawMessage

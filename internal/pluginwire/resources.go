@@ -2,11 +2,15 @@ package pluginwire
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 
+	"github.com/worksonmyai/kontora/internal/runoutput"
 	"github.com/worksonmyai/kontora/internal/ticket"
 )
 
@@ -23,16 +27,16 @@ type ResourceWrite struct {
 	Revision  string                     `json:"revision"`
 	RequestID string                     `json:"request_id"`
 	Options   map[string]json.RawMessage `json:",embed"`
-	Note      struct {
-		Text   string `json:"text"`
-		Body   string `json:"body"`
-		Parent string `json:"parent"`
-	} `json:"-"`
+	Note      NoteRequest                `json:"-"`
 }
 
 // The host supplies any generated creation ID before this check.
 func DecodeResourceWrite(op string, input json.RawMessage) (ResourceWrite, error) {
 	var r ResourceWrite
+	def, ok := LookupResource(op)
+	if !ok || !def.Mutation {
+		return r, errors.New("unknown resource write")
+	}
 	if op == "tickets.create" {
 		r.Source = "primary"
 	}
@@ -52,18 +56,24 @@ func DecodeResourceWrite(op string, input json.RawMessage) (ResourceWrite, error
 		if r.ID != "" || r.Revision != "" {
 			return r, errors.New("creation does not accept id or revision")
 		}
-		return r, nil
-	}
-	if strings.TrimSpace(r.ID) == "" || strings.TrimSpace(r.Revision) == "" {
+	} else if strings.TrimSpace(r.ID) == "" || strings.TrimSpace(r.Revision) == "" {
 		return r, errors.New("id and revision are required")
-	}
-	if !strings.HasPrefix(op, "automations.") && !ticket.IsSafeID(r.ID) {
+	} else if !strings.HasPrefix(op, "automations.") && !ticket.IsSafeID(r.ID) {
 		return r, errors.New("invalid ticket id")
 	}
-	if op == "tickets.note" {
-		if err := r.DecodeOptions(&r.Note); err != nil {
-			return r, err
+	for name, raw := range r.Options {
+		if raw.Kind() == 'n' {
+			return r, fmt.Errorf("%s cannot be null", name)
 		}
+	}
+	// The daemon can use a wider request type internally. Only fields in the
+	// plugin contract may reach that handler.
+	request, err := def.decodeRequest(input)
+	if err != nil {
+		return r, err
+	}
+	if note, ok := request.(*NoteRequest); ok {
+		r.Note = *note
 		if _, present := r.Options["body"]; present {
 			if _, present := r.Options["text"]; present {
 				return r, errors.New("body and text cannot be combined")
@@ -78,11 +88,6 @@ func DecodeResourceWrite(op string, input json.RawMessage) (ResourceWrite, error
 }
 
 func (r ResourceWrite) DecodeOptions(options any) error {
-	for name, raw := range r.Options {
-		if string(raw) == "null" {
-			return fmt.Errorf("%s cannot be null", name)
-		}
-	}
 	data, err := jsonv2.Marshal(r.Options)
 	if err != nil {
 		return err
@@ -90,28 +95,185 @@ func (r ResourceWrite) DecodeOptions(options any) error {
 	return jsonv2.Unmarshal(data, options, jsonv2.RejectUnknownMembers(true))
 }
 
-// ResourcePermissions is also the allowlist for the worker protocol.
-func ResourcePermissions(op string) (grant string, mutation bool) {
-	switch op {
-	case "tickets.get", "tickets.list", "tickets.query":
-		return "tickets.read", false
-	case "tickets.create", "tickets.update", "tickets.depend", "tickets.undepend", "tickets.link", "tickets.unlink", "tickets.parent", "tickets.pause", "tickets.note":
-		return "tickets.write", true
-	case "tickets.run", "tickets.schedule", "tickets.retry", "tickets.complete_review":
-		return "tickets.run", true
-	case "runs.get", "runs.list", "runs.outputs", "runs.activity", "runs.cost":
-		return "runs.read", false
-	case "workflows.get", "workflows.waits", "workflows.history":
-		return "workflows.read", false
-	case "workflows.release":
-		return "workflows.release", true
-	case "automations.get", "automations.list", "automations.history":
-		return "automations.read", false
-	case "automations.run", "automations.stop":
-		return "automations.run", true
-	case "projects.list", "pipelines.list", "agents.list":
-		return "config.read", false
-	default:
-		return "", false
+type ResourceDefinition struct {
+	Name        string
+	Grant       string
+	NarrowGrant string
+	Request     reflect.Type
+	Response    reflect.Type
+	Mutation    bool
+	Nullable    bool
+}
+
+func (d ResourceDefinition) decodeRequest(input json.RawMessage) (any, error) {
+	if input.Kind() != '{' {
+		return nil, errors.New("expected a request object")
 	}
+	request := reflect.New(d.Request).Interface()
+	if err := jsonv2.Unmarshal(input, request, jsonv2.RejectUnknownMembers(true)); err != nil {
+		if errors.Is(err, jsonv2.ErrUnknownName) {
+			return nil, fmt.Errorf("unknown field: %w", err)
+		}
+		return nil, err
+	}
+	return request, nil
+}
+
+func (d ResourceDefinition) ValidateRequest(input json.RawMessage) error {
+	request, err := d.decodeRequest(input)
+	if err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := jsonv2.Unmarshal(input, &fields); err != nil {
+		return err
+	}
+	for field := range d.Request.Fields() {
+		name, options, _ := strings.Cut(field.Tag.Get("json"), ",")
+		value, present := fields[name]
+		if !present && options == "" {
+			return fmt.Errorf("missing field %q", name)
+		}
+		if present && value.Kind() == 'n' {
+			return fmt.Errorf("%s cannot be null", name)
+		}
+	}
+	if r, ok := request.(*RunRequest); ok {
+		if r.InvocationID == "" && (r.Stage == "" || r.Run == nil || *r.Run < 0) || r.InvocationID != "" && (r.Stage != "" || r.Run != nil) {
+			return errors.New("provide either invocation_id or stage and a nonnegative run")
+		}
+	}
+	return nil
+}
+
+// Fixtures can omit unused response fields, but a supplied field must match
+// the daemon's type. The JSON decoder otherwise accepts null for every type.
+func (d ResourceDefinition) ValidateResponse(data json.RawMessage) error {
+	return jsonv2.Unmarshal(data, reflect.New(d.Response).Interface(), jsonv2.RejectUnknownMembers(true), jsonv2.WithUnmarshalers(jsonv2.UnmarshalFromFunc(d.checkNull)))
+}
+
+func (d ResourceDefinition) checkNull(dec *jsontext.Decoder, dst any) error {
+	if dec.PeekKind() != 'n' {
+		return errors.ErrUnsupported
+	}
+	t := reflect.TypeOf(dst).Elem()
+	if t.Kind() == reflect.Interface || t == reflect.TypeFor[JSONNull]() || dec.StackDepth() == 0 && d.Nullable {
+		return errors.ErrUnsupported
+	}
+	// StackPointer identifies the pending field after its name was read. For
+	// an array it still points at the previous value, not the next element.
+	if kind, _ := dec.StackIndex(dec.StackDepth()); kind == '{' && d.nullableResponseField(dec.StackPointer()) {
+		return errors.ErrUnsupported
+	}
+	return errors.New("unexpected null")
+}
+
+// NullableField reports whether a typed field can contain JSON null. Omission
+// (Lua nil) and an explicit null (k.json.null) are independent of each other.
+func NullableField(f reflect.StructField) bool {
+	return f.Tag.Get("nullable") == "true"
+}
+
+// Resolve the full path: e.g. WorkflowWaits.wait can be null, but
+// GraphExecution.wait is omitted when there is no wait.
+func (d ResourceDefinition) nullableResponseField(path jsontext.Pointer) bool {
+	t := d.Response
+	nullable := false
+fields:
+	for key := range path.Tokens() {
+		for t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
+		if t.Kind() == reflect.Slice || t.Kind() == reflect.Map {
+			t, nullable = t.Elem(), false
+			continue
+		}
+		if t.Kind() == reflect.Struct {
+			for f := range t.Fields() {
+				if name, _, _ := strings.Cut(f.Tag.Get("json"), ","); name == key {
+					t, nullable = f.Type, NullableField(f)
+					continue fields
+				}
+			}
+		}
+		return false
+	}
+	return nullable
+}
+
+func (d ResourceDefinition) Granted(allowed map[string]bool) bool {
+	return d.Grant != "" && (allowed[d.Grant] || d.NarrowGrant != "" && allowed[d.NarrowGrant])
+}
+
+// Views render snapshots. New callback kinds must opt in to live board access.
+func (d ResourceDefinition) AllowsCallback(kind string) bool {
+	switch kind {
+	case "action", "probe", "deliver", "event", "doctor", "hook", "subscription", "schedule", "command":
+		return d.Name != ""
+	default:
+		return false
+	}
+}
+
+func read[Req, Res any](name, grant string) ResourceDefinition {
+	return ResourceDefinition{Name: name, Grant: grant, Request: reflect.TypeFor[Req](), Response: reflect.TypeFor[Res]()}
+}
+
+func write[Req, Res any](name, grant, narrow string) ResourceDefinition {
+	d := read[Req, Res](name, grant)
+	d.Mutation, d.NarrowGrant = true, narrow
+	return d
+}
+
+var resourceDefinitions = []ResourceDefinition{
+	read[GetTicketRequest, TicketInfo]("tickets.get", "tickets.read"),
+	read[ListTicketsRequest, []TicketInfo]("tickets.list", "tickets.read"),
+	read[QueryTicketsRequest, TicketPage]("tickets.query", "tickets.read"),
+	write[CreateTicketRequest, TicketChange]("tickets.create", "tickets.write", ""),
+	write[UpdateTicketRequest, TicketChange]("tickets.update", "tickets.write", "tickets.edit"),
+	write[RelationRequest, TicketChange]("tickets.depend", "tickets.write", "tickets.relations"),
+	write[RelationRequest, TicketChange]("tickets.undepend", "tickets.write", "tickets.relations"),
+	write[RelationRequest, TicketChange]("tickets.link", "tickets.write", "tickets.relations"),
+	write[RelationRequest, TicketChange]("tickets.unlink", "tickets.write", "tickets.relations"),
+	write[ParentRequest, TicketChange]("tickets.parent", "tickets.write", "tickets.relations"),
+	write[WriteRequest, TicketChange]("tickets.pause", "tickets.write", "tickets.pause"),
+	write[NoteRequest, TicketChange]("tickets.note", "tickets.write", "tickets.note"),
+	write[WriteRequest, TicketChange]("tickets.run", "tickets.run", ""),
+	write[ScheduleTicketRequest, TicketChange]("tickets.schedule", "tickets.run", ""),
+	write[WriteRequest, TicketChange]("tickets.retry", "tickets.run", ""),
+	write[WriteRequest, TicketChange]("tickets.complete_review", "tickets.run", ""),
+	read[RunRequest, RunInfo]("runs.get", "runs.read"),
+	read[ReadRequest, []RunInfo]("runs.list", "runs.read"),
+	{Name: "runs.outputs", Grant: "runs.read", Request: reflect.TypeFor[RunRequest](), Response: reflect.TypeFor[runoutput.Outputs](), Nullable: true},
+	read[RunRequest, ActivityInfo]("runs.activity", "runs.read"),
+	read[ReadRequest, TicketCostInfo]("runs.cost", "runs.read"),
+	read[ReadRequest, WorkflowInfo]("workflows.get", "workflows.read"),
+	read[ReadRequest, WorkflowWaits]("workflows.waits", "workflows.read"),
+	read[ReadRequest, WorkflowHistory]("workflows.history", "workflows.read"),
+	write[ReleaseRequest, WorkflowReceipt]("workflows.release", "workflows.release", ""),
+	read[ReadRequest, AutomationInfo]("automations.get", "automations.read"),
+	read[ListRequest, []AutomationInfo]("automations.list", "automations.read"),
+	read[ReadRequest, []AutomationRun]("automations.history", "automations.read"),
+	write[RunAutomationRequest, AutomationRun]("automations.run", "automations.run", ""),
+	write[StopAutomationRequest, AutomationRun]("automations.stop", "automations.run", ""),
+	read[ListRequest, []ProjectInfo]("projects.list", "config.read"),
+	read[ListRequest, []PipelineInfo]("pipelines.list", "config.read"),
+	read[ListRequest, []AgentInfo]("agents.list", "config.read"),
+}
+
+func ResourceDefinitions() []ResourceDefinition { return slices.Clone(resourceDefinitions) }
+
+func LookupResource(op string) (ResourceDefinition, bool) {
+	for _, d := range resourceDefinitions {
+		if d.Name == op {
+			return d, true
+		}
+	}
+	return ResourceDefinition{}, false
+}
+
+// ResourcePermissions preserves the original broad grants for existing callers.
+func ResourcePermissions(op string) (grant string, mutation bool) {
+	d, _ := LookupResource(op)
+	return d.Grant, d.Mutation
 }

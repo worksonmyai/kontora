@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "steps": [
+    {
+      "method": "command",
+      "input": { "request_id": "greeting-1", "args": { "name": "Ada" } },
+      "result": { "message": "Hello, Ada" }
+    }
+  ]
+}

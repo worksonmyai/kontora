@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/plugin/catalog"
 	"github.com/worksonmyai/kontora/internal/plugin/lua"
 	"github.com/worksonmyai/kontora/internal/plugin/packagefs"
+	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/plugin/worker"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
@@ -44,6 +47,16 @@ type LoadedPlugin struct {
 	Path       string
 	Descriptor pluginwire.Descriptor
 	Runtime    pluginwire.Runtime
+	// Keep the registry's identity and diagnostics tied to the policy the worker received.
+	Grants    []string
+	Providers pluginwire.ProviderPolicy
+}
+
+func (p LoadedPlugin) Spec(entry config.Plugin) registry.Spec {
+	return registry.Spec{
+		Path: p.Path, ConfiguredPath: entry.SourcePath(), With: entry.With,
+		Grants: p.Grants, Providers: p.Providers, Descriptor: p.Descriptor, Runtime: p.Runtime,
+	}
 }
 
 type Plugins map[string]LoadedPlugin
@@ -96,29 +109,58 @@ func (l Loader) resolver(ctx context.Context, plugins Plugins) config.CatalogRes
 				return nil, err
 			}
 		}
-		describe := l.Describe
-		if describe == nil {
-			describe = func(ctx context.Context, name, path string) (pluginwire.Descriptor, error) {
-				plugin, err := LoadConfigured(ctx, name, path, snapshot.Plugins[name], lua.Options{StateDir: pluginStateDir(snapshot.PluginsDir, name)})
+		descriptors := make(map[string]pluginwire.Descriptor, len(scripts))
+		resolved, err := scripts.Describe(ctx, func(ctx context.Context, name, path string) (pluginwire.Descriptor, error) {
+			opts := lua.Options{SourcePath: path, StateDir: pluginStateDir(snapshot.PluginsDir, name)}
+			if l.Describe != nil {
+				desc, err := l.Describe(ctx, name, path)
 				if err != nil {
 					return pluginwire.Descriptor{}, err
 				}
-				if plugins == nil {
-					_ = plugin.Runtime.Close(context.Background())
-				} else {
-					plugins[name] = plugin
+				if err := validatePackageBindings(snapshot.Plugins[name], desc); err != nil {
+					return pluginwire.Descriptor{}, err
 				}
-				return plugin.Descriptor, nil
+				descriptors[name] = desc
+				return desc, checkPluginState(ctx, opts, desc)
 			}
+			plugin, err := LoadConfigured(ctx, name, path, snapshot.Plugins[name], opts)
+			if err != nil {
+				return pluginwire.Descriptor{}, err
+			}
+			if plugins == nil {
+				_ = plugin.Runtime.Close(context.Background())
+			} else {
+				plugins[name] = plugin
+			}
+			descriptors[name] = plugin.Descriptor
+			return plugin.Descriptor, nil
+		})
+		if err != nil {
+			return nil, err
 		}
-		return scripts.Describe(ctx, describe)
+		if err := validateEventRoutes(snapshot.Plugins, descriptors); err != nil {
+			return nil, err
+		}
+		return resolved, nil
 	}
 }
 
 // HostVersion is set once by the executable, before loading any config.
 var HostVersion = "dev"
 
+// LoadConfigured checks named installations against their operator bindings.
+// Local author tools pass an empty name and have no live provider bindings.
 func LoadConfigured(ctx context.Context, name, path string, entry config.Plugin, opts lua.Options) (LoadedPlugin, error) {
+	// Only the offline test runner supplies grants for a nameless source. Its
+	// named calls go to fixture transcripts, never to live providers.
+	configured := name != "" || !entry.Providers.Empty() || entry.EventRoutes != nil || entry.Webhooks != nil ||
+		len(entry.Grants) != 0 && opts.FixtureClock == nil
+	if configured {
+		if err := entry.NormalizeSource(); err != nil {
+			return LoadedPlugin{}, err
+		}
+	}
+	opts.Providers = entry.Providers
 	if entry.Package == "" {
 		return LoadScriptWithOptions(ctx, name, path, opts)
 	}
@@ -127,15 +169,32 @@ func LoadConfigured(ctx context.Context, name, path string, entry config.Plugin,
 		return LoadedPlugin{}, err
 	}
 	opts.Name, opts.SourcePath = name, path
-	runtime, desc, err := worker.Load(ctx, snapshot, opts, entry.Grants)
+	if len(opts.Providers.HTTP) > 0 && opts.Credential == nil {
+		lookup := opts.LookupEnv
+		if lookup == nil {
+			lookup = os.Getenv
+		}
+		opts.Credential = func(key string) (string, error) { return lookup(key), nil }
+	}
+	grants := entry.RuntimeGrants()
+	runtime, desc, err := worker.Load(ctx, snapshot, opts, grants)
 	if err != nil {
 		return LoadedPlugin{}, err
 	}
-	if err := desc.CheckHost(HostVersion); err != nil {
+	err = desc.CheckHost(HostVersion)
+	if err == nil && configured {
+		err = validatePackageBindings(entry, desc)
+	}
+	if err == nil {
+		err = checkPluginState(ctx, opts, desc)
+	}
+	if err != nil {
 		_ = runtime.Close(context.Background())
 		return LoadedPlugin{}, err
 	}
-	return LoadedPlugin{Path: path, Descriptor: desc, Runtime: runtime}, nil
+	plugin := LoadedPlugin{Path: path, Descriptor: desc, Runtime: runtime, Grants: grants, Providers: entry.Providers}
+	plugin.Descriptor.PackageIdentity = plugin.Spec(entry).PackageIdentity()
+	return plugin, nil
 }
 
 // LoadScript loads a disk script, or the bundled script named by name if path
@@ -162,7 +221,47 @@ func LoadScriptWithOptions(ctx context.Context, name, path string, opts lua.Opti
 	if err != nil {
 		return LoadedPlugin{}, err
 	}
+	if err := checkPluginState(ctx, opts, desc); err != nil {
+		_ = runtime.Close(context.Background())
+		return LoadedPlugin{}, err
+	}
 	return LoadedPlugin{Path: path, Descriptor: desc, Runtime: runtime}, nil
+}
+
+// CheckPluginStates repeats the load-time checks just before publication, while
+// the daemon excludes first writes by the previous generation.
+func CheckPluginStates(ctx context.Context, pluginsDir string, specs map[string]registry.Spec) error {
+	for _, name := range slices.Sorted(maps.Keys(specs)) {
+		spec := specs[name]
+		opts := lua.Options{SourcePath: spec.Path, StateDir: pluginStateDir(pluginsDir, name)}
+		if err := checkPluginState(ctx, opts, spec.Descriptor); err != nil {
+			return &catalog.ScriptError{Name: name, Path: spec.Path, Err: err}
+		}
+	}
+	return nil
+}
+
+func checkPluginState(ctx context.Context, opts lua.Options, desc pluginwire.Descriptor) error {
+	if err := desc.ValidateStateVersion(); err != nil {
+		return err
+	}
+	if opts.MemoryState != nil || opts.StateDir == "" {
+		return nil
+	}
+	// A rollback to a legacy script must also match the instance's stored version.
+	if err := lua.CheckStateVersion(ctx, opts.StateDir, desc.StateVersion); err != nil {
+		// Legacy scripts can be keyed by their filename. The script itself
+		// cannot contain state.json; leave actual state operations unchanged.
+		if desc.APIVersion <= 1 && errors.Is(err, syscall.ENOTDIR) {
+			dir, dirErr := os.Stat(opts.StateDir)
+			source, sourceErr := os.Stat(opts.SourcePath)
+			if dirErr == nil && sourceErr == nil && dir.Mode().IsRegular() && os.SameFile(dir, source) {
+				return nil
+			}
+		}
+		return fmt.Errorf("plugin state in %q: %w", opts.StateDir, err)
+	}
+	return nil
 }
 
 func pluginStateDir(pluginsDir, name string) string {
@@ -279,3 +378,4 @@ func (remoteCatalog) WaitMode(string) (*config.PluginWaitMode, error)       { re
 func (remoteCatalog) WaitModes() []config.PluginWaitModeInfo                { return nil }
 func (remoteCatalog) ActionMode(string) (*config.PluginActionMode, error)   { return nil, nil }
 func (remoteCatalog) ActionModes() []config.PluginActionModeInfo            { return nil }
+func (remoteCatalog) Tool(string) (*config.PluginTool, error)               { return nil, nil }

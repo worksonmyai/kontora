@@ -21,13 +21,16 @@ func (v *vm) describe(t *glua.LTable) (pluginwire.Descriptor, error) {
 	keys := []string{"name", "version", "api_version", "settings", "waits", "channels", "actions", "web_views", "on", "doctor"}
 	api2 := t.RawGetString("api_version") == glua.LNumber(2)
 	if api2 {
-		keys = append(keys, "min_host_version", "required_features", "permissions", "commands", "views", "hooks", "schedules", "subscriptions")
+		keys = append(keys, "min_host_version", "required_features", "state_version", "permissions", "commands", "tools", "views", "hooks", "schedules", "topics", "subscriptions")
 	}
 	d.checkKeys(keys...)
 	desc := pluginwire.Descriptor{
 		Name: d.text("name"), Version: d.text("version"),
 		Settings: []pluginwire.Field{}, ChannelTypes: []pluginwire.ChannelTypeDescriptor{},
 		WaitModes: []pluginwire.WaitModeDescriptor{}, Actions: []pluginwire.ActionDescriptor{}, Capabilities: []string{},
+	}
+	if version := d.bound("state_version"); version != nil {
+		desc.StateVersion = *version
 	}
 	waits := arrayOf[*glua.LTable](&d, "waits")
 	channels := arrayOf[*glua.LTable](&d, "channels")
@@ -68,7 +71,7 @@ func (v *vm) describe(t *glua.LTable) (pluginwire.Descriptor, error) {
 		if err := addTypeName(names, w.Mode); err != nil {
 			return desc, err
 		}
-		v.waits[w.Mode] = portHandler{fn: fn, ports: slices.Clone(w.Ports)}
+		v.waits[w.Mode] = portHandler{fn: fn, ports: slices.Clone(w.Ports), produces: w.Produces, accepts: w.Accepts}
 		desc.WaitModes = append(desc.WaitModes, w)
 	}
 	for _, t := range channels {
@@ -90,7 +93,7 @@ func (v *vm) describe(t *glua.LTable) (pluginwire.Descriptor, error) {
 		if err := addTypeName(names, a.Name); err != nil {
 			return desc, err
 		}
-		v.actions[a.Name] = portHandler{fn: fn, ports: slices.Clone(a.Ports)}
+		v.actions[a.Name] = portHandler{fn: fn, ports: slices.Clone(a.Ports), produces: a.Produces, accepts: a.Accepts}
 		desc.Actions = append(desc.Actions, a)
 	}
 	if on != nil {
@@ -99,7 +102,10 @@ func (v *vm) describe(t *glua.LTable) (pluginwire.Descriptor, error) {
 	if api2 && err == nil {
 		err = v.describePackage(&d, &desc, names)
 	}
-	return desc, err
+	if err != nil {
+		return desc, err
+	}
+	return desc, desc.ValidateStateVersion()
 }
 
 func describeWebViews(ctx context.Context, tables []*glua.LTable) ([]pluginwire.WebViewDescriptor, error) {
@@ -141,6 +147,7 @@ func describeWait(ctx context.Context, t *glua.LTable, api2 bool) (pluginwire.Wa
 		Mode: d.text("mode"), Doc: d.text("doc"),
 		Inputs: d.workflowInputs(api2, "mode", "doc", "ports", "needs", "default_poll", "min_poll", "settings", "probe"),
 		Ports:  stringList(&d, "ports"), Needs: stringList(&d, "needs"),
+		Produces: d.contracts("produces"), Accepts: d.contracts("accepts"),
 		DefaultPoll: d.text("default_poll"), MinPoll: d.text("min_poll"),
 	}
 	probe := field[*glua.LFunction](&d, "probe")
@@ -186,8 +193,9 @@ func describeAction(ctx context.Context, t *glua.LTable, api2 bool) (pluginwire.
 	d := declaration{ctx: ctx, table: t}
 	a := pluginwire.ActionDescriptor{
 		Name: d.text("name"), Doc: d.text("doc"),
-		Inputs: d.workflowInputs(api2, "name", "doc", "ports", "settings", "run"),
-		Ports:  stringList(&d, "ports"),
+		Inputs:   d.workflowInputs(api2, "name", "doc", "ports", "settings", "run"),
+		Ports:    stringList(&d, "ports"),
+		Produces: d.contracts("produces"), Accepts: d.contracts("accepts"),
 	}
 	run := field[*glua.LFunction](&d, "run")
 	if d.err != nil {

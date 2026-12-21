@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "steps": [
+    {
+      "method": "action",
+      "input": { "commit": "0123456789abcdef0123456789abcdef01234567" },
+      "result": { "port": "done", "summary": "0123456789abcdef0123456789abcdef01234567" }
+    }
+  ]
+}

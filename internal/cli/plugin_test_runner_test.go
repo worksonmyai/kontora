@@ -11,10 +11,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func writePackageScript(t *testing.T, script string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "plugin.lua")
+	require.NoError(t, os.WriteFile(path, []byte("local k = require('kontora')\n"+script), 0o600))
+	return path
+}
+
 func runPackageFixture(t *testing.T, script, data string) (string, error) {
 	t.Helper()
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugin.lua"), []byte("local k = require('kontora')\n"+script), 0o600))
+	dir := filepath.Dir(writePackageScript(t, script))
 	file := filepath.Join(t.TempDir(), "steps.json")
 	require.NoError(t, os.WriteFile(file, []byte(data), 0o600))
 	var out bytes.Buffer
@@ -43,6 +49,15 @@ func TestDocumentedPluginPackages(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, []byte(code), 0o600))
 		return path
 	}
+	t.Run("pinned release slots", func(t *testing.T) {
+		const dir = "../../docs/examples/plugins/release-slots"
+		var out bytes.Buffer
+		require.NoError(t, TestPluginDir(t.Context(), &out, dir))
+		require.Equal(t, "tests/reserve.json: OK: release-slots (4 steps)\n", out.String())
+		page, err := renderDevPackage(t.Context(), dir)
+		require.NoError(t, err)
+		require.Contains(t, string(page), "Reserve west")
+	})
 	t.Run("command and view", func(t *testing.T) {
 		data, err := os.ReadFile("../../docs/plugin-development.md")
 		require.NoError(t, err)
@@ -185,6 +200,30 @@ func TestPluginSequenceDelivery(t *testing.T) {
 	out, err = runPackageFixture(t, script, fmt.Sprintf(data, "4s"))
 	require.ErrorContains(t, err, "no matching delivery due")
 	require.Empty(t, out)
+}
+
+func TestPluginSequenceViewEvidence(t *testing.T) {
+	const script = `return k.plugin{name='ci',api_version=2,permissions={'tickets.read','workflows.read'},
+  views={{id='panel',kind='ticket_panel',label='Panel',render=function(i)
+    local g = i.tickets[1].graph_execution
+    assert(g.wait.id=='current' and g.transitions[1].port=='pass')
+    return {components={{type='text',text='approved'}}}
+  end}}}`
+	for _, tc := range []struct{ name, graph, hidden string }{
+		{"public", `{"wait":{"id":"current"},"transitions":[{"port":"pass"}]}`, ""},
+		{"consumer snapshot", `{"wait":{"frozen_bindings":{"ci":{"data":"{}"}}}}`, "frozen_bindings"},
+		{"producer result", `{"transitions":[{"plugin_result":{"data":"{}"}}]}`, "plugin_result"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := runPackageFixture(t, script, `{"version":2,"grants":["tickets.read","workflows.read"],"steps":[
+				{"method":"view","input":{"tickets":[{"id":"ci-1","graph_execution":`+tc.graph+`}]}}]}`)
+			if tc.hidden == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.hidden)
+			}
+		})
+	}
 }
 
 func TestPluginSequenceFailures(t *testing.T) {

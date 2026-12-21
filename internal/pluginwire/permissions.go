@@ -9,11 +9,17 @@ import (
 
 func ValidPermission(permission string) bool {
 	switch permission {
+	case "tickets.note", "tickets.edit", "tickets.relations", "tickets.pause":
+		return true
 	case "tickets.read", "tickets.write", "tickets.run", "runs.read", "workflows.read", "workflows.release", "automations.read", "automations.run", "config.read", "state.read", "state.write", "exec:*":
 		return true
 	}
 	kind, value, _ := strings.Cut(permission, ":")
 	switch kind {
+	case "events.publish", "events.subscribe":
+		return ValidTopic(value)
+	case "provider.http", "provider.exec":
+		return ValidLocalID(value)
 	case "env", "credential":
 		return credentialName.MatchString(value)
 	case "http":

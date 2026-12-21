@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -25,6 +26,7 @@ type GraphScenarioEvent struct {
 	Wait     string             `json:"wait,omitempty"`
 	Port     string             `json:"port,omitempty"`
 	Outputs  *runoutput.Outputs `json:"outputs,omitempty"`
+	Data     json.RawMessage    `json:"data,omitempty"`
 
 	hasOutcomeOrVerdict bool
 	hasExitCode         bool
@@ -71,6 +73,8 @@ func (e *GraphScenarioEvent) UnmarshalJSON(data []byte) error {
 			dest, event.hasWait = &event.Wait, true
 		case "port":
 			dest, event.hasPort = &event.Port, true
+		case "data":
+			dest = &event.Data
 		case "outputs":
 			var raw json.RawMessage
 			if err := dec.Decode(&raw); err != nil {
@@ -96,12 +100,19 @@ func (e *GraphScenarioEvent) UnmarshalJSON(data []byte) error {
 }
 
 type GraphScenarioResult struct {
-	Cursor      string
-	Status      ticket.Status
-	Stop        string // end, paused, waiting, missing input, or rejected
-	Reason      string
-	Transitions []ticket.GraphTransition
-	Bindings    []GraphScenarioBinding
+	Cursor         string
+	Status         ticket.Status
+	Stop           string // end, paused, waiting, missing input, or rejected
+	Reason         string
+	Transitions    []ticket.GraphTransition
+	Bindings       []GraphScenarioBinding
+	PluginBindings []GraphScenarioPluginBinding
+}
+
+type GraphScenarioPluginBinding struct {
+	Node, Name string
+	Source     config.WorkflowBinding
+	Occurrence string
 }
 
 // Offline scenarios can resolve reported commits, but they never inspect a checkout.
@@ -117,13 +128,8 @@ func SimulateGraph(graph *config.WorkflowGraph, events []GraphScenarioEvent) Gra
 	var result GraphScenarioResult
 	var report simulationReport
 	for i := 0; ; i++ {
-		if node := simulationInputNode(a); node != nil {
-			inputs, reason := report.bind(node, a.State.Producer)
-			if reason != "" {
-				a.Status, a.Reason, a.PausedInPlace = ticket.StatusPaused, reason, true
-			} else {
-				result.Bindings = append(result.Bindings, GraphScenarioBinding{Node: node.ID, Inputs: inputs})
-			}
+		if reason := result.bindInputs(a, report); reason != "" {
+			a.Status, a.Reason, a.PausedInPlace = ticket.StatusPaused, reason, true
 		}
 		result.Transitions = append(result.Transitions, a.Edges...)
 		result.Cursor, result.Status, result.Reason = a.Stage, a.Status, a.Reason
@@ -136,9 +142,15 @@ func SimulateGraph(graph *config.WorkflowGraph, events []GraphScenarioEvent) Gra
 			return result
 		case a.PausedInPlace:
 			result.Stop = "paused"
+			// An offline scenario has no ticket to restart.
+			result.Reason = strings.TrimSuffix(a.Reason, "; use workflow-restart")
 			if i < len(events) {
 				result.Stop = "rejected"
-				result.Reason = fmt.Sprintf("event %d: no input expected after pause at node %q", i+1, a.Stage)
+				message := fmt.Sprintf("event %d: no input expected after pause at node %q", i+1, a.Stage)
+				if node, _ := graph.Node(a.Stage); len(node.Bindings) != 0 {
+					message += ": " + result.Reason
+				}
+				result.Reason = message
 			}
 			return result
 		case a.Next == nil && a.Wait == nil && a.Condition == nil:
@@ -164,15 +176,25 @@ func SimulateGraph(graph *config.WorkflowGraph, events []GraphScenarioEvent) Gra
 	}
 }
 
-func simulationInputNode(a GraphAdvance) *config.WorkflowNode {
-	node := a.Next
-	if node == nil {
-		node = a.Wait
+func (r *GraphScenarioResult) bindInputs(a GraphAdvance, report simulationReport) string {
+	node := cmp.Or(a.Next, a.Wait)
+	if node == nil || a.PausedInPlace {
+		return ""
 	}
-	if node == nil || len(node.Inputs) == 0 {
-		return nil
+	if len(node.Inputs) != 0 {
+		inputs, reason := report.bind(node, a.State.Producer)
+		if reason != "" {
+			return reason
+		}
+		r.Bindings = append(r.Bindings, GraphScenarioBinding{Node: node.ID, Inputs: inputs})
 	}
-	return node
+	for _, name := range slices.Sorted(maps.Keys(a.State.FrozenBindings)) {
+		producer := a.State.FrozenBindings[name]
+		r.PluginBindings = append(r.PluginBindings, GraphScenarioPluginBinding{
+			Node: node.ID, Name: name, Source: node.Bindings[name], Occurrence: cmp.Or(producer.InvocationID, producer.WaitID),
+		})
+	}
+	return ""
 }
 
 func simulationInvocation(s *ticket.GraphState) string {
@@ -229,6 +251,9 @@ func simulationStep(graph *config.WorkflowGraph, a GraphAdvance, event GraphScen
 		return a.pause("port is only valid at an action")
 	}
 	if a.Condition != nil {
+		if event.Data != nil {
+			return a.pause("data requires an action or a plugin wait")
+		}
 		if event.ExitCode == nil || hasOutcomeOrVerdict || hasWait {
 			return a.pause("command condition requires exit_code without outcome, verdict, or wait")
 		}
@@ -244,7 +269,7 @@ func simulationStep(graph *config.WorkflowGraph, a GraphAdvance, event GraphScen
 	}
 	completion := &GraphCompletion{
 		NodeID: a.Stage, VisitID: s.VisitID, InvocationID: simulationInvocation(s),
-		Outcome: event.Outcome, Verdict: event.Verdict, Port: event.Port,
+		Outcome: event.Outcome, Verdict: event.Verdict, Port: event.Port, Data: event.Data,
 	}
 	if event.ExitCode != nil {
 		completion.ExitCode = *event.ExitCode
@@ -283,8 +308,9 @@ func simulationWaitStep(graph *config.WorkflowGraph, a GraphAdvance, event Graph
 	state.Wait = &ticket.WorkflowWait{
 		ID: fmt.Sprintf("wait-%d", state.Revision), ExecutionID: state.ExecutionID,
 		NodeID: a.Stage, VisitID: state.VisitID, Kind: a.Wait.Mode, Environment: a.Wait.Environment,
+		FrozenBindings: state.FrozenBindings,
 	}
-	next := trimSimulationHistory(ReleaseGraphWait(graph, a.Stage, &state, event.Wait))
+	next := trimSimulationHistory(ReleaseGraphWaitWithData(graph, a.Stage, &state, event.Wait, event.Data))
 	if !next.Rejected && len(next.Edges) != 0 {
 		next.Edges[0].Outputs = event.Outputs.Clone()
 	}
@@ -401,14 +427,14 @@ func PreflightGraph(graph *config.WorkflowGraph, catalog config.Catalog, limit i
 		if a.Next == nil && a.Wait == nil && a.Condition == nil {
 			return
 		}
-		if node := simulationInputNode(a); node != nil && node.PreviousInput() != "" {
-			producer := a.State.Producer
-			if reason := preflightInputWarning(graph, node, producer); reason != "" {
+		if a.Next != nil || a.Wait != nil {
+			node, _ := graph.Node(a.Stage)
+			if reason := preflightInputWarning(graph, node, a.State); reason != "" {
 				key := [3]string{a.Stage, reason, ""}
 				if !reported[key] {
 					reported[key] = true
 					result.Diagnostics = append(result.Diagnostics, GraphPreflightDiagnostic{
-						Node: a.Stage, Warning: true, Reason: reason, Producer: producer,
+						Node: a.Stage, Warning: true, Reason: reason, Producer: a.State.Producer,
 						path: &preflightPath{parent: parent, edges: a.Edges},
 					})
 				}
@@ -432,7 +458,8 @@ func PreflightGraph(graph *config.WorkflowGraph, catalog config.Catalog, limit i
 		}
 		queue = append(queue, cursor{a, path, hasCheckout})
 	}
-	record(trimSimulationHistory(simulationEntry(graph)), nil, false)
+	routes := preflightRoutes(graph)
+	record(trimSimulationHistory(simulationEntry(routes)), nil, false)
 	var codesByCheck map[string][]int
 	if len(queue) > 0 {
 		codesByCheck = representativeCheckCodes(graph)
@@ -446,7 +473,7 @@ func PreflightGraph(graph *config.WorkflowGraph, catalog config.Catalog, limit i
 				result.Inconclusive = true
 				return result
 			}
-			record(simulationStep(graph, current.advance, event), current.path, current.hasCheckout)
+			record(simulationStep(routes, current.advance, event), current.path, current.hasCheckout)
 		}
 	}
 	if graph != nil {
@@ -466,7 +493,41 @@ func PreflightGraph(graph *config.WorkflowGraph, catalog config.Catalog, limit i
 	return result
 }
 
-func preflightInputWarning(graph *config.WorkflowGraph, node *config.WorkflowNode, producer *ticket.GraphResult) string {
+// Preflight has no payloads. Keep each producer's latest port in PluginResults
+// and check it at the consumer without asking the interpreter to freeze data.
+func preflightRoutes(graph *config.WorkflowGraph) *config.WorkflowGraph {
+	if graph == nil || !slices.ContainsFunc(graph.Nodes, func(n config.WorkflowNode) bool { return len(n.Produces)+len(n.Bindings) != 0 }) {
+		return graph
+	}
+	sources := make(map[string]bool)
+	for _, node := range graph.Nodes {
+		for _, binding := range node.Bindings {
+			sources[binding.Node] = true
+		}
+	}
+	routes := *graph
+	routes.Nodes = slices.Clone(graph.Nodes)
+	for i := range routes.Nodes {
+		node := &routes.Nodes[i]
+		node.Bindings, node.Accepts = nil, nil
+		if !sources[node.ID] {
+			node.Produces = nil // Unused ports must not multiply the number of paths.
+		}
+	}
+	return &routes
+}
+
+func preflightInputWarning(graph *config.WorkflowGraph, node config.WorkflowNode, state *ticket.GraphState) string {
+	for _, name := range slices.Sorted(maps.Keys(node.Bindings)) {
+		source := node.Bindings[name]
+		if result, ok := state.PluginResults[source.Node]; !ok || result.Port != source.Port {
+			return fmt.Sprintf("binding %q requires data from node %q port %q on this path", name, source.Node, source.Port)
+		}
+	}
+	if node.PreviousInput() == "" {
+		return ""
+	}
+	producer := state.Producer
 	if producer == nil {
 		return fmt.Sprintf("%s requires a preceding executable", node.PreviousInput())
 	}
@@ -505,8 +566,8 @@ func (p *preflightPath) transitions() []ticket.GraphTransition {
 	return path
 }
 
-// Only the cursor, loop counters, and any result crossing a declared wait
-// can change future routing. Ignore synthetic identities and revisions.
+// Ignore synthetic identities and revisions. The latest producer ports
+// determine which bindings remain available after paths converge.
 func preflightCursorKey(a GraphAdvance) string {
 	var key strings.Builder
 	fmt.Fprintf(&key, "%q", a.Stage)
@@ -517,6 +578,9 @@ func preflightCursorKey(a GraphAdvance) string {
 	}
 	if r := a.State.LastResult; r != nil {
 		fmt.Fprintf(&key, " result:%q:%q:%q:%d", r.NodeID, r.Outcome, r.Verdict, *r.ExitCode)
+	}
+	for _, id := range slices.Sorted(maps.Keys(a.State.PluginResults)) {
+		fmt.Fprintf(&key, " plugin:%q:%q", id, a.State.PluginResults[id].Port)
 	}
 	return key.String()
 }

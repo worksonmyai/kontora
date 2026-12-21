@@ -31,9 +31,10 @@ type expectation struct {
 }
 
 type outcome struct {
-	http httpResult
-	exec lua.ExecResult
-	host json.RawMessage
+	http       httpResult
+	exec       lua.ExecResult
+	host       json.RawMessage
+	acceptance pluginwire.EventAcceptance
 }
 
 func parseExpectations(raw json.RawMessage, version, offset int) ([]expectation, error) {
@@ -71,51 +72,31 @@ func parseExpectation(raw json.RawMessage, version, index int) (expectation, err
 		specs = packageOperations
 	}
 	spec, known := specs[e.Op]
-	permission, mutation := pluginwire.ResourcePermissions(e.Op)
-	if !known && permission == "" {
+	def, resource := pluginwire.LookupResource(e.Op)
+	if !known && !resource {
 		return expectation{}, errors.New("op must name a supported operation")
 	}
 	if (e.Result == nil) == (e.Error == nil) {
 		return expectation{}, fmt.Errorf("%s requires exactly one of result or error", e.Op)
 	}
-	req, err := decodeShape(e.Request)
+	object, err := e.requestObject(version, index)
 	if err != nil {
-		return expectation{}, fmt.Errorf("%s request must be an object", e.Op)
-	}
-	object, ok := req.(map[string]any)
-	if !ok {
-		return expectation{}, fmt.Errorf("%s request must be a JSON object", e.Op)
-	}
-	if e.Op == "tickets.create" {
-		_, wrapped := object["request"]
-		if wrapped && version == 2 {
-			return expectation{}, errors.New(`tickets.create request: unknown field "request": give ticket fields directly`)
-		}
-		if _, supplied := object["request_id"]; !wrapped && !supplied {
-			object["request_id"] = ticketRequestID(index)
-			e.Request, err = json.Marshal(object)
-			if err != nil {
-				return expectation{}, err
-			}
-		}
+		return expectation{}, fmt.Errorf("%s request: %w", e.Op, err)
 	}
 	// Single-call fixtures also accept package writes with a top-level request ID.
 	_, hasID := object["request_id"]
-	if !known || mutation && hasID {
-		err = lua.ValidateResourceRequest(e.Op, e.Request)
-		if err == nil && mutation {
-			_, err = pluginwire.DecodeResourceWrite(e.Op, e.Request)
-		}
+	if !known || def.Mutation && hasID {
+		err = e.validateResourceRequest(def, version)
 		spec.result = resourceResult
 	} else {
-		err = validateFields(req, spec.request...)
+		err = e.validateHostRequest(object, spec.request, version)
 	}
 	if err != nil {
 		return expectation{}, fmt.Errorf("%s request: %w", e.Op, err)
 	}
-	expected := expectation{op: e.Op, request: req}
+	expected := expectation{op: e.Op, request: object}
 	if e.Error != nil {
-		if permission != "" && hasKind(e.Error, '{') {
+		if (resource || e.Op == "events.emit") && hasKind(e.Error, '{') {
 			expected.err, err = parseResourceError(e.Error)
 			if err != nil {
 				return expectation{}, fmt.Errorf("%s error: %w", e.Op, err)
@@ -136,10 +117,69 @@ func parseExpectation(raw json.RawMessage, version, index int) (expectation, err
 		return expected, nil
 	}
 	expected.result, err = spec.result(e.Result)
+	if err == nil && version == 2 && resource {
+		err = def.ValidateResponse(e.Result)
+	}
 	if err != nil {
 		return expectation{}, fmt.Errorf("%s result: %w", e.Op, err)
 	}
 	return expected, nil
+}
+
+func (e *entry) requestObject(version, index int) (map[string]any, error) {
+	req, err := decodeShape(e.Request)
+	object, ok := req.(map[string]any)
+	if err != nil || !ok {
+		return nil, errors.New("must be a JSON object")
+	}
+	if e.Op == "tickets.create" {
+		_, wrapped := object["request"]
+		if wrapped && version == 2 {
+			return nil, errors.New(`unknown field "request": give ticket fields directly`)
+		}
+		if _, supplied := object["request_id"]; !wrapped && !supplied {
+			object["request_id"] = ticketRequestID(index)
+			e.Request, err = json.Marshal(object)
+		}
+	}
+	return object, err
+}
+
+func (e entry) validateHostRequest(object map[string]any, fields []field, version int) error {
+	if version == 2 {
+		switch e.Op {
+		case "events.emit":
+			var req pluginwire.EmitRequest
+			if err := jsonv2.Unmarshal(e.Request, &req, jsonv2.RejectUnknownMembers(true)); err != nil {
+				return err
+			}
+			return req.Validate()
+		case "http.request":
+			if _, named := object["provider"]; named {
+				fields = []field{required("provider", is[string]), required("path", is[string]), required("method", is[string]), required("headers", envObject), required("body", is[string])}
+			}
+		case "exec":
+			if _, named := object["profile"]; named {
+				fields = []field{required("profile", is[string]), required("args", listOf[string])}
+			}
+		}
+	}
+	return validateFields(object, fields...)
+}
+
+func (e entry) validateResourceRequest(def pluginwire.ResourceDefinition, version int) error {
+	if err := lua.ValidateResourceRequest(e.Op, e.Request); err != nil {
+		return err
+	}
+	if def.Mutation {
+		if _, err := pluginwire.DecodeResourceWrite(e.Op, e.Request); err != nil {
+			return err
+		}
+	}
+	if version == 2 {
+		return def.ValidateRequest(e.Request)
+	}
+	return nil
 }
 
 func (f *Fixture) match(op string, request any) (outcome, error) {
@@ -210,12 +250,10 @@ var operations = map[string]operation{
 	}, objectResult},
 }
 
-// Other API 2 calls use the resource request and result directly.
 var packageOperations = map[string]operation{
+	"events.emit":  {result: parseEventAcceptance},
 	"http.request": operations["http.request"],
 	"exec":         operations["exec"],
-	"tickets.get":  operations["tickets.get"],
-	"tickets.list": {[]field{{name: "include_hidden", optional: true, valid: is[bool]}}, listResult},
 }
 
 type field struct {

@@ -192,6 +192,69 @@ func TestLoadScripts(t *testing.T) {
 	}
 }
 
+func TestConfiguredProviderBindings(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ci.lua")
+	const source = `local k = require('kontora')
+return k.plugin{name='ci', api_version=2, permissions={'provider.exec:checks'},
+  doctor=function()
+    local r = k.exec{profile='checks',args={'inspect','owner/repo'}}
+    return {{level='ok',name='Checks',detail=r.stdout}}
+  end}`
+	require.NoError(t, os.WriteFile(path, []byte(source), 0o600))
+	const binding = `exec: {checks: {binary: /opt/checks, args: [[inspect, "{repo}"]], env: {MODE: quiet}}}`
+	for _, tc := range []struct{ name, policy, wantErr string }{
+		{"missing", "", "no provider binding for provider.exec:checks"},
+		{"wrong name", strings.Replace(binding, "checks:", "other:", 1), "no provider binding for provider.exec:checks"},
+		{"extra", binding + ", http: {ci: {origin: https://ci.example.org, methods: [GET]}}", `unrequested HTTP provider "ci"`},
+		{"matching", binding, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := fmt.Sprintf("agents: {claude: {binary: claude}}\nplugins_dir: %q\nplugins: {demo: {package: ci.lua, providers: {%s}}}\n", dir, tc.policy)
+			cfg, err := LoadReader(strings.NewReader(input))
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				var failure *catalog.ScriptError
+				require.ErrorAs(t, err, &failure)
+				require.Equal(t, "demo", failure.Name)
+				return
+			}
+			require.NoError(t, err)
+			entry := cfg.Plugins["demo"]
+			require.Empty(t, entry.Grants)
+			plugin, err := LoadConfigured(t.Context(), "demo", path, entry, lua.Options{
+				Exec: func(_ context.Context, req lua.ExecRequest) (lua.ExecResult, error) {
+					if strings.Join(req.Args, " ") != "/opt/checks inspect owner/repo" || req.Env["MODE"] != "quiet" {
+						return lua.ExecResult{}, fmt.Errorf("unexpected executable profile")
+					}
+					return lua.ExecResult{Stdout: "ready"}, nil
+				},
+			})
+			require.NoError(t, err)
+			defer plugin.Runtime.Close(context.Background())
+			require.NotEmpty(t, plugin.Descriptor.PackageIdentity)
+			require.Equal(t, plugin.Spec(entry).PackageIdentity(), plugin.Descriptor.PackageIdentity)
+			entry.Providers.Exec["checks"].Env["MODE"] = "edited"
+			replacement, err := LoadConfigured(t.Context(), "demo", path, entry, lua.Options{})
+			require.NoError(t, err)
+			require.NoError(t, replacement.Runtime.Close(t.Context()))
+			require.NotEqual(t, plugin.Descriptor.PackageIdentity, replacement.Descriptor.PackageIdentity)
+			require.Equal(t, []string{"provider.exec:checks"}, plugin.Grants)
+			require.Equal(t, "quiet", plugin.Providers.Exec["checks"].Env["MODE"])
+			rows, err := plugin.Runtime.Doctor(t.Context(), pluginwire.PluginContext{})
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			require.Equal(t, "ready", rows[0].Detail)
+		})
+	}
+	entry := config.Plugin{Package: path, Grants: []string{"provider.exec:checks"}}
+	_, err := LoadConfigured(t.Context(), "demo", path, entry, lua.Options{})
+	require.ErrorContains(t, err, "bind named providers")
+	local, err := LoadConfigured(t.Context(), "", path, config.Plugin{Package: path}, lua.Options{})
+	require.NoError(t, err, "offline author tools can inspect an unbound package")
+	require.NoError(t, local.Runtime.Close(t.Context()))
+}
+
 func TestLoadPluginWebViews(t *testing.T) {
 	dir := t.TempDir()
 	const source = `return require('kontora').plugin {

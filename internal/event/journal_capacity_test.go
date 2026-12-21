@@ -51,6 +51,8 @@ func TestJournalPendingCapacity(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, finish)
 	require.ErrorIs(t, j.Record([]Delivery{journalDelivery("during-reload")}), ErrDeliveryCapacity)
+	_, err = j.Admit("publisher", "request", "hash", []Delivery{journalDelivery("during-reload")})
+	require.ErrorIs(t, err, ErrDeliveryCapacity)
 	require.ErrorIs(t, j.Redeliver(failed.Route, failed.Event.ID), ErrDeliveryCapacity)
 	require.NoError(t, finish(false))
 	require.ErrorIs(t, j.Record([]Delivery{journalDelivery("extra")}), ErrDeliveryCapacity)

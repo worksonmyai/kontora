@@ -71,7 +71,7 @@ kontora plugin schema --lua ./flags
 
 `check` and `describe` evaluate the entry point, not the handlers. For a single API 2 file, pass `package:./flags.lua` to `check`, `describe` or `call`. A bare script path selects the legacy runtime **before** Lua runs. `schema` and `test` always use the package worker. In YAML use `package: flags.lua`, not the CLI prefix. [Enable the example](plugins.md#install-an-api-2-package) with the three grants above.
 
-Keep `plugin.lua` at the package root. Put optional modules under `lib/` and test data under `tests/`. The worker compiles every Lua module under `lib/` before activation. A syntax error rejects the package even if no callback has imported that module yet. `require("ci.client")` runs `lib/ci/client.lua` from the same package snapshot on first use. There is no system module search. Cyclic imports fail. Only `plugin.lua`, `lib/**/*.lua` and files under `tests/` belong in the package, including when developing locally. Keep the archive, editor files and generated definitions outside it.
+Keep `plugin.lua` at the package root. Put optional modules under `lib/` and test data under `tests/`. The worker compiles every Lua module under `lib/` before activation. A syntax error rejects the package even if no callback has imported that module yet. `require("ci.client")` runs `lib/ci/client.lua` from the same package snapshot on first use. There is no system module search. Cyclic imports fail. Besides `plugin.lua`, `lib/**/*.lua` and files under `tests/`, a source directory can contain [pinned libraries](#preview-a-package-with-local-libraries) under `deps/` and `dependencies.json`. Keep the archive, editor files and generated definitions outside it.
 
 The limit is 256 files totaling 4 MiB. Relative names are at most 100 bytes. Start each path segment with an ASCII letter, digit or underscore; later characters can also include `.` and `-`. Avoid symlinks, parent traversal and duplicate paths, including names differing only in case. Test data counts toward the limit and the digest. Never include real credentials.
 
@@ -108,6 +108,21 @@ kontora plugin test ./flags ./flags/tests/panel.json
 
 Expect `OK: flags (2 steps)`. Each callback runs in a fresh worker. The panel sees `watch` because the fixture shares state across steps. The Lua form names the local command `set`. The expected response uses `flags/set` because the fixture qualifies commands with the package name. On a daemon the config key sets that prefix. See [fixture operations](plugin-fixture-operations.md#callback-sequences) for host calls and error cases.
 
+### Preview a package with local libraries
+
+From the repository root, try the [release slots example](examples/plugins/release-slots/plugin.lua). It reserves a window in local plugin state. It cannot deploy anything.
+
+```sh
+kontora plugin test docs/examples/plugins/release-slots
+kontora plugin dev docs/examples/plugins/release-slots
+```
+
+Open the printed loopback address. Each fixture supplies its own tickets, provider responses, clock and state. Without fixtures the preview tries a sample board. The preview shows read-only results, not a live daemon. Edit the package, then refresh the page. A failed reload keeps the last successful page. Stop with Ctrl+C.
+
+The [manifest](examples/plugins/release-slots/dependencies.json) maps `lib/slots.lua` to the reviewed source `deps/slots.lua` and its SHA-256. To share a library, copy it into each source tree under `deps/`. Set `libraries` in `dependencies.json` to an object keyed by the destination `lib/` path. Each value needs `path` and `sha256`. Use `shasum -a 256 deps/slots.lua` from the package directory to check the file. After a change, review the new source before updating the pin.
+
+Do not also create the destination file. Loading and packing resolve the library in memory. An unlisted source or a wrong digest prevents both operations. The archive includes the manifest and the resolved `lib/` files, not `deps/`. Verification and activation recheck the library digests. Nothing downloads modules or imports code from another instance.
+
 ## Start a script
 
 ```sh
@@ -116,7 +131,9 @@ kontora plugin check ./my-ci.lua
 kontora plugin describe ./my-ci.lua
 ```
 
-`new` creates a legacy script and defaults to the wait template. Use `--channel` for a notification template or `--action` for an action template. The parent directory must exist. `new` refuses to overwrite an existing file. `check` loads the script, validates its descriptor, and warns about `min_poll` values below `10s`. `describe` prints the descriptor as JSON. Both commands execute the script's top level without calling handlers.
+`kontora plugin new --package DIR --template action` creates an API 2 package with a fixture. Run `kontora plugin test DIR` to check all JSON fixtures under `tests/` in path order. Each file starts with fresh state. An empty suite fails. `kontora plugin lint DIR` checks one package offline. `kontora plugin diff OLD NEW` compares declarations before an upgrade. Neither command can verify live provider access.
+
+Without `--package`, `new` creates a legacy script and defaults to the wait template. Use `--channel` for a notification template or `--action` for an action template. The parent directory must exist. `new` refuses to overwrite an existing file. `check` loads the script, validates its descriptor, and warns about `min_poll` values below `10s`. `describe` prints the descriptor as JSON. Both commands execute the script's top level without calling handlers.
 
 For the installed binary's authoring guide and starter examples, run `kontora skills show plugins 'Develop a plugin'`.
 
@@ -160,7 +177,10 @@ return k.plugin {
 | `required_features` | API 2. List of features the host must support. |
 | `permissions` | API 2. List of [requested host permissions](#api-2-permissions-and-resources). |
 | `commands`, `views` | API 2. Lists of [interactive commands and read-only views](#add-commands-and-views). |
+| `tools` | API 2. [Read-only callbacks for Pi stages](#explain-accepted-evidence). |
+| `state_version` | API 2. Positive integer for [versioned state](#store-state). Omit for the legacy format. |
 | `subscriptions`, `hooks`, `schedules` | API 2. Lists of [event handlers, synchronous decisions and scheduled callbacks](#choose-a-background-callback-or-hook). |
+| `topics` | API 2. Map each [topic name](#publish-a-topic) to a version and public fields. |
 
 Use nonempty names without `/` for wait `mode`, channel `type`, and action `name`. Names must be unique across all three lists. If you configure this script under `plugins.ci`, the mode is `ci/build` even though the script declares `name = "my-ci"`.
 
@@ -168,7 +188,7 @@ API 2 uses one namespace for these names and the IDs of commands, views, hooks, 
 
 Both numbered APIs include `api_version` in plugin context. `version` names your release; `kontora_version` identifies the host. Neither is the package SHA-256 or the running instance's `active_runtime.install_id`.
 
-For optional features, check `k.features.views` or another feature in a callback. The feature table is available after declaration, not while building the descriptor. Supported names are `actions`, `channels`, `commands`, `durable_events`, `events`, `hooks`, `permissions`, `schedules`, `views`, `waits` and `workflow_inputs`. A feature is not a grant. Unknown required features prevent loading.
+For optional features, check `k.features.views` or another feature in a callback. The feature table is available after declaration, not while building the descriptor. Supported names are `actions`, `channels`, `commands`, `durable_events`, `events`, `hooks`, `permissions`, `plugin_events`, `plugin_tools`, `providers`, `schedules`, `state_store`, `view_controls`, `views`, `waits`, `workflow_bindings` and `workflow_inputs`. A feature is not a grant. Unknown required features prevent loading.
 
 ### Settings fields
 
@@ -239,9 +259,19 @@ Return `{ components = ... }`. For an empty view use `k.json.array({})` as the l
 | `link` | An absolute HTTPS `url` without credentials or a query string. |
 | `button`, `form` | A `command` listed by this view. The host collects arguments and confirmation. |
 
-A ticket command uses the control's `ticket`, then the nearest ancestor's `ticket`, then the requested detail ticket. In a queue, the selected ID must appear in a `ticket_list` and match any fixed target. Board commands ignore ticket IDs. Only the host adds `target_revisions` to the response.
+A ticket command uses the control's `ticket`, then the nearest ancestor's `ticket`, then the requested detail ticket. For a standalone queue control, the selected ID must appear in a `ticket_list` and match any fixed target. Board commands ignore ticket IDs. Only the host adds `target_revisions` to the response.
 
 Use `children` for nesting. Stay within four component levels, 256 components, 4 KiB per string and 256 KiB for the model. The older `web_views` key below has a separate, fixed schema.
+
+### Add row actions
+
+Add `view_controls` to the package's `required_features` and set `features = { 'view_controls' }` on each view that uses the extension. Supported kinds are `page`, `queue`, `ticket_panel`, `ticket_tab` and `workflow_evidence`.
+
+- A `table` can set `searchable = true`, `sortable = true` and `page_size` from 1 to 200. Clients search, sort and page through the same snapshot. Use `chart` with `columns` and `rows` for data that clients can display as a table.
+- Put `button` or `form` controls in `table.actions`. Each needs a one-based `row` in the original table, a snapshot `ticket` and a ticket `command`. A row action does not use the queue selection. Do not nest controls within it.
+- On a control, set `preset` to lock public string, integer or boolean arguments. Set `choices` to offer nonempty lists of strings for other public string fields. The selected values must match the command schema. Use `disabled_reason` to explain why an action is unavailable.
+
+The [example](examples/plugins/release-slots/plugin.lua) offers two region presets for the same ticket and command. The clients and daemon check the inspected control again before dispatch. Direct commands can still run outside a view. Check business rules in `run` before applying any effect.
 
 ### Add a Human review queue
 
@@ -355,8 +385,12 @@ The [Forge CI entry point](examples/plugins/forge-ci/plugin.lua) combines a wait
 plugins:
   forge:
     package: dev/forge-ci
+    providers:
+      http:
+        ci:
+          origin: http://127.0.0.1:8081
+          methods: [GET]
     grants:
-      - http:http://127.0.0.1:8081
       - state.read
       - state.write
       - tickets.read
@@ -364,7 +398,7 @@ plugins:
       - runs.read
 ```
 
-Use the node above with `mode: forge/checks` and `inputs: [delivery.commit]`. This example uses a different response format from the short probe above. Serve `GET /checks/SHA` at the loopback origin with a response such as `{"name":"compile","status":"failed","url":"https://example.org/build/1"}`. The other statuses are `pending` and `passed`. To change origins, edit `origin` in `plugin.lua` before packing and update the grant. `with.endpoint` can set a base path but cannot grant another origin.
+Use the node above with `mode: forge/checks` and `inputs: [delivery.commit]`. This example uses a different response format from the short probe above. Serve `GET /checks/SHA` at the loopback origin with a response such as `{"name":"compile","status":"failed","url":"https://example.org/build/1"}`. The other statuses are `pending` and `passed`. To change origins, update `providers.http.ci.origin` and reload the config. For an authenticated provider, add `credential: CI_TOKEN` next to `methods`. Set the token in the daemon environment. The archive stays the same.
 
 The card badge, ticket panel and failed-checks queue read cached state. `forge/refresh` queries the active wait's frozen commit or a saved CI report and updates the display cache. It neither takes a workflow port nor replaces accepted outputs. A live result can therefore differ from the saved evidence.
 
@@ -374,6 +408,120 @@ To test the installed example from a source checkout, run `make test-browser-ins
 env -u KONTORA_TICKETS_DIR -u TICKETS_DIR KONTORA_TEST_BROWSER=1 PLAYWRIGHT_BROWSERS_PATH="${XDG_CACHE_HOME:-$HOME/.cache}/kontora-playwright" go test ./internal/daemon -run '^TestForge(CI|Clients)$' -count=1
 ```
 
+### Pass results between plugins
+
+The release example adds [approval](examples/plugins/approval/plugin.lua) and [deployment](examples/plugins/release/plugin.lua) to Forge CI. The deployment action needs both the original check and the decision for that commit. It never queries the live check or reads another package's state.
+
+Use the API 2 feature `workflow_bindings` for these results. Keep `inputs` for built-in values such as `delivery.commit` and `outputs` for delivery reports.
+
+1. Declare the output port in Lua, for example `produces = { pass = checks }`. Forge CI returns `data = { commit = check.sha, check = check.name, url = check.url }` on `pass`.
+2. Declare each required binding in the consumer, for example `accepts = { checks = checks }`. Both packages define `checks` with the same positive integer `version` and [fields](#settings-fields). Do not include sensitive fields or credentials.
+3. In YAML, bind each name to a node and port. The consumer reads the object directly, for example `input.bindings.checks.commit`. Keep each result within 32 KiB and all bindings for one consumer within 64 KiB.
+
+Kontora checks that every path to the consumer passes through the declared producer port, including paths from a restart node. Kontora saves the results in the ticket and freezes each selection at the consumer's entry. Retries and daemon restarts keep those selections. A manual release cannot provide `data`. If a required result is missing, Kontora pauses before calling the consumer. It never substitutes a decision from a previous loop.
+
+Upgrade the daemon and CLI before adding `bindings`. The graph fingerprint includes the bindings, contracts and identities of participating packages. Finish active workflows before replacing those packages.
+
+#### Configure a simulated release
+
+Run the three packages offline from a source checkout. The fixtures supply the clock, workflow snapshots and HTTP responses.
+
+```sh
+kontora plugin test docs/examples/plugins/forge-ci
+kontora plugin test docs/examples/plugins/approval
+kontora plugin test docs/examples/plugins/release
+```
+
+For a scratch board, copy all three directories from `docs/examples/plugins/` to `dev/` under `plugins_dir`. Use the [Forge CI response format](#try-the-forge-ci-package) with `"status":"passed"`. Point `deploy` at a fake provider only. The example uses an agent to report the current commit without pushing it.
+
+```yaml
+plugins:
+  forge:
+    package: dev/forge-ci
+    grants: [state.read, state.write, tickets.read, workflows.read, runs.read]
+    providers:
+      http:
+        ci: {origin: "http://127.0.0.1:8081", methods: [GET]}
+  approval:
+    package: dev/approval
+    grants: [state.read, state.write, workflows.read]
+  release:
+    package: dev/release
+    providers:
+      http:
+        deploy: {origin: "http://127.0.0.1:8082", methods: [POST]}
+agents:
+  claude: {binary: claude}
+stages:
+  report:
+    prompt: |
+      Report HEAD in outputs.commit.sha and its subject in outputs.commit.subject.
+      Do not edit files, commit or push.
+    timeout: 5m
+pipelines:
+  release:
+    version: 2
+    entry: report
+    nodes:
+      - {id: report, type: agent, stage: report, agent: claude}
+      - {id: ci, type: wait, mode: forge/checks, inputs: [delivery.commit], timeout: 1h}
+      - id: approve
+        type: wait
+        mode: approval/approve
+        timeout: 1h
+        bindings:
+          checks: {node: ci, port: pass}
+      - id: deploy
+        type: action
+        mode: release/deploy
+        bindings:
+          checks: {node: ci, port: pass}
+          approval: {node: approve, port: approved}
+      - {id: review, type: end, status: human_review}
+      - {id: stop, type: end, status: paused}
+    edges:
+      - {from: {node: report, port: complete}, to: ci}
+      - {from: {node: report, port: failed}, to: stop}
+      - {from: {node: ci, port: pass}, to: approve}
+      - {from: {node: ci, port: fail}, to: stop}
+      - {from: {node: ci, port: timeout}, to: stop}
+      - {from: {node: approve, port: approved}, to: deploy}
+      - {from: {node: approve, port: timeout}, to: stop}
+      - {from: {node: deploy, port: done}, to: review}
+```
+
+After the first `approval/approve` probe, inspect the wait ID and the full commit SHA in its summary. Replace `TICKET_ID`, `WAIT_ID` and `SHA` below:
+
+```sh
+kontora view --json TICKET_ID | jq '.graph_execution.wait | {id, kind, probe_summary}'
+kontora plugin run approval/approve-release --ticket TICKET_ID --args '{"wait_id":"WAIT_ID","commit":"SHA"}'
+```
+
+Review the prompt. To approve, repeat the command with the confirmation and revision flags it prints. If the ticket changed, inspect it again. The command records approval for one hour. Only the next successful probe can publish the decision on `approved`.
+
+The action checks the commit, approval expiry and operation IDs before sending `POST /deploy`. The JSON body contains `commit`, `checks`, `approval` and `operation`. The action sends `execution_id:visit_id` as both `operation` and the `Idempotency-Key` header. The fake provider must record one deployment per key and return a 2xx response for an identical retry. If the response goes missing, inspect the provider before retrying. See the [retry fixture](examples/plugins/release/tests/deploy.json).
+
+### Explain accepted evidence
+
+A [Pi stage](configuration.md#read-only-pi-tools) can ask what the workflow accepted, even if a later refresh changed the provider's report. Add `plugin_tools` to `required_features`. In [Forge CI](examples/plugins/forge-ci/plugin.lua), `passed` is the same versioned contract that `checks` declares for `pass`:
+
+```lua
+tools = {{
+  id = 'explain', label = 'Explain CI', description = 'Show the accepted check and commit.',
+  fields = {{ name = 'detail', type = 'bool' }}, snapshot = passed,
+  run = function(input)
+    local check = input.snapshot
+    local text = check.check .. ' passed for commit ' .. check.commit
+    if input.args.detail then return text .. ' ' .. check.url end
+    return text
+  end,
+}},
+```
+
+Use public `string`, `int` or `bool` arguments without defaults. `run` receives only `snapshot` and `args`. Return nonblank plain text. Both arguments and output have an 8 KiB limit. The daemon allows three seconds per call and 32 calls per invocation across all selected tools.
+
+Do not call the host, even for logging, settings, state, time or credentials. Other callbacks' grants do not apply. Test with [synthetic evidence](examples/plugins/forge-ci/tests/explain.json) before enabling the tool.
+
 ### Poll a wait mode
 
 | Wait key | Value |
@@ -382,6 +530,7 @@ env -u KONTORA_TICKETS_DIR -u TICKETS_DIR KONTORA_TEST_BROWSER=1 PLAYWRIGHT_BROW
 | `doc` | Optional description string. |
 | `ports` | List of outcome names. Names must be nonempty and unique. `released` and `timeout` are reserved. Each declared port and the daemon's `timeout` port need one graph edge. |
 | `inputs` | API 2. Supported [workflow inputs](#bind-workflow-inputs-and-publish-outputs). |
+| `produces`, `accepts` | API 2. [Result contracts](#pass-results-between-plugins) by port and binding name, respectively. |
 | `needs` | Legacy scripts only. Optional list containing `worktree`, `commit`, or both. `worktree` requires a ticket worktree. `commit` also freezes the repository and HEAD commit at wait entry. |
 | `default_poll` | Required positive duration string, at least `min_poll`. |
 | `min_poll` | Nonnegative duration string. Defaults to `"0s"`. |
@@ -394,7 +543,7 @@ A probe receives plugin context in `input.plugin`: `{name, instance, kontora_ver
 - `entered_at` and `deadline` as timestamp strings.
 - `worktree`, `repo_path`, `repository`, `branch`, `base_branch`, and `commit` when available. `worktree` is the ticket checkout. `repo_path` is the ticket's repository path with `~` expanded. `repository` is the resolved local Git common directory, not a remote name. `commit` is the commit frozen at wait entry.
 
-Return `nil` or omit `port` to keep polling. A result table accepts `port`, `summary`, `output`, `retry_after` and, for completed API 2 probes, `outputs`. Return a declared port to finish the wait. `retry_after` is a nonnegative duration string and can extend the poll interval.
+Return `nil` or omit `port` to keep polling. A result table accepts `port`, `summary`, `output`, `retry_after` and, for completed API 2 probes, `outputs` and `data`. Return a declared port to finish the wait. `retry_after` is a nonnegative duration string and can extend the poll interval.
 
 `plugin call` prints nonempty `summary` and `output` as separate fields. The daemon puts the first line of `summary` before `output` and limits the combined text to 16 KiB. If the daemon takes a port automatically and continues to an agent, the combined text is available as `{{ .Wake.Output }}`. Manual release does not forward probe output.
 
@@ -408,6 +557,7 @@ A probe must be safe to repeat and must not change the system it checks. For exa
 | `doc` | Optional description string. |
 | `ports` | At least one outcome name. Names must be nonempty and unique. `released` and `timeout` are reserved. |
 | `inputs` | API 2. Supported [workflow inputs](#bind-workflow-inputs-and-publish-outputs). |
+| `produces`, `accepts` | API 2. [Result contracts](#pass-results-between-plugins) by port and binding name, respectively. |
 | `settings` | Optional field declarations for the action node's `with` map. |
 | `run` | Required `function(input)`. |
 
@@ -416,9 +566,41 @@ A probe must be safe to repeat and must not change the system it checks. For exa
 - `ticket_id`, `node_id`, `execution_id`, `visit_id`, and `invocation_id` identify the workflow and the call.
 - `worktree`, `repo_path`, `branch`, and `base_branch` describe the ticket checkout when available. `repo_path` is the source repository path with `~` expanded.
 
-Return exactly one table. Set `port` to a declared outcome. You can also return strings `summary` and `output`, and in API 2 a structured `outputs` report. `nil`, an undeclared port, and extra fields are errors. Raise an error if the action cannot report an outcome.
+Return exactly one table. Set `port` to a declared outcome. You can also return strings `summary` and `output`. API 2 supports a structured `outputs` report and `data` for a declared port. `nil`, an undeclared port, and extra fields are errors. Raise an error if the action cannot report an outcome.
 
 `run` can change external state. If you retry an action, it can perform the same operation again. Use `visit_id` to identify the same visit across retries. Check whether an interrupted call already changed the external system before retrying.
+
+### Publish a topic
+
+Use `plugin_events` for asynchronous notifications. For data that determines whether a deployment runs, [bind accepted results](#pass-results-between-plugins) instead.
+
+This publisher matches `forge/notify` in the [Forge CI package](examples/plugins/forge-ci/plugin.lua). Set up [both grants and the route](configuration.md#plugin-event-delivery) on the board.
+
+```lua
+local k = require('kontora')
+local fields = {
+  { name = 'commit', type = 'string', required = true },
+  { name = 'status', type = 'string', required = true, enum = { 'pending', 'passed', 'failed' } },
+}
+return k.plugin {
+  name = 'source', api_version = 2, required_features = { 'plugin_events' },
+  permissions = { 'events.publish:build' },
+  topics = { build = { version = 1, fields = fields } },
+  commands = {{
+    id = 'announce', label = 'Announce build', scope = 'board', fields = fields,
+    result = {{ name = 'event_id', type = 'string', required = true }},
+    run = function(input)
+      return k.events.emit { topic = 'build', request_id = input.request_id, data = input.args }
+    end,
+  }},
+}
+```
+
+Only actions, commands and schedules can emit. Give each logical request a stable ID of 1 to 128 ASCII letters, digits or `:._-`. The ID belongs to one publisher instance and topic. Reuse it for retries, including after a lost response. A different payload under the same ID conflicts. Limit `data` to a public JSON object of 32 KiB. Do not include credentials or sensitive fields.
+
+Declare the same `topics.build` contract on the receiver. Request `events.subscribe:build` and declare a subscription with `topic = 'build'` and `durable = true` instead of `event`. Read `input.event.kind`, `input.event.version`, `input.event.data` and `input.event.id`. Lifecycle names are reserved. A topic handler cannot emit another event or release a workflow wait.
+
+The returned `event_id` confirms that the daemon saved the data and selected subscriptions together. It does not confirm delivery. Retries within 24 hours return the original ID without adding work, even if the operator has since changed the route. Handlers can see the same ID more than once.
 
 ### Choose a background callback or hook
 
@@ -556,9 +738,13 @@ List exact permission strings in `k.plugin { permissions = { ... } }`. The opera
 | `state.read`, `state.write` | `k.state.get` and `k.state.set`/`delete`, respectively. `update` needs both. |
 | `env:NAME` | `os.getenv("NAME")`. Missing, empty or denied values return `nil`. |
 | `credential:NAME` | `k.credentials.get("NAME")`. The live daemon looks up the named environment variable. Check for an empty value. |
+| `provider.http:ci` | `k.http.request { provider = "ci", path = "/checks/123", method = "GET" }` uses the operator's origin and optional bearer credential. Do not set `url`, `Host` or `Authorization`. The host refuses redirects. |
+| `provider.exec:checks` | `k.exec { profile = "checks", args = { "--version" } }` uses the operator's executable and fixed environment. The entire argument list must match an allowed form. |
 | `http:https://ci.example.org` | `k.http.request` to that exact origin. Include a nondefault port explicitly. No paths, trailing slash or wildcards in the permission. |
 | `exec:/absolute/path` | `k.exec` with that exact executable and no environment overrides. Arguments are not restricted. `exec:*` allows unrestricted execution and environment overrides. |
 | `tickets.read` | `k.tickets.get`, `list`, `query`. |
+| `tickets.note`, `tickets.edit`, `tickets.pause` | `k.tickets.note`, `update` or `pause`, respectively. |
+| `tickets.relations` | `k.tickets.depend`, `undepend`, `link`, `unlink` and `parent`. |
 | `tickets.write` | `k.tickets.create`, `update`, `note`, `depend`, `undepend`, `link`, `unlink`, `parent`, `pause`. |
 | `tickets.run` | `k.tickets.run`, `schedule`, `retry`, `complete_review`. Creating a non-`open` ticket also needs this grant. |
 | `runs.read` | `k.runs.list`, `get`, `outputs`, `activity`, `cost`. Activity omits log content and tool inputs and responses. |
@@ -612,13 +798,13 @@ Each write also needs `source = "primary"` and its own `request_id`. Revisions a
 
 ### HTTP requests
 
-`k.http.request { url, method, headers, body, timeout }` requires `url`. `method` defaults to `GET`. Headers are a string-to-string table; `body` is a string. `timeout` defaults to `"30s"`. Set a positive duration to override it. The HTTP request cannot extend the callback's deadline.
+For a direct request, `k.http.request { url, method, headers, body, timeout }` requires `url`. For a named request, replace `url` with `provider` and `path`. `method` defaults to `GET`. Headers are a string-to-string table; `body` is a string. `timeout` defaults to `"30s"`. Set a positive duration to override it. The HTTP request cannot extend the callback's deadline.
 
 The result has `status`, `headers`, and `body`. If the body read fails, the result includes the status, any partial bytes and `body_error`. Check the status before retrying a write. The server may already have accepted it. The function reads at most the first 4 MiB and does not set `body_error` just because it reached that limit. HTTP errors and redirects return a result. The function does not follow redirects. Failures before response headers raise a temporary error. Response header names use HTTP capitalization (for example `Retry-After`). Repeated values are joined with `, ` except `Set-Cookie`, which is a list.
 
 ### Run a command
 
-`k.exec { cmd, dir, env, stdin, timeout, stdout_tail }` requires a nonempty `cmd` list with the executable followed by arguments. Kontora does not run a shell. `dir` sets the working directory. Legacy scripts can look up bare names in absolute `PATH` entries. Their `env` overrides inherited variables; Kontora removes its named web and operator token variables from the child environment. API 2 starts with an empty environment. Use an absolute executable path and check the [execution grant](#api-2-permissions-and-resources). `stdin` supplies a string. A positive `timeout` can give the command an earlier deadline than the callback.
+For direct execution, `k.exec { cmd, dir, env, stdin, timeout, stdout_tail }` requires a nonempty `cmd` list with the executable followed by arguments. Kontora does not run a shell. `dir` sets the working directory. Legacy scripts can look up bare names in absolute `PATH` entries. Their `env` overrides inherited variables; Kontora removes its named web and operator token variables from the child environment. API 2 starts with an empty environment. Use an absolute executable path and check the [execution grant](#api-2-permissions-and-resources). `stdin` supplies a string. A positive `timeout` can give the command an earlier deadline than the callback.
 
 The result has `code`, `stdout`, and `stderr`. Nonzero exits still return a result. Startup and timeout failures raise errors. Kontora captures the first 1 MiB per stream by default. Set `stdout_tail` to an integer N from 1 to 1048576 to keep up to the last N bytes of stdout, with invalid UTF-8 removed. Cancellation stops the command's process group.
 
@@ -629,6 +815,24 @@ State is local to the daemon host and separate for each config key. For ordinary
 - `k.state.get(key)` reads a string key; a missing key returns `nil`.
 - `k.state.set(key, value)` saves a JSON value. `k.state.delete(key)` removes it.
 - `k.state.update(key, fn)` reads the current value and calls `fn(current)`. Return the new value to save it, or `nil` to leave it unchanged. Kontora may rerun `fn` if another writer changed the key. Keep the function free of side effects.
+
+For atomic changes and expiry, require `state_store` and declare `state_version = 1` on a new package. Use [offline migration](plugins.md#migrate-stored-state) for an existing file.
+
+```lua
+k.state.batch({
+  {op='set', key='slot:east', value=input.ticket_id, ttl=3600},
+  {op='delete', key='slot:west'},
+})
+for _, entry in ipairs(k.state.scan('slot:')) do
+  -- entry.key and entry.value come from the same snapshot.
+end
+```
+
+`scan` needs `state.read`. It returns matching keys in byte order. An empty prefix selects all keys. `batch` needs `state.write`. Changes apply in order, all or none. One write refreshes only this instance's views. Reads before the batch are not part of its transaction. Use `update` for a concurrent read and write of one key.
+
+A `set` can specify `ttl` from 1 to 31,536,000 whole seconds. A replacement without `ttl` clears the old expiry. Reads omit expired keys. A view keeps its original snapshot while it renders. The next write removes expired entries from disk. Expiry alone does not publish an event.
+
+Versioned stores allow 4,096 keys, 1–256 UTF-8 bytes per key, 256 KiB per value and 2 MiB for the encoded file. A batch can contain up to 256 operations and 1 MiB of JSON. These limits do not change the legacy file format.
 
 ### Work with tickets and automations
 

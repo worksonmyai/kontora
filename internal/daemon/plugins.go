@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -101,12 +100,7 @@ func (d *Daemon) pluginEventStatsWithDrops(drops map[string][]pluginwire.QueueDr
 func pluginSpecs(cfg *config.Config, plugins configload.Plugins) map[string]registry.Spec {
 	specs := make(map[string]registry.Spec, len(plugins))
 	for name, plugin := range plugins {
-		entry := cfg.Plugins[name]
-		specs[name] = registry.Spec{
-			Path: plugin.Path, ConfiguredPath: entry.SourcePath(), With: entry.With,
-			Grants:     slices.Clone(entry.Grants),
-			Descriptor: plugin.Descriptor, Runtime: plugin.Runtime,
-		}
+		specs[name] = plugin.Spec(cfg.Plugins[name])
 	}
 	return specs
 }

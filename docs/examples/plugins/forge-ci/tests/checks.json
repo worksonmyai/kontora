@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "grants": ["http:http://127.0.0.1:8081", "state.read", "state.write", "tickets.read", "workflows.read", "runs.read"],
+  "grants": ["provider.http:ci", "state.read", "state.write", "tickets.read", "workflows.read", "runs.read"],
   "steps": [
     {
       "method": "probe",
@@ -8,7 +8,7 @@
       "expect": [
         {
           "op": "http.request",
-          "request": {"url": "http://127.0.0.1:8081/checks/0123456789abcdef0123456789abcdef01234567", "method": "GET", "host": "127.0.0.1:8081", "headers": {}, "body": ""},
+          "request": {"provider": "ci", "path": "/checks/0123456789abcdef0123456789abcdef01234567", "method": "GET", "headers": {}, "body": ""},
           "result": {"status": 200, "headers": {}, "body": "{\"name\":\"compile\",\"status\":\"failed\",\"url\":\"https://example.org/build/1\"}"}
         }
       ],
@@ -30,7 +30,7 @@
         {"op": "workflows.history", "request": {"id": "ci-1"}, "result": {"transitions": [{"outputs": {"ci": [{"sha": "0123456789abcdef0123456789abcdef01234567"}]}}]}},
         {
           "op": "http.request",
-          "request": {"url": "http://127.0.0.1:8081/checks/0123456789abcdef0123456789abcdef01234567", "method": "GET", "host": "127.0.0.1:8081", "headers": {}, "body": ""},
+          "request": {"provider": "ci", "path": "/checks/0123456789abcdef0123456789abcdef01234567", "method": "GET", "headers": {}, "body": ""},
           "result": {"status": 200, "headers": {}, "body": "{\"name\":\"compile\",\"status\":\"passed\",\"url\":\"https://example.org/build/1\"}"}
         }
       ],

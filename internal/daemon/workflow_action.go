@@ -84,7 +84,13 @@ func validateSavedActionInputs(t *ticket.Ticket, graph *config.WorkflowGraph) er
 		return nil
 	}
 	node, ok := graph.Node(t.Stage)
-	if !ok || node.Type != "action" || (len(node.Inputs) == 0 && s.Inputs == nil && s.Producer == nil) {
+	if !ok || node.Type != "action" {
+		return nil
+	}
+	if _, err := app.ValidateWorkflowBindings(graph, t, s, node); err != nil {
+		return fmt.Errorf("action %q: %w; use workflow-restart", node.ID, err)
+	}
+	if len(node.Inputs) == 0 && s.Inputs == nil && s.Producer == nil {
 		return nil
 	}
 	return validateActionInputs(t, node)
@@ -173,8 +179,13 @@ func (d *Daemon) freezeEntryActionInputs(ctx context.Context, t *ticket.Ticket, 
 }
 
 func applyActionLaunchInputs(cfg *config.Config, t *ticket.Ticket, node config.WorkflowNode, input *pluginwire.ActionInput) error {
+	bindings, err := app.ValidateWorkflowBindings(cfg.Pipelines[t.Pipeline].Graph, t, t.GraphState, node)
+	if err != nil {
+		return fmt.Errorf("action %q: %w; use workflow-restart", node.ID, err)
+	}
+	input.Bindings = bindings
 	plugin, _, _ := strings.CutLast(node.Mode, "/")
-	if len(node.Inputs) != 0 || cfg.Plugins[plugin].Package != "" {
+	if len(node.Inputs) != 0 || len(node.Bindings) != 0 || cfg.Plugins[plugin].Package != "" {
 		input.Worktree = ""
 	}
 	if len(node.Inputs) == 0 {
@@ -293,6 +304,18 @@ func (a *actionTrace) recordSave(rec *executionRecord, err error) {
 	}
 }
 
+// The registry can queue a call while the ticket changes on disk.
+func checkActionDispatchBindings(graph *config.WorkflowGraph, node config.WorkflowNode, rec *executionRecord, path string) error {
+	if len(node.Bindings) == 0 {
+		return nil
+	}
+	latest, err := readTicketWithID(path, rec.Invocation.TicketID)
+	if err != nil || !executionMatches(latest, rec) {
+		return errExecutionChanged
+	}
+	return validateSavedActionInputs(latest, graph)
+}
+
 type actionCall func(context.Context, pluginwire.ActionInput, func(context.Context) error) (pluginwire.ActionResult, error)
 
 func (d *Daemon) prepareAction(cfg *config.Config, mode string) (actionCall, error) {
@@ -382,6 +405,9 @@ func (d *Daemon) runActionNode(ctx context.Context, cfg *config.Config, t *ticke
 		if err := saveExecution(cfg, rec); err != nil {
 			return fmt.Errorf("persist action launch: %w", err)
 		}
+		if err := checkActionDispatchBindings(cfg.Pipelines[t.Pipeline].Graph, node, rec, path); err != nil {
+			return err
+		}
 		if !current() {
 			return errExecutionChanged
 		}
@@ -405,6 +431,9 @@ func (d *Daemon) runActionNode(ctx context.Context, cfg *config.Config, t *ticke
 	preserveWorkflowInterruption(&run.Result, err)
 	if err == nil && result.Outputs != nil {
 		err = session.ValidateOutputs(result.Outputs)
+	}
+	if err == nil {
+		run.ActionData, err = pluginwire.ValidateResultData(node.Produces, result.Port, result.Data)
 	}
 	if err != nil {
 		run.OutcomeReason = err.Error()

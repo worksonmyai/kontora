@@ -66,14 +66,16 @@ func TestPeerFilterViewFeaturesAndBindings(t *testing.T) {
 	form := Component{Type: "form", Command: "ci/check", Ticket: "two"}
 	action := Component{Type: "action", Command: "ci/check", Ticket: "three", Children: []Component{button}}
 	chart := Component{Type: "chart", Text: "Checks"}
+	row := Component{Type: "button", Row: 1, Command: "ci/check", Ticket: "four"}
+	table := Component{Type: "table", Columns: []string{"Job"}, Rows: [][]string{{"test"}}, Actions: []Component{row, {Type: "button", Row: 1, Command: "ci/reset"}}}
 	model := ViewResponse{
 		Components: []Component{{Type: "badge", Ticket: "parent", Text: "CI", Children: []Component{
-			chart, button, action, form,
+			chart, button, action, form, table,
 			// Removing a board control on the same card must not remove the button's revision.
 			{Type: "button", Command: "ci/reset", Ticket: "one", Children: []Component{button}},
 			{Type: "form", Command: "ci/other", Ticket: "parent"},
 		}}},
-		TargetRevisions: map[string]string{"parent": "placement", "one": "r1", "two": "r2", "three": "r3"},
+		TargetRevisions: map[string]string{"parent": "placement", "one": "r1", "two": "r2", "three": "r3", "four": "r4"},
 	}
 	before, err := json.Marshal(model)
 	require.NoError(t, err)
@@ -92,8 +94,14 @@ func TestPeerFilterViewFeaturesAndBindings(t *testing.T) {
 			// Even the unfiltered local descriptor must not grant more than the peer catalog.
 			got, err := catalog.FilterView(view, model)
 			require.NoError(t, err)
+			wantTable := table
+			wantTable.Actions = []Component{}
+			if tc.commands {
+				wantTable.Actions = []Component{row}
+				tc.revisions["four"] = "r4"
+			}
 			require.Equal(t, ViewResponse{
-				Components:      []Component{{Type: "badge", Ticket: "parent", Text: "CI", Children: tc.children}},
+				Components:      []Component{{Type: "badge", Ticket: "parent", Text: "CI", Children: append(tc.children, wantTable)}},
 				TargetRevisions: tc.revisions,
 			}, got)
 			got.Components[0].Children[0].Text = "changed"

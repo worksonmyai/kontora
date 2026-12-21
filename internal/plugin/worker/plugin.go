@@ -29,6 +29,8 @@ type Plugin struct {
 	descriptor     json.RawMessage
 	opts           lua.Options
 	allowed        map[string]bool
+	topics         map[string]pluginwire.Contract
+	tools          []pluginwire.ToolDescriptor
 	timeouts       map[string]time.Duration
 	onReset        func()
 	life           context.Context
@@ -36,6 +38,7 @@ type Plugin struct {
 	slot           chan struct{}
 	backgroundSlot chan struct{}
 	viewSlot       chan struct{}
+	toolSlot       chan struct{}
 }
 
 func Load(ctx context.Context, snapshot packagefs.Snapshot, opts lua.Options, grants []string) (*Plugin, pluginwire.Descriptor, error) {
@@ -59,7 +62,8 @@ func Load(ctx context.Context, snapshot packagefs.Snapshot, opts lua.Options, gr
 	}
 	p := &Plugin{
 		setup: data, digest: snapshot.Digest, opts: opts,
-		slot: make(chan struct{}, 1), backgroundSlot: make(chan struct{}, 1), viewSlot: make(chan struct{}, 1),
+		slot: make(chan struct{}, 1), backgroundSlot: make(chan struct{}, 1),
+		viewSlot: make(chan struct{}, 1), toolSlot: make(chan struct{}, 1),
 	}
 	m, err := p.run(ctx, request{Method: "load"})
 	if err != nil {
@@ -71,7 +75,24 @@ func Load(ctx context.Context, snapshot packagefs.Snapshot, opts lua.Options, gr
 	if desc.APIVersion != 2 {
 		return nil, pluginwire.Descriptor{}, fmt.Errorf("%w: packages require api_version = 2", lua.ErrInvalidDescriptor)
 	}
+	p.opts.StateVersion = desc.StateVersion
+	if opts.MemoryState != nil {
+		if err := opts.MemoryState.CheckVersion(desc.StateVersion); err != nil {
+			return nil, pluginwire.Descriptor{}, err
+		}
+	}
 	p.descriptor = m.Data
+	if len(desc.Topics) > 0 || len(desc.Tools) > 0 {
+		// Keep the parent's contracts independent of the descriptor returned to the caller.
+		var frozen struct {
+			Topics map[string]pluginwire.Contract `json:"topics"`
+			Tools  []pluginwire.ToolDescriptor    `json:"tools"`
+		}
+		if err := m.result(&frozen); err != nil {
+			return nil, pluginwire.Descriptor{}, err
+		}
+		p.topics, p.tools = frozen.Topics, frozen.Tools
+	}
 	if p.opts.Name == "" {
 		p.opts.Name = desc.Name
 	}
@@ -124,7 +145,7 @@ func (p *Plugin) Revoke() { p.revoke() }
 
 func (p *Plugin) Close(ctx context.Context) error {
 	p.Revoke()
-	for _, slot := range []chan struct{}{p.slot, p.backgroundSlot, p.viewSlot} {
+	for _, slot := range []chan struct{}{p.slot, p.backgroundSlot, p.viewSlot, p.toolSlot} {
 		select {
 		case slot <- struct{}{}:
 			<-slot
@@ -142,10 +163,15 @@ func (p *Plugin) call(ctx context.Context, timeout time.Duration, req request, o
 	defer stop()
 	slot := p.slot
 	view := req.Method == "invoke" && req.Kind == "view"
-	if view {
-		slot = p.viewSlot
-	} else if req.Method == "invoke" && (req.Kind == "subscription" || req.Kind == "schedule") {
-		slot = p.backgroundSlot
+	if req.Method == "invoke" {
+		switch req.Kind {
+		case "view":
+			slot = p.viewSlot
+		case "tool":
+			slot = p.toolSlot
+		case "subscription", "schedule":
+			slot = p.backgroundSlot
+		}
 	}
 	queued := time.Now()
 	select {
@@ -174,7 +200,7 @@ func (p *Plugin) call(ctx context.Context, timeout time.Duration, req request, o
 		}
 		p = &projection
 	}
-	req.Log = p.opts.Logger != nil
+	req.Log = req.Kind != "tool" && p.opts.Logger != nil
 	req.Deadline, _ = ctx.Deadline()
 	m, err := p.run(ctx, req)
 	if (err != nil || m.Reset) && p.onReset != nil {
@@ -198,6 +224,9 @@ func (p *Plugin) call(ctx context.Context, timeout time.Duration, req request, o
 func (p *Plugin) Action(ctx context.Context, input pluginwire.ActionInput) (pluginwire.ActionResult, error) {
 	ctx = pluginwire.WithScope(ctx, pluginwire.Scope{Ticket: input.TicketID})
 	var out pluginwire.ActionResult
+	if err := pluginwire.CheckBindingSize(input.Bindings); err != nil {
+		return out, err
+	}
 	err := p.call(ctx, time.Minute, request{Method: "action", Action: &input}, &out)
 	return out, err
 }
@@ -205,6 +234,9 @@ func (p *Plugin) Action(ctx context.Context, input pluginwire.ActionInput) (plug
 func (p *Plugin) Probe(ctx context.Context, input pluginwire.ProbeInput) (pluginwire.ProbeResult, error) {
 	ctx = pluginwire.WithScope(ctx, pluginwire.Scope{Ticket: input.TicketID})
 	var out pluginwire.ProbeResult
+	if err := pluginwire.CheckBindingSize(input.Bindings); err != nil {
+		return out, err
+	}
 	err := p.call(ctx, time.Minute, request{Method: "probe", Probe: &input}, &out)
 	return out, err
 }
@@ -224,6 +256,9 @@ func (p *Plugin) Doctor(ctx context.Context, plugin pluginwire.PluginContext) ([
 }
 
 func (p *Plugin) Invoke(ctx context.Context, kind, id string, input json.RawMessage) (json.RawMessage, error) {
+	if kind == "tool" {
+		return p.invokeTool(ctx, id, input)
+	}
 	var out json.RawMessage
 	limit := p.timeouts[strings.TrimPrefix(id, p.opts.Name+"/")]
 	if limit <= 0 || limit > time.Minute {

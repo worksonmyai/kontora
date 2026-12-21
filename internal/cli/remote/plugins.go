@@ -27,9 +27,16 @@ func (c *Client) PluginCatalog(ticket string) (pluginwire.PluginCatalog, error) 
 }
 
 func (c *Client) PluginView(req pluginwire.ViewRequest) (pluginwire.ViewResponse, error) {
+	var raw json.RawMessage
+	if err := c.doJSON(http.MethodPost, "/api/plugins/view", req, &raw); err != nil {
+		return pluginwire.ViewResponse{}, err
+	}
+	// Never discard an unknown control constraint before the operator inspects it.
 	var model pluginwire.ViewResponse
-	err := c.doJSON(http.MethodPost, "/api/plugins/view", req, &model)
-	return model, err
+	if err := jsonv2.Unmarshal(raw, &model, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return pluginwire.ViewResponse{}, fmt.Errorf("invalid plugin view response")
+	}
+	return model, nil
 }
 
 func (c *Client) PluginRequest(id string) (pluginwire.CommandResponse, error) {

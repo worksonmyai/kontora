@@ -4,6 +4,7 @@ package event
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"log/slog"
 	"maps"
 	"strconv"
@@ -47,6 +48,9 @@ type Event struct {
 	At        time.Time `json:"at"`
 	ViaPlugin bool      `json:"via_plugin"`
 	Plugin    string    `json:"-"`
+
+	Version int             `json:"version,omitempty"`
+	Data    json.RawMessage `json:"data,omitempty"`
 
 	// Reference the accepted change without copying notes, reports or probe output.
 	Revision         string `json:"revision,omitempty"`

@@ -13,6 +13,7 @@ import (
 
 	"github.com/worksonmyai/kontora/internal/plugin/lua"
 	"github.com/worksonmyai/kontora/internal/plugin/observe"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/process"
 )
 
@@ -137,8 +138,16 @@ func (p *Plugin) exchange(ctx context.Context, req request, in io.Writer, out io
 }
 
 func (p *Plugin) serve(ctx context.Context, req request, m message, in io.Writer) error {
+	kind := req.Method
+	if kind == "invoke" {
+		kind = req.Kind
+	}
+	// A tool has no host operations. Reject the frame before dispatch, including logs.
+	if kind == "tool" {
+		return errDenied
+	}
 	allowed := p.allowed
-	if req.Method == "invoke" && req.Kind == "view" {
+	if kind == "view" {
 		allowed = map[string]bool{"state.read": p.allowed["state.read"]}
 	}
 	type reply struct {
@@ -158,11 +167,18 @@ func (p *Plugin) serve(ctx context.Context, req request, m message, in io.Writer
 		if r.err = p.life.Err(); r.err != nil {
 			return
 		}
-		if m.Op == "log" {
-			r.err = replayLog(ctx, p.opts.Logger, m.Data)
+		if def, known := pluginwire.LookupResource(m.Op); known && !def.AllowsCallback(kind) {
+			r.err = &pluginwire.ResourceError{Code: "denied", Message: m.Op + ": permission denied"}
 			return
 		}
-		r.value, r.err = parentCall(ctx, p.opts, allowed, m.Op, m.Data)
+		switch m.Op {
+		case "log":
+			r.err = replayLog(ctx, p.opts.Logger, m.Data)
+		case "events.emit":
+			r.value, r.err = p.emit(ctx, req, m.Data)
+		default:
+			r.value, r.err = parentCall(ctx, p.opts, allowed, m.Op, m.Data)
+		}
 	}()
 	var r reply
 	select {

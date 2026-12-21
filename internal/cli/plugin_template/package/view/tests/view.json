@@ -1,0 +1,9 @@
+{
+  "version": 2,
+  "steps": [
+    {
+      "method": "view",
+      "result": { "components": [ { "type": "text", "text": "No checks yet" } ] }
+    }
+  ]
+}

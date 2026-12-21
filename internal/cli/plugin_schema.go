@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,7 +18,6 @@ import (
 	"github.com/worksonmyai/kontora/internal/plugin/catalog"
 	"github.com/worksonmyai/kontora/internal/plugin/lua"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
-	"github.com/worksonmyai/kontora/internal/web"
 )
 
 // PluginSchema describes the table passed to k.plugin. Both formats use the
@@ -37,11 +37,10 @@ func PluginSchema(ctx context.Context, w io.Writer, configPath, target string, l
 	return writePluginJSON(w, s)
 }
 
-// Even a single .lua file must go through the package worker. Never evaluate
-// a legacy path in the CLI or pass configured settings to the generator.
+// Use a configured alias only to find the package. The worker must describe
+// the same declarations without installation settings, grants or providers.
 func schemaPackage(ctx context.Context, configPath, target string) (pluginwire.Descriptor, error) {
 	path, explicit := strings.CutPrefix(target, "package:")
-	name := ""
 	if !explicit && !strings.ContainsAny(path, `/\`) && path != "." && path != ".." && !strings.HasSuffix(path, ".lua") {
 		cfg, err := configload.LoadPluginConfig(configPath)
 		if err != nil && !errors.Is(err, config.ErrNotFound) {
@@ -52,8 +51,7 @@ func schemaPackage(ctx context.Context, configPath, target string) (pluginwire.D
 				if entry.Package == "" {
 					return pluginwire.Descriptor{}, fmt.Errorf("plugin %q is not an API 2 package", target)
 				}
-				name = target
-				path, err = catalog.ConfiguredScriptPath(cfg, name)
+				path, err = catalog.ConfiguredScriptPath(cfg, target)
 				if err != nil {
 					return pluginwire.Descriptor{}, err
 				}
@@ -63,7 +61,7 @@ func schemaPackage(ctx context.Context, configPath, target string) (pluginwire.D
 	if path == "" {
 		return pluginwire.Descriptor{}, errors.New("missing package path")
 	}
-	p, err := configload.LoadConfigured(ctx, name, config.ExpandTilde(path), config.Plugin{Package: path}, lua.Options{})
+	p, err := configload.LoadConfigured(ctx, "", config.ExpandTilde(path), config.Plugin{Package: path}, lua.Options{})
 	if err != nil {
 		return pluginwire.Descriptor{}, err
 	}
@@ -84,27 +82,33 @@ type pluginSchema struct {
 type pluginDefs map[string]*pluginType
 
 type pluginType struct {
-	Ref           string      `json:"$ref,omitempty"`
-	Type          string      `json:"type,omitempty"`
-	Description   string      `json:"description,omitempty"`
-	Properties    pluginDefs  `json:"properties,omitempty"`
-	PropertyNames *pluginType `json:"propertyNames,omitempty"`
-	Additional    any         `json:"additionalProperties,omitempty"` // bool or *pluginType
-	Required      []string    `json:"required,omitempty"`
-	Items         *pluginType `json:"items,omitempty"`
-	Enum          []string    `json:"enum,omitempty"`
-	Const         int         `json:"const,omitempty"`
-	Lua           string      `json:"x-lua,omitempty"`
-	Default       any         `json:"default,omitempty"`
-	Sensitive     bool        `json:"writeOnly,omitempty"`
-	Min           *int        `json:"minimum,omitempty"`
-	Max           *int        `json:"maximum,omitempty"`
-	MinLength     *int        `json:"minLength,omitempty"`
-	MaxLength     *int        `json:"maxLength,omitempty"`
-	MinItems      *int        `json:"minItems,omitempty"`
-	MaxItems      *int        `json:"maxItems,omitempty"`
-	Pattern       string      `json:"pattern,omitempty"`
-	Not           *pluginType `json:"not,omitempty"`
+	Ref           string        `json:"$ref,omitempty"`
+	Type          string        `json:"type,omitempty"`
+	Description   string        `json:"description,omitempty"`
+	Properties    pluginDefs    `json:"properties,omitempty"`
+	PropertyNames *pluginType   `json:"propertyNames,omitempty"`
+	Additional    any           `json:"additionalProperties,omitempty"` // bool or *pluginType
+	Required      []string      `json:"required,omitempty"`
+	Items         *pluginType   `json:"items,omitempty"`
+	OneOf         []*pluginType `json:"oneOf,omitempty"`
+	AllOf         []*pluginType `json:"allOf,omitempty"`
+	If            *pluginType   `json:"if,omitempty"`
+	Then          *pluginType   `json:"then,omitempty"`
+	Contains      *pluginType   `json:"contains,omitempty"`
+	UniqueItems   bool          `json:"uniqueItems,omitempty"`
+	Enum          []string      `json:"enum,omitempty"`
+	Const         int           `json:"const,omitempty"`
+	Lua           string        `json:"x-lua,omitempty"`
+	Default       any           `json:"default,omitempty"`
+	Sensitive     bool          `json:"writeOnly,omitempty"`
+	Min           *int          `json:"minimum,omitempty"`
+	Max           *int          `json:"maximum,omitempty"`
+	MinLength     *int          `json:"minLength,omitempty"`
+	MaxLength     *int          `json:"maxLength,omitempty"`
+	MinItems      *int          `json:"minItems,omitempty"`
+	MaxItems      *int          `json:"maxItems,omitempty"`
+	Pattern       string        `json:"pattern,omitempty"`
+	Not           any           `json:"not,omitempty"`
 }
 
 func schemaRef(name string) *pluginType { return &pluginType{Ref: "#/$defs/" + name} }
@@ -122,7 +126,7 @@ func schemaObject(required ...string) *pluginType {
 func (defs pluginDefs) wire(t reflect.Type) *pluginType {
 	switch t {
 	case reflect.TypeFor[json.RawMessage]():
-		return &pluginType{Type: "object"}
+		return &pluginType{}
 	case reflect.TypeFor[time.Time](), reflect.TypeFor[time.Duration]():
 		return &pluginType{Type: "string"}
 	}
@@ -135,10 +139,12 @@ func (defs pluginDefs) wire(t reflect.Type) *pluginType {
 		return &pluginType{Type: "string"}
 	case reflect.Bool:
 		return &pluginType{Type: "boolean"}
-	case reflect.Int, reflect.Uint64:
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64, reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 		return &pluginType{Type: "integer"}
+	case reflect.Float32, reflect.Float64:
+		return &pluginType{Type: "number"}
 	case reflect.Map:
-		return &pluginType{Type: "object"}
+		return &pluginType{Type: "object", Additional: defs.wire(t.Elem())}
 	case reflect.Struct:
 		return defs.wireObject(t)
 	default:
@@ -159,10 +165,17 @@ func (defs pluginDefs) wireObject(t reflect.Type) *pluginType {
 			if !f.IsExported() || key == "-" || key == "" {
 				continue
 			}
-			obj.Properties[key] = defs.wire(f.Type)
-			if options == "" {
+			field := defs.wire(f.Type)
+			if key == "settings" && f.Type == reflect.TypeFor[json.RawMessage]() {
+				field.Type = "object"
+			}
+			if !strings.Contains(options, "omitempty") && !strings.Contains(options, "omitzero") {
 				obj.Required = append(obj.Required, key)
 			}
+			if pluginwire.NullableField(f) {
+				field = nullableSchema(field)
+			}
+			obj.Properties[key] = field
 		}
 	}
 	return schemaRef(name)
@@ -172,16 +185,19 @@ func newPluginSchema() pluginSchema {
 	defs := make(pluginDefs)
 	root := defs.wire(reflect.TypeFor[pluginwire.Descriptor]())
 	for _, v := range []any{pluginwire.ProbeInput{}, pluginwire.ActionInput{}, pluginwire.ActionResult{}, pluginwire.Channel{},
-		pluginwire.Event{}, event.Event{}, pluginwire.DoctorRow{}, pluginwire.ViewModel{}, pluginwire.ResourceError{}, lua.ExecResult{}} {
+		pluginwire.Event{}, event.Event{}, pluginwire.EmitRequest{}, pluginwire.EventAcceptance{},
+		pluginwire.ToolInput{}, pluginwire.ToolResult{},
+		pluginwire.DoctorRow{}, pluginwire.ViewModel{}, pluginwire.ResourceError{}, lua.ExecResult{}} {
 		defs.wire(reflect.TypeOf(v))
 	}
 	defs.declarations()
 	defs.callbacks()
-	defs.resources()
+	calls := defs.hostCalls()
+	defs.resourceHelp()
 	return pluginSchema{
 		Schema: "https://json-schema.org/draft/2020-12/schema", Ref: root.Ref, API: 2,
-		Description: "Kontora Lua API 2. Return require('kontora').plugin{...}. See $defs for declarations and callback types, x-lua for signatures and host for functions. Each listed permission requires both a package request and an operator grant.",
-		Features:    pluginwire.HostFeatures(), Defs: defs, Host: pluginHostCalls(),
+		Description: "Kontora Lua API 2. Return require('kontora').plugin{...}. See $defs for declarations and callback types, x-lua for signatures and host for functions. The package must request a permission and the operator must grant it. A narrow_permission can replace the broader permission. Bind named providers under providers.",
+		Features:    pluginwire.HostFeatures(), Defs: defs, Host: calls,
 	}
 }
 
@@ -193,15 +209,20 @@ func (defs pluginDefs) declarations() {
 	p := root.Properties
 	p["api_version"].Const = 2
 	p["required_features"].Items.Enum = pluginwire.HostFeatures()
-	p["permissions"].Description = "See host for per-call grants. os.getenv(name) requires env:NAME."
+	p["required_features"].UniqueItems = true
+	p["state_version"].Min, p["state_version"].Max = new(0), new(1<<53-1)
+	p["state_version"].Description = "Zero keeps the original flat state file. For a positive version, request state_store. Migrate existing state offline before activation."
+	p["permissions"].Description = "See host for per-call grants. Request named providers with provider.http:ci or provider.exec:checks. os.getenv(name) requires env:NAME."
 	p["waits"], p["channels"] = p["wait_modes"], p["channel_types"]
 	p["channels"].Description = "Deliver a routed notification. Return no values on success, not even nil."
 	p["waits"].Description = "Return nil to keep polling. To finish, return a table with a declared port."
 	p["actions"].Description = "Return a table with one declared port. A retry can repeat an effect."
 	p["commands"].Description = "Run on request from a client. Return an object matching the command's result fields or return k.refuse(id) before any possible effect."
+	p["tools"].Description = "Request plugin_tools. A tool gets only the frozen snapshot and arguments. Host calls are forbidden. Return up to 8 KiB of plain text."
 	p["views"].Description = "Render components from a ticket snapshot and granted state. No live requests or writes."
 	p["hooks"].Description = "Make a synchronous decision. Return true or nil to allow, false to refuse."
-	p["subscriptions"].Description = "Observe events. For durable delivery, deduplicate effects by subscription and event ID."
+	p["topics"].Description = "Map topic names to versioned public data contracts. Request plugin_events and events.publish:TOPIC or events.subscribe:TOPIC."
+	p["subscriptions"].Description = "Set event for lifecycle events or topic for a declared topic. Topics require durable = true. A topic handler cannot emit events or release waits. Deduplicate effects by subscription and event ID."
 	p["schedules"].Description = "Run periodic callbacks without starting an agent."
 	for _, name := range []string{"wait_modes", "channel_types", "capabilities", "events"} {
 		delete(p, name)
@@ -219,34 +240,117 @@ func (defs pluginDefs) declarations() {
 		if inputs := props["inputs"]; inputs != nil {
 			inputs.Description = "Supported bindings. Select inputs on the graph node to pass them to the callback."
 			inputs.Items.Enum = []string{"worktree", "commit", "delivery.commit", "previous.outputs"}
+			for _, key := range []string{"produces", "accepts"} {
+				props[key].PropertyNames = &pluginType{Pattern: pluginwire.LocalIDPattern, MaxLength: new(pluginwire.MaxLocalIDLength)}
+			}
+			props["produces"].Description = "Map declared ports to public result contracts. Return the matching object in data."
+			props["accepts"].Description = "Map required binding names to public contracts. Bind each name to a producer node and port."
 		}
 	}
 	delete(defs["WaitModeDescriptor"].Properties, "needs")
-	defs["Field"].Properties["type"].Enum = []string{"string", "int", "bool", "duration", "string_list", "credential", "object", "list"}
+	contract := defs["Contract"].Properties
+	contract["version"].Min = new(1)
+	contract["fields"].MinItems = new(1)
+	contract["fields"].Description = "Public fields only. Sensitive fields and credentials are not allowed, including in objects and lists."
+	contract["fields"].Items = schemaRef("ContractField")
+	publicTypes := []string{"string", "int", "bool", "duration", "string_list", "object", "list"}
+	defs["Field"].Properties["type"].Enum = append(slices.Clone(publicTypes), "credential")
+	field := *defs["Field"]
+	field.Properties = maps.Clone(field.Properties)
+	field.Properties["type"] = &pluginType{Type: "string", Enum: publicTypes}
+	field.Properties["sensitive"] = &pluginType{Type: "boolean", Not: map[string]bool{"const": true}, Lua: "false"}
+	field.Properties["fields"] = &pluginType{Type: "array", Items: schemaRef("ContractField")}
+	field.Properties["items"] = schemaRef("ContractField")
+	defs["ContractField"] = &field
 	command := defs["CommandDescriptor"].Properties
 	command["scope"].Enum = []string{"ticket", "board"}
 	refusals := command["refusals"]
 	refusals.Lua = "table<string,string>"
 	refusals.Description = "Map local refusal IDs to public plain-text messages without surrounding whitespace. Return k.refuse(id) to select a message."
 	refusals.PropertyNames = &pluginType{Pattern: pluginwire.LocalIDPattern, MaxLength: new(pluginwire.MaxLocalIDLength)}
+	refusals.Additional = schemaPlainText(pluginwire.MaxCommandTextRunes)
+	defs["WebViewDescriptor"].Properties["kind"].Enum = []string{pluginwire.WebViewKindHumanReviewQueue}
+	defs.viewDeclarations()
+	root.AllOf = []*pluginType{
+		requireSchemaFeature(schemaProperty("views", &pluginType{Contains: defs["ViewDescriptor"].If}), "view_controls"),
+		requireSchemaFeature(schemaProperty("state_version", &pluginType{Min: new(1)}), "state_store"),
+	}
+	defs["HookDescriptor"].Properties["event"].Enum = []string{"worktree_created", "stage_start", "stage_end"}
+	defs["HookDescriptor"].Properties["on_failure"].Enum = []string{"warn", "pause"}
+	defs.toolDeclarations()
+	defs.eventDeclarations()
+}
+
+func schemaPlainText(maxRunes int) *pluginType {
 	const nonSpace = `[\p{L}\p{M}\p{N}\p{P}\p{S}]`
-	refusals.Additional = &pluginType{
-		Type: "string", MinLength: new(1), MaxLength: new(pluginwire.MaxCommandTextRunes),
+	return &pluginType{
+		Type: "string", MinLength: new(1), MaxLength: new(maxRunes),
 		Pattern: `^` + nonSpace + `(?:[\p{L}\p{M}\p{N}\p{P}\p{S}\p{Zs}]*` + nonSpace + `)?$`,
 		Not:     &pluginType{Pattern: pluginwire.DisplayMarkupPattern()},
 	}
-	defs["WebViewDescriptor"].Properties["kind"].Enum = []string{pluginwire.WebViewKindHumanReviewQueue}
-	defs["ViewDescriptor"].Properties["kind"].Enum = []string{"page", "board_filter", "queue", "card_badge", "ticket_panel", "ticket_tab", "workflow_evidence", "today_widget", "settings", "command_menu"}
-	defs["Component"].Properties["type"].Enum = []string{"text", "badge", "stat", "table", "ticket_list", "key_value", "progress", "link", "button", "form"}
-	defs["Component"].Properties["tone"].Enum = []string{"ok", "warn", "error", "neutral"}
-	defs["HookDescriptor"].Properties["event"].Enum = []string{"worktree_created", "stage_start", "stage_end"}
-	defs["HookDescriptor"].Properties["on_failure"].Enum = []string{"warn", "pause"}
-	defs["SubscriptionDescriptor"].Properties["event"].Enum = []string{
+}
+
+func (defs pluginDefs) toolDeclarations() {
+	field := *defs["ContractField"]
+	field.Required = []string{"name", "type"}
+	field.Properties = maps.Clone(field.Properties)
+	field.Properties["name"] = &pluginType{Type: "string", MinLength: new(1)}
+	field.Properties["type"] = &pluginType{Type: "string", Enum: []string{"string", "int", "bool"}}
+	field.Properties["enum"] = &pluginType{Type: "array", MinItems: new(1), Items: &pluginType{Type: "string"}}
+	for _, key := range []string{"default", "fields", "items", "min_items", "max_items"} {
+		delete(field.Properties, key)
+	}
+	defs["ToolField"] = &field
+	tool := defs["ToolDescriptor"].Properties
+	tool["id"].Pattern = pluginwire.LocalIDPattern
+	tool["id"].MaxLength = new(pluginwire.MaxLocalIDLength)
+	tool["label"] = schemaPlainText(64)
+	tool["description"] = schemaPlainText(pluginwire.MaxCommandTextRunes)
+	tool["fields"].Items = schemaRef("ToolField")
+	tool["fields"].Description = "Public scalar arguments only. Do not set defaults. The arguments must fit in 8 KiB."
+	tool["snapshot"].Description = "Use the same contract as the producer port bound to this tool."
+	input := defs["ToolInput"].Properties
+	input["snapshot"].Type, input["args"].Type = "object", "object"
+	defs["ToolResult"].Description = "Expected result in a tool fixture. The Lua callback returns the text string."
+}
+
+func (defs pluginDefs) eventDeclarations() {
+	sub := defs["SubscriptionDescriptor"]
+	lifecycle := []string{
 		string(event.TicketCreated), string(event.StatusChanged), string(event.TicketUpdated), string(event.NoteAdded),
 		string(event.WorktreeCreated), string(event.WorktreeRemoved), string(event.StageStarted), string(event.StageCompleted),
 		string(event.StageFailed), string(event.WaitEntered), string(event.WaitReleased), string(event.WorkflowCompleted),
 		string(event.OutputsPublished), string(event.AutomationCompleted),
 	}
+	topic := &pluginType{
+		Type: "string", Pattern: pluginwire.LocalIDPattern, MaxLength: new(pluginwire.MaxLocalIDLength),
+		Not: &pluginType{Enum: append(slices.Clone(lifecycle), "stage_start", "stage_end")},
+	}
+	defs["Descriptor"].Properties["topics"].PropertyNames = topic
+	sub.Properties["event"].Enum = lifecycle
+	sub.Properties["topic"] = topic
+	sub.OneOf = []*pluginType{
+		{Required: []string{"event"}, Not: &pluginType{Required: []string{"topic"}}},
+		{Required: []string{"topic", "durable"}, Not: &pluginType{Required: []string{"event"}},
+			Properties: pluginDefs{"durable": {Type: "boolean", Not: map[string]bool{"const": false}}}},
+	}
+	emit := defs["EmitRequest"].Properties
+	emit["topic"] = topic
+	emit["request_id"].Pattern = `^[A-Za-z0-9:._-]{1,128}$`
+	emit["data"] = &pluginType{Type: "object", Description: "Data must match the topic contract. The limit is 32 KiB."}
+	defs["EventAcceptance"].Properties["event_id"].MinLength = new(1)
+
+	// Only topic subscriptions receive a version and public data.
+	e := *defs["LifecycleEvent"]
+	e.Properties = maps.Clone(e.Properties)
+	e.Required = append(slices.Clone(e.Required), "version", "data")
+	e.Properties["kind"] = topic
+	e.Properties["version"] = &pluginType{Type: "integer", Min: new(1)}
+	e.Properties["data"] = &pluginType{Type: "object"}
+	defs["TopicEvent"] = &e
+	defs["LifecycleEvent"].Properties["kind"].Enum = lifecycle
+	delete(defs["LifecycleEvent"].Properties, "version")
+	delete(defs["LifecycleEvent"].Properties, "data")
 }
 
 func (defs pluginDefs) callbacks() {
@@ -260,19 +364,24 @@ func (defs pluginDefs) callbacks() {
 	callback("Action", "run", "fun(input: Kontora.ActionInput): Kontora.ActionResult", "name", "ports")
 	callback("ChannelType", "deliver", "fun(channel: Kontora.Channel, event: Kontora.Event)", "type")
 	callback("Command", "run", "fun(input: Kontora.CommandInput): table|userdata", "id", "label", "scope")
+	callback("Tool", "run", "fun(input: Kontora.ToolInput): string", "id", "label", "description", "snapshot")
 	callback("View", "render", "fun(input: Kontora.ViewInput): Kontora.ViewModel", "id", "label", "kind")
 	callback("Hook", "run", "fun(input: Kontora.HookInput): boolean?", "id", "event")
 	callback("Schedule", "run", "fun(input: Kontora.ScheduleInput)", "id", "schedule")
-	callback("Subscription", "handle", "fun(input: Kontora.SubscriptionInput)", "id", "event")
+	callback("Subscription", "handle", "fun(input: Kontora.SubscriptionInput)", "id")
 
 	for _, name := range []string{"ProbeInput", "ActionInput"} {
 		props := defs[name].Properties
 		props["commit"].Description = "Bind commit for checkout HEAD or delivery.commit for the reported pull request head or commit SHA."
 		props["previous_outputs"].Description = "The preceding executable's accepted report. Bind previous.outputs on the graph node."
+		props["bindings"].Additional = &pluginType{Type: "object"}
+		props["bindings"].Description = "Frozen producer data keyed by binding name. The combined limit is 64 KiB."
 	}
 	result := defs["ActionResult"].Properties
 	result["output"].Description = "Diagnostic text."
 	result["outputs"].Description = "Structured delivery report. Requires a declared port."
+	result["data"].Type = "object"
+	result["data"].Description = "Public result for a port declared in produces. The limit is 32 KiB."
 
 	// A pending probe may omit port and supply a duration for retry_after.
 	probe := schemaObject()
@@ -295,7 +404,8 @@ func (defs pluginDefs) callbacks() {
 	input("Command", "board", "source", "ticket_id", "revision", "request_id", "args")["args"] = &pluginType{Type: "object"}
 	input("Schedule", "source", "id", "scheduled_for", "request_id")
 	sub := input("Subscription", "event", "attempt")
-	sub["event"], sub["attempt"] = schemaRef("LifecycleEvent"), &pluginType{Type: "integer"}
+	sub["event"] = &pluginType{OneOf: []*pluginType{schemaRef("LifecycleEvent"), schemaRef("TopicEvent")}}
+	sub["attempt"] = &pluginType{Type: "integer"}
 	hook := input("Hook", "id", "event", "source", "ticket_id", "ticket_file", "worktree", "repo_path", "branch", "stage", "agent", "project", "run_outcome")
 	hook["automation_id"] = &pluginType{Type: "string"}
 	hook["run_number"], hook["exit_code"] = &pluginType{Type: "integer"}, &pluginType{Type: "integer"}
@@ -308,46 +418,16 @@ func (defs pluginDefs) callbacks() {
 	defs["ViewTicket"] = row
 }
 
-func (defs pluginDefs) resources() {
-	run := schemaObject("id")
-	run.Description = "Select by invocation_id or by stage and run."
-	for _, key := range []string{"source", "stage", "invocation_id"} {
-		run.Properties[key] = &pluginType{Type: "string"}
-	}
-	run.Properties["run"] = &pluginType{Type: "integer"}
-	defs["RunRequest"] = run
+func nullableSchema(value *pluginType) *pluginType {
+	return &pluginType{OneOf: []*pluginType{value, schemaRef("JSONNull")}}
+}
 
-	// Resource writes reuse the web request fields but add the plugin's
-	// request identity and the revision returned by the resource read.
-	defs.wire(reflect.TypeFor[web.CreateTicketRequest]())
-	create := defs["CreateTicketRequest"]
-	delete(create.Properties, "scheduled_at")
-	create.Properties["request_id"] = &pluginType{Type: "string"}
-	create.Properties["source"] = &pluginType{Type: "string"}
-	create.Description = "Defaults to an open draft. Starting work also requires tickets.run."
-	for _, req := range []any{web.RelationRequest{}, web.ParentRequest{}, web.UpdateTicketRequest{}, web.ScheduleTicketRequest{}} {
-		defs.wire(reflect.TypeOf(req))
-	}
-	defs["WriteRequest"] = schemaObject()
-	defs["NoteRequest"] = schemaObject()
+func (defs pluginDefs) resourceHelp() {
+	defs["RunRequest"].Description = "Select by invocation_id or by stage and run."
+	defs["CreateTicketRequest"].Description = "Defaults to an open draft. Starting work also requires tickets.run."
 	defs["NoteRequest"].Description = "Supply text or body, never both. Set parent to the note ID for a reply."
-	for _, key := range []string{"body", "text", "parent"} {
-		defs["NoteRequest"].Properties[key] = &pluginType{Type: "string"}
-	}
-	defs["ReleaseRequest"] = schemaObject("execution_id", "wait_id", "reason")
 	defs["ReleaseRequest"].Description = "Use the ticket revision, execution_id and wait.id from workflows.waits."
-	defs["ReleaseRequest"].Properties["port"] = &pluginType{Type: "string", Description: "Required for a plugin wait. Omit for a human wait."}
-	defs["RunAutomationRequest"] = schemaObject()
+	defs["ReleaseRequest"].Properties["port"].Description = "Required for a plugin wait. Omit for a human wait."
 	defs["RunAutomationRequest"].Description = "Use the automation ID and definition revision from automations.get."
-	defs["RunAutomationRequest"].Properties["input"] = &pluginType{}
-	defs["StopAutomationRequest"] = schemaObject("n")
 	defs["StopAutomationRequest"].Description = "Use the automation ID, run number n and run revision, not the definition revision."
-	defs["StopAutomationRequest"].Properties["n"] = &pluginType{Type: "integer"}
-	guard := schemaObject("id", "source", "revision", "request_id")
-	guard.Properties["source"].Enum = []string{"primary"}
-	for _, name := range []string{"Write", "Note", "Relation", "Parent", "ScheduleTicket", "UpdateTicket", "Release", "RunAutomation", "StopAutomation"} {
-		d := defs[name+"Request"]
-		d.Required = append(d.Required, guard.Required...)
-		maps.Copy(d.Properties, guard.Properties)
-	}
 }

@@ -13,6 +13,63 @@ import (
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
+func (p Plugin) validateEventSettings() error {
+	for _, topic := range slices.Sorted(maps.Keys(p.EventRoutes)) {
+		targets := p.EventRoutes[topic]
+		if !pluginwire.ValidTopic(topic) || len(targets) == 0 {
+			return fmt.Errorf("event_routes[%q] requires a valid topic and at least one subscription", topic)
+		}
+		if !slices.Contains(p.Grants, "events.publish:"+topic) {
+			return fmt.Errorf("event_routes[%q] requires grant events.publish:%s", topic, topic)
+		}
+		if err := pluginwire.CheckList("subscriptions", targets, func(target string) bool {
+			name, id, _ := strings.Cut(target, "/")
+			return name != "" && strings.TrimSpace(name) == name && pluginwire.ValidLocalID(id)
+		}); err != nil {
+			return fmt.Errorf("event_routes[%q] expects plugin/subscription IDs: %w", topic, err)
+		}
+	}
+	for _, grant := range p.Grants {
+		if topic, ok := strings.CutPrefix(grant, "events.publish:"); ok && len(p.EventRoutes[topic]) == 0 {
+			return fmt.Errorf("no event_routes entry for %s", grant)
+		}
+	}
+	for _, endpoint := range slices.Sorted(maps.Keys(p.Webhooks)) {
+		w := p.Webhooks[endpoint]
+		switch {
+		case !pluginwire.ValidLocalID(endpoint):
+			return fmt.Errorf("webhooks: invalid endpoint ID %q", endpoint)
+		case !pluginwire.ValidLocalID(w.Subscription):
+			return fmt.Errorf("webhooks[%q].subscription must be a local subscription ID", endpoint)
+		case !pluginwire.ValidPermission("env:" + w.SecretEnv):
+			return fmt.Errorf("webhooks[%q].secret_env must name an environment variable", endpoint)
+		case w.WakeMode != "" && !pluginwire.ValidLocalID(w.WakeMode):
+			return fmt.Errorf("webhooks[%q].wake_mode must be a local wait mode", endpoint)
+		}
+	}
+	return nil
+}
+
+// Drafts can check instance names and grants without loading either package.
+func (c *Config) validateEventTargets(name string) error {
+	routes := c.Plugins[name].EventRoutes
+	for _, topic := range slices.Sorted(maps.Keys(routes)) {
+		for _, target := range routes[topic] {
+			instance, _, _ := strings.Cut(target, "/")
+			subscriber, ok := c.Plugins[instance]
+			switch {
+			case instance == name:
+				return fmt.Errorf("event_routes[%q]: a plugin cannot route events to itself", topic)
+			case !ok:
+				return fmt.Errorf("event_routes[%q]: plugin %q is not configured", topic, instance)
+			case !slices.Contains(subscriber.Grants, "events.subscribe:"+topic):
+				return fmt.Errorf("event_routes[%q] to %q: missing grant for events.subscribe:%s", topic, target, topic)
+			}
+		}
+	}
+	return nil
+}
+
 func (c *Config) validatePluginSettings() error {
 	if len(c.Plugins) > 0 && c.catalog == nil {
 		return errPluginCatalogRequired
@@ -67,10 +124,18 @@ func (n WorkflowNode) PreviousInput() string {
 }
 
 func (n WorkflowNode) validateInputs() error {
+	if n.Bindings != nil {
+		if !n.pluginResultMode() && n.Type != "agent" {
+			return fmt.Errorf("bindings require a plugin action or wait, or an agent with plugin_tools")
+		}
+		if len(n.Bindings) == 0 {
+			return fmt.Errorf("bindings must be a nonempty mapping")
+		}
+	}
 	if n.Inputs == nil {
 		return nil
 	}
-	if (n.Type != "wait" && n.Type != "action") || !IsPluginType(n.Mode) {
+	if !n.pluginResultMode() {
 		return fmt.Errorf("inputs require a plugin action or wait")
 	}
 	if err := pluginwire.CheckList("inputs", n.Inputs, pluginwire.ValidWorkflowInput); err != nil {
@@ -116,7 +181,9 @@ func (c *Config) pluginWaitPorts(node WorkflowNode) (workflowPortPolicy, error) 
 		return workflowPortPolicy{}, err
 	}
 	ports := append(slices.Clone(mode.Ports), "timeout")
-	return workflowPortPolicy{required: ports}, nil
+	return workflowPortPolicy{
+		required: ports, produces: mode.Produces, accepts: mode.Accepts, packageIdentity: mode.PackageIdentity,
+	}, nil
 }
 
 var hostnamePattern = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$`)
@@ -154,7 +221,90 @@ func (c *Config) pluginActionPorts(node WorkflowNode) (workflowPortPolicy, error
 	if err := validateSettings(node.With, mode.Fields); err != nil {
 		return workflowPortPolicy{}, err
 	}
-	return workflowPortPolicy{required: mode.Ports}, nil
+	return workflowPortPolicy{
+		required: mode.Ports, produces: mode.Produces, accepts: mode.Accepts, packageIdentity: mode.PackageIdentity,
+	}, nil
+}
+
+func validateWorkflowBindings(g *WorkflowGraph, nodes map[string]WorkflowNode, ports map[string]workflowPortPolicy, adjacent map[string][]WorkflowEdge) error {
+	for _, node := range g.Nodes {
+		for _, name := range slices.Sorted(maps.Keys(node.Bindings)) {
+			if err := node.validateBinding(name, nodes, ports, adjacent); err != nil {
+				return fmt.Errorf("node %q binding %q: %w", node.ID, name, err)
+			}
+		}
+		for _, name := range slices.Sorted(maps.Keys(node.Accepts)) {
+			if _, ok := node.Bindings[name]; !ok {
+				return fmt.Errorf("node %q: mode %q requires binding %q", node.ID, node.Mode, name)
+			}
+		}
+	}
+	return g.validateBindingPaths(g.Entry, nodes, adjacent)
+}
+
+func (n WorkflowNode) pluginResultMode() bool {
+	return (n.Type == "action" || n.Type == "wait") && IsPluginType(n.Mode)
+}
+
+func (n WorkflowNode) validateBinding(name string, nodes map[string]WorkflowNode, ports map[string]workflowPortPolicy, adjacent map[string][]WorkflowEdge) error {
+	accepted, declared := n.Accepts[name]
+	// Agent bindings use the aliases selected on the stage, even in a draft without descriptors.
+	if n.Type != "agent" {
+		if !pluginwire.ValidLocalID(name) {
+			return fmt.Errorf("invalid binding name")
+		}
+		if !declared && !ports[n.ID].descriptorDeferred {
+			return fmt.Errorf("mode %q does not declare this binding", n.Mode)
+		}
+	}
+	binding := n.Bindings[name]
+	if binding.Node == "" || binding.Port == "" {
+		return fmt.Errorf("both node and port are required")
+	}
+	producer, ok := nodes[binding.Node]
+	if !ok {
+		return fmt.Errorf("unknown producer node %q", binding.Node)
+	}
+	if producer.ID == n.ID || !producer.pluginResultMode() {
+		return fmt.Errorf("producer %q must be another plugin action or wait", producer.ID)
+	}
+	if !pluginwire.ValidLocalID(binding.Port) || binding.Port == "timeout" || binding.Port == "released" ||
+		!slices.ContainsFunc(adjacent[producer.ID], func(edge WorkflowEdge) bool { return edge.From.Port == binding.Port }) {
+		return fmt.Errorf("producer %q has no result port %q", producer.ID, binding.Port)
+	}
+	if ports[producer.ID].descriptorDeferred {
+		return nil
+	}
+	produced, ok := producer.Produces[binding.Port]
+	if !ok {
+		return fmt.Errorf("producer %q does not declare data on port %q", producer.ID, binding.Port)
+	}
+	if declared && !accepted.Equal(produced) {
+		return fmt.Errorf("contract mismatch with producer %q port %q", producer.ID, binding.Port)
+	}
+	return nil
+}
+
+func (g *WorkflowGraph) validateBindingPaths(entry string, nodes map[string]WorkflowNode, adjacent map[string][]WorkflowEdge) error {
+	// Track each binding separately. Other executables do not replace a named
+	// result, but every new exit from its producer replaces the previous port.
+	for _, consumer := range g.Nodes {
+		for _, name := range slices.Sorted(maps.Keys(consumer.Bindings)) {
+			binding := consumer.Bindings[name]
+			produces := func(n WorkflowNode) bool { return n.ID == binding.Node }
+			consumes := func(n WorkflowNode) bool { return n.ID == consumer.ID }
+			err := walkProducerPaths(entry, nodes, adjacent, produces, consumes, func(_ WorkflowNode, from WorkflowPort) error {
+				if from.Node == "" || from.Node != binding.Node || from.Port != binding.Port {
+					return fmt.Errorf("node %q binding %q requires producer %q port %q on every path from %q", consumer.ID, name, binding.Node, binding.Port, entry)
+				}
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // PluginFields reports the descriptor fields for a plugin node, when available.

@@ -73,6 +73,8 @@ When the web server is enabled, the following endpoints are exposed:
 | `GET /api/plugins/diagnostics` | Inspect [applied runtimes, grants and queues](#plugin-diagnostics). Requires authentication. |
 | `GET /api/plugins/history` | List [recent plugin attempts](#plugin-attempts). Requires authentication. |
 | `GET /api/plugins/traces/{trace_id}` | Inspect [one attempt](#plugin-attempts), including timings and host operations. Requires authentication. |
+| `POST /api/plugin-tools` | Call a [Pi stage tool](#plugin-tools) over loopback with an invocation credential. |
+| `POST /api/plugin-webhooks/{plugin}/{endpoint}` | Accept a [signed plugin webhook](#plugin-webhooks). Requires a configured endpoint and signature. |
 | `GET /api/plugins/deliveries` | Inspect [durable subscription deliveries](#plugin-deliveries). Requires authentication. |
 | `POST /api/plugins/redeliver` | Requeue one [failed delivery](#plugin-deliveries). Requires authentication. |
 | `POST /api/plugins/resolve-delivery` | Record [operator reconciliation](#plugin-deliveries) without replay. Requires authentication. |
@@ -213,6 +215,8 @@ them from the applied config:
 | `action_modes` | `{mode, plugin, fields, ports, inputs}`. `ports` lists the outcomes declared by the action. `inputs` is optional. |
 | `web_views` | `{plugin, id, kind, label}`. `id` is local to the configured plugin. The supported `kind` is `human_review_queue`. Render `label` as text. |
 
+For API 2 result bindings, `wait_modes` and `action_modes` can also include `produces` by port and `accepts` by binding name. Each entry describes a `version` and `fields`. Routine ticket events omit the result objects and frozen values.
+
 `type` and `mode` are qualified names. `plugin` is the config key. `inputs`
 lists the [workflow inputs](configuration.md#plugin-workflow-inputs) the mode
 supports, not the ones selected on a particular node. See [Plugin catalog](#plugin-catalog)
@@ -226,7 +230,7 @@ Two optional arrays describe the active [lifecycle event handlers](plugin-develo
 A rejected reload leaves both arrays unchanged.
 
 - `events` lists only the event names in the `on` table, such as `status_changed`.
-- `subscriptions` lists API 2 declarations. Each entry has a qualified `id` (`PLUGIN/SUBSCRIPTION`), an `event` name and a `durable` boolean. `false` means best-effort delivery.
+- `subscriptions` lists API 2 declarations. Each entry has a qualified `id` (`PLUGIN/SUBSCRIPTION`), an `event` or `topic` name and a `durable` boolean. `false` means best-effort delivery.
 
 | Field | Meaning |
 |-------|---------|
@@ -308,6 +312,9 @@ keys and unexpected parameters return `400`. Commands and views require
 `name`. Compare `declared_name`, `version`, `api_version`, `source_sha256` and
 `install_id` with the release you expected. `permissions` lists what the
 package requested. `grants` lists what it can use, subject to callback scope.
+For named bindings, `providers` maps each permission to the allowed HTTP `methods` and optional `authenticated` marker, or the number of executable `argument_forms`.
+Diagnostics omit origins, credentials, executable paths, arguments and environment values.
+
 `reload_error_scope` identifies a failed candidate (`plugin`) or a failed
 config reload (`config`). An unrelated candidate failure leaves this field absent.
 
@@ -423,7 +430,7 @@ with changed input returns `409`. Never issue a new ID just to recover a respons
 The response contains `components` and, for ticket commands, a `target_revisions` map keyed by ticket ID.
 Use the revision from that response for `target_revision`. Never replace it with a newer catalog value.
 If the revision is missing or stale, refresh the view and ask for confirmation again.
-Queue actions require a listed selection. Board commands omit both target fields.
+Standalone queue actions require a listed selection. Table actions name their own ticket. Board commands omit both target fields.
 
 Render `text`, `badge`, `stat`,
 `key_value`, `table`, `ticket_list`, `progress`, `link`, `button` and `form`
@@ -432,6 +439,44 @@ A button or form names a command; rendering it does not invoke that command.
 Views read snapshots, not live provider data. On `409`, discard the stale
 response and refresh the catalog and view. Ignore responses for a ticket or
 view the user has left.
+
+For a view with `features: ["view_controls"]`, support the [extended components](plugin-development.md#add-row-actions) or omit the view. Render `chart` as a table if needed. Keep each action's original `row` even when the displayed order changes.
+
+For commands opened from such a view, include `inspection` in `POST /api/plugins/run`. Set `view` to the qualified view ID, `tickets` to the original view request's IDs if present and `control` to the complete bound button or form from the response. For example:
+
+```json
+{"view":"slots/slots","control":{"type":"form","row":1,"ticket":"ci-1","command":"slots/reserve","label":"Reserve east","preset":{"region":"east"},"choices":{"window":["evening"]}}}
+```
+
+Include the preset values and selected choices in `args`. Never submit a disabled control. Refresh and compare the entire control before dispatch, including choices and `disabled_reason`. A changed control needs new confirmation even when the ticket revision matches. The daemon checks the control against a fresh projection. A mismatch returns `409` before admission or a failed receipt if the command was already queued. Direct commands do not require a view inspection.
+
+#### Plugin tools
+
+The injected Pi extension calls `POST /api/plugin-tools` for a [selected alias](configuration.md#read-only-pi-tools). The endpoint requires loopback and the invocation's dedicated bearer token. An operator token, cookie or peer credential cannot substitute for it. Never copy the invocation token to another client.
+
+The JSON request contains `ticket_id`, `invocation_id`, `visit_id`, `tool` (the alias) and `args` (an object). The daemon supplies the accepted snapshot. Success returns `{"text":"..."}`. The request limit is 16 KiB, including up to 8 KiB of arguments. The server accepts up to 32 requests per second across invocations.
+
+The credential cannot authorize other routes. A scope mismatch, terminal report, cancellation, runner exit or package replacement prevents further calls. The client must not retry with operator credentials.
+
+#### Plugin webhooks
+
+Send `POST /api/plugin-webhooks/{plugin}/{endpoint}` directly to the daemon with the [endpoint configuration](configuration.md#plugin-event-delivery). Use `Content-Type: application/json` and an uncompressed JSON object of at most 32 KiB matching the subscription's topic. For `forge/updates`, the object is `{"commit":"<full SHA>","status":"passed"}`. Do not send an operator token.
+
+Sign the following bytes with HMAC-SHA256 using the key named by `secret_env`. Each `\n` represents one LF byte. Append the exact request body after the last LF. Do not reformat the JSON after signing.
+
+```text
+v1\n{plugin}/{endpoint}\n{timestamp}\n{delivery_id}\n{body}
+```
+
+Send each header once:
+
+- `X-Kontora-Timestamp`: decimal Unix seconds within five minutes of the daemon clock.
+- `X-Kontora-Delivery-ID`: 1 to 128 ASCII letters, digits, underscores or hyphens. Keep it unique within the endpoint.
+- `X-Kontora-Signature`: `sha256=` followed by the hex digest.
+
+`202` with `{"event_id":"..."}` confirms that the daemon saved the event and its route. The subscription receives the validated data without request headers. It cannot release a workflow wait. A matching notification can advance the next poll, but the probe still checks the frozen commit.
+
+Retry lost responses with the same delivery ID and body. Refresh the timestamp and signature as needed. For 24 hours, a duplicate returns the original ID and a changed body under that ID returns `409`. Invalid data returns `400`, bad signatures return `401`, and oversized bodies return `413`. The daemon limits webhook requests to 60 per second across endpoints. Respect `Retry-After` on `429` or `503` (admission unavailable).
 
 #### Plugin deliveries
 

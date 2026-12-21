@@ -78,6 +78,33 @@ func TestFixturePackageHTTPBodyError(t *testing.T) {
 	require.NoError(t, f.Check())
 }
 
+func TestFixtureSequenceProviders(t *testing.T) {
+	seq, err := fixture.LoadSequence(writeFixture(t, `{"version":2,"grants":["provider.http:ci","provider.exec:inspect"],"steps":[
+		{"method":"doctor","expect":[
+			{"op":"http.request","request":{"method":"GET","provider":"ci","path":"/checks","headers":{},"body":""},"result":{"status":200,"headers":{},"body":"ready"}},
+			{"op":"http.request","request":{"method":"POST","provider":"ci","path":"/checks","headers":{},"body":"data\u0000"},"result":{"status":202,"headers":{},"body":""}},
+			{"op":"exec","request":{"profile":"inspect","args":["--version"]},"result":{"code":0,"stdout":"v1","stderr":""}}
+		]}
+	]}`))
+	require.NoError(t, err)
+	const script = `local k = require('kontora')
+		return k.plugin{name='offline',api_version=2,required_features={'providers'},permissions={'provider.http:ci','provider.exec:inspect'},
+			doctor=function()
+				assert(k.http.request{provider='ci',path='/checks'}.body == 'ready')
+				assert(k.http.request{provider='ci',path='/checks',method='POST',body='data'..string.char(0)}.status == 202)
+				assert(k.exec{profile='inspect',args={'--version'}}.stdout == 'v1')
+				return {}
+			end}`
+	snapshot := packagefs.Snapshot{Files: map[string][]byte{"plugin.lua": []byte(script)}}
+	p, _, err := worker.Load(t.Context(), snapshot, seq.Options(), seq.Grants)
+	require.NoError(t, err)
+	defer p.Close(t.Context())
+	require.NoError(t, seq.Begin(seq.Steps[0]))
+	_, err = p.Doctor(t.Context(), pluginwire.PluginContext{})
+	require.NoError(t, err)
+	require.NoError(t, seq.Check())
+}
+
 func TestFixtureSequenceDefaultCreation(t *testing.T) {
 	seq, err := fixture.LoadSequence(writeFixture(t, `{"version":2,"grants":["tickets.read","tickets.write"],"steps":[
 		{"method":"doctor","expect":[

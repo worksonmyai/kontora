@@ -70,6 +70,68 @@ func TestInteractiveIdentity(t *testing.T) {
 	}
 }
 
+func TestProviderReloadAndDiagnostics(t *testing.T) {
+	spec := func(t *testing.T, methods ...string) Spec {
+		t.Helper()
+		s := callbackSpec(t, callbackScript)
+		s.Descriptor.Permissions = []string{"provider.http:ci", "provider.exec:checks"}
+		s.Grants = append(s.Grants, s.Descriptor.Permissions...)
+		policy := pluginwire.ProviderPolicy{
+			HTTP: map[string]pluginwire.HTTPProvider{
+				"ci": {Origin: "https://private.example.org", Methods: methods, Credential: "PRIVATE_TOKEN"},
+			},
+			Exec: map[string]pluginwire.ExecProfile{
+				"checks": {Binary: "/private/checks", Args: [][]string{{"private-arg"}}, Env: map[string]string{"A": "private-value"}},
+			},
+		}
+		var err error
+		s.Providers, err = policy.Normalize()
+		require.NoError(t, err)
+		return s
+	}
+	r := newRegistry(t, "", nil)
+	r.Replace(map[string]Spec{"ci": spec(t, "POST", "GET")})
+	initial := r.Interactive()[0]
+	require.False(t, r.Replace(map[string]Spec{"ci": spec(t, "GET", "POST", "GET")}))
+	require.Equal(t, initial, r.Interactive()[0])
+	require.Equal(t, initial.Descriptor.Permissions, r.Diagnostics()[0].Grants)
+	providers := r.Diagnostics()[0].Providers
+	require.Equal(t, pluginwire.ProviderDiagnostic{Methods: []string{"GET", "POST"}, Authenticated: true}, providers["provider.http:ci"])
+	require.Equal(t, 1, providers["provider.exec:checks"].ArgumentForms)
+	require.Equal(t, initial.Descriptor.Permissions, r.List()[0].Grants)
+	for _, rows := range []any{r.Diagnostics(), r.List()} {
+		data, err := json.Marshal(rows)
+		require.NoError(t, err)
+		require.NotContains(t, string(data), "private")
+		require.NotContains(t, string(data), "PRIVATE_TOKEN")
+	}
+
+	for _, tc := range []struct {
+		name string
+		edit func(*pluginwire.HTTPProvider, *pluginwire.ExecProfile)
+	}{
+		{"origin", func(h *pluginwire.HTTPProvider, _ *pluginwire.ExecProfile) { h.Origin = "https://other.example.org" }},
+		{"methods", func(h *pluginwire.HTTPProvider, _ *pluginwire.ExecProfile) { h.Methods = []string{"GET"} }},
+		{"credential", func(h *pluginwire.HTTPProvider, _ *pluginwire.ExecProfile) { h.Credential = "OTHER_TOKEN" }},
+		{"binary", func(_ *pluginwire.HTTPProvider, e *pluginwire.ExecProfile) { e.Binary = "/other/checks" }},
+		{"arguments", func(_ *pluginwire.HTTPProvider, e *pluginwire.ExecProfile) { e.Args[0][0] = "other" }},
+		{"environment", func(_ *pluginwire.HTTPProvider, e *pluginwire.ExecProfile) { e.Env["A"] = "other" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			candidate := spec(t, "GET", "POST")
+			h, e := candidate.Providers.HTTP["ci"], candidate.Providers.Exec["checks"]
+			tc.edit(&h, &e)
+			candidate.Providers.HTTP["ci"], candidate.Providers.Exec["checks"] = h, e
+			require.True(t, r.Replace(map[string]Spec{"ci": candidate}))
+			current := r.Interactive()[0]
+			require.NotEqual(t, initial.Identity, current.Identity)
+			require.NotEqual(t, initial.Generation, current.Generation)
+			require.True(t, r.Replace(map[string]Spec{"ci": spec(t, "GET", "POST")}))
+			require.Equal(t, initial.Identity, r.Interactive()[0].Identity)
+		})
+	}
+}
+
 func startCallback(ctx context.Context, r *Registry, kind, generation string, prepare func(context.Context)) <-chan error {
 	done := make(chan error, 1)
 	go func() {

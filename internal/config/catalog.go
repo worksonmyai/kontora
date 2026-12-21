@@ -21,6 +21,12 @@ type Catalog interface {
 	WaitModes() []PluginWaitModeInfo
 	ActionMode(name string) (*PluginActionMode, error)
 	ActionModes() []PluginActionModeInfo
+	Tool(name string) (*PluginTool, error)
+}
+
+type PluginTool struct {
+	pluginwire.ToolDescriptor
+	PackageIdentity string `yaml:"-" json:"-"`
 }
 
 type PluginSettings struct {
@@ -40,37 +46,47 @@ type PluginChannelTypeInfo struct {
 }
 
 type PluginWaitMode struct {
-	Fields      []PluginField
-	Ports       []string
-	Needs       []string
-	Inputs      []string `json:"inputs,omitempty"`
-	DefaultPoll time.Duration
-	MinPoll     time.Duration
+	Fields          []PluginField
+	Ports           []string
+	Needs           []string
+	Inputs          []string                       `json:"inputs,omitempty"`
+	Produces        map[string]pluginwire.Contract `json:"produces,omitempty"`
+	Accepts         map[string]pluginwire.Contract `json:"accepts,omitempty"`
+	PackageIdentity string                         `yaml:"-" json:"-"`
+	DefaultPoll     time.Duration
+	MinPoll         time.Duration
 }
 
 type PluginWaitModeInfo struct {
-	Mode        string        `json:"mode"`
-	Plugin      string        `json:"plugin"`
-	Fields      []PluginField `json:"fields"`
-	Ports       []string      `json:"ports"`
-	Needs       []string      `json:"needs,omitempty"`
-	Inputs      []string      `json:"inputs,omitempty"`
-	DefaultPoll string        `json:"default_poll"`
-	MinPoll     string        `json:"min_poll"`
+	Mode        string                         `json:"mode"`
+	Plugin      string                         `json:"plugin"`
+	Fields      []PluginField                  `json:"fields"`
+	Ports       []string                       `json:"ports"`
+	Needs       []string                       `json:"needs,omitempty"`
+	Inputs      []string                       `json:"inputs,omitempty"`
+	Produces    map[string]pluginwire.Contract `json:"produces,omitempty"`
+	Accepts     map[string]pluginwire.Contract `json:"accepts,omitempty"`
+	DefaultPoll string                         `json:"default_poll"`
+	MinPoll     string                         `json:"min_poll"`
 }
 
 type PluginActionMode struct {
-	Fields []PluginField
-	Ports  []string
-	Inputs []string `json:"inputs,omitempty"`
+	Fields          []PluginField
+	Ports           []string
+	Inputs          []string                       `json:"inputs,omitempty"`
+	Produces        map[string]pluginwire.Contract `json:"produces,omitempty"`
+	Accepts         map[string]pluginwire.Contract `json:"accepts,omitempty"`
+	PackageIdentity string                         `yaml:"-" json:"-"`
 }
 
 type PluginActionModeInfo struct {
-	Mode   string        `json:"mode"`
-	Plugin string        `json:"plugin"`
-	Fields []PluginField `json:"fields"`
-	Ports  []string      `json:"ports"`
-	Inputs []string      `json:"inputs,omitempty"`
+	Mode     string                         `json:"mode"`
+	Plugin   string                         `json:"plugin"`
+	Fields   []PluginField                  `json:"fields"`
+	Ports    []string                       `json:"ports"`
+	Inputs   []string                       `json:"inputs,omitempty"`
+	Produces map[string]pluginwire.Contract `json:"produces,omitempty"`
+	Accepts  map[string]pluginwire.Contract `json:"accepts,omitempty"`
 }
 
 type PluginWebViewInfo struct {
@@ -122,6 +138,9 @@ func (c *Config) ValidateWithResolver(resolve CatalogResolver) error {
 		}
 		if path := c.Plugins[key].Path; path != "" && (filepath.Ext(path) != ".lua" || strings.ContainsRune(path, '\x00')) {
 			return &PluginCandidateError{Name: key, Path: path, Err: fmt.Errorf("plugin %q: path must name a .lua file", key)}
+		}
+		if err := c.validateEventTargets(key); err != nil {
+			return &PluginCandidateError{Name: key, Path: c.Plugins[key].SourcePath(), Err: fmt.Errorf("plugin %q: %w", key, err)}
 		}
 	}
 	if len(c.Plugins) > 0 && resolve != nil {

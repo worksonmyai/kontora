@@ -160,6 +160,88 @@ pipelines:
 	require.Len(t, entries, 2, "no runtime artifacts or command side effects")
 }
 
+func TestWorkflowSimulatePluginResults(t *testing.T) {
+	dir := t.TempDir()
+	plugin := filepath.Join(dir, "release.lua")
+	require.NoError(t, os.WriteFile(plugin, []byte(`local k = require('kontora')
+local function offline() error('simulation called a plugin callback') end
+local check = {version = 1, fields = {{name = 'build', type = 'int', required = true}}}
+local decision = {version = 1, fields = {{name = 'decision', type = 'string', required = true}}}
+return k.plugin {
+  api_version = 2, name = 'release', required_features = {'workflow_bindings'},
+  actions = {
+    {name = 'checks', ports = {'pass'}, produces = {pass = check}, run = offline},
+    {name = 'deploy', ports = {'ok'}, accepts = {approval = decision, checks = check}, run = offline},
+  },
+  waits = {{mode = 'review', ports = {'approved'}, default_poll = '1m', probe = offline,
+            accepts = {checks = check}, produces = {approved = decision}}},
+}`), 0o600))
+	cfg := filepath.Join(dir, "config.yaml")
+	require.NoError(t, os.WriteFile(cfg, []byte(fmt.Sprintf(`
+agents: {test: {binary: test}}
+plugins: {release: {package: %q}}
+pipelines:
+  release:
+    version: 2
+    entry: ci
+    nodes:
+      - {id: ci, type: action, mode: release/checks}
+      - id: approve
+        type: wait
+        mode: release/review
+        timeout: 1h
+        bindings:
+          checks: {node: ci, port: pass}
+      - id: deploy
+        type: action
+        mode: release/deploy
+        bindings:
+          checks: {node: ci, port: pass}
+          approval: {node: approve, port: approved}
+      - {id: done, type: end, status: done}
+    edges:
+      - {from: {node: ci, port: pass}, to: approve}
+      - {from: {node: approve, port: approved}, to: deploy}
+      - {from: {node: approve, port: timeout}, to: done}
+      - {from: {node: deploy, port: ok}, to: done}
+`, plugin)), 0o600))
+	args := []string{"workflow-simulate", "--config", cfg, "--pipeline", "release"}
+	stdout, stderr, err := runCLISeparated(t, nil, nil, append(args, "--preflight")...)
+	require.NoError(t, err, stderr)
+	assert.Contains(t, stdout, `Binding "approval" at "deploy": node "approve", port "approved"`)
+	assert.Contains(t, stdout, "Preflight found no rejected paths")
+	assert.NotContains(t, stdout, "Paused")
+
+	const checks = `{"node":"ci","port":"pass","data":{"build":42}}`
+	for _, tc := range []struct {
+		name, scenario, want string
+		reject               bool
+	}{
+		{"bound", `[` + checks + `,{"node":"approve","wait":"approved","data":{"decision":"sample-decision"}},{"node":"deploy","port":"ok"}]`, "Final: done (end, status=done)", false},
+		{"missing", `[` + checks + `,{"node":"approve","wait":"approved"}]`, "Final: deploy (paused, status=paused):", false},
+		{"invalid", `[` + checks + `,{"node":"approve","wait":"approved","data":{"decision":false}}]`, "event 2:", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scenario := filepath.Join(dir, "scenario.json")
+			require.NoError(t, os.WriteFile(scenario, []byte(tc.scenario), 0o600))
+			stdout, stderr, err := runCLISeparated(t, nil, nil, append(args, "--scenario", scenario)...)
+			if tc.reject {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err, stderr)
+			}
+			assert.Contains(t, stdout, tc.want)
+			assert.Contains(t, stdout, `Binding "checks" at "approve": node "ci", port "pass" (run-1)`)
+			assert.NotContains(t, stdout+stderr, "sample-decision")
+			if tc.name == "bound" {
+				assert.Contains(t, stdout, `Binding "approval" at "deploy": node "approve", port "approved" (wait-2)`)
+			} else {
+				assert.NotContains(t, stdout, "deploy --ok-->")
+			}
+		})
+	}
+}
+
 func TestWorkflowSimulateDefaultFailurePause(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")

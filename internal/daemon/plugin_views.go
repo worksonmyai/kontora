@@ -18,6 +18,10 @@ import (
 )
 
 func (d *Daemon) PluginView(ctx context.Context, req pluginwire.ViewRequest) (pluginwire.ViewResponse, error) {
+	return d.pluginView(ctx, req, false)
+}
+
+func (d *Daemon) pluginView(ctx context.Context, req pluginwire.ViewRequest, inspect bool) (pluginwire.ViewResponse, error) {
 	var empty pluginwire.ViewResponse
 	if err := ctx.Err(); err != nil {
 		return empty, err
@@ -57,6 +61,10 @@ func (d *Daemon) PluginView(ctx context.Context, req pluginwire.ViewRequest) (pl
 		view:       req.View,
 		tickets:    strings.Join(req.Tickets, "\x00"),
 		readsBoard: len(req.Tickets) == 0 && slices.Contains(p.Grants, "tickets.read"),
+	}
+	if inspect {
+		// Expiry can change the available choices without a state write.
+		d.pluginViews.invalidateMatching(func(k pluginViewKey) bool { return k == key })
 	}
 	// Cache the fully bound local view. Peer access and negotiated features
 	// apply to a copy of the result, never to the shared projection.
@@ -122,7 +130,7 @@ func (d *Daemon) projectView(ctx context.Context, desc pluginwire.ViewDescriptor
 		return empty, nil, err
 	}
 	input, err := json.Marshal(struct {
-		Tickets []pluginViewTicket `json:"tickets"`
+		Tickets []pluginwire.ViewTicket `json:"tickets"`
 	}{rows})
 	if err != nil || len(input) > 2<<20 {
 		return empty, nil, &pluginwire.ResourceError{Code: "unavailable", Message: "ticket snapshot exceeds the view input limit"}
@@ -148,6 +156,9 @@ func (d *Daemon) projectView(ctx context.Context, desc pluginwire.ViewDescriptor
 		allowed[row.ID] = true
 	}
 	model, err := pluginwire.DecodeView(data, desc, allowed)
+	if err == nil {
+		err = pluginwire.ValidateViewControls(model, desc, commands)
+	}
 	if err != nil {
 		r.RecordViewFailure(p.Name)
 		return empty, c, invalidPluginRead("plugin returned an invalid view")
@@ -159,25 +170,12 @@ func (d *Daemon) projectView(ctx context.Context, desc pluginwire.ViewDescriptor
 	return pluginwire.BindView(model, desc, commands, detail, revisions), c, nil
 }
 
-type pluginViewTicket struct {
-	ID             string                  `json:"id"`
-	Source         string                  `json:"source"`
-	Title          string                  `json:"title"`
-	Status         string                  `json:"status"`
-	Stage          string                  `json:"stage"`
-	Pipeline       string                  `json:"pipeline"`
-	Branch         string                  `json:"branch,omitempty"`
-	Revision       string                  `json:"revision,omitempty"`
-	History        []web.HistoryInfo       `json:"history,omitempty"`
-	GraphExecution *web.GraphExecutionInfo `json:"graph_execution,omitempty"`
-}
-
-func (d *Daemon) viewTickets(ctx context.Context, kind string, ids, grants []string, revisions map[string]string) ([]pluginViewTicket, error) {
+func (d *Daemon) viewTickets(ctx context.Context, kind string, ids, grants []string, revisions map[string]string) ([]pluginwire.ViewTicket, error) {
 	if !slices.Contains(grants, "tickets.read") {
 		if len(ids) != 0 || kind == "queue" || kind == "board_filter" {
 			return nil, &pluginwire.ResourceError{Code: "denied", Message: "this view requires tickets.read"}
 		}
-		return []pluginViewTicket{}, nil
+		return []pluginwire.ViewTicket{}, nil
 	}
 	if err := lockWithContext(ctx, &d.mu); err != nil {
 		return nil, err
@@ -194,7 +192,7 @@ func (d *Daemon) viewTickets(ctx context.Context, kind string, ids, grants []str
 		}
 		slices.Sort(ids)
 	}
-	rows := make([]pluginViewTicket, len(ids))
+	rows := make([]pluginwire.ViewTicket, len(ids))
 	for i, id := range ids {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -204,7 +202,7 @@ func (d *Daemon) viewTickets(ctx context.Context, kind string, ids, grants []str
 			return nil, &pluginwire.ResourceError{Code: "not_found", Message: "ticket is unavailable for this view"}
 		}
 		t := ts.ticket
-		rows[i] = pluginViewTicket{ID: id, Source: "primary", Title: t.Title(), Status: string(t.Status),
+		rows[i] = pluginwire.ViewTicket{ID: id, Source: "primary", Title: t.Title(), Status: string(t.Status),
 			Stage: t.Stage, Pipeline: t.Pipeline, Branch: t.Branch}
 		var revision string
 		if detail || revisions != nil {
@@ -216,22 +214,23 @@ func (d *Daemon) viewTickets(ctx context.Context, kind string, ids, grants []str
 		if detail {
 			rows[i].Revision = revision
 			if slices.Contains(grants, "runs.read") || slices.Contains(grants, "workflows.read") {
-				rows[i].addEvidence(app.BuildView(cfg, t, true), grants)
+				addPluginViewEvidence(&rows[i], app.BuildView(cfg, t, true), grants)
 			}
 		}
 	}
 	return rows, nil
 }
 
-func (row *pluginViewTicket) addEvidence(v app.View, grants []string) {
+func addPluginViewEvidence(row *pluginwire.ViewTicket, v app.View, grants []string) {
 	if slices.Contains(grants, "runs.read") {
 		info := web.TicketInfoFromView(app.View{History: v.History})
 		row.History = pluginRunHistory(info.History)
 	}
 	if g := v.GraphExecution; g != nil && slices.Contains(grants, "workflows.read") {
-		g.Wait, g.WaitHistory = pluginWaitInfo(g.Wait), pluginWaitHistory(g.WaitHistory)
-		g.Wake, g.PreviousExecutions = nil, nil
-		row.GraphExecution = g
+		row.GraphExecution = &pluginwire.ViewExecution{
+			GraphExecution: pluginGraphExecution(g), WaitHistory: pluginWaitHistory(g.WaitHistory),
+			Transitions: pluginTransitions(g.Transitions), Overrides: pluginOverrides(g.Overrides),
+		}
 	}
 }
 

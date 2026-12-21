@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -238,7 +239,7 @@ func (d *Daemon) armControlWait(t *ticket.Ticket, node *config.WorkflowNode, sta
 		}
 		path, err = controlWaitCheckout(repo, common, branch)
 	}
-	if err != nil && deliveryRepo == "" && len(node.Inputs) == 0 {
+	if err != nil && deliveryRepo == "" && len(node.Inputs) == 0 && len(node.Bindings) == 0 {
 		return nil, err
 	}
 	// Entry human waits need no checkout; repository identity still reserves the branch.
@@ -248,7 +249,7 @@ func (d *Daemon) armControlWait(t *ticket.Ticket, node *config.WorkflowNode, sta
 	now := d.waitNow()
 	w := &ticket.WorkflowWait{ID: newSessionID(), Kind: node.Mode, Phase: "pending", ExecutionID: state.ExecutionID,
 		NodeID: node.ID, VisitID: state.VisitID, RequestedAt: now, Worktree: path, Repository: common, Branch: branch,
-		Environment: node.Environment, DeliveryCommitRequired: deliveryRepo != ""}
+		Environment: node.Environment, DeliveryCommitRequired: deliveryRepo != "", FrozenBindings: maps.Clone(state.FrozenBindings)}
 	if node.Timeout.Duration > 0 {
 		w.Deadline = now.Add(node.Timeout.Duration)
 	}
@@ -366,10 +367,12 @@ func (d *Daemon) checkWorkflowWaitSnapshot(cfg *config.Config, snapshot *ticket.
 		t.GraphState.ExecutionID != snapshot.GraphState.ExecutionID || t.GraphState.Revision != snapshot.GraphState.Revision || w.ID != before.ID || w.ExecutionID != t.GraphState.ExecutionID || w.NodeID != t.Stage || t.GraphState.Revision == math.MaxUint64 {
 		return nil, errExecutionChanged
 	}
-	if t.GraphState.DefinitionFingerprint != snapshot.GraphState.DefinitionFingerprint {
+	if t.GraphState.DefinitionFingerprint != snapshot.GraphState.DefinitionFingerprint ||
+		!maps.Equal(w.FrozenBindings, before.FrozenBindings) || !sameWorkflowEvidence(t.GraphState, snapshot.GraphState) {
 		return nil, errExecutionChanged
 	}
-	if workflowControlPending(cfg, t.ID) || (ticket.IsPluginWaitKind(w.Kind) && ticketBase(t) != ticketBase(snapshot)) {
+	if workflowControlPending(cfg, t.ID) || w.Kind != before.Kind ||
+		(ticket.IsPluginWaitKind(w.Kind) && (ticketBase(t) != ticketBase(snapshot) || w.RequiredCommit != before.RequiredCommit)) {
 		return nil, errExecutionChanged
 	}
 	graph, err := validatedWaitGraph(cfg, t)

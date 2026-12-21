@@ -44,6 +44,8 @@ type Delivery struct {
 	Resolution string    `json:"resolution,omitempty"`
 	Writer     string    `json:"writer,omitempty"`
 	Chain      []string  `json:"chain,omitempty"`
+	WakeMode   string    `json:"wake_mode,omitempty"`
+	claim      *deliveryClaim
 }
 
 type replacement struct {
@@ -55,6 +57,7 @@ type replacement struct {
 type record struct {
 	Sequence   uint64       `json:"sequence"`
 	Intent     *replacement `json:"intent,omitempty"`
+	Admission  *admission   `json:"admission,omitempty"`
 	Deliveries []Delivery   `json:"deliveries"`
 }
 
@@ -68,7 +71,7 @@ type Journal struct {
 	sequence   uint64
 	reserved   int // Pending slots needed if a reload rolls back.
 	records    []record
-	active     map[string]string
+	active     map[string]*deliveryClaim
 	wake       chan struct{}
 	failure    error
 	// Checkpoint injects storage failures in recovery tests. Set it before the first write.
@@ -76,7 +79,7 @@ type Journal struct {
 }
 
 func OpenJournal(dir, board string) (*Journal, error) {
-	j := &Journal{dir: dir, board: board, active: make(map[string]string), wake: make(chan struct{}, 1)}
+	j := &Journal{dir: dir, board: board, active: make(map[string]*deliveryClaim), wake: make(chan struct{}, 1)}
 	st, err := os.Lstat(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return j, nil
@@ -183,7 +186,7 @@ func (j *Journal) read(f fs.DirEntry) (record, error) {
 	if err != nil {
 		return r, err
 	}
-	if err := json.Unmarshal(data, &r); err != nil || r.Sequence <= j.sequence || f.Name() != r.name() || len(r.Deliveries) == 0 {
+	if err := json.Unmarshal(data, &r); err != nil || r.Sequence <= j.sequence || f.Name() != r.name() || !r.validAdmission() {
 		return r, fmt.Errorf("invalid plugin journal record %s", f.Name())
 	}
 	for i := range r.Deliveries {
@@ -339,28 +342,41 @@ func (j *Journal) checkCapacity(pending, rows int) error {
 }
 
 func (j *Journal) prune() error {
+	now := time.Now()
 	done := 0
-	for _, r := range j.records {
-		if r.complete() {
-			done++
-		}
-	}
-	if done <= retainedRecords {
-		return nil
-	}
-	for i := 0; done > retainedRecords; {
+	removed := false
+	for i := len(j.records) - 1; i >= 0; i-- {
 		r := j.records[i]
-		if !r.complete() {
-			i++
+		if len(r.Deliveries) != 0 {
+			if !r.complete() {
+				continue
+			}
+			done++
+			if done <= retainedRecords {
+				continue
+			}
+		}
+		if r.liveAdmission(now) {
+			if len(r.Deliveries) != 0 {
+				// A crash can leave either version. Both contain the same receipt.
+				r.Deliveries = []Delivery{}
+				if err := j.save(r, "compact"); err != nil {
+					return err
+				}
+				j.records[i] = r
+			}
 			continue
 		}
 		if err := os.Remove(filepath.Join(j.dir, r.name())); err != nil {
 			return err
 		}
 		j.records = slices.Delete(j.records, i, i+1)
-		done--
+		removed = true
 	}
-	return syncPath(j.dir)
+	if removed {
+		return syncPath(j.dir)
+	}
+	return nil
 }
 
 // Replace syncs the intent before write and the replacement before commit.
@@ -379,7 +395,9 @@ func (j *Journal) Replace(path string, before, after []byte, deliveries []Delive
 	if filepath.Clean(filepath.Dir(path)) != filepath.Clean(j.board) || x.Before == x.After {
 		return errors.New("invalid plugin journal replacement")
 	}
-	return j.append(deliveries, x, write)
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.appendLocked(record{Deliveries: deliveries, Intent: x}, write)
 }
 
 func (j *Journal) syncReplacement(path string) error {
@@ -393,27 +411,30 @@ func (j *Journal) Record(deliveries []Delivery) error {
 	if len(deliveries) == 0 {
 		return nil
 	}
-	return j.append(deliveries, nil, nil)
-}
-
-func (j *Journal) append(deliveries []Delivery, x *replacement, write func() error) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	return j.appendLocked(record{Deliveries: deliveries}, nil)
+}
+
+func (j *Journal) appendLocked(r record, write func() error) error {
 	if j.failure != nil {
 		return j.failure
 	}
-	if err := j.checkCapacity(len(deliveries), len(deliveries)); err != nil {
+	if err := j.checkCapacity(len(r.Deliveries), len(r.Deliveries)); err != nil {
 		return err
 	}
 	if err := j.prune(); err != nil {
 		return err
 	}
 	j.sequence++
-	r := record{Sequence: j.sequence, Intent: x, Deliveries: slices.Clone(deliveries)}
+	r.Sequence = j.sequence
+	r.Deliveries = slices.Clone(r.Deliveries)
 	for i := range r.Deliveries {
 		d := &r.Deliveries[i]
 		d.State, d.Writer, d.Chain = "pending", d.Event.Plugin, slices.Clone(d.Event.TriggerChain)
-		d.ResolvedAt, d.Resolution = time.Time{}, ""
+		d.Event.TriggerChain = d.Chain
+		d.Event.Data = slices.Clone(d.Event.Data)
+		d.ResolvedAt, d.Resolution, d.claim = time.Time{}, "", nil
 	}
 	// Leave room for retry timestamps and failure reasons in every delivery.
 	// Reject oversized observations without disabling unrelated subscriptions.
@@ -421,10 +442,10 @@ func (j *Journal) append(deliveries []Delivery, x *replacement, write func() err
 	if err != nil {
 		return err
 	}
-	if len(data)+len(deliveries)*192 > maxRecordBytes {
+	if len(data)+len(r.Deliveries)*192 > maxRecordBytes {
 		return errors.New("plugin delivery record too large")
 	}
-	if x != nil {
+	if x := r.Intent; x != nil {
 		if err := j.save(r, "intent"); err != nil {
 			return err
 		}

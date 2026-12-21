@@ -11,35 +11,25 @@ import (
 )
 
 func (v *vm) registerResourceModules(k *glua.LTable, p *Plugin) {
-	for name, methods := range map[string][]string{
-		"tickets": {
-			"get", "list", "query", "create", "update", "depend", "undepend", "link", "unlink",
-			"parent", "schedule", "pause", "retry", "complete_review", "note", "run",
-		},
-		"runs":        {"list", "get", "outputs", "activity", "cost"},
-		"workflows":   {"get", "waits", "history", "release"},
-		"automations": {"list", "get", "history", "run", "stop"},
-		"projects":    {"list"},
-		"pipelines":   {"list"},
-		"agents":      {"list"},
-	} {
-		module := v.L.NewTable()
-		k.RawSetString(name, module)
-		for _, method := range methods {
-			op := name + "." + method
-			module.RawSetString(method, v.callOnly("k."+op, func(L *glua.LState) int {
-				data, err := v.callResource(L, p.opts.Host, op)
-				if err != nil {
-					return raiseResourceError(L, err)
-				}
-				value, err := v.json.decode(L.Context(), data)
-				if err != nil {
-					return raiseResourceError(L, &pluginwire.ResourceError{Code: "internal", Message: "decode daemon response: " + err.Error()})
-				}
-				L.Push(value)
-				return 1
-			}))
+	for _, def := range pluginwire.ResourceDefinitions() {
+		name, method, _ := strings.Cut(def.Name, ".")
+		module, ok := k.RawGetString(name).(*glua.LTable)
+		if !ok {
+			module = v.L.NewTable()
+			k.RawSetString(name, module)
 		}
+		module.RawSetString(method, v.callOnly("k."+def.Name, func(L *glua.LState) int {
+			data, err := v.callResource(L, p.opts.Host, def.Name)
+			if err != nil {
+				return raiseResourceError(L, err)
+			}
+			value, err := v.json.decode(L.Context(), data)
+			if err != nil {
+				return raiseResourceError(L, &pluginwire.ResourceError{Code: "internal", Message: "decode daemon response: " + err.Error()})
+			}
+			L.Push(value)
+			return 1
+		}))
 	}
 }
 

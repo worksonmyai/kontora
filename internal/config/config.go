@@ -616,7 +616,8 @@ type Stage struct {
 	// need not duplicate an agent entry to change model.
 	Model PerAgent `yaml:"model"`
 	// Effort overrides the agent's own reasoning effort for the same reason.
-	Effort PerAgent `yaml:"effort"`
+	Effort      PerAgent          `yaml:"effort"`
+	PluginTools map[string]string `yaml:"plugin_tools,omitempty" json:"plugin_tools,omitempty"`
 }
 
 // NoneSentinel is the literal pipeline or agent value that opts a ticket out of
@@ -815,7 +816,7 @@ func LoadReader(r io.Reader, options ...LoadOption) (*Config, error) {
 	if err := validateGraphAliases(&document); err != nil {
 		return nil, fmt.Errorf("parsing config: %w", err)
 	}
-	if err := validateWebSettingsYAML(&document); err != nil {
+	if err := validateConfigSettingsYAML(&document); err != nil {
 		return nil, err
 	}
 	var cfg Config
@@ -844,8 +845,11 @@ func LoadReader(r io.Reader, options ...LoadOption) (*Config, error) {
 
 // Inspect effective YAML nodes before the typed decoder can coerce scalars or
 // skip null values for security settings.
-func validateWebSettingsYAML(document *yaml.Node) error {
+func validateConfigSettingsYAML(document *yaml.Node) error {
 	var fields struct {
+		Stages map[string]struct {
+			PluginTools yaml.Node `yaml:"plugin_tools"`
+		}
 		PocketID      yaml.Node `yaml:"pocket_id"`
 		RemoteServers yaml.Node `yaml:"remote_servers"`
 		RemoteAccess  yaml.Node `yaml:"remote_access"`
@@ -853,6 +857,12 @@ func validateWebSettingsYAML(document *yaml.Node) error {
 	}
 	if err := document.Decode(&fields); err != nil {
 		return fmt.Errorf("parsing config: %w", err)
+	}
+	for name, stage := range fields.Stages {
+		tools := yamlTarget(&stage.PluginTools)
+		if !tools.IsZero() && (tools.ShortTag() != "!!map" || !yamlStrings(tools, make(map[*yaml.Node]bool))) {
+			return fmt.Errorf("stage %q: plugin_tools must map string aliases to plugin/tool names", name)
+		}
 	}
 	if err := validateRemoteYAML(&fields.RemoteServers, &fields.RemoteAccess); err != nil {
 		return err
@@ -1418,11 +1428,8 @@ func (c *Config) validatePipelines() error {
 				return fmt.Errorf("pipeline %q stage %d: duplicate stage %q (first used at stage %d)", name, i, step.Stage, prev)
 			}
 			seenStages[step.Stage] = i
-			if _, ok := c.Stages[step.Stage]; !ok {
-				return fmt.Errorf("pipeline %q stage %d: unknown stage %q", name, i, step.Stage)
-			}
-			if _, ok := c.Agents[step.Agent]; !ok {
-				return fmt.Errorf("pipeline %q stage %d: unknown agent %q", name, i, step.Agent)
+			if err := c.validateLegacyStep(step); err != nil {
+				return fmt.Errorf("pipeline %q stage %d: %w", name, i, err)
 			}
 			// A step names both the stage and the agent, so the pair can be
 			// rejected here. The same pair reached through a ticket's own agent
@@ -1467,6 +1474,20 @@ func (c *Config) validatePipelines() error {
 	return nil
 }
 
+func (c *Config) validateLegacyStep(step PipelineStep) error {
+	stage, ok := c.Stages[step.Stage]
+	if !ok {
+		return fmt.Errorf("unknown stage %q", step.Stage)
+	}
+	if len(stage.PluginTools) != 0 {
+		return fmt.Errorf("stage %q: plugin_tools require a graph agent node", step.Stage)
+	}
+	if _, ok := c.Agents[step.Agent]; !ok {
+		return fmt.Errorf("unknown agent %q", step.Agent)
+	}
+	return nil
+}
+
 // Standalone runs and annotation runs use these names as storage keys.
 func reservedStageKey(name string) bool {
 	return name == "default" || name == "annotation" || strings.HasSuffix(name, "-annotation")
@@ -1480,6 +1501,12 @@ func (c *Config) validateStages() error {
 		}
 		if stage.Timeout.Duration < 0 {
 			return fmt.Errorf("stage %q: timeout %s must not be negative", name, stage.Timeout)
+		}
+		if name == ReworkStageName && len(stage.PluginTools) != 0 {
+			return fmt.Errorf("stage %q: plugin_tools are not available for rework", name)
+		}
+		if err := c.validateToolSelections(stage); err != nil {
+			return fmt.Errorf("stage %q: %w", name, err)
 		}
 		if err := c.validateAgentKeys("model", stage.Model); err != nil {
 			return fmt.Errorf("stage %q: %w", name, err)

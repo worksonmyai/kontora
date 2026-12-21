@@ -767,11 +767,18 @@ func (d *Daemon) applyWorkflowEvent(event *workflowEvent, application *workflowE
 		}
 		after := application.After
 		after.State = after.State.Clone()
-		// An already disarmed destination records an arming failure, not a usable checkout.
-		if w := after.State.Wait; after.Wait != nil && w != nil && !w.Disarmed {
-			if err := app.ValidateWorkflowWaitEvidence(graph, current, after.State); err != nil {
-				return fmt.Errorf("arm workflow wait %q: %w", w.NodeID, err)
+		if err := validateWaitReplayInputs(graph, current, after.State, after.Stage, after.Status); err != nil {
+			return err
+		}
+		if after.Wait != nil && after.State.Wait == nil {
+			// The receipt stores the selected values. Only the matching graph has their contracts.
+			node, ok := graph.Node(after.Stage)
+			if !ok || node.Type != "wait" || node.ID != after.Wait.ID || node.Mode != after.Wait.Mode {
+				return errors.New("saved workflow release does not match the destination wait")
 			}
+			after.Wait = &node
+		}
+		if w := after.State.Wait; after.Wait != nil && w != nil && !w.Disarmed {
 			if err := validateWaitWorkspaceProgress(current, w); err != nil {
 				return fmt.Errorf("arm workflow wait %q: %w", w.NodeID, err)
 			}

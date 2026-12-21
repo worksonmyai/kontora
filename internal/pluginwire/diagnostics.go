@@ -7,6 +7,12 @@ type Diagnostics struct {
 	Plugins []PluginDiagnostics `json:"plugins"`
 }
 
+type ProviderDiagnostic struct {
+	Methods       []string `json:"methods,omitempty"`
+	Authenticated bool     `json:"authenticated,omitempty"`
+	ArgumentForms int      `json:"argument_forms,omitempty"`
+}
+
 type PluginDiagnostics struct {
 	Name             string   `json:"name"`
 	Status           string   `json:"status"`
@@ -19,9 +25,10 @@ type PluginDiagnostics struct {
 	Permissions      []string `json:"permissions"`
 	Grants           []string `json:"grants"`
 
-	Events        []string                 `json:"events,omitempty"`
-	Subscriptions []DiagnosticSubscription `json:"subscriptions,omitempty"`
-	QueueDrops    []QueueDrop              `json:"queue_drops,omitempty"`
+	Events        []string                      `json:"events,omitempty"`
+	Subscriptions []DiagnosticSubscription      `json:"subscriptions,omitempty"`
+	QueueDrops    []QueueDrop                   `json:"queue_drops,omitempty"`
+	Providers     map[string]ProviderDiagnostic `json:"providers,omitempty"`
 
 	Calls             int64 `json:"calls"`
 	Errors            int64 `json:"errors"`
@@ -42,7 +49,8 @@ type PluginDiagnostics struct {
 
 type DiagnosticSubscription struct {
 	ID      string `json:"id"`
-	Event   string `json:"event"`
+	Event   string `json:"event,omitempty"`
+	Topic   string `json:"topic,omitempty"`
 	Durable bool   `json:"durable"`
 }
 

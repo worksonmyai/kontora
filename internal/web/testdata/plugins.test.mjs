@@ -6,6 +6,7 @@ import { kontoraPluginCommands } from '../ui/plugin_commands.js';
 import { pluginProjection, projectionMarkup } from '../ui/plugin_views.js';
 import { kontoraPlugins } from '../ui/plugins.js';
 import { kontoraSources } from '../ui/sources.js';
+import { releaseControls } from './plugin_controls.mjs';
 
 const ticket = { id: 'check-1', source: 'primary' };
 const command = { id: 'sample/refresh', label: 'Refresh checks', scope: 'ticket', confirmation: 'Update the check?',
@@ -218,6 +219,238 @@ function clickView(app, pluginView, dataset, snapshot = app.pluginModels[pluginV
   const button = { dataset, closest: () => section };
   return app.pluginViewClick({ target: { closest: () => button } });
 }
+
+async function releaseApp(t, kind, isMobile = false) {
+  const { command, view, model, table } = releaseControls(ticket.id, kind);
+  const board = ['page', 'queue'].includes(kind);
+  const app = state([], { isMobile, selectedTicket: ticket, currentView: board ? 'plugin' : 'board', pluginPage: view.id,
+    activeTab: 'plugin:' + view.id, detailTab: 'plugin:' + view.id,
+    pluginCatalog: { ...catalog, commands: [command], views: [view], target_revision: 'ticket-' + ticket.id } });
+  const reads = [], runs = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (url.startsWith('/api/plugins/catalog?ticket=')) return ok(app.pluginCatalog);
+    const request = JSON.parse(init.body);
+    if (url === '/api/plugins/view') {
+      reads.push(request);
+      return ok(model);
+    }
+    runs.push(request);
+    return ok({ request_id: request.request_id, status: 'complete' });
+  });
+  await app.pluginSync();
+  const open = index => clickView(app, view.id, { pluginCommand: command.id, target: ticket.id, pluginControl: String(index) });
+  const html = () => app.pluginMarkup(board ? 'page' : kind === 'ticket_tab' ? kind : 'ticket');
+  const change = (tableAction, value) => {
+    const section = { dataset: { pluginView: view.id, pluginSnapshot: String(app.pluginModels[view.id].snapshot) } };
+    const button = { dataset: { pluginTable: '0', tableAction }, value, closest: () => section };
+    app.pluginViewClick(value == null ? { target: { closest: () => button } } : { type: 'input', target: button });
+  };
+  return { app, view, table, model, change, open, html, reads, runs };
+}
+
+for (const isMobile of [false, true]) {
+  for (const kind of ['page', 'queue', 'ticket_panel', 'ticket_tab', 'workflow_evidence']) {
+    test(`plugin controls on ${isMobile ? 'phone' : 'desktop'} preserve the original ${kind} row and typed preset`, async t => {
+      const { app, view, table, change, open, html, reads, runs } = await releaseApp(t, kind, isMobile);
+      assert.match(html(), /Zulu[\s\S]*data-plugin-control="0"[\s\S]*Build counts[\s\S]*Ready/);
+      change('sort-0');
+      assert.match(html(), /aria-sort="ascending"[\s\S]*Alpha[\s\S]*data-plugin-control="1"/);
+      change('next');
+      assert.match(html(), /Bravo[\s\S]*disabled[\s\S]*Waiting for approval/);
+      assert.doesNotMatch(html(), /data-plugin-command/);
+      await open(2);
+      assert.equal(app.pluginDialog, null);
+      change('previous');
+      change('sort-0');
+      assert.match(html(), /aria-sort="descending"[\s\S]*Zulu/);
+      change('search', 'none');
+      assert.match(html(), /No matching rows/);
+      change('search', 'ALP');
+      assert.match(html(), /Alpha[\s\S]*data-plugin-control="1"/);
+      assert.equal(reads.length, 1);
+      await open(1);
+      const dialog = app.pluginDialog;
+      assert.equal(dialog.status, 'ready');
+      const [commit, region, note] = dialog.fields;
+      assert.equal(commit.input, 'aaa');
+      assert.equal(commit.locked, true);
+      assert.deepEqual(region.options, ['east', 'west']);
+      assert.equal(region.input, '');
+      commit.input = 'zzz';
+      region.input = 'outside';
+      dialog.confirmed = true;
+      await app.pluginRunCommand();
+      assert.match(dialog.error, /region/);
+      assert.equal(runs.length, 0);
+      region.input = 'west';
+      note.input = 'approved';
+      app.pluginRefresh('primary', { kind: 'state', plugin: 'other' });
+      await Promise.all([app.pluginRunCommand(), app.pluginRunCommand()]);
+      assert.equal(dialog.status, 'complete');
+      assert.equal(runs.length, 1);
+      assert.deepEqual(reads[1], reads[0]);
+      assert.deepEqual(runs[0].inspection, { view: view.id, ...(reads[0].tickets && { tickets: [ticket.id] }), control: table.actions[1] });
+      assert.deepEqual(runs[0].args, { commit: 'aaa', region: 'west', note: 'approved', publish: false, attempt: 0 });
+      assert.equal(runs[0].target_revision, 'ticket-' + ticket.id);
+    });
+  }
+}
+
+for (const [name, patch] of Object.entries({
+  preset: { preset: { commit: 'zzz', publish: false, attempt: 0 } }, choices: { choices: { region: ['east'] } },
+  disabled: { disabled_reason: 'Approval expired' }, label: { label: 'New operation' }, row: { row: 1 }, ticket: { ticket: 'other' },
+})) {
+  test(`a control change blocks dispatch at the same ticket revision: ${name}`, async t => {
+    const { app, table, open, runs } = await releaseApp(t, 'page');
+    await open(1);
+    app.pluginDialog.fields[1].input = 'east';
+    app.pluginDialog.confirmed = true;
+    Object.assign(table.actions[1], patch);
+    await app.pluginRunCommand();
+    assert.equal(app.pluginDialog.status, 'failed');
+    assert.equal(app.pluginDialog.confirmed, false);
+    assert.equal(runs.length, 0);
+  });
+}
+
+for (const fixed of [false, true]) {
+  for (const removed of [false, true]) {
+    test(`standalone queue control checks the selected ticket: fixed=${fixed}, removed=${removed}`, async t => {
+      const { app, view, model, open, html, runs } = await releaseApp(t, 'queue');
+      const control = { type: 'button', command: view.commands[0], preset: { commit: 'abc' }, ...(fixed && { ticket: ticket.id }) };
+      const list = { type: 'ticket_list', tickets: ['other', ticket.id] };
+      model.components.unshift(list, control);
+      model.target_revisions.other = 'other-revision';
+      app.ticketLookupRefs = refs => refs;
+      app.$nextTick = () => {};
+      await app.pluginInvalidate();
+      assert.equal(app.pluginQueueID, 'other');
+      if (fixed) assert.doesNotMatch(html(), /data-plugin-control="0"/);
+      clickView(app, view.id, { pluginPick: ticket.id });
+      assert.match(html(), /data-target="check-1" data-plugin-control="0"/);
+      await open(0);
+      assert.equal(app.pluginDialog.status, 'ready');
+      app.pluginDialog.confirmed = true;
+      // A separate row action still supplies a revision for this ticket.
+      if (removed) list.tickets.pop();
+      await app.pluginRunCommand();
+      if (removed) {
+        assert.equal(app.pluginDialog.status, 'failed');
+        assert.equal(runs.length, 0);
+      } else {
+        assert.equal(runs[0].ticket, ticket.id);
+        assert.deepEqual(runs[0].inspection, { view: view.id, control });
+      }
+    });
+  }
+}
+
+test('a queued row action keeps its inspected ticket and preset when the actions array changes order', async t => {
+  const { app, view, model, runs } = await releaseApp(t, 'queue');
+  const command = app.pluginCatalog.commands[0];
+  command.id = 'ci/retry';
+  command.fields = [{ name: 'job', type: 'string', required: true }, { name: 'region', type: 'string', required: true }];
+  view.id = app.pluginPage = 'ci/jobs';
+  view.commands = [command.id];
+  const action = { type: 'form', command: command.id, label: 'Retry', ticket: 'two', row: 2, preset: { job: 'a' }, choices: { region: ['east', 'west'] } };
+  const actions = [{ ...action, row: 1, preset: { job: 'z' } }, action,
+    { type: 'button', command: command.id, label: 'Retry', ticket: 'one', row: 3, disabled_reason: 'Already passed' }];
+  model.components = [{ type: 'ticket_list', tickets: ['one', 'two'] },
+    { type: 'chart', label: 'Results', columns: ['Result', 'Count'], rows: [['Passed', '1']] },
+    { type: 'table', columns: ['Job', 'Status'], rows: [['Zulu', 'failed'], ['alpha', 'failed'], ['Beta', 'green']],
+      searchable: true, sortable: true, page_size: 1, actions }];
+  model.target_revisions = { one: 'view-one', two: 'view-two' };
+  app.pluginCatalog.target_revision = 'view-two';
+  app.ticketLookupRefs = refs => refs;
+  await app.pluginInvalidate();
+  assert.equal(app.pluginQueueID, 'one');
+  const viewID = app.pluginPage;
+  await clickView(app, viewID, { pluginTable: '2', tableAction: 'sort-0' });
+  assert.match(app.pluginMarkup('page'), /alpha[\s\S]*data-target="two" data-plugin-control="1"/);
+  await clickView(app, viewID, { pluginCommand: command.id, target: 'two', pluginControl: '1' });
+  app.pluginDialog.fields[1].input = 'west';
+  app.pluginDialog.confirmed = true;
+  [actions[0], actions[1]] = [actions[1], actions[0]];
+  await app.pluginRunCommand();
+  assert.deepEqual(runs[0].inspection, { view: viewID, control: action });
+  assert.equal(runs[0].ticket, 'two');
+  assert.equal(runs[0].target_revision, 'view-two');
+  assert.deepEqual(runs[0].args, { job: 'a', region: 'west' });
+});
+
+test('structured commands edit nested objects and repeated fields without entering JSON', async t => {
+  const { app, open, runs } = await releaseApp(t, 'ticket_tab');
+  app.pluginCatalog.commands[0].fields.push(
+    { name: 'options', type: 'object', fields: [{ name: 'ref', type: 'string', required: true }] },
+    { name: 'tests', type: 'list', max_items: 2, items: { type: 'object', fields: [{ name: 'name', type: 'string', required: true }] } },
+    { name: 'tags', type: 'string_list', default: ['quick'] }, { name: 'token', type: 'credential' },
+  );
+  await open(0);
+  const field = label => app.pluginCommandRows().find(f => f.label === label);
+  assert.equal(field('options.ref'), undefined);
+  field('options').enabled = true;
+  field('options.ref').input = 'main';
+  field('region').input = 'west';
+  for (let i = 0; i < 3; i++) app.pluginAddCommandItem(field('tests'));
+  assert.equal(field('tests').children.length, 2);
+  field('tests').children.pop();
+  assert.equal(field('tests[2].name'), undefined);
+  assert.equal(field('token').secret, true);
+  app.pluginDialog.confirmed = true;
+  await app.pluginRunCommand();
+  assert.match(app.pluginDialog.error, /tests\[1\]\.name/);
+  field('tests[1].name').input = 'unit';
+  await app.pluginRunCommand();
+  assert.deepEqual(runs[0].args, { commit: 'zzz', region: 'west', publish: false, attempt: 0,
+    options: { ref: 'main' }, tests: [{ name: 'unit' }], tags: ['quick'] });
+});
+
+test('closing a form during the final inspection cannot dispatch the old or the next command', async t => {
+  const { app, model, open, runs } = await releaseApp(t, 'ticket_panel');
+  await open(0);
+  app.pluginDialog.fields[1].input = 'west';
+  app.pluginDialog.confirmed = true;
+  const held = Promise.withResolvers();
+  globalThis.fetch.mock.mockImplementationOnce(() => held.promise);
+  const pending = app.pluginRunCommand();
+  assert.equal(app.pluginDialog.status, 'loading');
+  app.pluginCloseCommand();
+  await open(1);
+  held.resolve(ok(model));
+  await pending;
+  assert.equal(app.pluginDialog.status, 'ready');
+  assert.equal(app.pluginDialog.fields[0].input, 'aaa');
+  assert.equal(app.pluginDialog.confirmed, false);
+  assert.equal(runs.length, 0);
+});
+
+test('a standalone control must still match after the local projection refreshes', async t => {
+  const { app, table, model, open, runs } = await releaseApp(t, 'ticket_panel');
+  const { row, ...control } = table.actions[0];
+  model.components = [control];
+  await app.pluginInvalidate();
+  await open(0);
+  app.pluginDialog.fields[1].input = 'east';
+  app.pluginDialog.confirmed = true;
+  control.choices.region.reverse();
+  await app.pluginInvalidate();
+  await app.pluginRunCommand();
+  assert.equal(app.pluginDialog.status, 'failed');
+  assert.equal(runs.length, 0);
+});
+
+test('refuse invalid control options and controls outside the declared view feature', () => {
+  const { view, model, table } = releaseControls(ticket.id);
+  const app = state([], { pluginCatalog: { ...catalog, views: [{ ...view, features: ['view_controls', 'future'] }] } });
+  assert.deepEqual(app.pluginViews(view.kind), []);
+  assert.throws(() => pluginProjection({ ...view, features: [] }, model));
+  assert.throws(() => pluginProjection({ ...view, kind: 'card_badge' }, model));
+  for (const patch of [{ row: 0 }, { row: 4 }, { ticket: '' }, { command: 'other/deploy' }, { children: [text('child')] },
+    { preset: { commit: [] } }, { choices: { region: [] } }, { disabled_reason: '<img>' }]) {
+    const actions = [{ ...table.actions[0], ...patch }];
+    assert.throws(() => pluginProjection(view, { components: [{ ...table, actions }] }), JSON.stringify(patch));
+  }
+});
 
 const targets = JSON.parse(readFileSync(new URL('../../pluginwire/testdata/view_targets.json', import.meta.url), 'utf8'));
 for (const row of targets) {

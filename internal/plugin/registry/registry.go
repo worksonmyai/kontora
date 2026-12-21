@@ -59,7 +59,8 @@ type Status struct {
 
 type SubscriptionStatus struct {
 	ID      string `json:"id"`
-	Event   string `json:"event"`
+	Event   string `json:"event,omitempty"`
+	Topic   string `json:"topic,omitempty"`
 	Durable bool   `json:"durable"`
 }
 
@@ -82,7 +83,7 @@ func (s *Status) SetTypes(d pluginwire.Descriptor) {
 	s.Events = slices.Clone(d.Events)
 	s.Subscriptions = nil
 	for _, sub := range d.Subscriptions {
-		s.Subscriptions = append(s.Subscriptions, SubscriptionStatus{ID: s.Name + "/" + sub.ID, Event: sub.Event, Durable: sub.Durable})
+		s.Subscriptions = append(s.Subscriptions, SubscriptionStatus{ID: s.Name + "/" + sub.ID, Event: sub.Event, Topic: sub.Topic, Durable: sub.Durable})
 	}
 	for _, ch := range d.ChannelTypes {
 		s.ChannelTypes = append(s.ChannelTypes, s.Name+"/"+ch.Type)
@@ -102,11 +103,12 @@ type Spec struct {
 	Descriptor     pluginwire.Descriptor
 	Runtime        pluginwire.Runtime
 	Grants         []string
+	Providers      pluginwire.ProviderPolicy
 }
 
 func (s Spec) same(next Spec) bool {
 	return s.Path == next.Path && s.ConfiguredPath == next.ConfiguredPath && slices.Equal(s.Grants, next.Grants) &&
-		bytes.Equal(s.With, next.With) && s.Runtime.ContentHash() == next.Runtime.ContentHash() &&
+		s.Providers.Equal(next.Providers) && bytes.Equal(s.With, next.With) && s.Runtime.ContentHash() == next.Runtime.ContentHash() &&
 		reflect.DeepEqual(s.Descriptor, next.Descriptor)
 }
 
@@ -132,10 +134,10 @@ type entry struct {
 }
 
 // A replacement must wait for the previous holder of the same slot, even
-// across removal and reinstallation. Background work never holds the workflow slot.
+// across removal and reinstallation. Background work and tools have separate slots.
 type callbackSlot struct {
-	name       string
-	background bool
+	name  string
+	group string
 }
 
 type NotificationRoute struct {

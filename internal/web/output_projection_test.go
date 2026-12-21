@@ -20,8 +20,9 @@ func TestDeliverablesJS(t *testing.T) {
 
 func TestOutputEvents(t *testing.T) {
 	out := &runoutput.Outputs{CI: []runoutput.CIRun{{Name: strings.Repeat("large", 5000)}}}
-	wait := &ticket.WorkflowWait{ID: "checks", Inputs: &ticket.WorkflowInputs{Outputs: out}}
-	edges := []ticket.GraphTransition{{From: "checks", Port: "failed", Revision: 5, Outputs: out}}
+	result := ticket.PluginResult{Data: `{"commit":"private-binding"}`}
+	wait := &ticket.WorkflowWait{ID: "checks", Inputs: &ticket.WorkflowInputs{Outputs: out}, FrozenBindings: map[string]ticket.PluginResult{"checks": result}}
+	edges := []ticket.GraphTransition{{From: "checks", Port: "failed", Revision: 5, Outputs: out, PluginResult: &result}}
 	detail := TicketInfoFromView(app.View{
 		History: []app.HistoryView{{Wait: wait, Outputs: out, Captures: []runoutput.Capture{{Path: "test"}}}},
 		GraphExecution: &GraphExecutionInfo{
@@ -45,6 +46,7 @@ func TestOutputEvents(t *testing.T) {
 		data, err := json.Marshal(compact)
 		require.NoError(t, err)
 		require.NotContains(t, string(data), `"outputs":`)
+		require.NotContains(t, string(data), "private-binding")
 		require.Less(t, len(data), 4096)
 	}
 	after, err := json.Marshal(detail)

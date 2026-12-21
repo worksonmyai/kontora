@@ -74,6 +74,10 @@ func WithOrchestratorService(service OrchestratorService) ServerOption {
 }
 
 func WithAuthority(authority AuthorityConfig) ServerOption {
+	// The tool transport must recognize the same credentials as AuthorityMiddleware
+	// even if the caller changes its configuration after startup.
+	authority.Operators = slices.Clone(authority.Operators)
+	authority.Attempts = slices.Clone(authority.Attempts)
 	return func(s *Server) error { s.authority = &authority; return nil }
 }
 
@@ -280,8 +284,10 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	}
 	resolved := resolveAllowedHosts(s.bindHosts, allowedHosts)
 	s.wsPatterns = wsOriginPatterns(resolved)
+	transports := s.peerTransport(s.botTransport(s.supervisorTransport(authenticated)))
+	transports = s.pluginToolTransport(s.pluginWebhookTransport(transports))
 	s.httpSrv = &http.Server{
-		Handler:           securityMiddleware(resolved, s.bbFrame, s.peerTransport(s.botTransport(s.supervisorTransport(authenticated)))),
+		Handler:           securityMiddleware(resolved, s.bbFrame, transports),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	return s, nil

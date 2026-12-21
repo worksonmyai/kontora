@@ -98,7 +98,7 @@ func (v *vm) logModule() *glua.LTable {
 		mod.RawSetString(name, v.callOnly("k.log."+name, func(L *glua.LState) int {
 			msg := L.CheckString(1)
 			attrs := v.logAttrs(L)
-			markLogAttempt(L.Context())
+			markCommandEffect(L.Context())
 			v.log(L, level, msg, attrs)
 			return 0
 		}))
@@ -126,10 +126,10 @@ func (v *vm) logAttrs(state *glua.LState) []slog.Attr {
 	return attrs
 }
 
-// Disabled or oversized logs may never reach the parent.
-func markLogAttempt(ctx context.Context) {
+// Disabled logs may never reach the parent. Lua can also catch a publish error after the host accepts an event.
+func markCommandEffect(ctx context.Context) {
 	if command, ok := ctx.Value(commandKey{}).(*commandCall); ok {
-		command.logged = true
+		command.possibleEffect = true
 	}
 }
 
@@ -166,7 +166,7 @@ func (v *vm) log(state *glua.LState, level slog.Level, msg string, attrs []slog.
 }
 
 func (v *vm) print(state *glua.LState) int {
-	markLogAttempt(state.Context())
+	markCommandEffect(state.Context())
 	if v.logger != nil {
 		values := make([]string, state.GetTop())
 		for i := range values {

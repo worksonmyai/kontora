@@ -252,8 +252,8 @@ Every node has `id` and `type`. Each type accepts only these other fields:
 | `check` | `command` runs in the worktree. `timeout` must be positive. |
 | `condition` | Exactly one of `when` or a nonblank `command`. Only `command` accepts a `timeout`, which defaults to `1m`. |
 | `loop` | A positive `max`. |
-| `wait` | `mode: human` or `mode: deployment`, with an optional positive `timeout`. A deployment wait requires `environment`. A plugin wait uses `mode: <plugin-key>/<mode>`, requires a positive `timeout`, and accepts `poll`, `with` and API 2 `inputs`. |
-| `action` | `mode: <plugin-key>/<action>`, an optional positive `timeout` that defaults to `60s`, `with` for action settings and API 2 `inputs`. |
+| `wait` | `mode: human` or `mode: deployment`, with an optional positive `timeout`. A deployment wait requires `environment`. A plugin wait uses `mode: <plugin-key>/<mode>`, requires a positive `timeout`, and accepts `poll`, `with` and API 2 `inputs` and `bindings`. |
+| `action` | `mode: <plugin-key>/<action>`, an optional positive `timeout` that defaults to `60s`, `with` for action settings and API 2 `inputs` and `bindings`. |
 | `end` | `status`. |
 
 Graph agents require invocation-bound version 2 results by default, or version 3
@@ -361,10 +361,10 @@ The ticket's `stage` is the node ID. `graph_state` holds execution identity,
 revision, fingerprint, visit identity, loop counts, last result and transition
 trace. When the effective definition changes, the next pickup continues the
 execution at its saved node under the new definition. It pauses if that node,
-a loop count or the last result no longer fits the graph. A saved wait or frozen
-action inputs also prevent adoption. Restore the matching definition or inspect
-the effects before restarting. `summary_prompt` and `final_outcome` do not affect
-the fingerprint. Do not edit or clear graph state to bypass recovery.
+a loop count or the last result no longer fits the graph. A saved wait, frozen
+action inputs or saved plugin results also prevent adoption. Restore the matching
+definition or inspect the effects before restarting. `summary_prompt` and
+`final_outcome` do not affect the fingerprint. Do not edit or clear graph state to bypass recovery.
 
 - `kontora retry ID` repeats the same executable visit with a fresh invocation.
   Execution identity, visit identity and loop counts stay unchanged. Retry is
@@ -379,7 +379,8 @@ the fingerprint. Do not edit or clear graph state to bypass recovery.
   If the first node to run is an agent with `handoff: previous`, the preview
   warns that there is no earlier output to pass. The daemon requires a saved
   execution and refuses any current wait (even if disarmed), continuation,
-  running probe or pending recovery record.
+  running probe or pending recovery record. Every path to a node with plugin
+  `bindings` must take each required producer port in the new execution.
   See `kontora skills show cli 'kontora workflow-restart'` for target restrictions.
 - `kontora set-stage ID NODE` selects an executable node without queueing work.
   Only selecting the current executable visit is a no-op. Any other selection
@@ -390,7 +391,8 @@ the fingerprint. Do not edit or clear graph state to bypass recovery.
   executable or an `end`. Otherwise, use `set-stage`.
 - Both overrides require the owning daemon and stopped work. Pause an armed
   wait to disarm it. An override that changes the node retires the wait and
-  keeps its evidence. Inspect nodes and the saved cursor with `kontora view ID`
+  keeps its evidence. A new selection cannot reuse earlier plugin results or
+  start at an action with `bindings`. Inspect nodes and the saved cursor with `kontora view ID`
   or `kontora view --json ID`.
 
 On daemon restart, Kontora reapplies saved transitions. If a node was
@@ -488,6 +490,10 @@ not release the wait. The checkout warning does not fail the command.
 If work remains when the step budget is exhausted, preflight reports
 `inconclusive` and omits untaken-branch warnings. Neither mode reads tickets or
 validates actual commands or release authority.
+
+For API 2 plugins, preflight lists the source node and port for each entry in
+`bindings`. Use `--scenario` to check synthetic `data` or model a missing result. See
+`kontora skills show pipelines 'Plugin workflow inputs'`.
 
 To install the recipe, merge the YAML under `stages:` and `pipelines:` and set
 the agent on all three agent nodes. Replace `exit 2` on `tests` and
@@ -653,6 +659,40 @@ manual releases publish no outputs. Inspect the saved evidence before release;
 do not infer permission to push or deploy from a report.
 
 For Lua, a fixture and a complete graph, run `kontora skills show plugins 'Test a workflow action'`.
+
+Use `bindings` to select named results from earlier plugin actions or waits.
+For example, the [release graph](https://worksonmyai.github.io/kontora/plugin-development/#configure-a-simulated-release)
+passes two results to one action:
+
+```yaml
+- id: deploy
+  type: action
+  mode: release/deploy
+  bindings:
+    checks: {node: ci, port: pass}
+    approval: {node: approve, port: approved}
+```
+
+The producer declares `produces` by port. The consumer declares `accepts` by
+binding name. The versions and fields must match. Limit `data` to 32 KiB per
+result and 64 KiB across all bindings at one node. The deployment action reads
+`input.bindings.checks` and `input.bindings.approval`. Kontora freezes both
+results at entry. Retry and daemon restart keep the same results. A refresh
+of a live check cannot replace them.
+
+In a scenario, supply `data` on the producer event, for example:
+
+```json
+{"node":"approve", "wait":"approved", "data":{
+  "commit":"0123456789abcdef0123456789abcdef01234567", "expires":4102444800, "wait_id":"wait-3"}}
+```
+
+For an action, use `port` instead of `wait`. The trace identifies the selected
+run or wait without printing `data`. To simulate a manual release, omit `data`
+and end the scenario at that event. If the next node requires the result,
+Kontora pauses before calling the plugin. A later loop cannot reuse an older
+result when the latest producer supplies none. Preflight assumes each producer
+can supply valid data. Neither mode calls the action or probe.
 
 ## Command conditions
 
@@ -830,9 +870,11 @@ rearm the wait. `workflow-restart` starts at entry by default and can repeat ear
 To release a pending, armed plugin wait, use `kontora release --port PORT` with
 the inspected identity. See `kontora skills show cli 'kontora release'`.
 
-Changing the wait node's `mode`, `timeout`, `poll`, `with` or `inputs` changes
-the graph fingerprint. The wait alone does not include script contents or
-plugin-level settings. An action in the graph includes its plugin configuration.
+Changing the wait node's `mode`, `timeout`, `poll`, `with`, `inputs` or `bindings`
+changes the graph fingerprint. For nodes that supply or consume a binding,
+Kontora includes the contracts and package identities. An unbound wait alone
+does not include script contents or plugin-level settings. An action in the
+graph includes its plugin configuration.
 For a new wait mode, see `kontora skills show plugins 'Build an API 2 package'`
 and `kontora skills show plugins 'Callback inputs'`.
 
@@ -1063,8 +1105,10 @@ or prove reported completion. See `kontora skills show pipelines Compatibility` 
   adding command conditions. Older versions reject `command` on `condition` nodes.
   Versions that support only `equals` also reject `not_equals` and `in`.
 - Plugin actions: Upgrade the daemon and every CLI that reads the config before adding an `action` node.
-  Upgrade all config and ticket readers before adding API 2 node `inputs`.
-  Existing graphs need no new bindings. Do not rewrite parked waits.
+  Upgrade all config and ticket readers before adding API 2 node `inputs` or `bindings`.
+  Packages with named results require `workflow_bindings`. Existing graphs need
+  no new bindings. Do not rewrite parked waits. Before rolling back, finish
+  workflows that use named results or restore a compatible backup.
 - Durable waits: Upgrade all sharing clients and daemons before wait configuration, result v3 or graph-state v2.
   Fingerprints stay unchanged for workflows without waits.
   Version 1 graph state, version 1 and 2 results, and existing recovery contracts remain compatible.

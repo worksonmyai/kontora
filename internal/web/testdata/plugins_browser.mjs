@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { expect } from 'playwright/test';
 import { openTicket, ready, routeTo, source as folder, sourcePath, stamp, ticket } from './browser_fixture.mjs';
+import { releaseControls } from './plugin_controls.mjs';
 
 const button = (parent, name) => parent.getByRole('button', { name, exact: true });
 
@@ -416,6 +417,75 @@ export function registerPluginTests(test, withPage) {
         await expect(panel).toBeHidden();
         checkReads(fixture, { loads: 4, traces: 2 });
       }, inspection);
+    });
+
+    test(`plugin table controls on ${platform} require a fresh confirmation for a changed preset`, async t => {
+      const record = ticket('kon-alpha', 'Alpha');
+      const { view, command, table, model } = releaseControls(record.id);
+      command.fields.push({ name: 'tests', type: 'list', items: { type: 'object', fields: [{ name: 'name', type: 'string', required: true }] } });
+      const pluginCatalog = { commands: [command], views: [view, { id: 'ci/checks', kind: 'ticket_panel', label: 'Checks' }] };
+      const runs = [];
+      let passed = false;
+      await withPage(t, width, 'light', async page => {
+        const panel = page.locator('[data-plugin-view="release/builds"]');
+        const other = page.locator('[data-plugin-view="ci/checks"]');
+        const deploy = button(panel, 'Deploy build');
+        const search = panel.getByRole('searchbox', { name: 'Search rows' });
+        const dialog = page.getByRole('dialog', { name: 'Deploy' });
+        const commit = dialog.getByRole('textbox', { name: /commit/ });
+        const region = dialog.getByRole('combobox', { name: /region/ });
+        const note = dialog.getByRole('textbox', { name: /note/ });
+        const confirm = dialog.getByRole('checkbox');
+        const run = button(dialog, 'Run command');
+        await expect(panel.getByRole('table', { name: 'Build counts' })).toContainText('Ready');
+        await expect(panel).toContainText('Zulu');
+        await button(panel, 'Build').click();
+        await expect(panel).toContainText('Alpha');
+        await button(panel, 'Next').click();
+        await expect(deploy).toBeDisabled();
+        await expect(panel).toContainText('Waiting for approval');
+        await search.fill('aLP');
+        await expect(search).toBeFocused();
+        await expect(panel).toContainText('Alpha');
+        await deploy.click();
+        await expect(commit).toHaveValue('aaa');
+        await expect(commit).toBeDisabled();
+        await expect(region.locator('option')).toHaveText(['Choose…', 'east', 'west']);
+        await region.selectOption('east');
+        await confirm.check();
+        table.actions[1].preset.commit = 'updated';
+        await run.click();
+        await expect(dialog.getByRole('alert')).toContainText('changed');
+        await expect(run).toBeHidden();
+        assert.equal(runs.length, 0);
+        await button(dialog, 'Close').click();
+        await expect(panel).toContainText('Zulu');
+        await search.fill('alpha');
+        await deploy.click();
+        await expect(commit).toHaveValue('updated');
+        await expect(confirm).not.toBeChecked();
+        await expect(run).toBeDisabled();
+        await region.selectOption('west');
+        await note.fill('approved');
+        await button(dialog, 'Add item to tests').click();
+        await dialog.getByRole('textbox', { name: /tests\[1\]\.name/ }).fill('unit');
+        await confirm.check();
+        passed = true;
+        await page.evaluate(() => window.__fixtureSSE.findLast(s => s.url === '/api/events' && !s.closed)
+          .emit('plugins_updated', { kind: 'state', plugin: 'ci' }));
+        await expect(other).toContainText('Passed');
+        await expect(note).toHaveValue('approved');
+        await expect(region).toHaveValue('west');
+        await expect(confirm).toBeChecked();
+        await run.click();
+        await expect(dialog.getByText('Command complete.')).toBeVisible();
+        assert.equal(runs.length, 1);
+        assert.deepEqual(runs[0].inspection, { view: view.id, tickets: [record.id], control: table.actions[1] });
+        assert.equal(runs[0].target_revision, 'ticket-' + record.id);
+        assert.deepEqual(runs[0].args, { commit: 'updated', attempt: 0, publish: false, note: 'approved', region: 'west', tests: [{ name: 'unit' }] });
+      }, { hash: '#/t/' + record.id, onlyRecords: true, records: [record], pluginCatalog,
+        pluginView({ view: id }) { return id === view.id ? model : { components: [{ type: 'text', text: passed ? 'Passed' : 'Pending' }] }; },
+        pluginRun(request) { runs.push(request); return { request_id: request.request_id, status: 'complete' }; } });
     });
 
     test(`plugin state updates on ${platform} keep another instance's draft and inspected revision`, async t => {

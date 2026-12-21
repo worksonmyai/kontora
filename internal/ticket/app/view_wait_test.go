@@ -44,6 +44,34 @@ func TestWaitViewPreservesProvenanceAndDetachesEvidence(t *testing.T) {
 	require.Equal(t, "wake-receipt", tk.History[1].Wake.Receipt.ID)
 }
 
+func TestTicketViewsOmitPluginResults(t *testing.T) {
+	cfg := &config.Config{}
+	result := ticket.PluginResult{NodeID: "checks", WaitID: "ci", Data: `{"commit":"private-value"}`}
+	bindings := map[string]ticket.PluginResult{"checks": result}
+	wait := ticket.WorkflowWait{ID: "approve", Kind: "approval/review", FrozenBindings: bindings}
+	edges := []ticket.GraphTransition{{From: "checks", Port: "pass", To: "approve", PluginResult: &result}}
+	tk := &ticket.Ticket{GraphState: &ticket.GraphState{
+		Wait: &wait, WaitHistory: []ticket.WorkflowWait{wait}, PluginResults: bindings, FrozenBindings: bindings, Transitions: edges,
+		PreviousExecutions: []ticket.GraphEvidence{{Wait: &wait, WaitHistory: []ticket.WorkflowWait{wait}, Transitions: edges}},
+	}, History: []ticket.HistoryEntry{{Wait: &wait, PluginResult: &result}}}
+	before := tk.Clone()
+	board := NewBoardRecord(tk)
+	for name, view := range map[string]View{
+		"board": board.View(cfg), "list": BuildView(cfg, tk, false), "overview": BuildOverview(cfg, tk), "detail": BuildView(cfg, tk, true),
+	} {
+		t.Run(name, func(t *testing.T) {
+			data, err := json.Marshal(view)
+			require.NoError(t, err)
+			require.NotContains(t, string(data), "private-value")
+			require.NotContains(t, string(data), "frozen_bindings")
+			require.NotContains(t, string(data), "plugin_result")
+			require.Equal(t, "approve", view.GraphExecution.Wait.ID)
+			require.Equal(t, "pass", view.GraphExecution.SelectedEdges[0].Port)
+		})
+	}
+	require.Equal(t, before, tk)
+}
+
 func TestWaitingContinuationDoesNotAdvanceCurrentAttempt(t *testing.T) {
 	tk := &ticket.Ticket{Status: ticket.StatusTodo, GraphState: &ticket.GraphState{ExecutionID: "exec", VisitID: "visit", Continuation: true}, History: []ticket.HistoryEntry{{WorkflowExecutionID: "exec", NodeVisitID: "visit", RunOutcome: ticket.RunOutcomeWaiting}}}
 	require.Zero(t, graphVisitAttempt(tk))

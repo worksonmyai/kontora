@@ -2,6 +2,12 @@ package cli
 
 import (
 	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -9,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/configload"
 	"github.com/worksonmyai/kontora/internal/plugin/catalog"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
@@ -96,6 +103,67 @@ pipelines:
 	require.Contains(t, string(cfg.Notifications.Channels["ci"].With), "channel-secret")
 	require.Contains(t, string(cfg.Pipelines["work"].Graph.Nodes[0].With), "wait-secret")
 	require.Contains(t, string(cfg.Pipelines["work"].Graph.Nodes[1].With), "action-secret")
+}
+
+func TestPluginProviderConfigAndDoctor(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TEST_CI_CREDENTIAL", "test-bearer-token")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "GET /status", r.Method+" "+r.RequestURI)
+		assert.Equal(t, "Bearer test-bearer-token", r.Header.Get("Authorization"))
+		fmt.Fprint(w, "server ready")
+	}))
+	t.Cleanup(server.Close)
+	const script = `local k = require('kontora')
+return k.plugin{name='demo', api_version=2, permissions={'provider.http:ci','provider.exec:checks'},
+  doctor=function()
+    local response=k.http.request{provider='ci',path='/status'}
+    return {{level='ok',name='Checks',detail=response.body}}
+  end}`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "ci.lua"), []byte(script), 0o600))
+	path := filepath.Join(dir, "config.yaml")
+	binary := filepath.Join(dir, "missing-checks")
+	data := fmt.Appendf(nil, `agents: {claude: {binary: claude}}
+plugins_dir: %q
+plugins:
+  forge:
+    package: ci.lua
+    providers:
+      http: {ci: {origin: %q, methods: [GET], credential: TEST_CI_CREDENTIAL}}
+      exec: {checks: {binary: %q, args: [[private-arg]], env: {MODE: private-env}}}
+`, dir, server.URL, binary)
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+	cfg, err := configload.LoadPluginConfig(path)
+	require.NoError(t, err)
+	var out strings.Builder
+	require.NoError(t, ShowConfig(cfg, &out))
+	require.Contains(t, out.String(), server.URL)
+	require.Contains(t, out.String(), binary)
+	require.Equal(t, 3, strings.Count(out.String(), RedactedToken))
+	for _, secret := range []string{"private-arg", "private-env", "TEST_CI_CREDENTIAL", "test-bearer-token"} {
+		require.NotContains(t, out.String(), secret)
+	}
+	require.Equal(t, "private-env", cfg.Plugins["forge"].Providers.Exec["checks"].Env["MODE"])
+	out.Reset()
+	check := func(level, name, detail string) { fmt.Fprintln(&out, level, name, detail) }
+	_, callbacks, err := resolveDoctorPlugins(t.Context(), cfg, true, t.TempDir(), check)
+	require.NoError(t, err)
+	checkDoctorCallbacks(t.Context(), "", "dev", callbacks, check)
+	require.Contains(t, out.String(), `OK Plugin "forge": Checks server ready`)
+	require.Contains(t, out.String(), `OK Plugin "forge" provider.http:ci allowed methods: GET`)
+	require.Contains(t, out.String(), `WARN Plugin "forge" provider.exec:checks configured binary is missing or not executable`)
+	require.NotContains(t, out.String(), "test-bearer-token")
+	require.NotContains(t, out.String(), "private-")
+	out.Reset()
+	failed, err := CallPlugin(t.Context(), &out, io.Discard, path, "forge", "doctor", PluginCallOptions{})
+	require.NoError(t, err)
+	require.False(t, failed, out.String())
+	require.Contains(t, out.String(), "server ready")
+	out.Reset()
+	t.Setenv("TEST_CI_CREDENTIAL", "")
+	checkPluginProviders("forge", cfg.Plugins["forge"].Providers, check)
+	require.Contains(t, out.String(), "WARN forge provider.http:ci configured credential is missing or empty")
+	require.NotContains(t, out.String(), "TEST_CI_CREDENTIAL")
 }
 
 func TestShowConfig(t *testing.T) {

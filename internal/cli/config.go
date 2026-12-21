@@ -10,13 +10,14 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
 // RedactedToken is what ShowConfig prints in place of a credential.
 const RedactedToken = "<redacted>"
 
-// ShowConfig writes the effective configuration as YAML, redacting web and
-// channel credentials and plugin settings marked sensitive. Without a
+// ShowConfig writes the effective configuration as YAML, redacting credentials,
+// executable arguments, environment values and sensitive plugin settings. Without a
 // descriptor, ShowConfig masks every with value at that scope.
 // `kontora config edit` shows the original file.
 func ShowConfig(cfg *config.Config, w io.Writer) error {
@@ -71,7 +72,9 @@ func redactNotifyChannels(channels map[string]config.NotifyChannel, catalog conf
 func redactPlugins(plugins map[string]config.Plugin, catalog config.Catalog) map[string]config.Plugin {
 	out := maps.Clone(plugins)
 	for name, plugin := range out {
+		plugin.Providers = redactProviders(plugin.Providers)
 		if len(plugin.With) == 0 {
+			out[name] = plugin
 			continue
 		}
 		var settings *config.PluginSettings
@@ -86,6 +89,26 @@ func redactPlugins(plugins map[string]config.Plugin, catalog config.Catalog) map
 		out[name] = plugin
 	}
 	return out
+}
+
+func redactProviders(p pluginwire.ProviderPolicy) pluginwire.ProviderPolicy {
+	p.HTTP = maps.Clone(p.HTTP)
+	for name, h := range p.HTTP {
+		if h.Credential != "" {
+			h.Credential = RedactedToken
+			p.HTTP[name] = h
+		}
+	}
+	p.Exec = maps.Clone(p.Exec)
+	for name, profile := range p.Exec {
+		profile.Args = [][]string{{RedactedToken}}
+		profile.Env = maps.Clone(profile.Env)
+		for key := range profile.Env {
+			profile.Env[key] = RedactedToken
+		}
+		p.Exec[name] = profile
+	}
+	return p
 }
 
 func redactPluginNodes(pipelines map[string]config.PipelineDefinition, catalog config.Catalog) map[string]config.PipelineDefinition {

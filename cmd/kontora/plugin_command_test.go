@@ -372,7 +372,7 @@ func TestPluginAuthorCLI(t *testing.T) {
 	out, err = runCLI(t, nil, "plugin", "schema", "--lua", path)
 	require.NoError(t, err, out)
 	require.Contains(t, out, "---@meta")
-	require.Contains(t, out, "endpoint")
+	require.Contains(t, out, "Kontora.CommandResult_refresh")
 }
 
 func TestPluginCommandGuards(t *testing.T) {

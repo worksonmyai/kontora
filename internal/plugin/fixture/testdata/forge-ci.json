@@ -1,7 +1,7 @@
 {
   "version": 2,
   "clock": "2025-01-01T00:00:00Z",
-  "grants": ["tickets.read", "workflows.read", "state.read", "state.write", "http:http://127.0.0.1:8081"],
+  "grants": ["tickets.read", "workflows.read", "state.read", "state.write", "provider.http:ci"],
   "steps": [
     {
       "method": "command",
@@ -20,8 +20,8 @@
           "op": "http.request",
           "request": {
             "method": "GET",
-            "url": "http://127.0.0.1:8081/checks/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "host": "127.0.0.1:8081",
+            "provider": "ci",
+            "path": "/checks/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "headers": {},
             "body": ""
           },

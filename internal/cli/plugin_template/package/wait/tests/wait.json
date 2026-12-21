@@ -1,0 +1,12 @@
+{
+  "version": 2,
+  "steps": [
+    { "method": "probe", "input": { "poll_count": 0 }, "result": { "summary": "Checks pending" } },
+    {
+      "method": "probe",
+      "advance": "30s",
+      "input": { "poll_count": 1 },
+      "result": { "port": "pass", "summary": "Checks passed" }
+    }
+  ]
+}

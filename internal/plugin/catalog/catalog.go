@@ -43,6 +43,7 @@ type entry struct {
 	channels map[string]config.PluginChannelType
 	waits    map[string]config.PluginWaitMode
 	actions  map[string]config.PluginActionMode
+	tools    map[string]config.PluginTool
 	webViews map[string]pluginwire.WebViewDescriptor
 }
 
@@ -177,11 +178,22 @@ func describeEntry(d pluginwire.Descriptor) (entry, error) {
 		p.waits[mode.Mode] = config.PluginWaitMode{
 			Fields: Fields(mode.Fields), Ports: slices.Clone(mode.Ports), Needs: slices.Clone(mode.Needs),
 			Inputs: slices.Clone(mode.Inputs), DefaultPoll: defaultPoll, MinPoll: minPoll,
+			Produces: contracts(mode.Produces), Accepts: contracts(mode.Accepts), PackageIdentity: d.PackageIdentity,
 		}
 	}
 	for _, action := range d.Actions {
 		p.actions[action.Name] = config.PluginActionMode{
 			Fields: Fields(action.Fields), Ports: slices.Clone(action.Ports), Inputs: slices.Clone(action.Inputs),
+			Produces: contracts(action.Produces), Accepts: contracts(action.Accepts), PackageIdentity: d.PackageIdentity,
+		}
+	}
+	if len(d.Tools) > 0 {
+		p.tools = make(map[string]config.PluginTool, len(d.Tools))
+		for _, tool := range d.Tools {
+			if _, ok := p.tools[tool.ID]; ok {
+				return entry{}, fmt.Errorf("duplicate tool %q", tool.ID)
+			}
+			p.tools[tool.ID] = config.PluginTool{ToolDescriptor: copyTool(tool), PackageIdentity: d.PackageIdentity}
 		}
 	}
 	if len(d.WebViews) > 0 {
@@ -195,6 +207,18 @@ func describeEntry(d pluginwire.Descriptor) (entry, error) {
 
 func Fields(in []pluginwire.Field) []config.PluginField {
 	return pluginwire.PublicFields(in)
+}
+
+func contracts(in map[string]pluginwire.Contract) map[string]pluginwire.Contract {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]pluginwire.Contract, len(in))
+	for name, contract := range in {
+		contract.Fields = Fields(contract.Fields)
+		out[name] = contract
+	}
+	return out
 }
 
 func (c catalog) PluginSettings(key string) (*config.PluginSettings, error) {
@@ -238,6 +262,7 @@ func (c catalog) WaitModes() []config.PluginWaitModeInfo {
 			result = append(result, config.PluginWaitModeInfo{
 				Mode: key + "/" + name, Plugin: key, Fields: mode.Fields, Ports: mode.Ports, Needs: mode.Needs,
 				Inputs: slices.Clone(mode.Inputs), DefaultPoll: mode.DefaultPoll.String(), MinPoll: mode.MinPoll.String(),
+				Produces: contracts(mode.Produces), Accepts: contracts(mode.Accepts),
 			})
 		}
 	}
@@ -252,6 +277,7 @@ func (c catalog) WaitMode(name string) (*config.PluginWaitMode, error) {
 	}
 	if mode, ok := p.waits[kind]; ok {
 		mode.Inputs = slices.Clone(mode.Inputs)
+		mode.Produces, mode.Accepts = contracts(mode.Produces), contracts(mode.Accepts)
 		return &mode, nil
 	}
 	return nil, unknownType(name, key, "wait mode", slices.Sorted(maps.Keys(p.waits)))
@@ -265,6 +291,7 @@ func (c catalog) ActionModes() []config.PluginActionModeInfo {
 			action := actions[name]
 			result = append(result, config.PluginActionModeInfo{
 				Mode: key + "/" + name, Plugin: key, Fields: action.Fields, Ports: action.Ports, Inputs: slices.Clone(action.Inputs),
+				Produces: contracts(action.Produces), Accepts: contracts(action.Accepts),
 			})
 		}
 	}
@@ -279,9 +306,29 @@ func (c catalog) ActionMode(name string) (*config.PluginActionMode, error) {
 	}
 	if mode, ok := p.actions[kind]; ok {
 		mode.Inputs = slices.Clone(mode.Inputs)
+		mode.Produces, mode.Accepts = contracts(mode.Produces), contracts(mode.Accepts)
 		return &mode, nil
 	}
 	return nil, unknownType(name, key, "action mode", slices.Sorted(maps.Keys(p.actions)))
+}
+
+func copyTool(tool pluginwire.ToolDescriptor) pluginwire.ToolDescriptor {
+	tool.Fields = Fields(tool.Fields)
+	tool.Snapshot.Fields = Fields(tool.Snapshot.Fields)
+	return tool
+}
+
+func (c catalog) Tool(name string) (*config.PluginTool, error) {
+	key, id, _ := strings.Cut(name, "/")
+	p, ok := c[key]
+	if !ok {
+		return nil, fmt.Errorf("%q: plugin %q is not configured", name, key)
+	}
+	if tool, ok := p.tools[id]; ok {
+		tool.ToolDescriptor = copyTool(tool.ToolDescriptor)
+		return &tool, nil
+	}
+	return nil, unknownType(name, key, "tool", slices.Sorted(maps.Keys(p.tools)))
 }
 
 func (c catalog) WebViews() []config.PluginWebViewInfo {

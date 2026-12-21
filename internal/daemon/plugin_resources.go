@@ -20,11 +20,14 @@ func (h *pluginHost) Resource(ctx context.Context, op string, input json.RawMess
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	grant, write := pluginwire.ResourcePermissions(op)
-	if grant == "" {
+	if op == "workflows.release" && ctx.Value(topicSubscriptionKey{}) == true {
+		return nil, &pluginwire.ResourceError{Code: "denied", Message: "topic subscriptions cannot release waits"}
+	}
+	def, known := pluginwire.LookupResource(op)
+	if !known {
 		return nil, &pluginwire.ResourceError{Code: "invalid", Message: "unknown resource operation"}
 	}
-	if !write {
+	if !def.Mutation {
 		result, err := h.readResource(ctx, op, input)
 		if err != nil {
 			return nil, resourceFailure(err)

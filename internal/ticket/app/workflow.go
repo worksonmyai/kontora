@@ -1,8 +1,10 @@
 package app
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"reflect"
 	"slices"
@@ -157,6 +159,10 @@ func ValidateWorkflowIdentity(cfg *config.Config, t *ticket.Ticket) error {
 // The daemon must also check the effective definition, invocation journal and
 // termination evidence before starting work. This function never resets state.
 func ValidateWorkflowReentry(cfg *config.Config, t *ticket.Ticket) error {
+	return validateWorkflowReentry(cfg, t, false)
+}
+
+func validateWorkflowReentry(cfg *config.Config, t *ticket.Ticket, rearmWait bool) error {
 	if err := ValidateWorkflowIdentity(cfg, t); err != nil {
 		return err
 	}
@@ -188,7 +194,7 @@ func ValidateWorkflowReentry(cfg *config.Config, t *ticket.Ticket) error {
 		if err := validateWorkflowWait(t); err != nil {
 			return err
 		}
-		if state.Wait.Disarmed || state.Wait.Phase != "ready" || !state.Continuation {
+		if !rearmWait && (state.Wait.Disarmed || state.Wait.Phase != "ready" || !state.Continuation) {
 			return fmt.Errorf("%w: workflow wait owns the next transition; use retry to re-arm a paused wait", ErrInvalidState)
 		}
 	}
@@ -204,6 +210,13 @@ func ValidateWorkflowReentry(cfg *config.Config, t *ticket.Ticket) error {
 		if !ok || loop.Type != "loop" || count < 0 || count > loop.Max {
 			return fmt.Errorf("%w: invalid graph loop count for %q", ErrInvalidState, id)
 		}
+	}
+	if state.Wait != nil {
+		if err := ValidateWorkflowWaitEvidence(graph, t, state); err != nil {
+			return fmt.Errorf("%w: %w", ErrInvalidState, err)
+		}
+	} else if _, err := ValidateWorkflowBindings(graph, t, state, node); err != nil {
+		return fmt.Errorf("%w: node %q: %w; use workflow-restart", ErrInvalidState, node.ID, err)
 	}
 	return nil
 }
@@ -272,6 +285,7 @@ func cancelWorkflowWait(t *ticket.Ticket) error {
 	}
 	if state.Wait != nil {
 		state.WaitHistory = append(state.WaitHistory, *state.Wait.Clone())
+		state.FrozenBindings = nil
 	}
 	state.Wait = nil
 	state.Continuation = false
@@ -310,8 +324,11 @@ func ValidateWorkflowWaitEvidence(graph *config.WorkflowGraph, t *ticket.Ticket,
 
 func validatePluginWaitInputs(graph *config.WorkflowGraph, t *ticket.Ticket, state *ticket.GraphState, w *ticket.WorkflowWait) error {
 	node, ok := graph.Node(w.NodeID)
-	if !ok || node.Mode != w.Kind || w.ExecutionID != state.ExecutionID || w.VisitID != state.VisitID {
+	if !ok || node.Type != "wait" || node.Mode != w.Kind || w.ExecutionID != state.ExecutionID || w.VisitID != state.VisitID {
 		return fmt.Errorf("invalid plugin wait identity")
+	}
+	if _, err := ValidateWorkflowBindings(graph, t, state, node); err != nil {
+		return err
 	}
 	repo, err := node.GitHubDeliveryRepo()
 	if err != nil {
@@ -338,6 +355,61 @@ func validatePluginWaitInputs(graph *config.WorkflowGraph, t *ticket.Ticket, sta
 		inputs = &ticket.WorkflowInputs{Bindings: []string{"delivery.commit"}, Commit: w.RequiredCommit, Repository: w.Repository, Producer: state.LastResult}
 	}
 	return validateFrozenInputs(t, state, w, inputs, repo, len(node.Inputs) != 0)
+}
+
+// ValidateWorkflowBindings checks the saved selection against the producer's
+// last exit. During journal replay, state can be ahead of t.GraphState.
+func ValidateWorkflowBindings(graph *config.WorkflowGraph, t *ticket.Ticket, state *ticket.GraphState, node config.WorkflowNode) (map[string]json.RawMessage, error) {
+	values, err := pipeline.ValidateFrozenBindings(state, node)
+	if err != nil || len(values) == 0 {
+		return nil, err
+	}
+	if graph == nil || t == nil {
+		return nil, errors.New("workflow bindings require the saved ticket and workflow definition")
+	}
+	for _, name := range slices.Sorted(maps.Keys(node.Bindings)) {
+		result := state.PluginResults[node.Bindings[name].Node]
+		producer, ok := graph.Node(result.NodeID)
+		if !ok || producer.Mode != result.Mode || !matchesPluginExit(t, state, producer, result) {
+			return nil, fmt.Errorf("binding %q does not match the latest result from node %q", name, result.NodeID)
+		}
+	}
+	return values, nil
+}
+
+func matchesPluginExit(t *ticket.Ticket, state *ticket.GraphState, node config.WorkflowNode, result ticket.PluginResult) bool {
+	// An override starts a new path. Keep the old edges for display only.
+	for _, edge := range slices.Backward(state.Transitions) {
+		if n := len(state.Overrides); n != 0 && edge.Revision <= state.Overrides[n-1].Revision {
+			return false
+		}
+		if edge.From != node.ID {
+			continue
+		}
+		if edge.Port != result.Port {
+			return false
+		}
+		if node.Type == "wait" {
+			return result.WaitID != "" && edge.PluginResult != nil && *edge.PluginResult == result
+		}
+		return node.Type == "action" && matchesPluginInvocation(t, result)
+	}
+	return false
+}
+
+func matchesPluginInvocation(t *ticket.Ticket, result ticket.PluginResult) bool {
+	for i, h := range slices.Backward(t.History) {
+		if t.IsImportedHistory(i) {
+			break
+		}
+		if h.Kind != "" || h.WorkflowExecutionID != result.ExecutionID || h.Stage != result.NodeID {
+			continue
+		}
+		return result.InvocationID != "" && h.InvocationID == result.InvocationID && h.NodeVisitID == result.VisitID &&
+			h.DefinitionFingerprint == result.DefinitionFingerprint && h.RunOutcome == ticket.RunOutcomeComplete &&
+			h.ExitCode == 0 && h.PluginResult != nil && *h.PluginResult == result
+	}
+	return false
 }
 
 func validateFrozenInputs(t *ticket.Ticket, state *ticket.GraphState, w *ticket.WorkflowWait, inputs *ticket.WorkflowInputs, repo string, explicit bool) error {
@@ -413,22 +485,12 @@ func waitProducerOutputs(t *ticket.Ticket, state *ticket.GraphState, p *ticket.G
 }
 
 func retryWorkflowWait(cfg *config.Config, t *ticket.Ticket) error {
-	if err := validateWorkflowWait(t); err != nil {
+	if err := validateWorkflowReentry(cfg, t, true); err != nil {
 		return err
 	}
 	w := t.GraphState.Wait
 	if w.Phase != "pending" && w.Phase != "ready" {
 		return fmt.Errorf("%w: workflow wait %q has unresolved state (phase %q); with the daemon running, use Retry in the dashboard or \"kontora retry %s\"", ErrInvalidState, w.ID, w.Phase, t.ID)
-	}
-	// Validate the execution independently of the wait's admission barrier.
-	identity := t.Clone()
-	identity.GraphState.Wait = nil
-	identity.GraphState.Continuation = false
-	if err := ValidateWorkflowReentry(cfg, identity); err != nil {
-		return err
-	}
-	if err := ValidateWorkflowWaitEvidence(cfg.Pipelines[t.Pipeline].Graph, t, t.GraphState); err != nil {
-		return fmt.Errorf("%w: %w", ErrInvalidState, err)
 	}
 	// Pickup may pause after a wait fires but before it binds an invocation.
 	// Retry can requeue that continuation, not a pending scheduler-owned wait.

@@ -12,6 +12,8 @@ import (
 
 func (v *vm) registerDaemonHostModules(k *glua.LTable, p *Plugin) {
 	if p.opts.PackageFiles != nil {
+		k.RawSetString("exec", v.callOnly("k.exec", packageExec(p.opts)))
+		k.RawSetString("events", v.eventsModule(p))
 		v.registerResourceModules(k, p)
 		return
 	}

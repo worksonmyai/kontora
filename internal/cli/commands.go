@@ -254,7 +254,15 @@ var Commands = []Command{
 		{Name: "logs", Desc: "Show recent host diagnostics for a configured plugin", Args: "NAME", Config: true, Remote: true},
 		{Name: "permissions", Desc: "Compare requested permissions with applied grants", Args: "NAME", Config: true, Remote: true},
 		{Name: "schema", Desc: "Print the Lua API 2 schema, host signatures and permissions. Add a package to include its fields.", Args: "[NAME|PATH]", Config: true, Flags: []Flag{{Name: "lua", Desc: "Generate Lua language server definitions"}}},
-		{Name: "test", Desc: "Test a local API 2 package against a version 2 JSON fixture. No daemon or live services.", Args: "PACKAGE FILE"},
+		{Name: "test", Desc: "Run a version 2 JSON fixture offline. Without FILE, run all tests/**/*.json in the package.", Args: "PACKAGE [FILE]"},
+		{Name: "dev", Args: "DIR", Desc: "Preview a local package on loopback with disposable fixture data."},
+		{Name: "state", Args: "inspect DIR | migrate DIR --from N --to N [--changes FILE]", Desc: "Inspect or migrate an offline plugin state directory. Stop the daemon before migration.", Flags: []Flag{
+			{Name: "from", Value: "version", Desc: "Expected current state version (0 for unversioned data)"},
+			{Name: "to", Value: "version", Desc: "New state version"},
+			{Name: "changes", Value: "file", Desc: "JSON array of state changes"},
+		}},
+		{Name: "lint", Args: "PACKAGE", Desc: "Validate a local API 2 package without loading board configuration or running callbacks."},
+		{Name: "diff", Args: "OLD NEW", Desc: "Compare two local API 2 packages. Fail on potentially incompatible declarations."},
 		{Name: "describe", Desc: "Load a local descriptor without calling handlers. Use package:PATH for a single API 2 file.", Args: "NAME|PATH", Config: true},
 		{Name: "check", Desc: "Check a Lua script or package (use package:PATH for a single-file package)", Args: "PATH"},
 		{Name: "pack", Desc: "Pack a local Lua package and print its SHA-256", Args: "PATH", Flags: []Flag{{Name: "output", Value: "file", Desc: "Write to a new file"}}},
@@ -272,7 +280,9 @@ var Commands = []Command{
 			{Name: "state-dir", Desc: "Directory for state (default: a temporary directory)", Value: "path"},
 		}},
 		{Name: "reload", Desc: "Ask the daemon to reload its config and all configured scripts", Args: "NAME", Config: true, Remote: true},
-		{Name: "new", Desc: "Write a legacy Lua script. For API 2, start with kontora plugin schema.", Args: "PATH", Flags: []Flag{
+		{Name: "new", Desc: "Create an API 2 package with --package DIR --template KIND or write a legacy Lua script to PATH.", Args: "[PATH]", Flags: []Flag{
+			{Name: "package", Value: "directory", Desc: "Create a package in a new directory"},
+			{Name: "template", Value: "kind", Choices: PluginTemplates, Desc: "API 2 template"},
 			{Name: "wait", Desc: "Write a wait plugin (default)"},
 			{Name: "channel", Desc: "Write a notification channel plugin"},
 			{Name: "action", Desc: "Write an action plugin"},

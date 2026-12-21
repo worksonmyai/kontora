@@ -66,6 +66,7 @@ func TestCommandRefusalsValidation(t *testing.T) {
 func TestPackagePermissions(t *testing.T) {
 	for _, s := range []string{
 		"tickets.read", "tickets.write", "tickets.run", "automations.run", "state.read", "state.write",
+		"provider.http:ci", "provider.exec:checks", "tickets.note", "tickets.edit", "tickets.pause", "tickets.relations",
 		"env:HOME", "credential:CI_TOKEN", "http:https://ci.example.org", "http:http://[::1]:8080", "exec:/usr/bin/git", "exec:*",
 	} {
 		require.True(t, ValidPermission(s), s)
@@ -74,6 +75,7 @@ func TestPackagePermissions(t *testing.T) {
 		"", "ticket.read", "tickets.*", "state", "env:", "credential:*", "env:KEY=bad", "env:2KEY",
 		"http:ftp://ci", "http:https://ci/", "http:https://ci:0", "http:https://ci:99999", "http:https://*.test",
 		"http:https://user:pass@ci", "http:https://ci?x=y", "http:https://ci#fragment", "http:https://ci/endpoint",
+		"provider.http:", "provider.http:ci:other", "provider.exec:*", "provider.http:CI",
 		"exec:git", "exec:/bin/*", "exec:/../bin/git", "exec:/bin/git\x00",
 	} {
 		require.False(t, ValidPermission(s), s)

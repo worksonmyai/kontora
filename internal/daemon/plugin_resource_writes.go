@@ -40,13 +40,6 @@ func (w *pluginTicketWrite) check(d *Daemon, t *ticket.Ticket) error {
 	return nil
 }
 
-type pluginTicketChange struct {
-	ID       string `json:"id"`
-	Source   string `json:"source"`
-	Revision string `json:"revision,omitempty"`
-	Status   string `json:"status,omitempty"`
-}
-
 func (h *pluginHost) writeResource(ctx context.Context, op string, input json.RawMessage, scope string) (json.RawMessage, error) {
 	ctx, err := h.writeContext(ctx)
 	if err != nil {
@@ -82,7 +75,7 @@ func (h *pluginHost) writeResource(ctx context.Context, op string, input json.Ra
 	if err := h.changePluginTicket(ctx, op, req); err != nil {
 		return nil, err
 	}
-	return json.Marshal(pluginTicketChange{ID: req.ID, Source: req.Source, Revision: guard.revisions[req.ID]})
+	return json.Marshal(pluginwire.TicketChange{ID: req.ID, Source: req.Source, Revision: guard.revisions[req.ID]})
 }
 
 func (h *pluginHost) createPluginTicket(ctx context.Context, r pluginwire.ResourceWrite) (json.RawMessage, error) {
@@ -106,7 +99,7 @@ func (h *pluginHost) createPluginTicket(ctx context.Context, r pluginwire.Resour
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(pluginTicketChange{ID: info.ID, Source: r.Source, Status: info.Status, Revision: info.Revision})
+	return json.Marshal(pluginwire.TicketChange{ID: info.ID, Source: r.Source, Status: info.Status, Revision: info.Revision})
 }
 
 func (h *pluginHost) changePluginTicket(ctx context.Context, op string, r pluginwire.ResourceWrite) error {
@@ -235,7 +228,8 @@ func (h *pluginHost) releasePluginWorkflow(ctx context.Context, r pluginwire.Res
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
-	return marshalHostResult(h.d.workflowRelease(ctx, r.ID, req))
+	receipt, err := h.d.workflowRelease(ctx, r.ID, req)
+	return marshalHostResult((*pluginwire.WorkflowReceipt)(receipt), err)
 }
 
 func (h *pluginHost) writePluginAutomation(ctx context.Context, op string, r pluginwire.ResourceWrite) (json.RawMessage, error) {

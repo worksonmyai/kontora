@@ -8,6 +8,9 @@ export default function (pi) {
   const ENABLED = __CHECKPOINT_ENABLED__;
   const TICKET_ID = process.env.KONTORA_TICKET_ID;
   const UNATTENDED = process.env.KONTORA_UNATTENDED === "1";
+  const PLUGIN_TOOL_TOKEN = process.env.KONTORA_PLUGIN_TOOL_TOKEN;
+  // Shell tools and nested agents must not inherit the invocation credential.
+  delete process.env.KONTORA_PLUGIN_TOOL_TOKEN;
   // Capture the daemon's invocation, never identities supplied by the model.
   const RESULT_CONTEXT = {
     KONTORA_RESULT_VERSION: process.env.KONTORA_RESULT_VERSION,
@@ -29,6 +32,8 @@ export default function (pi) {
   const RESULT_ENABLED = Object.values(RESULT_CONTEXT).some((v) => v !== undefined && v !== "");
   const WAIT_RESULT = RESULT_CONTEXT.KONTORA_RESULT_VERSION === "3";
   const GRAPH_RESULT = RESULT_CONTEXT.KONTORA_RESULT_VERSION === "2" || WAIT_RESULT;
+  const GRAPH_AGENT = GRAPH_RESULT && !RESULT_CONTEXT.KONTORA_RESULT_AUTOMATION &&
+    RESULT_CONTEXT.KONTORA_RESULT_ALLOW_OUTPUTS === "1";
   const SUPERVISOR_RESULT = RESULT_CONTEXT.KONTORA_RESULT_VERSION === "4";
   const EXIT_CODE_COMPLETION = RESULT_CONTEXT.KONTORA_EXIT_CODE_COMPLETION === "1";
   let declaredVerdicts = [];
@@ -371,6 +376,104 @@ export default function (pi) {
     openQuestions = Object.create(null);
   });
 
+  async function pluginToolText(endpoint, body, signal) {
+    // Pi can route fetch through an HTTP proxy. Send the credential directly
+    // to the loopback listener and never follow redirects.
+    const response = await new Promise((resolve, reject) => {
+      const request = nodeModule("node:http").request(endpoint, {
+        method: "POST", agent: false, signal,
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + PLUGIN_TOOL_TOKEN },
+      }, resolve);
+      request.on("error", reject);
+      request.end(body);
+    });
+    if (response.statusCode !== 200) {
+      response.destroy();
+      throw new Error("Plugin tool request failed.");
+    }
+    // JSON escaping can expand an 8 KiB result to six times its size.
+    let size = 0;
+    const chunks = [];
+    for await (const chunk of response) {
+      size += chunk.length;
+      if (size > 64 * 1024) throw new Error("Plugin tool response is too large.");
+      chunks.push(chunk);
+    }
+    const { text } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (typeof text !== "string" || !text.trim() || Buffer.byteLength(text) > 8192) {
+      throw new Error("Invalid plugin tool result.");
+    }
+    return text;
+  }
+
+  function registerPluginTools() {
+    const visit = RESULT_CONTEXT.KONTORA_NODE_VISIT_ID;
+    if (!GRAPH_AGENT || !visit?.trim() || !PLUGIN_TOOL_TOKEN?.trim()) return;
+
+    let tools, endpoint;
+    try {
+      tools = JSON.parse(process.env.KONTORA_PLUGIN_TOOLS);
+      endpoint = new URL(process.env.KONTORA_PLUGIN_TOOL_URL);
+    } catch {
+      return;
+    }
+    if (endpoint.protocol !== "http:" || endpoint.href !== endpoint.origin + "/api/plugin-tools" ||
+        !(endpoint.hostname === "[::1]" || /^127(?:\.\d+){3}$/.test(endpoint.hostname))) return;
+    if (!Array.isArray(tools) || !tools.length || tools.length > 8) return;
+    const names = new Set();
+    for (const tool of tools) {
+      if (typeof tool?.name !== "string" || !/^[a-z][a-z0-9_]{0,39}$/.test(tool.name) || names.has(tool.name) ||
+          typeof tool.label !== "string" || typeof tool.description !== "string" ||
+          tool.parameters?.type !== "object" || !tool.parameters.properties || tool.parameters.additionalProperties !== false) return;
+      names.add(tool.name);
+    }
+
+    const shutdown = new AbortController();
+    pi.on("session_shutdown", () => shutdown.abort());
+    for (const { name, label, description, parameters } of tools) {
+      // Pi coerces scalars and drops optional nulls before execute runs.
+      function checkArgs(args) {
+        if (!args || typeof args !== "object" || Array.isArray(args)) throw new Error("Plugin tool arguments must be an object.");
+        for (const [key, value] of Object.entries(args)) {
+          if (!Object.hasOwn(parameters.properties, key)) throw new Error("Plugin tool arguments contain an unknown field.");
+          const type = parameters.properties[key].type;
+          if (type === "integer" ? !Number.isSafeInteger(value) : typeof value !== type) {
+            throw new Error("Plugin tool arguments must match the declared types.");
+          }
+        }
+        if (Buffer.byteLength(JSON.stringify(args)) > 8192) throw new Error("Plugin tool arguments exceed 8 KiB.");
+        return args;
+      }
+      pi.registerTool({
+        name: "kontora_plugin_" + name, label, description, parameters,
+        executionMode: "sequential",
+        prepareArguments: checkArgs,
+        async execute(_id, args, signal) {
+          if (terminalResultPresent() || terminalPublishing || shutdown.signal.aborted || signal?.aborted) {
+            throw new Error("The plugin tool is no longer available for this invocation.");
+          }
+          const body = JSON.stringify({
+            ticket_id: RESULT_CONTEXT.KONTORA_RESULT_TICKET, invocation_id: RESULT_CONTEXT.KONTORA_INVOCATION_ID,
+            visit_id: visit, tool: name, args: checkArgs(args),
+          });
+          const active = AbortSignal.any([signal, shutdown.signal, AbortSignal.timeout(3000)].filter(Boolean));
+          let text;
+          try {
+            text = await pluginToolText(endpoint, body, active);
+          } catch {
+            // Neither HTTP errors nor JSON parser messages belong in the transcript.
+            throw new Error("Kontora could not return a plugin tool result.");
+          }
+          if (active.aborted || terminalResultPresent() || terminalPublishing) {
+            throw new Error("The plugin tool is no longer available for this invocation.");
+          }
+          return { content: [{ type: "text", text }], details: undefined };
+        },
+      });
+    }
+  }
+  registerPluginTools();
+
   function registerHandoff(verb, acknowledgement) {
     pi.registerTool({
       name: "kontora_" + verb,
@@ -475,9 +578,7 @@ export default function (pi) {
     if (GRAPH_RESULT && declaredVerdicts.length) {
       resultProperties.verdict = { type: "string", enum: declaredVerdicts };
     }
-    const deliveryOutputs = GRAPH_RESULT && !RESULT_CONTEXT.KONTORA_RESULT_AUTOMATION &&
-      RESULT_CONTEXT.KONTORA_RESULT_ALLOW_OUTPUTS === "1";
-    if (deliveryOutputs) {
+    if (GRAPH_AGENT) {
       const text = { type: "string", minLength: 1 };
       const sha = { type: "string", pattern: "^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$" };
       const url = { ...text, description: "Absolute HTTPS URL without credentials or a query string." };
@@ -568,7 +669,7 @@ export default function (pi) {
         "Submits literal JSON without a shell. " +
         "The payload must fit 32,768 UTF-8 bytes and contain no NUL. " +
         "Reporting does not kill the agent. Do not retry automatically on uncertain submission." +
-        (deliveryOutputs ? " Complete results may include verified delivery outputs: commit, GitHub pull request, and lists of CI runs, artifacts, documents, issues, pushes, previews, deployments, and releases. Recheck existing deliveries before retrying. Reporting grants no write permission and cannot release a workflow wait." : "") +
+        (GRAPH_AGENT ? " Complete results may include verified delivery outputs: commit, GitHub pull request, and lists of CI runs, artifacts, documents, issues, pushes, previews, deployments, and releases. Recheck existing deliveries before retrying. Reporting grants no write permission and cannot release a workflow wait." : "") +
         (GRAPH_RESULT && declaredVerdicts.length
           ? " Complete results require one declared verdict: " + JSON.stringify(declaredVerdicts) + ". Blocked results may omit verdict."
           : ""),
@@ -581,7 +682,7 @@ export default function (pi) {
       executionMode: "sequential",
       prepareArguments: function (args) {
         if (args && Object.hasOwn(args, "outputs")) {
-          if (!deliveryOutputs || args.outcome !== "complete") throw new Error("Outputs require a complete graph agent result.");
+          if (!GRAPH_AGENT || args.outcome !== "complete") throw new Error("Outputs require a complete graph agent result.");
           checkOutputTypes(args.outputs, resultProperties.outputs, "outputs");
         }
         return args;
@@ -593,7 +694,7 @@ export default function (pi) {
         }
         var payload = { outcome: outcome, summary: params.summary };
         if (params.outputs !== undefined) {
-          if (!deliveryOutputs || outcome !== "complete") throw new Error("Outputs require a complete graph agent result.");
+          if (!GRAPH_AGENT || outcome !== "complete") throw new Error("Outputs require a complete graph agent result.");
           payload.outputs = params.outputs;
         }
         for (var field of ["question", "children", "evidence"]) {

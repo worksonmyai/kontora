@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -402,6 +403,9 @@ func discoverPlugins(client *remote.Client, id, board string) (pluginwire.Plugin
 	if catalog.Board == "" || catalog.Revision == "" || board != "" && catalog.Board != board {
 		return pluginwire.PluginCatalog{}, errors.New("cannot verify the plugin catalog for this board; restart the TUI")
 	}
+	catalog.Views = slices.DeleteFunc(catalog.Views, func(v pluginwire.ViewDescriptor) bool {
+		return slices.ContainsFunc(v.Features, func(feature string) bool { return feature != "view_controls" })
+	})
 	return catalog, nil
 }
 
@@ -448,30 +452,40 @@ func joinPluginText(parts ...string) string {
 	return strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), " · ")
 }
 
+func componentRow(c *pluginwire.Component) pluginRow {
+	value := c.Value
+	if c.Type == "progress" {
+		value += "%"
+	}
+	text := joinPluginText(c.Label, c.Text, value, c.URL)
+	if c.Tone != "" && c.Tone != "neutral" {
+		text = "[" + c.Tone + "] " + text
+	}
+	if c.Command == "" {
+		return pluginRow{text: text}
+	}
+	text = joinPluginText(text, c.Command, c.Ticket)
+	if c.DisabledReason != "" {
+		text += " · Disabled: " + c.DisabledReason
+	}
+	if len(c.Preset) > 0 {
+		preset, _ := json.Marshal(c.Preset)
+		text += " · " + string(preset)
+	}
+	return pluginRow{text: "[" + text + "]", command: c.Command, ticket: c.Ticket, control: c}
+}
+
 func componentRows(components []pluginwire.Component) []pluginRow {
 	var rows []pluginRow
-	for _, c := range components {
-		value := c.Value
-		if c.Type == "progress" {
-			value += "%"
+	for i := range components {
+		c := &components[i]
+		if c.Type == "table" || c.Type == "chart" {
+			table := &pluginTable{component: c}
+			rows = append(rows, table.rows()...)
+		} else if row := componentRow(c); row.text != "" {
+			rows = append(rows, row)
 		}
-		text := joinPluginText(c.Label, c.Text, value, c.URL)
-		if c.Tone != "" && c.Tone != "neutral" {
-			text = "[" + c.Tone + "] " + text
-		}
-		if c.Command != "" {
-			text = "[" + joinPluginText(text, c.Command, c.Ticket) + "]"
-			rows = append(rows, pluginRow{text: text, command: c.Command, ticket: c.Ticket})
-		} else if text != "" {
-			rows = append(rows, pluginRow{text: text})
-		}
-		switch c.Type {
-		case "table":
-			rows = append(rows, pluginRow{text: strings.Join(c.Columns, " | ")})
-			for _, cells := range c.Rows {
-				rows = append(rows, pluginRow{text: strings.Join(cells, " | ")})
-			}
-		case "ticket_list":
+		if c.Type == "ticket_list" {
 			for _, id := range c.Tickets {
 				rows = append(rows, pluginRow{text: id + " · open or choose action", ticket: id})
 			}

@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -26,29 +25,86 @@ import (
 	"github.com/worksonmyai/kontora/internal/ticket"
 )
 
-func installForgeCI(t *testing.T, h *testHarness, endpoint string) {
+func installForgeCI(t *testing.T, h *testHarness, origin string) {
 	t.Helper()
-	// Permissions are part of the signed-off package, not runtime settings.
-	// Pin this test server's ephemeral origin before packing the example.
-	source := t.TempDir()
-	require.NoError(t, os.CopyFS(source, os.DirFS("../../docs/examples/plugins/forge-ci")))
-	entry := filepath.Join(source, "plugin.lua")
-	data, err := os.ReadFile(entry)
-	require.NoError(t, err)
-	data = bytes.Replace(data, []byte("http://127.0.0.1:8081"), []byte(endpoint), 1)
-	require.NoError(t, os.WriteFile(entry, data, 0o600))
-	archive := filepath.Join(t.TempDir(), "forge-ci.zip")
-	digest, err := packagefs.Pack(source, archive)
+	archive := filepath.Join(t.TempDir(), "forge-ci.tar")
+	digest, err := packagefs.Pack("../../docs/examples/plugins/forge-ci", archive)
 	require.NoError(t, err)
 	h.cfg.PluginsDir = t.TempDir()
 	path, err := packagefs.Install(archive, digest, h.cfg.PluginsDir)
 	require.NoError(t, err)
 	h.cfg.Plugins = map[string]config.Plugin{"forge": {
 		Package: path,
-		Grants:  []string{"http:" + endpoint, "state.read", "state.write", "tickets.read", "workflows.read", "runs.read"},
-		With:    []byte(fmt.Sprintf(`{"endpoint":%q}`, endpoint)),
+		Grants:  []string{"state.read", "state.write", "tickets.read", "workflows.read", "runs.read"},
+		Providers: pluginwire.ProviderPolicy{HTTP: map[string]pluginwire.HTTPProvider{
+			"ci": {Origin: origin, Methods: []string{http.MethodGet}},
+		}},
 	}}
 	h.cfg.Web.Enabled = new(false)
+}
+
+func TestForgeCIProviderReload(t *testing.T) {
+	h := newReloadHarness(t)
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+	var calls atomic.Int32
+	provider := func(name, credential string) pluginwire.HTTPProvider {
+		token := name + "-test-token"
+		t.Setenv(credential, token)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			if r.Method != http.MethodGet || r.RequestURI != "/checks/"+sha {
+				t.Errorf("unexpected request to %s: %s %s", name, r.Method, r.RequestURI)
+				http.NotFound(w, r)
+				return
+			}
+			auth := r.Header.Values("Authorization")
+			if len(auth) != 1 || auth[0] != "Bearer "+token {
+				t.Errorf("wrong credential for %s", name)
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			fmt.Fprintf(w, `{"name":%q,"status":"pending","url":"https://example.org/build/1"}`, name)
+		}))
+		t.Cleanup(server.Close)
+		return pluginwire.HTTPProvider{Origin: server.URL, Methods: []string{http.MethodGet}, Credential: credential}
+	}
+	first := provider("first", "FORGE_FIRST_TOKEN")
+	second := provider("second", "FORGE_SECOND_TOKEN")
+	installForgeCI(t, h.testHarness, first.Origin)
+	configText := func(binding pluginwire.HTTPProvider) string {
+		t.Helper()
+		h.cfg.Plugins["forge"].Providers.HTTP["ci"] = binding
+		data, err := yaml.Marshal(h.cfg)
+		require.NoError(t, err)
+		return string(data)
+	}
+	// Keep the file watcher from racing the explicit reloads below.
+	d := h.newDaemonWithConfig(t, configText(first), WithDebounce(time.Hour))
+	runDaemon(t, d)
+	probe := func(want string) {
+		t.Helper()
+		result, err := d.plugins().Probe(t.Context(), pluginwire.ProbeInput{
+			Mode: "forge/checks", TicketID: "tst-forge", Commit: sha,
+		})
+		require.NoError(t, err)
+		require.Equal(t, want+" pending "+sha, result.Summary)
+	}
+	probe("first")
+	initial := d.ListPlugins()[0].ActiveRuntime
+	h.writeConfigAtomic(t, configText(second))
+	require.NoError(t, d.reloadConfig())
+	probe("second")
+	active := d.ListPlugins()[0].ActiveRuntime
+	require.Equal(t, initial.SourceSHA256, active.SourceSHA256)
+	require.NotEqual(t, initial.InstallID, active.InstallID)
+
+	invalid := first
+	invalid.Origin += "/invalid"
+	h.writeConfigAtomic(t, configText(invalid))
+	require.ErrorContains(t, d.reloadConfig(), "providers.http.ci")
+	require.Equal(t, active, d.ListPlugins()[0].ActiveRuntime)
+	probe("second")
+	require.EqualValues(t, 3, calls.Load())
 }
 
 func TestForgeCI(t *testing.T) {
@@ -62,6 +118,9 @@ func TestForgeCI(t *testing.T) {
 			t.Errorf("unexpected provider request: %s %s", r.Method, r.RequestURI)
 			http.NotFound(w, r)
 			return
+		}
+		if len(r.Header.Values("Authorization")) != 0 {
+			t.Error("provider received credentials without a configured credential reference")
 		}
 		status := "passed"
 		switch requests.Add(1) {
@@ -152,7 +211,7 @@ func TestForgeCI(t *testing.T) {
 	require.Contains(t, pending.PhasesMS, "startup")
 	var provider pluginwire.HostOperation
 	for _, op := range pending.Host {
-		if op.Operation == "http" {
+		if op.Operation == "provider.http" {
 			provider = op
 		}
 	}
@@ -188,10 +247,7 @@ func TestForgeCI(t *testing.T) {
 
 	catalog, err := d.PluginCatalog(t.Context(), id)
 	require.NoError(t, err)
-	require.Len(t, catalog.Forms, 1)
-	require.Equal(t, "forge", catalog.Forms[0].ID)
-	require.Len(t, catalog.Forms[0].Fields, 1)
-	require.Equal(t, "endpoint", catalog.Forms[0].Fields[0].Name)
+	require.Empty(t, catalog.Forms)
 	require.Len(t, catalog.Commands, 1)
 	require.Equal(t, "forge/refresh", catalog.Commands[0].ID)
 	require.Equal(t, "ticket", catalog.Commands[0].Scope)

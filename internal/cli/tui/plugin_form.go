@@ -3,55 +3,65 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
-	"github.com/charmbracelet/bubbles/cursor"
-	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
 type pluginForm struct {
-	command  pluginwire.CommandDescriptor
-	revision string
-	host     string
-	inputs   []textinput.Model
-	focus    int
-	args     json.RawMessage
-	err      error
+	command    pluginwire.CommandDescriptor
+	revision   string
+	host       string
+	inspection *pluginwire.ControlInspection
+	roots      []*pluginInput
+	inputs     []*pluginInput
+	width      int
+	focus      int
+	args       json.RawMessage
+	err        error
 }
 
-func newPluginForm(prev *pluginScreen, c pluginwire.CommandDescriptor, target, host string, width int) *pluginScreen {
+func newPluginForm(prev *pluginScreen, c pluginwire.CommandDescriptor, target, host string, width int, inspection *pluginwire.ControlInspection) *pluginScreen {
 	c.Fields = pluginwire.PublicFields(c.Fields)
-	f := &pluginForm{command: c, host: host, inputs: make([]textinput.Model, len(c.Fields))}
+	f := &pluginForm{command: c, host: host, width: width, inspection: inspection}
 	s := &pluginScreen{prev: prev, title: c.Label, catalog: prev.catalog, form: f}
 	if c.Scope == "ticket" {
 		s.ticket = target
 		f.revision = prev.revisions[target]
 	}
-	for i, field := range c.Fields {
-		input := textinput.New()
-		input.Cursor.SetMode(cursor.CursorStatic)
-		input.Prompt = "  "
-		input.KeyMap.Paste.SetEnabled(false)
-		if field.Sensitive {
-			input.EchoMode = textinput.EchoPassword
+	for _, field := range c.Fields {
+		if inspection != nil {
+			if _, locked := inspection.Control.Preset[field.Name]; locked {
+				continue
+			}
+			if choices := inspection.Control.Choices[field.Name]; len(choices) > 0 {
+				field.Enum = choices
+				if value, ok := field.Default.(string); !ok || !slices.Contains(choices, value) {
+					field.Required, field.Default = true, nil
+				}
+			}
 		}
-		f.inputs[i] = input
+		f.roots = append(f.roots, newPluginInput(field, field.Name, inspection != nil))
 	}
-	f.setWidth(width)
+	f.indexInputs()
 	if len(f.inputs) == 0 {
 		s.reviewArguments()
-	} else {
-		f.inputs[0].Focus()
+	} else if !f.inputs[0].list {
+		f.inputs[0].input.Focus()
 	}
 	return s
 }
 
 func (f *pluginForm) setWidth(width int) {
-	for i := range f.inputs {
-		input := &f.inputs[i]
+	f.width = width
+	for _, p := range f.inputs {
+		if p.list {
+			continue
+		}
+		input := &p.input
 		input.Width = max(width-6, 1)
 		input.SetCursor(input.Position())
 	}
@@ -59,25 +69,28 @@ func (f *pluginForm) setWidth(width int) {
 
 func (s *pluginScreen) editArguments(key tea.KeyMsg) tea.Cmd {
 	f := s.form
+	if len(f.inputs) == 0 {
+		return nil
+	}
 	f.err = nil
+	current := f.inputs[f.focus]
 	switch {
 	case isKey(key, "enter"):
 		s.reviewArguments()
 	case isKey(key, "tab", "shift+tab", "down", "up"):
-		f.inputs[f.focus].Blur()
+		if !current.list {
+			current.input.Blur()
+		}
 		step := 1
 		if isKey(key, "shift+tab", "up") {
 			step = -1
 		}
 		f.focus = (f.focus + step + len(f.inputs)) % len(f.inputs)
-		return f.inputs[f.focus].Focus()
-	default:
-		if key.Type == tea.KeyRunes {
-			key.Runes = []rune(pluginText(string(key.Runes)))
+		if next := f.inputs[f.focus]; !next.list {
+			return next.input.Focus()
 		}
-		var cmd tea.Cmd
-		f.inputs[f.focus], cmd = f.inputs[f.focus].Update(key)
-		return cmd
+	default:
+		return current.update(f, key)
 	}
 	return nil
 }
@@ -85,22 +98,14 @@ func (s *pluginScreen) editArguments(key tea.KeyMsg) tea.Cmd {
 func (s *pluginScreen) reviewArguments() {
 	f := s.form
 	c := f.command
-	values := make(map[string]json.RawMessage)
-	for i, field := range c.Fields {
-		value := f.inputs[i].Value()
-		if value == "" {
-			continue
-		}
-		switch field.Type {
-		case "string", "duration", "credential":
-			values[field.Name], _ = json.Marshal(value)
-		default:
-			raw := json.RawMessage(value)
-			if !raw.IsValid() {
-				f.err = fmt.Errorf("%s: enter a valid %s value as JSON", field.Name, field.Type)
-				return
-			}
-			values[field.Name] = raw
+	values, err := pluginValues(f.roots)
+	if err != nil {
+		f.err = err
+		return
+	}
+	if f.inspection != nil {
+		for name, value := range f.inspection.Control.Preset {
+			values[name], _ = json.Marshal(value)
 		}
 	}
 	// The daemon applies private defaults. Include only explicit input in the request.
@@ -110,7 +115,11 @@ func (s *pluginScreen) reviewArguments() {
 		return
 	}
 	if err == nil {
-		_, err = pluginwire.ValidateFields(c.Fields, args)
+		var expanded json.RawMessage
+		expanded, err = pluginwire.ValidateFields(c.Fields, args)
+		if err == nil && f.inspection != nil {
+			err = pluginwire.ValidateControlArgs(f.inspection.Control, expanded)
+		}
 	}
 	if err != nil {
 		f.err = err
@@ -119,7 +128,21 @@ func (s *pluginScreen) reviewArguments() {
 	f.args = args
 	s.confirm = true
 	s.cursor = 0
+	s.confirmationRows(values)
+}
+
+func (s *pluginScreen) confirmationRows(values map[string]json.RawMessage) {
+	f := s.form
+	c := f.command
 	s.rows = []pluginRow{{text: "Run " + c.ID + " on " + joinPluginText(c.Scope, s.ticket, f.host) + "?"}}
+	if f.inspection != nil {
+		control := f.inspection.Control
+		label := joinPluginText(f.inspection.View, control.Label)
+		if control.Row > 0 {
+			label += fmt.Sprintf(" · original row %d", control.Row)
+		}
+		s.rows = append(s.rows, pluginRow{text: label})
+	}
 	if c.Confirmation != "" {
 		s.rows = append(s.rows, pluginRow{text: c.Confirmation})
 	}
@@ -190,11 +213,29 @@ func (f *pluginForm) render(width, height int) []string {
 	start := max(0, f.focus-size+1)
 	var rows []string
 	for i := start; i < min(len(f.inputs), start+size); i++ {
-		label := truncateStr("  "+pluginFieldHint(f.command.Fields[i]), width)
+		p := f.inputs[i]
+		field := p.field
+		field.Name = p.path
+		hint := pluginFieldHint(field)
+		var value string
+		if p.list {
+			hint = fmt.Sprintf("%s · %d items", pluginText(p.path), len(p.children))
+			value = truncateStr("  + add item · - remove last", width)
+		} else {
+			if len(p.choices) > 0 {
+				hint = "left/right · " + hint
+			}
+			value = p.input.View()
+		}
+		label := truncateStr("  "+hint, width)
 		if i == f.focus {
 			label = styleColHeaderActive.Render(label)
 		}
-		rows = append(rows, label, f.inputs[i].View())
+		rows = append(rows, label, value)
+	}
+	if f.inspection != nil && len(f.inspection.Control.Preset) > 0 {
+		preset, _ := json.Marshal(f.inspection.Control.Preset)
+		rows = append(rows, truncateStr("  Locked: "+pluginText(string(preset)), width))
 	}
 	if f.err != nil {
 		rows = append(rows, styleError.Render(truncateStr("  "+pluginText(f.err.Error()), width)))

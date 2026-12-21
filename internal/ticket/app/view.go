@@ -317,7 +317,11 @@ func projectPluginNodeSettings(node config.WorkflowNode, catalog config.Catalog)
 
 // BuildView owns a clone, so projecting a schedule cannot alter the saved evidence.
 func projectWait(w *ticket.WorkflowWait, active bool) *ticket.WorkflowWait {
-	if w != nil && ticket.IsPluginWaitKind(w.Kind) {
+	if w == nil {
+		return nil
+	}
+	w.FrozenBindings = nil
+	if ticket.IsPluginWaitKind(w.Kind) {
 		if active {
 			w.NextPoll = w.PluginNextPoll()
 		} else {
@@ -325,6 +329,15 @@ func projectWait(w *ticket.WorkflowWait, active bool) *ticket.WorkflowWait {
 		}
 	}
 	return w
+}
+
+func projectGraphHistory(edges []ticket.GraphTransition, waits []ticket.WorkflowWait) {
+	for i := range edges {
+		edges[i].PluginResult = nil
+	}
+	for i := range waits {
+		projectWait(&waits[i], false)
+	}
 }
 
 func buildGraphExecution(t *ticket.Ticket, detail bool, node config.WorkflowNode) *GraphExecutionView {
@@ -347,6 +360,7 @@ func buildGraphExecution(t *ticket.Ticket, detail bool, node config.WorkflowNode
 	selected := make(map[GraphPortView]int)
 	exhausted := make(map[string]bool)
 	for _, edge := range s.Transitions {
+		edge.PluginResult = nil
 		key := GraphPortView{Node: edge.From, Port: edge.Port}
 		if i, ok := selected[key]; ok {
 			v.SelectedEdges[i] = edge
@@ -382,15 +396,11 @@ func buildGraphExecution(t *ticket.Ticket, detail bool, node config.WorkflowNode
 		}
 	}
 	if detail {
-		for i := range s.WaitHistory {
-			projectWait(&s.WaitHistory[i], false)
-		}
+		projectGraphHistory(s.Transitions, s.WaitHistory)
 		for i := range s.PreviousExecutions {
 			previous := &s.PreviousExecutions[i]
 			projectWait(previous.Wait, false)
-			for j := range previous.WaitHistory {
-				projectWait(&previous.WaitHistory[j], false)
-			}
+			projectGraphHistory(previous.Transitions, previous.WaitHistory)
 		}
 		v.WaitHistory = s.WaitHistory
 		v.Transitions = s.Transitions

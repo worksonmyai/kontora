@@ -551,8 +551,9 @@ The ticket must have a saved execution. The target can be an agent, check,
 action, loop or wait. The daemon refuses any target that can reach a condition
 without producing the result it needs. A path to a node that binds `delivery.commit`
 or `previous.outputs` also needs a preceding executable in the new execution.
-Start at or before the producer. Unlike a restart at entry, `--from`
-does not cancel a wait or clear recovery records. An active wait, queued
+For plugin `bindings`, every path to the consumer must take the configured producer
+port in the new execution. Start at or before the producer. Unlike a restart at
+entry, `--from` does not cancel a wait or clear recovery records. An active wait, queued
 continuation, running probe or pending recovery record blocks the request.
 Unresolved dependencies block a restart that would run an executable node.
 If the daemon is too old for `--from`, the CLI reports that an upgrade is needed.
@@ -581,7 +582,8 @@ kontora release --execution-id EXECUTION_ID --wait-id WAIT_ID --revision N \
 All five flags are required. Keep `--` before a ticket ID that starts with `-`.
 For a plugin wait, also pass `--port PORT` before `--`, such as `--port pass` for
 `github/checks`. The release template lists ports with outgoing edges. Omit
-`--port` for human waits.
+`--port` for human waits. A manual release cannot supply plugin `data`. If a later
+node requires that result, the graph pauses before calling the node.
 
 Send the request to the daemon that holds the ticket's claim. If you copied the
 template from a remote `kontora view`, use the same daemon URL and authentication
@@ -652,7 +654,7 @@ For graphs, the owning daemon follows the `complete` port for an agent or the
 its ports lead to the same node. It cannot skip a wait, loop, or end node.
 The destination must be executable or an `end`. Otherwise, use `set-stage` to
 choose an executable node. You cannot skip to an action that requires
-`delivery.commit` or `previous.outputs`. Run the producer first.
+`delivery.commit`, `previous.outputs` or plugin `bindings`. Run the producer first.
 
 A skip to an executable node queues dependency-ready work even with automatic
 pickup off. A skip to an end applies its configured status and keeps the
@@ -668,8 +670,9 @@ Selects a named legacy stage or an executable graph node ID. It preserves status
 For graphs, only selecting the current executable visit is a no-op. Any other
 selection creates a new visit in the same execution, even if the graph visited
 that node before. The target does not need an incoming edge from the current
-node. You cannot select a new visit at an action that requires `delivery.commit`
-or `previous.outputs`. Use `kontora view TICKET_ID` to find node IDs and `kontora retry TICKET_ID`
+node. You cannot select a new visit at an action that requires `delivery.commit`,
+`previous.outputs` or plugin `bindings`. A new selection clears earlier plugin results
+from consideration. Use `kontora view TICKET_ID` to find node IDs and `kontora retry TICKET_ID`
 to run a selection on a paused ticket.
 
 Before `skip` or `set-stage`, pause running work or an armed workflow wait.
@@ -1551,6 +1554,9 @@ Field names match regardless of case. Each field can appear only once per event.
   use `released`. Any wait with a timeout also accepts `timeout`.
 - Omit `outcome`, `exit_code` and `verdict` for actions and waits. A successful
   agent, action or non-timeout plugin probe can include [delivery outputs](#delivery-outputs).
+- For an API 2 action or plugin wait, supply `data` on a port that declares
+  `produces`. Use a JSON object that matches the port's contract. Omit `data`
+  for a manual release or timeout. An explicit `null` is invalid.
 
 A command condition event supplies only `node` and `exit_code`, for example
 `{"node":"has-notes","exit_code":0}`. Do not supply `outcome`, `verdict`, or
@@ -1585,6 +1591,32 @@ preceding executable's report. To test missing evidence, omit `outputs` and
 stop the scenario after `package`. The graph pauses at `checks` before the probe.
 For a complete example, run `kontora skills show plugins 'Test a workflow action'`.
 
+For the [release example](plugin-development.md#configure-a-simulated-release),
+save this as `release.json`:
+
+```json
+[
+  {"node":"report", "outputs":{"commit":{
+    "sha":"0123456789abcdef0123456789abcdef01234567", "subject":"Build release"}}},
+  {"node":"ci", "wait":"pass", "data":{
+    "commit":"0123456789abcdef0123456789abcdef01234567", "check":"build", "url":"https://ci.example.org/42"}},
+  {"node":"approve", "wait":"approved", "data":{
+    "commit":"0123456789abcdef0123456789abcdef01234567", "wait_id":"wait-3", "expires":4102444800}},
+  {"node":"deploy", "port":"done"}
+]
+```
+
+```sh
+kontora workflow-simulate --config config.yaml --pipeline release --scenario release.json
+```
+
+Each `Binding` line names the producer, port and synthetic run or wait ID.
+The trace omits the contents of `data`. Simulation checks the contracts and
+routing. It does not check the deployment plugin's rules for approval or expiry.
+To model a manual release, remove `data` from `approve` and omit the `deploy`
+event. The graph pauses at `deploy` and names the missing `approval` binding.
+In a loop, an earlier approval cannot replace a missing result.
+
 Read the `Final:` line. An end, a wait, missing scenario input and a pause for
 missing evidence or an ordinary failure without a failure edge all exit zero.
 A rejected transition, including an unexpected node or extra event after a
@@ -1593,7 +1625,9 @@ pause or end, exits nonzero.
 Preflight explores agent verdicts that can fit in a result file, ordinary agent
 failures, and configured `blocked` edges. It explores representative check exits
 in `0..255`, both command condition exits `0` and `1`, and declared release and
-timeout paths.
+timeout paths. For plugin `bindings`, preflight lists each source node and port.
+It assumes that the port supplies valid `data`. Use a scenario to test the values
+or their absence.
 Preflight reports incompatible condition inputs with the preceding result (if any)
 and a witness path from entry. It warns if a reached condition never takes one
 of its branches.
@@ -1635,13 +1669,35 @@ Use `plugin test` to execute Lua offline and `workflow-simulate` to check graph 
 | `kontora plugin describe NAME\|PATH` | Print the Lua descriptor as JSON. |
 | `kontora plugin check PATH` | Check the script and descriptor. Warn if a wait mode has `min_poll` below 10 seconds. |
 | `kontora plugin call NAME\|PATH METHOD` | Run `probe`, `action`, `deliver`, or `doctor` locally. Add `--fixture FILE` to run offline. `event` requires `--fixture`. |
+| `kontora plugin new --package DIR --template KIND` | Create an API 2 package and a working fixture. The directory must not exist. |
 | `kontora plugin new [--wait\|--channel\|--action] PATH` | Write a legacy `.lua` script. Defaults to a wait plugin. Refuses an existing file. |
-| `kontora plugin test PACKAGE FILE` | Run an offline [callback sequence](plugin-fixture-operations.md#callback-sequences) from a version 2 JSON fixture. |
+| `kontora plugin test DIR` | Run all `tests/**/*.json` fixtures in path order, including files directly under `tests/`. Each file starts with fresh state. An empty suite fails. |
+| `kontora plugin test PACKAGE FILE` | Run one offline [callback sequence](plugin-fixture-operations.md#callback-sequences) from a version 2 JSON fixture. |
+| `kontora plugin lint PACKAGE` | Validate the package and declarations without calling handlers. Warn about unrestricted execution and short poll intervals. |
+| `kontora plugin diff OLD NEW` | Compare two local packages. Exit with status 1 for potentially incompatible declarations. |
 | `kontora plugin schema [--lua] [NAME\|PATH]` | Print the API 2 schema or Lua language server definitions. Optionally include a package's public fields. |
-| `kontora plugin pack PATH --output FILE` | Write a new archive and print its SHA-256. |
+| `kontora plugin dev DIR` | Serve a disposable [fixture preview](plugin-development.md#preview-a-package-with-local-libraries) on loopback. Reload the page after edits. Stop with Ctrl+C. |
+| `kontora plugin state inspect DIR` | Print local state metadata, not values. Use the instance directory containing `state.json`. |
+| `kontora plugin state migrate DIR --from N --to N [--changes FILE]` | [Migrate offline](plugins.md#migrate-stored-state) after stopping the daemon. Print the backup path. |
+| `kontora plugin pack PATH --output FILE` | Check pinned local libraries, write a new archive and print its SHA-256. |
 | `kontora plugin verify FILE [--sha256 DIGEST]` | Check an archive and print its digest. |
 | `kontora plugin install FILE --sha256 DIGEST` | Install with an independently obtained digest. Set `--plugins-dir` to the daemon's absolute plugin directory if it differs from the default. |
 | `kontora plugin rollback DIGEST` | Verify a previously installed archive under `--plugins-dir`. Like `install`, this prints the `package` setting without changing config. |
+
+### Test a package offline
+
+Choose `action`, `channel`, `command`, `hook`, `schedule`, `subscription`, `view` or `wait` for `--template`. For example:
+
+```sh
+kontora plugin new --package ./report --template action
+kontora plugin lint ./report
+kontora plugin test ./report
+kontora plugin test ./report ./report/tests/action.json
+```
+
+`test`, `lint` and `diff` use local API 2 paths, including single Lua files. They ignore configured aliases and never contact the daemon. A single file needs an explicit fixture for `test`.
+
+Before upgrading, run `kontora plugin diff ./old ./new`. Review removed declarations, new permissions, changed fields and workflow ports. A new optional setting alone does not fail the comparison. The command compares declarations, not handler behavior. Neither `lint` nor `diff` checks your settings, grants, provider bindings, stored state or workflow routes.
 
 ### Daemon plugin commands
 
@@ -1659,7 +1715,7 @@ Use `--url` and `--token` or a local daemon connection for `list`, `reload` and 
 | `kontora plugin explain --ticket ID` | Compare the exact primary ticket's saved workflow state with recent attempts. |
 | `kontora plugin permissions NAME` | Compare the package's permission requests and effective grants. |
 | `kontora plugin logs NAME` | Show recent host diagnostics. These omit Lua output and raw callback errors. |
-| `kontora plugin deliveries` | List durable events with attempt counts and delivery states. |
+| `kontora plugin deliveries` | List durable lifecycle, [topic and webhook](configuration.md#plugin-event-delivery) deliveries with attempt counts and states. Completed rows can disappear before the 24-hour retry window ends. |
 | `kontora plugin redeliver PLUGIN/SUBSCRIPTION EVENT_ID` | Retry an exhausted delivery. Check external effects first. |
 | `kontora plugin resolve-delivery PLUGIN/SUBSCRIPTION EVENT_ID --identity ID --confirm` | After reconciling a quarantine, copy its `identity` from `plugin deliveries`. Records cancellation without invoking the plugin. |
 
@@ -1684,6 +1740,8 @@ out, check `plugin list` before retrying. The daemon may have applied the change
 For `describe` and `call`, use a configured name, a bundled name, a package directory, or a script path. For single-file API 2 packages, pass `package:./ci.lua` to `check`, `describe` and `call`. A plain `.lua` path selects the trusted legacy loader. A configured name takes priority over a file with the same name. Use `./ci.lua` to select the file directly, including when the config is invalid.
 
 Only call scripts you trust. Callbacks can use host modules, including commands and HTTP. State is temporary unless you pass `--state-dir PATH`.
+
+Test a [Pi evidence tool](plugin-development.md#explain-accepted-evidence) with `kontora plugin test docs/examples/plugins/forge-ci docs/examples/plugins/forge-ci/tests/explain.json`. `plugin run` cannot call a stage tool. Only the active Pi invocation receives its credential.
 
 For one offline call, pass `--fixture FILE` with a version 1 fixture and an explicit path or bundled plugin name. For API 2 callbacks that need grants, use `plugin test`. Fixture mode does not read config or resolve configured aliases. Do not combine `--fixture` with `--config`, `--input`, `--state-dir`, `--with`, or `--plugin-with`. See [Test a callback offline](plugin-development.md#test-a-callback-offline) for the fixture format.
 

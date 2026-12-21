@@ -59,6 +59,13 @@ func LoadSequence(path string) (*Sequence, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read plugin fixture %q: %w", path, err)
 	}
+	return ParseSequence(path, data)
+}
+
+func ParseSequence(path string, data []byte) (*Sequence, error) {
+	if len(data) > maxSize {
+		return nil, errors.New("fixture exceeds 4 MiB")
+	}
 	var input struct {
 		Version    int             `json:"version"`
 		PluginWith json.RawMessage `json:"plugin_with"`
@@ -119,6 +126,9 @@ func (s *Sequence) Begin(step Step) error {
 	expect, err := parseExpectations(step.Expect, s.version, offset)
 	if err != nil {
 		return err
+	}
+	if step.Method == "tool" && len(expect) != 0 {
+		return errors.New("tool fixtures cannot expect host calls")
 	}
 	s.clock.Now = s.clock.Now.Add(step.Advance)
 	s.clock.Elapsed += step.Advance

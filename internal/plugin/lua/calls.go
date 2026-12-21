@@ -1,8 +1,10 @@
 package lua
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -51,6 +53,64 @@ type workflowResult struct {
 	Summary string          `json:"summary"`
 	Output  string          `json:"output"`
 	Outputs json.RawMessage `json:"outputs"`
+	Data    json.RawMessage `json:"data"`
+}
+
+func (v *vm) workflowBindings(handler portHandler, bindings map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+	if len(handler.produces) > 0 {
+		v.credentials = make(map[string]bool)
+	}
+	return pluginwire.ValidateBindings(handler.accepts, bindings)
+}
+
+func (v *vm) resultData(result workflowResult, handler portHandler, api2 bool) (json.RawMessage, error) {
+	if result.Data == nil {
+		return nil, nil
+	}
+	if !api2 {
+		return nil, errors.New(`unknown object member name "data": requires API 2`)
+	}
+	data, err := pluginwire.ValidateResultData(handler.produces, result.Port, result.Data)
+	if err != nil {
+		return nil, err
+	}
+	if err := v.checkCredentials(data); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+func (v *vm) containsCredential(value string) bool {
+	for secret := range v.credentials {
+		if strings.Contains(value, secret) {
+			return true
+		}
+	}
+	return false
+}
+
+func (v *vm) checkCredentials(data json.RawMessage) error {
+	if len(v.credentials) == 0 {
+		return nil
+	}
+	// Compare decoded strings because JSON can escape characters in a credential.
+	dec := jsontext.NewDecoder(bytes.NewReader(data))
+	for dec.PeekKind() != 0 {
+		token, err := dec.ReadToken()
+		if err != nil {
+			return err
+		}
+		if token.Kind() != '"' {
+			continue
+		}
+		if kind, n := dec.StackIndex(dec.StackDepth()); kind == '{' && n%2 == 1 {
+			continue // The contract already fixes the object keys.
+		}
+		if v.containsCredential(token.String()) {
+			return errors.New("data cannot contain credentials")
+		}
+	}
+	return nil
 }
 
 func (r workflowResult) decodeOutputs(api2 bool) (*runoutput.Outputs, error) {
@@ -73,7 +133,7 @@ func (p *Plugin) Probe(ctx context.Context, input ProbeInput) (ProbeResult, erro
 	if api2 {
 		ctx = context.WithValue(ctx, execCallKey{}, &execState)
 	} else {
-		input.DeliveryRepository, input.PreviousOutputs = "", nil
+		input.DeliveryRepository, input.PreviousOutputs, input.Bindings = "", nil, nil
 	}
 	input.Settings = settingsOrEmpty(input.Settings)
 	input.Plugin.Settings = settingsOrEmpty(input.Plugin.Settings)
@@ -83,9 +143,13 @@ func (p *Plugin) Probe(ctx context.Context, input ProbeInput) (ProbeResult, erro
 		if !ok {
 			return fmt.Errorf("unknown wait mode %q", input.Mode)
 		}
+		bindings, err := v.workflowBindings(wait, input.Bindings)
+		if err != nil {
+			return err
+		}
+		input.Bindings = bindings
 		return v.invoke(wait.fn, []any{input}, 1, func(value glua.LValue) error {
-			var err error
-			result, err = v.probeResult(value, wait.ports, api2)
+			result, err = v.probeResult(value, wait, api2)
 			return err
 		})
 	})
@@ -98,7 +162,7 @@ func (p *Plugin) Probe(ctx context.Context, input ProbeInput) (ProbeResult, erro
 	return result, nil
 }
 
-func (v *vm) probeResult(value glua.LValue, ports []string, api2 bool) (ProbeResult, error) {
+func (v *vm) probeResult(value glua.LValue, wait portHandler, api2 bool) (ProbeResult, error) {
 	if value == glua.LNil {
 		return ProbeResult{}, nil
 	}
@@ -112,7 +176,7 @@ func (v *vm) probeResult(value glua.LValue, ports []string, api2 bool) (ProbeRes
 	if err := v.json.decodeResult(v.L.Context(), value, &result); err != nil {
 		return ProbeResult{}, err
 	}
-	if result.Port != "" && !slices.Contains(ports, result.Port) {
+	if result.Port != "" && !slices.Contains(wait.ports, result.Port) {
 		return ProbeResult{}, fmt.Errorf("returned undeclared port %q", result.Port)
 	}
 	var after time.Duration
@@ -127,7 +191,11 @@ func (v *vm) probeResult(value glua.LValue, ports []string, api2 bool) (ProbeRes
 	if err != nil {
 		return ProbeResult{}, err
 	}
-	return ProbeResult{Port: result.Port, Summary: result.Summary, Output: result.Output, Outputs: outputs, RetryAfter: after}, nil
+	data, err := v.resultData(result.workflowResult, wait, api2)
+	if err != nil {
+		return ProbeResult{}, err
+	}
+	return ProbeResult{Port: result.Port, Summary: result.Summary, Output: result.Output, Outputs: outputs, Data: data, RetryAfter: after}, nil
 }
 
 func (p *Plugin) Action(ctx context.Context, input ActionInput) (ActionResult, error) {
@@ -136,7 +204,7 @@ func (p *Plugin) Action(ctx context.Context, input ActionInput) (ActionResult, e
 	ctx = context.WithValue(ctx, execCallKey{}, execState)
 	api2 := p.opts.PackageFiles != nil
 	if !api2 {
-		input.Commit, input.Repository, input.PreviousOutputs = "", "", nil
+		input.Commit, input.Repository, input.PreviousOutputs, input.Bindings = "", "", nil, nil
 	}
 	input.Settings = settingsOrEmpty(input.Settings)
 	input.Plugin.Settings = settingsOrEmpty(input.Plugin.Settings)
@@ -146,9 +214,14 @@ func (p *Plugin) Action(ctx context.Context, input ActionInput) (ActionResult, e
 		if !ok {
 			return fmt.Errorf("unknown action mode %q", input.Mode)
 		}
+		bindings, err := v.workflowBindings(action, input.Bindings)
+		if err != nil {
+			return err
+		}
+		input.Bindings = bindings
+		v.enablePublishing(p)
 		return v.invoke(action.fn, []any{input}, glua.MultRet, func(value glua.LValue) error {
-			var err error
-			result, err = v.actionResult(value, action.ports, api2)
+			result, err = v.actionResult(value, action, api2)
 			return err
 		})
 	})
@@ -162,7 +235,7 @@ func (p *Plugin) Action(ctx context.Context, input ActionInput) (ActionResult, e
 	return result, nil
 }
 
-func (v *vm) actionResult(value glua.LValue, ports []string, api2 bool) (ActionResult, error) {
+func (v *vm) actionResult(value glua.LValue, action portHandler, api2 bool) (ActionResult, error) {
 	if err := v.json.checkObject(value); err != nil {
 		return ActionResult{}, err
 	}
@@ -173,14 +246,18 @@ func (v *vm) actionResult(value glua.LValue, ports []string, api2 bool) (ActionR
 	if result.Port == "" {
 		return ActionResult{}, errors.New("action result requires a port")
 	}
-	if !slices.Contains(ports, result.Port) {
+	if !slices.Contains(action.ports, result.Port) {
 		return ActionResult{}, fmt.Errorf("returned undeclared port %q", result.Port)
 	}
 	outputs, err := result.decodeOutputs(api2)
 	if err != nil {
 		return ActionResult{}, err
 	}
-	return ActionResult{Port: result.Port, Summary: result.Summary, Output: result.Output, Outputs: outputs}, nil
+	data, err := v.resultData(result, action, api2)
+	if err != nil {
+		return ActionResult{}, err
+	}
+	return ActionResult{Port: result.Port, Summary: result.Summary, Output: result.Output, Outputs: outputs, Data: data}, nil
 }
 
 func (p *Plugin) HandleEvent(ctx context.Context, e event.Event, plugin PluginContext) error {
@@ -338,6 +415,8 @@ func (p *Plugin) run(ctx context.Context, invoke func(*vm) error) error {
 	v.L.SetContext(ctx)
 	defer func() {
 		v.inCall = false
+		v.emitTopics = nil
+		v.credentials = nil
 		v.L.RemoveContext()
 	}()
 	err := invoke(v)

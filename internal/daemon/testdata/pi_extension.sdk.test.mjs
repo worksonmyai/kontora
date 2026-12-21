@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
+import { pluginToolServer } from "./pi_plugin_tools.mjs";
 
 assert.ok(process.env.KONTORA_PI_SDK_DIR, "Set KONTORA_PI_SDK_DIR to the isolated npm installation");
 const sdkDir = path.resolve(process.env.KONTORA_PI_SDK_DIR);
@@ -45,6 +46,7 @@ function fixture(t, automation = false, graph = false, wait = false, overrides =
     KONTORA_RESULT_AUTOMATION: automation ? "sdk-automation" : "", KONTORA_RESULT_RUN_NUMBER: automation ? "7" : "",
     KONTORA_RESULT_VERDICTS: graph ? '["approve","changes"]' : "",
     KONTORA_RESULT_ALLOW_OUTPUTS: graph && !automation ? "1" : "",
+    KONTORA_PLUGIN_TOOLS: "", KONTORA_PLUGIN_TOOL_TOKEN: "", KONTORA_PLUGIN_TOOL_URL: "",
     KONTORA_WORKFLOW_EXECUTION_ID: graph ? "workflow-1" : "", KONTORA_NODE_VISIT_ID: graph ? "visit-2" : "",
     KONTORA_DEFINITION_FINGERPRINT: graph ? "abc123" : "",
     KONTORA_WAKE_MAX: wait ? "3" : "", KONTORA_CHECK_TIMEOUT: wait ? "1m" : "", ...overrides };
@@ -290,6 +292,37 @@ for (const callback of ["onComplete", "onError"]) {
     }
   }
 }
+
+test(`installed Agent ${sdkVersion}: only valid plugin arguments reach the daemon`, { timeout: 5000 }, async (t) => {
+  const { env, requests } = await pluginToolServer(t);
+  const { cwd } = fixture(t, false, true, false, env);
+  const tools = {};
+  factory({ on() {}, registerTool: (tool) => { tools[tool.name] = tool; } });
+  assert.equal(process.env.KONTORA_PLUGIN_TOOL_TOKEN, undefined, "child processes must not inherit the token");
+  const name = "kontora_plugin_explain_ci";
+  const args = { format: "short", passed: true, limit: 3 };
+  const attempts = [
+    { ...args, passed: "true" }, { ...args, limit: "3" }, { ...args, limit: null },
+    { ...args, ticket_id: "other" }, { ...args, format: "other" }, { ...args, limit: 0 }, {}, args,
+  ];
+  const model = { id: "fake", provider: "offline-test", api: "offline-test" };
+  let turn = 0;
+  const agent = new Agent({
+    initialState: { model, tools: [wrapToolDefinition(tools[name], () => ({ cwd }))] },
+    convertToLlm, streamFn: () => streamMessage(++turn === 1 ? assistant(model,
+      attempts.map((input, i) => ({ type: "toolCall", id: `ci-${i}`, name, arguments: input })), "toolUse") :
+      assistant(model, [{ type: "text", text: "Done." }])),
+  });
+  t.after(() => agent.abort());
+  await agent.prompt("Explain the accepted CI checks.");
+  const results = agent.state.messages.filter((message) => message.role === "toolResult");
+  assert.deepEqual(results.map((result) => result.isError), attempts.map((input) => input !== args));
+  assert.equal(results.at(-1).content[0].text, "CI passed. 雪");
+  assert.doesNotMatch(JSON.stringify(agent.state.messages), /ktool_offline|api\/plugin-tools/);
+  assert.deepEqual(requests.map((request) => request.body), [{
+    ticket_id: "sdk-ticket", invocation_id: "sdk-invocation", visit_id: "visit-2", tool: "explain_ci", args,
+  }]);
+});
 
 const deliverySHA = "a".repeat(40);
 const deliveryOutputs = {

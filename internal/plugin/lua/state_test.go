@@ -52,7 +52,10 @@ func TestStateReplacementLostAcknowledgement(t *testing.T) {
 				require.NoError(t, err)
 				require.NoError(t, writer.Close())
 			} else {
-				err = writeState(ctx, lock, path, map[string]json.RawMessage{"key": []byte(`1`)}, host)
+				s := stateData{Values: map[string]json.RawMessage{"key": []byte(`1`)}}
+				write, err := s.prepareWrite()
+				require.NoError(t, err)
+				err = writeState(ctx, lock, path, write, host, nil)
 				require.ErrorIs(t, err, os.ErrClosed)
 			}
 			require.Equal(t, 1, calls)
@@ -233,11 +236,11 @@ func TestStateModuleConcurrentRuntimes(t *testing.T) {
 		})
 	}
 	t.Cleanup(func() {
-		values, err := readState(context.Background(), filepath.Join(dir, "state.json"))
+		s, err := readState(context.Background(), filepath.Join(dir, "state.json"))
 		require.NoError(t, err)
-		assert.Len(t, values, 25)
+		assert.Len(t, s.Values, 25)
 		var tickets map[string]bool
-		require.NoError(t, json.Unmarshal(values["tickets"], &tickets))
+		require.NoError(t, json.Unmarshal(s.Values["tickets"], &tickets))
 		assert.Len(t, tickets, 24)
 	})
 }

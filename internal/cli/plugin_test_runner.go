@@ -1,14 +1,17 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,9 +19,53 @@ import (
 	"github.com/worksonmyai/kontora/internal/configload"
 	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/plugin/fixture"
+	"github.com/worksonmyai/kontora/internal/plugin/packagefs"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
+	"github.com/worksonmyai/kontora/internal/plugin/worker"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
+
+func TestPluginDir(ctx context.Context, w io.Writer, target string) error {
+	path := config.ExpandTilde(strings.TrimPrefix(target, "package:"))
+	snapshot, err := packagefs.Load(path)
+	if err != nil {
+		return err
+	}
+	tests := fixtureNames(snapshot)
+	if len(tests) == 0 {
+		return fmt.Errorf("no tests found in %q: expected tests/**/*.json", path)
+	}
+
+	var failures []error
+	for _, name := range tests {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var out strings.Builder
+		seq, err := fixture.ParseSequence(name, snapshot.Files[name])
+		if err == nil {
+			err = testPluginSnapshot(ctx, &out, path, snapshot, seq)
+		}
+		if err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", name, err))
+			continue
+		}
+		if _, err := fmt.Fprintf(w, "%s: %s", name, out.String()); err != nil {
+			return err
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func fixtureNames(snapshot packagefs.Snapshot) []string {
+	var tests []string
+	for _, name := range slices.Sorted(maps.Keys(snapshot.Files)) {
+		if strings.HasPrefix(name, "tests/") && strings.HasSuffix(name, ".json") {
+			tests = append(tests, name)
+		}
+	}
+	return tests
+}
 
 // TestPlugin always selects the package worker, including for a single Lua
 // file. Never resolve a configured plugin, its state directory or a live host.
@@ -31,40 +78,62 @@ func TestPlugin(ctx context.Context, w io.Writer, target, fixturePath string) er
 	if path == "" {
 		return errors.New("plugin test requires a package path")
 	}
-	entry := config.Plugin{Package: path, Grants: seq.Grants}
-	p, err := configload.LoadConfigured(ctx, "", path, entry, seq.Options())
+	snapshot, err := packagefs.Load(path)
 	if err != nil {
 		return err
 	}
-	name := p.Descriptor.Name
-	r := localPluginRegistry(ctx, io.Discard, name, configload.HostVersion, registry.Spec{
-		Path: path, Descriptor: p.Descriptor, Runtime: p.Runtime, With: seq.PluginWith, Grants: seq.Grants,
+	return testPluginSnapshot(ctx, w, path, snapshot, seq)
+}
+
+func newFixtureRunner(ctx context.Context, path string, snapshot packagefs.Snapshot, seq *fixture.Sequence) (*pluginTestRunner, error) {
+	opts := seq.Options()
+	opts.SourcePath = path
+	runtime, desc, err := worker.Load(ctx, snapshot, opts, seq.Grants)
+	if err != nil {
+		return nil, err
+	}
+	if err := desc.CheckHost(configload.HostVersion); err != nil {
+		_ = runtime.Close(context.Background())
+		return nil, err
+	}
+	r := localPluginRegistry(ctx, io.Discard, desc.Name, configload.HostVersion, registry.Spec{
+		Path: path, Descriptor: desc, Runtime: runtime, With: seq.PluginWith, Grants: seq.Grants,
 	})
-	defer func() { _ = r.Close(context.Background()) }()
-	if err := validateFixtureWith("plugin_with", seq.PluginWith, p.Descriptor.Settings); err != nil {
+	return &pluginTestRunner{seq: seq, registry: r, plugin: r.Interactive()[0]}, nil
+}
+
+func (r *pluginTestRunner) close() {
+	_ = r.registry.Close(context.Background())
+	if r.dir != "" {
+		_ = os.RemoveAll(r.dir)
+	}
+}
+
+func testPluginSnapshot(ctx context.Context, w io.Writer, path string, snapshot packagefs.Snapshot, seq *fixture.Sequence) error {
+	runner, err := newFixtureRunner(ctx, path, snapshot, seq)
+	if err != nil {
 		return err
 	}
-	runner := pluginTestRunner{seq: seq, registry: r, plugin: r.Interactive()[0]}
-	defer func() {
-		if runner.dir != "" {
-			_ = os.RemoveAll(runner.dir)
-		}
-	}()
+	defer runner.close()
+	if err := validateFixtureWith("plugin_with", seq.PluginWith, runner.plugin.Descriptor.Settings); err != nil {
+		return err
+	}
 	for i, step := range seq.Steps {
 		if err := runner.run(ctx, step); err != nil {
 			return fmt.Errorf("fixture step %d (%s): %w", i+1, step.Method, err)
 		}
 	}
-	_, err = fmt.Fprintf(w, "OK: %s (%d steps)\n", name, len(seq.Steps))
+	_, err = fmt.Fprintf(w, "OK: %s (%d steps)\n", runner.plugin.Name, len(seq.Steps))
 	return err
 }
 
 type pluginTestRunner struct {
-	seq      *fixture.Sequence
-	registry *registry.Registry
-	plugin   registry.InteractivePlugin
-	dir      string
-	journals map[string]*event.Journal
+	seq       *fixture.Sequence
+	registry  *registry.Registry
+	plugin    registry.InteractivePlugin
+	inspected *fixtureView
+	dir       string
+	journals  map[string]*event.Journal
 }
 
 func (r *pluginTestRunner) run(ctx context.Context, step fixture.Step) error {
@@ -89,6 +158,8 @@ func (r *pluginTestRunner) run(ctx context.Context, step fixture.Step) error {
 	switch step.Method {
 	case "command":
 		return r.command(ctx, step)
+	case "tool":
+		return r.tool(ctx, step)
 	case "view":
 		return r.view(ctx, step)
 	case "hook":
@@ -178,6 +249,12 @@ func (r *pluginTestRunner) subscription(ctx context.Context, step fixture.Step) 
 	if err != nil {
 		return err
 	}
+	if desc.Topic != "" {
+		if !slices.Contains(r.plugin.Grants, "events.subscribe:"+desc.Topic) {
+			return fmt.Errorf("subscription requires events.subscribe:%s", desc.Topic)
+		}
+		ctx = fixture.WithTopicSubscription(ctx)
+	}
 	var e event.Event
 	if step.Method == "retry" {
 		if !desc.Durable {
@@ -187,12 +264,9 @@ func (r *pluginTestRunner) subscription(ctx context.Context, step fixture.Step) 
 			return err
 		}
 	} else {
-		e.Kind, e.At = event.Kind(desc.Event), r.seq.Now()
-		if err := decodeFixtureObject(r.seq.Input, "input", &e); err != nil {
+		e, err = r.subscriptionEvent(desc)
+		if err != nil {
 			return err
-		}
-		if strings.TrimSpace(e.ID) == "" || string(e.Kind) != desc.Event {
-			return errors.New("subscription requires an event id and matching kind")
 		}
 	}
 	d := event.Delivery{Subscription: id, Identity: r.plugin.Identity, Event: e, Attempts: 1}
@@ -213,6 +287,34 @@ func (r *pluginTestRunner) subscription(ctx context.Context, step fixture.Step) 
 		}
 	}
 	return r.seq.CheckStep(ctx, step, out, callErr)
+}
+
+func (r *pluginTestRunner) subscriptionEvent(desc pluginwire.SubscriptionDescriptor) (event.Event, error) {
+	kind := event.Kind(cmp.Or(desc.Topic, desc.Event))
+	contract := r.plugin.Descriptor.Topics[desc.Topic]
+	e := event.Event{Kind: kind, At: r.seq.Now(), Version: contract.Version}
+	method := "event"
+	if desc.Topic != "" {
+		method = "subscription"
+	}
+	if err := decodeFixtureInput(r.seq.Input, method, &e); err != nil {
+		return e, err
+	}
+	if strings.TrimSpace(e.ID) == "" || e.Kind != kind {
+		return e, errors.New("subscription requires an event id and matching kind")
+	}
+	if desc.Topic == "" {
+		return e, nil
+	}
+	if e.Version != contract.Version {
+		return e, fmt.Errorf("fixture input.version must match topic %q version %d", desc.Topic, contract.Version)
+	}
+	data, err := contract.ValidateData(e.Data)
+	if err != nil {
+		return e, fmt.Errorf("fixture input.data for topic %q: %w", desc.Topic, err)
+	}
+	e.Data = data
+	return e, nil
 }
 
 // Use the real retry budget and backoff. Separate private journals let a step

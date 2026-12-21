@@ -256,13 +256,32 @@ func (d *Daemon) checkCommand(ctx context.Context, req pluginwire.CommandRequest
 			} else if req.Ticket != "" || req.TargetRevision != "" {
 				return empty, "", invalidPluginRead("board command cannot target a ticket")
 			}
-			if _, err := pluginwire.ValidateFields(c.Fields, req.Args); err != nil {
+			args, err := pluginwire.ValidateFields(c.Fields, req.Args)
+			if err != nil {
 				return empty, "", invalidPluginRead(err.Error())
+			}
+			if req.Inspection != nil && !d.matchesPluginControl(ctx, &p, req, args) {
+				return empty, "", commandConflict()
 			}
 			return c, p.Generation, nil
 		}
 	}
 	return empty, "", &pluginwire.ResourceError{Code: "not_found", Message: "unknown command"}
+}
+
+func (d *Daemon) matchesPluginControl(ctx context.Context, p *registry.InteractivePlugin, req pluginwire.CommandRequest, args json.RawMessage) bool {
+	inspection := req.Inspection
+	control := inspection.Control
+	views := p.Descriptor.Views
+	i := slices.IndexFunc(views, func(v pluginwire.ViewDescriptor) bool { return p.Name+"/"+v.ID == inspection.View })
+	if i < 0 || control.Command != req.Command || pluginwire.ValidateControlArgs(control, args) != nil {
+		return false
+	}
+	model, err := d.pluginView(ctx, pluginwire.ViewRequest{
+		Board: req.Board, Revision: req.Revision, Source: req.Source,
+		View: inspection.View, Tickets: inspection.Tickets,
+	}, true)
+	return err == nil && model.TargetRevisions[req.Ticket] == req.TargetRevision && inspection.Matches(model.Components, views[i].Kind, req.Ticket)
 }
 
 func (d *Daemon) executeCommand(ctx context.Context, req pluginwire.CommandRequest, c pluginwire.CommandDescriptor, generation string) (json.RawMessage, *pluginwire.ResourceError) {

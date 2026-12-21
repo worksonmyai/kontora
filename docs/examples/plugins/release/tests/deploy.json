@@ -1,0 +1,80 @@
+{
+  "version": 2,
+  "clock": "2025-01-01T00:01:00Z",
+  "grants": ["provider.http:deploy"],
+  "steps": [
+    {
+      "method": "action",
+      "input": {
+        "execution_id": "run-1", "visit_id": "run-1.2", "invocation_id": "call-1",
+        "bindings": {
+          "checks": {"commit": "0123456789abcdef0123456789abcdef01234567", "check": "compile", "url": "https://example.org/build/1"},
+          "approval": {"commit": "0123456789abcdef0123456789abcdef01234567", "expires": 1735693200, "wait_id": "wait-1"}
+        }
+      },
+      "expect": [{
+        "op": "http.request",
+        "request": {
+          "provider": "deploy", "method": "POST", "path": "/deploy",
+          "headers": {"Content-Type": "application/json", "Idempotency-Key": "run-1:run-1.2"},
+          "body": "{\"approval\":{\"commit\":\"0123456789abcdef0123456789abcdef01234567\",\"expires\":1735693200,\"wait_id\":\"wait-1\"},\"checks\":{\"check\":\"compile\",\"commit\":\"0123456789abcdef0123456789abcdef01234567\",\"url\":\"https://example.org/build/1\"},\"commit\":\"0123456789abcdef0123456789abcdef01234567\",\"operation\":\"run-1:run-1.2\"}"
+        },
+        "result": {"status": 202, "headers": {}, "body": "", "body_error": "read failed"}
+      }],
+      "error": {"contains": "read failed"}
+    },
+    {
+      "method": "action", "advance": "1m",
+      "input": {
+        "execution_id": "run-1", "visit_id": "run-1.2", "invocation_id": "call-2",
+        "bindings": {
+          "checks": {"commit": "0123456789abcdef0123456789abcdef01234567", "check": "compile", "url": "https://example.org/build/1"},
+          "approval": {"commit": "0123456789abcdef0123456789abcdef01234567", "expires": 1735693200, "wait_id": "wait-1"}
+        }
+      },
+      "expect": [{
+        "op": "http.request",
+        "request": {
+          "provider": "deploy", "method": "POST", "path": "/deploy",
+          "headers": {"Content-Type": "application/json", "Idempotency-Key": "run-1:run-1.2"},
+          "body": "{\"approval\":{\"commit\":\"0123456789abcdef0123456789abcdef01234567\",\"expires\":1735693200,\"wait_id\":\"wait-1\"},\"checks\":{\"check\":\"compile\",\"commit\":\"0123456789abcdef0123456789abcdef01234567\",\"url\":\"https://example.org/build/1\"},\"commit\":\"0123456789abcdef0123456789abcdef01234567\",\"operation\":\"run-1:run-1.2\"}"
+        },
+        "result": {"status": 200, "headers": {}, "body": ""}
+      }],
+      "result": {"port": "done"}
+    },
+    {
+      "method": "action",
+      "input": {
+        "execution_id": "run-1", "visit_id": "run-1.2",
+        "bindings": {
+          "checks": {"commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "check": "compile", "url": "https://example.org/build/2"},
+          "approval": {"commit": "0123456789abcdef0123456789abcdef01234567", "expires": 1735693200, "wait_id": "wait-1"}
+        }
+      },
+      "error": {"permanent": true, "contains": "same full commit SHA"}
+    },
+    {
+      "method": "action",
+      "input": {
+        "execution_id": "run-1",
+        "bindings": {
+          "checks": {"commit": "0123456789abcdef0123456789abcdef01234567", "check": "compile", "url": "https://example.org/build/1"},
+          "approval": {"commit": "0123456789abcdef0123456789abcdef01234567", "expires": 1735693200, "wait_id": "wait-1"}
+        }
+      },
+      "error": {"permanent": true, "contains": "execution, visit and approval wait IDs"}
+    },
+    {
+      "method": "action", "advance": "58m",
+      "input": {
+        "execution_id": "run-1", "visit_id": "run-1.2",
+        "bindings": {
+          "checks": {"commit": "0123456789abcdef0123456789abcdef01234567", "check": "compile", "url": "https://example.org/build/1"},
+          "approval": {"commit": "0123456789abcdef0123456789abcdef01234567", "expires": 1735693200, "wait_id": "wait-1"}
+        }
+      },
+      "error": {"permanent": true, "contains": "Release approval expired"}
+    }
+  ]
+}

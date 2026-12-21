@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "steps": [
+    { "method": "hook", "input": { "stage": "deploy", "branch": "main" }, "result": true },
+    {
+      "method": "hook",
+      "input": { "stage": "deploy", "branch": "topic" },
+      "error": { "contains": "plugin refused" }
+    }
+  ]
+}

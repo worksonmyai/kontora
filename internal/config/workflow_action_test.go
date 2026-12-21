@@ -165,6 +165,33 @@ func TestWorkflowActionDeferredCatalogValidation(t *testing.T) {
 	require.ErrorContains(t, cfg.Validate(), "with must be a mapping")
 }
 
+func TestWorkflowBindingsDeferredCatalogValidation(t *testing.T) {
+	cfg, err := loadActionWorkflow(actionWorkflowConfig, true)
+	require.NoError(t, err)
+	graph := cfg.Pipelines["work"].Graph
+	bindings := map[string]WorkflowBinding{"package": {Node: "package", Port: "uploaded"}}
+	graph.Nodes = append(graph.Nodes, WorkflowNode{ID: "deploy", Type: "action", Mode: "ci/deploy", Bindings: bindings})
+	graph.Edges[0].To = "deploy"
+	graph.Edges = append(graph.Edges,
+		WorkflowEdge{From: WorkflowPort{Node: "deploy", Port: "ok"}, To: "finish"},
+		WorkflowEdge{From: WorkflowPort{Node: "deploy", Port: "failed"}, To: "inspect"},
+	)
+	require.NoError(t, cfg.Validate())
+	require.Empty(t, graph.Nodes[0].PackageIdentity)
+	require.Nil(t, graph.Nodes[0].Produces)
+	require.Nil(t, graph.Nodes[3].Accepts)
+	require.ErrorContains(t, graph.ValidateStart("deploy"), `binding "package"`)
+
+	for _, tc := range []struct{ node, port, want string }{
+		{"missing", "uploaded", "unknown producer"},
+		{"package", "missing", "no result port"},
+		{"package", "review", "on every path"},
+	} {
+		bindings["package"] = WorkflowBinding{Node: tc.node, Port: tc.port}
+		require.ErrorContains(t, cfg.Validate(), tc.want)
+	}
+}
+
 func TestWorkflowActionAsConditionProducer(t *testing.T) {
 	cfg, err := loadActionWorkflow(actionWorkflowConfig, false)
 	require.NoError(t, err)

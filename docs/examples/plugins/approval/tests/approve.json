@@ -1,0 +1,88 @@
+{
+  "version": 2,
+  "clock": "2025-01-01T00:00:00Z",
+  "grants": ["workflows.read", "state.read", "state.write"],
+  "steps": [
+    {
+      "method": "probe",
+      "input": {
+        "ticket_id": "ci-1", "execution_id": "run-1", "wait_id": "wait-1",
+        "bindings": {"checks": {"commit": "0123456789abcdef0123456789abcdef01234567", "check": "compile", "url": "https://example.org/build/1"}}
+      },
+      "result": {"summary": "Awaiting release approval for 0123456789abcdef0123456789abcdef01234567"},
+      "state": {"ci-1": {"execution_id": "run-1", "wait_id": "wait-1", "commit": "0123456789abcdef0123456789abcdef01234567"}}
+    },
+    {
+      "method": "command", "id": "approve-release",
+      "input": {
+        "ticket_id": "ci-1", "revision": "old", "request_id": "stale", "confirmed": true,
+        "args": {"wait_id": "wait-1", "commit": "0123456789abcdef0123456789abcdef01234567"}
+      },
+      "expect": [{
+        "op": "workflows.waits", "request": {"id": "ci-1"},
+        "result": {"id": "ci-1", "revision": "r1", "execution_id": "run-1", "wait": {
+          "id": "wait-1", "kind": "approval/approve", "phase": "pending",
+          "probe_summary": "Awaiting release approval for 0123456789abcdef0123456789abcdef01234567"
+        }}
+      }],
+      "error": {"contains": "refused: Inspect the current approval wait"},
+      "state": {"ci-1": {"execution_id": "run-1", "wait_id": "wait-1", "commit": "0123456789abcdef0123456789abcdef01234567"}}
+    },
+    {
+      "method": "command", "id": "approve-release",
+      "input": {
+        "ticket_id": "ci-1", "revision": "r1", "request_id": "approve-1", "confirmed": true,
+        "args": {"wait_id": "wait-1", "commit": "0123456789abcdef0123456789abcdef01234567"}
+      },
+      "expect": [{
+        "op": "workflows.waits", "request": {"id": "ci-1"},
+        "result": {"id": "ci-1", "revision": "r1", "execution_id": "run-1", "wait": {
+          "id": "wait-1", "kind": "approval/approve", "phase": "pending",
+          "probe_summary": "Awaiting release approval for 0123456789abcdef0123456789abcdef01234567"
+        }}
+      }],
+      "result": {"commit": "0123456789abcdef0123456789abcdef01234567", "expires": 1735693200, "wait_id": "wait-1"}
+    },
+    {
+      "method": "probe", "advance": "1m",
+      "input": {
+        "ticket_id": "ci-1", "execution_id": "run-1", "wait_id": "wait-1",
+        "bindings": {"checks": {"commit": "0123456789abcdef0123456789abcdef01234567", "check": "compile", "url": "https://example.org/build/1"}}
+      },
+      "result": {"port": "approved", "data": {"commit": "0123456789abcdef0123456789abcdef01234567", "expires": 1735693200, "wait_id": "wait-1"}}
+    },
+    {
+      "method": "probe",
+      "input": {
+        "ticket_id": "ci-1", "execution_id": "run-1", "wait_id": "wait-1",
+        "bindings": {"checks": {"commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "check": "compile", "url": "https://example.org/build/2"}}
+      },
+      "error": {"permanent": true, "contains": "commit or execution changed"}
+    },
+    {
+      "method": "probe", "advance": "1m",
+      "input": {
+        "ticket_id": "ci-1", "execution_id": "run-1", "wait_id": "wait-2",
+        "bindings": {"checks": {"commit": "0123456789abcdef0123456789abcdef01234567", "check": "compile", "url": "https://example.org/build/1"}}
+      },
+      "result": {"summary": "Awaiting release approval for 0123456789abcdef0123456789abcdef01234567"},
+      "state": {"ci-1": {"execution_id": "run-1", "wait_id": "wait-2", "commit": "0123456789abcdef0123456789abcdef01234567"}}
+    },
+    {
+      "method": "command", "id": "approve-release",
+      "input": {
+        "ticket_id": "ci-1", "revision": "r2", "request_id": "wrong-commit", "confirmed": true,
+        "args": {"wait_id": "wait-2", "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+      },
+      "expect": [{
+        "op": "workflows.waits", "request": {"id": "ci-1"},
+        "result": {"id": "ci-1", "revision": "r2", "execution_id": "run-1", "wait": {
+          "id": "wait-2", "kind": "approval/approve", "phase": "pending",
+          "probe_summary": "Awaiting release approval for 0123456789abcdef0123456789abcdef01234567"
+        }}
+      }],
+      "error": {"contains": "refused: Inspect the current approval wait"},
+      "state": {"ci-1": {"execution_id": "run-1", "wait_id": "wait-2", "commit": "0123456789abcdef0123456789abcdef01234567"}}
+    }
+  ]
+}

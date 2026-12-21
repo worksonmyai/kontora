@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "grants": ["state.write"],
+  "steps": [
+    {
+      "method": "subscription",
+      "input": { "id": "event-1", "ticket_id": "demo-1" },
+      "state": { "demo-1": "event-1" }
+    }
+  ]
+}

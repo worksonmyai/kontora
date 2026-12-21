@@ -34,8 +34,9 @@ func (s Spec) PackageIdentity() string {
 	data, _ := json.Marshal(struct {
 		Name, Version, Path string
 		Source, Settings    [sha256.Size]byte
-		Grants              []string `json:",omitempty"`
-	}{s.Descriptor.Name, s.Descriptor.Version, path, s.Runtime.ContentHash(), sha256.Sum256(s.With), grants})
+		Grants              []string                  `json:",omitempty"`
+		Providers           pluginwire.ProviderPolicy `json:",omitzero"`
+	}{s.Descriptor.Name, s.Descriptor.Version, path, s.Runtime.ContentHash(), sha256.Sum256(s.With), grants, s.Providers})
 	digest := sha256.Sum256(data)
 	return hex.EncodeToString(digest[:])
 }
@@ -81,7 +82,8 @@ func (r *Registry) Invoke(ctx context.Context, kind, id, generation string, prep
 	r.mu.Lock()
 	expected := r.entries[name]
 	r.mu.Unlock()
-	if expected == nil || expected.identity.InstallID != generation || expected.Descriptor.APIVersion != 2 {
+	// Only InvokeTool accepts a tool call. It checks the snapshot and arguments before dispatch.
+	if kind == "tool" || expected == nil || expected.identity.InstallID != generation || expected.Descriptor.APIVersion != 2 {
 		observeRejected(ctx, expected, generation, "registry_queue", queued)
 		return nil, ErrUnavailable
 	}

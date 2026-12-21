@@ -19,12 +19,13 @@ func (r *pluginTestRunner) command(ctx context.Context, step fixture.Step) error
 		return err
 	}
 	var input struct {
-		Board     string          `json:"board"`
-		RequestID string          `json:"request_id"`
-		TicketID  string          `json:"ticket_id"`
-		Revision  string          `json:"revision"`
-		Confirmed bool            `json:"confirmed"`
-		Args      json.RawMessage `json:"args"`
+		Board      string                        `json:"board"`
+		RequestID  string                        `json:"request_id"`
+		TicketID   string                        `json:"ticket_id"`
+		Revision   string                        `json:"revision"`
+		Confirmed  bool                          `json:"confirmed"`
+		Args       json.RawMessage               `json:"args"`
+		Inspection *pluginwire.ControlInspection `json:"inspection"`
 	}
 	input.Board = "fixture"
 	if err := decodeFixtureObject(r.seq.Input, "input", &input); err != nil {
@@ -49,6 +50,9 @@ func (r *pluginTestRunner) command(ctx context.Context, step fixture.Step) error
 	args, err := pluginwire.ValidateFields(desc.Fields, input.Args)
 	if err != nil {
 		return fmt.Errorf("command args: %w", err)
+	}
+	if input.Inspection != nil && !r.matchesControl(ctx, input.Inspection, id, input.TicketID, input.Revision, args) {
+		return r.seq.CheckStep(ctx, step, nil, errors.New("command does not match the inspected view control"))
 	}
 	out, err := r.invoke(ctx, "command", id, map[string]any{
 		"args": args, "request_id": input.RequestID, "ticket_id": input.TicketID, "revision": input.Revision,
@@ -76,29 +80,45 @@ func (r *pluginTestRunner) command(ctx context.Context, step fixture.Step) error
 	return r.seq.CheckStep(ctx, step, public, nil)
 }
 
-// The fixture supplies the snapshot, not a list of IDs to resolve on a board.
-type fixtureViewTicket struct {
-	ID             string                  `json:"id"`
-	Source         string                  `json:"source"`
-	Title          string                  `json:"title"`
-	Status         string                  `json:"status"`
-	Stage          string                  `json:"stage"`
-	Pipeline       string                  `json:"pipeline"`
-	Branch         string                  `json:"branch,omitempty"`
-	Revision       string                  `json:"revision,omitempty"`
-	History        []web.HistoryInfo       `json:"history,omitempty"`
-	GraphExecution *web.GraphExecutionInfo `json:"graph_execution,omitempty"`
+func (r *pluginTestRunner) tool(ctx context.Context, step fixture.Step) error {
+	id, tool, err := selectFixtureType(r.plugin.Name, step.ID, "id", r.plugin.Descriptor.Tools, func(d pluginwire.ToolDescriptor) string { return d.ID })
+	if err != nil {
+		return err
+	}
+	var input pluginwire.ToolInput
+	if err := decodeFixtureObject(r.seq.Input, "input", &input); err != nil {
+		return err
+	}
+	input.Snapshot, err = tool.Snapshot.ValidateData(input.Snapshot)
+	if err != nil {
+		return fmt.Errorf("fixture input.snapshot: %w", err)
+	}
+	input.Args, err = pluginwire.ValidateToolArgs(tool, input.Args)
+	if err != nil {
+		return fmt.Errorf("fixture input.args: %w", err)
+	}
+	result, err := r.registry.InvokeTool(ctx, id, r.plugin.Generation, input)
+	return r.seq.CheckStep(ctx, step, result, err)
+}
+
+type fixtureView struct {
+	desc             pluginwire.ViewDescriptor
+	snapshot         json.RawMessage
+	allowed          map[string]bool
+	detail, revision string
+	components       []pluginwire.Component
 }
 
 func (r *pluginTestRunner) view(ctx context.Context, step fixture.Step) error {
+	r.inspected = nil
 	id, desc, err := selectFixtureType(r.plugin.Name, step.ID, "id", r.plugin.Descriptor.Views, func(d pluginwire.ViewDescriptor) string { return d.ID })
 	if err != nil {
 		return err
 	}
 	var input struct {
-		Tickets []fixtureViewTicket `json:"tickets"`
+		Tickets []pluginwire.ViewTicket `json:"tickets"`
 	}
-	input.Tickets = []fixtureViewTicket{}
+	input.Tickets = []pluginwire.ViewTicket{}
 	if err := decodeFixtureObject(r.seq.Input, "input", &input); err != nil {
 		return err
 	}
@@ -110,19 +130,70 @@ func (r *pluginTestRunner) view(ctx context.Context, step fixture.Step) error {
 	if err != nil || len(snapshot) > 2<<20 {
 		return errors.New("invalid or oversized view snapshot")
 	}
-	data, err := r.registry.Project(ctx, id, r.plugin.Generation, snapshot)
-	if err != nil {
-		return r.seq.CheckStep(ctx, step, nil, err)
-	}
 	desc.ID, desc.Commands = id, slices.Clone(desc.Commands)
 	for i, command := range desc.Commands {
 		desc.Commands[i] = r.plugin.Name + "/" + command
 	}
-	model, err := pluginwire.DecodeView(data, desc, allowed)
+	view := &fixtureView{desc: desc, snapshot: snapshot, allowed: allowed}
+	switch desc.Kind {
+	case "ticket_panel", "ticket_tab", "workflow_evidence":
+		view.detail, view.revision = input.Tickets[0].ID, input.Tickets[0].Revision
+	}
+	model, err := r.renderView(ctx, view, nil)
+	if err == nil {
+		view.components = model.Components
+		r.inspected = view
+	}
 	return r.seq.CheckStep(ctx, step, model, err)
 }
 
-func (r *pluginTestRunner) viewTickets(rows []fixtureViewTicket, kind string) (map[string]bool, error) {
+func (r *pluginTestRunner) renderView(ctx context.Context, view *fixtureView, revisions map[string]string) (pluginwire.ViewResponse, error) {
+	data, err := r.registry.Project(ctx, view.desc.ID, r.plugin.Generation, view.snapshot)
+	if err != nil {
+		return pluginwire.ViewResponse{}, err
+	}
+	model, err := pluginwire.DecodeView(data, view.desc, view.allowed)
+	if err != nil {
+		return pluginwire.ViewResponse{}, err
+	}
+	commands := slices.Clone(r.plugin.Descriptor.Commands)
+	for i, command := range commands {
+		commands[i].ID = r.plugin.Name + "/" + command.ID
+		commands[i].Fields = pluginwire.PublicFields(command.Fields)
+	}
+	if err := pluginwire.ValidateViewControls(model, view.desc, commands); err != nil {
+		return pluginwire.ViewResponse{}, err
+	}
+	if !slices.Contains(view.desc.Features, "view_controls") {
+		// Existing fixtures expect the original model without inherited ticket IDs.
+		return pluginwire.ViewResponse{Components: model.Components}, nil
+	}
+	return pluginwire.BindView(model, view.desc, commands, view.detail, revisions), nil
+}
+
+func (r *pluginTestRunner) matchesControl(ctx context.Context, inspection *pluginwire.ControlInspection, id, ticketID, revision string, args json.RawMessage) bool {
+	view, control := r.inspected, inspection.Control
+	if view == nil || !slices.Contains(view.desc.Features, "view_controls") || inspection.View != view.desc.ID || control.Command != id ||
+		pluginwire.ValidateControlArgs(control, args) != nil {
+		return false
+	}
+	var targets []string
+	if view.detail != "" {
+		targets = []string{view.detail}
+		if ticketID != "" && view.revision != "" && revision != view.revision {
+			return false
+		}
+	}
+	if !slices.Equal(targets, inspection.Tickets) || !inspection.Matches(view.components, view.desc.Kind, ticketID) {
+		return false
+	}
+	// Board snapshots omit revisions. Bind the command's revision on the fresh
+	// render and recheck queue membership independently of other controls.
+	current, err := r.renderView(ctx, view, map[string]string{ticketID: revision})
+	return err == nil && current.TargetRevisions[ticketID] == revision && inspection.Matches(current.Components, view.desc.Kind, ticketID)
+}
+
+func (r *pluginTestRunner) viewTickets(rows []pluginwire.ViewTicket, kind string) (map[string]bool, error) {
 	detail := kind == "ticket_panel" || kind == "ticket_tab" || kind == "workflow_evidence"
 	if detail && len(rows) != 1 || kind == "card_badge" && (len(rows) == 0 || len(rows) > 100) {
 		return nil, errors.New("wrong number of tickets for view kind")

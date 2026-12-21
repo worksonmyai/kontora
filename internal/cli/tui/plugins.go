@@ -21,23 +21,28 @@ type pluginRow struct {
 	view    string
 	ticket  string
 	open    bool
+	control *pluginwire.Component
+	table   *pluginTable
 }
 
 type pluginScreen struct {
-	prev      *pluginScreen
-	title     string
-	ticket    string
-	revisions map[string]string
-	notice    string
-	catalog   pluginwire.PluginCatalog
-	view      pluginwire.ViewDescriptor
-	rows      []pluginRow
-	cursor    int
-	loading   bool
-	reload    bool
-	form      *pluginForm
-	confirm   bool
-	requestID string
+	prev       *pluginScreen
+	title      string
+	ticket     string
+	revisions  map[string]string
+	notice     string
+	catalog    pluginwire.PluginCatalog
+	view       pluginwire.ViewDescriptor
+	tickets    []string
+	controlled map[string]bool
+	search     *pluginTable
+	rows       []pluginRow
+	cursor     int
+	loading    bool
+	reload     bool
+	form       *pluginForm
+	confirm    bool
+	requestID  string
 }
 
 // A screen owns its pending read. Navigating away invalidates the response,
@@ -114,6 +119,9 @@ func (m *model) finishPluginScreen(msg pluginScreenMsg) tea.Cmd {
 		msg.showOutcome()
 		return nil
 	}
+	if s.form != nil {
+		return m.finishControlCheck(msg)
+	}
 	if msg.err != nil {
 		s.rows = []pluginRow{{text: "Failed: " + msg.err.Error()}}
 		return nil
@@ -136,6 +144,11 @@ func (m *model) finishPluginScreen(msg pluginScreenMsg) tea.Cmd {
 		s.menuRows()
 	case s.view.ID != "":
 		s.revisions = msg.view.TargetRevisions
+		if s.hasControls() {
+			// A filtered, disabled or off-page control still rules out an implicit action.
+			s.controlled = make(map[string]bool)
+			pluginwire.WalkControls(msg.view.Components, func(c pluginwire.Component) { s.controlled[c.Command] = true })
+		}
 		s.rows = componentRows(msg.view.Components)
 		if len(s.rows) == 0 {
 			s.rows = append(s.rows, pluginRow{text: "No data"})
@@ -157,7 +170,7 @@ func (s *pluginScreen) menuRows() {
 		s.rows = append(s.rows, pluginRow{text: "Open " + s.ticket, open: true})
 	}
 	for _, c := range s.catalog.Commands {
-		if s.prev != nil && !slices.Contains(s.prev.view.Commands, c.ID) {
+		if s.prev != nil && !s.prev.implicitCommand(c.ID) {
 			continue
 		}
 		if c.Scope == "ticket" && (s.ticket == "" || s.prev != nil && !s.prev.allowsTicketAction(c.ID, s.ticket)) {
@@ -195,9 +208,17 @@ func (s *pluginScreen) allowsTicketAction(command, id string) bool {
 	return !found
 }
 
+func (s *pluginScreen) hasControls() bool {
+	return slices.Contains(s.view.Features, "view_controls")
+}
+
+func (s *pluginScreen) implicitCommand(id string) bool {
+	return slices.Contains(s.view.Commands, id) && (!s.hasControls() || s.view.Kind == "queue" && !s.controlled[id])
+}
+
 func (s *pluginScreen) viewActions() {
 	for _, c := range s.catalog.Commands {
-		if !slices.Contains(s.view.Commands, c.ID) || c.Scope == "ticket" && s.ticket == "" {
+		if !s.implicitCommand(c.ID) || c.Scope == "ticket" && s.ticket == "" {
 			continue
 		}
 		if !slices.ContainsFunc(s.rows, func(r pluginRow) bool { return r.command == c.ID }) {
@@ -210,12 +231,16 @@ func (m *model) openPluginView(client *remote.Client, v pluginwire.ViewDescripto
 	prev := m.plugins.screen
 	s := &pluginScreen{prev: prev, title: v.Label, view: v, catalog: prev.catalog, loading: true}
 	m.plugins.screen = s
-	var ids, snapshot []string
 	if ticketView(v.Kind) {
 		s.ticket = prev.ticket
-		ids = []string{s.ticket}
-		snapshot = ids
-	} else {
+		s.tickets = []string{s.ticket}
+	}
+	return m.loadPluginView(client, s, v, s.tickets)
+}
+
+func (m model) loadPluginView(client *remote.Client, s *pluginScreen, v pluginwire.ViewDescriptor, ids []string) tea.Cmd {
+	snapshot := ids
+	if len(ids) == 0 {
 		for _, t := range m.list.tickets {
 			if t.Source == "" {
 				snapshot = append(snapshot, t.ID)
@@ -235,8 +260,11 @@ func (m *model) pluginKey(key tea.KeyMsg) tea.Cmd {
 	switch {
 	case isKey(key, "ctrl+c"):
 		return tea.Quit
+	case s.search != nil:
+		s.tableKey(s.search, key, m.width)
+		return nil
 	case isKey(key, "esc"):
-		if s.confirm && len(s.form.inputs) > 0 {
+		if s.confirm && !s.loading && len(s.form.inputs) > 0 {
 			s.confirm = false
 			s.cursor = 0
 		} else {
@@ -253,6 +281,10 @@ func (m *model) pluginKey(key tea.KeyMsg) tea.Cmd {
 	case s.form != nil && !s.confirm:
 		return s.editArguments(key)
 	case s.confirm && isKey(key, "y"):
+		if inspection := s.form.inspection; inspection != nil {
+			s.loading = true
+			return m.loadPluginView(source.client, s, s.prev.view, inspection.Tickets)
+		}
 		return m.runPlugin(source)
 	case s.confirm && isKey(key, "n"):
 		m.plugins.screen = s.prev
@@ -260,6 +292,11 @@ func (m *model) pluginKey(key tea.KeyMsg) tea.Cmd {
 	case !s.confirm && isKey(key, "r"):
 		return m.openPlugins()
 	}
+	return m.navigatePlugin(source.client, key)
+}
+
+func (m *model) navigatePlugin(client *remote.Client, key tea.KeyMsg) tea.Cmd {
+	s := m.plugins.screen
 	lines := s.lines(m.width)
 	if len(lines) == 0 {
 		return nil
@@ -275,7 +312,9 @@ func (m *model) pluginKey(key tea.KeyMsg) tea.Cmd {
 	case isKey(key, "G", "end"):
 		s.cursor = len(lines) - 1
 	case isKey(key, "enter") && !s.confirm && s.requestID == "":
-		return m.pickPlugin(source.client, lines[s.cursor])
+		return m.pickPlugin(client, lines[s.cursor])
+	case lines[s.cursor].table != nil:
+		s.tableKey(lines[s.cursor].table, key, m.width)
 	}
 	return nil
 }
@@ -303,7 +342,7 @@ func (m *model) pickPlugin(client *remote.Client, row pluginRow) tea.Cmd {
 			if c.ID != row.command {
 				continue
 			}
-			m.openPluginForm(client, c, row.ticket)
+			m.openPluginForm(client, c, row)
 			return nil
 		}
 		m.stalePlugin("Command unavailable.")
@@ -318,14 +357,31 @@ func (m *model) pickPlugin(client *remote.Client, row pluginRow) tea.Cmd {
 	return nil
 }
 
-func (m *model) openPluginForm(client *remote.Client, c pluginwire.CommandDescriptor, target string) {
+func (m *model) openPluginForm(client *remote.Client, c pluginwire.CommandDescriptor, row pluginRow) {
 	s := m.plugins.screen
+	target := row.ticket
+	var inspection *pluginwire.ControlInspection
+	if s.hasControls() && !s.implicitCommand(c.ID) {
+		if row.control == nil || row.control.Command != c.ID || row.control.Ticket != target {
+			m.stalePlugin("The control changed.")
+			return
+		}
+		if row.control.DisabledReason != "" {
+			s.notice = "Disabled: " + row.control.DisabledReason
+			return
+		}
+		inspection = &pluginwire.ControlInspection{View: s.view.ID, Tickets: s.tickets, Control: *row.control}
+	}
 	if err := c.Validate(); err != nil {
 		m.stalePlugin(err.Error())
 		return
 	}
+	if err := pluginwire.ValidateFieldSchema(c.Fields, 2); err != nil {
+		m.stalePlugin(err.Error())
+		return
+	}
 	if c.Scope == "ticket" {
-		if s.view.Kind == "queue" {
+		if s.view.Kind == "queue" && (inspection == nil || inspection.Control.Row == 0) {
 			if s.ticket == "" || target != "" && target != s.ticket {
 				s.notice = "Select a matching ticket in this queue first."
 				return
@@ -346,7 +402,24 @@ func (m *model) openPluginForm(client *remote.Client, c pluginwire.CommandDescri
 			return
 		}
 	}
-	m.plugins.screen = newPluginForm(s, c, target, pluginHost(client), m.width)
+	m.plugins.screen = newPluginForm(s, c, target, pluginHost(client), m.width, inspection)
+}
+
+// A state event or navigation can discard the confirmation while the read runs.
+// finishPluginScreen checks the screen identity before we dispatch the command.
+func (m *model) finishControlCheck(msg pluginScreenMsg) tea.Cmd {
+	s := msg.screen
+	source := m.pluginSource()
+	ticketChanged := s.ticket != "" && (!m.hasPluginTicket(s.ticket) || msg.view.TargetRevisions[s.ticket] != s.form.revision)
+	if msg.err != nil || source == nil || !m.plugins.streamLive || ticketChanged {
+		m.stalePlugin("Cannot verify the inspected view or ticket revision.")
+		return nil
+	}
+	if !s.form.inspection.Matches(msg.view.Components, s.prev.view.Kind, s.ticket) {
+		m.stalePlugin("The selected control changed.")
+		return nil
+	}
+	return m.runPlugin(source)
 }
 
 func (m *model) runPlugin(source *apiSource) tea.Cmd {
@@ -355,7 +428,7 @@ func (m *model) runPlugin(source *apiSource) tea.Cmd {
 	command := s.form.command
 	req := pluginwire.CommandRequest{
 		Board: s.catalog.Board, Revision: s.catalog.Revision, Source: primaryOwner, Command: command.ID,
-		RequestID: rand.Text(), Confirmed: true, Args: s.form.args,
+		RequestID: rand.Text(), Confirmed: true, Args: s.form.args, Inspection: s.form.inspection,
 	}
 	if command.Scope == "ticket" {
 		req.Ticket, req.TargetRevision = s.ticket, s.form.revision
@@ -452,9 +525,16 @@ func (s *pluginScreen) render(width, height int, lastID string) string {
 			}
 			body = append(body, text)
 		}
+		if s.search != nil {
+			body = append(body, s.search.input.View(), styledHints([]string{"enter search", "esc cancel"}))
+			return strings.Join(body, "\n")
+		}
 		if s.confirm {
 			hints = []string{"y run", "n cancel", "esc back"}
 		} else {
+			if cursor >= 0 && lines[cursor].table != nil {
+				hints = append(lines[cursor].table.hints(), hints...)
+			}
 			if slices.ContainsFunc(s.rows, func(r pluginRow) bool { return r.open || r.ticket != "" || r.command != "" || r.view != "" }) {
 				hints = append(hints, "enter select")
 			}

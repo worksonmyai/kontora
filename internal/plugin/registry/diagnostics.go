@@ -55,6 +55,15 @@ func (r *Registry) Diagnostics() []pluginwire.PluginDiagnostics {
 		for _, sub := range status.Subscriptions {
 			row.Subscriptions = append(row.Subscriptions, pluginwire.DiagnosticSubscription(sub))
 		}
+		if !e.Providers.Empty() {
+			row.Providers = make(map[string]pluginwire.ProviderDiagnostic)
+			for key, h := range e.Providers.HTTP {
+				row.Providers["provider.http:"+key] = pluginwire.ProviderDiagnostic{Methods: slices.Clone(h.Methods), Authenticated: h.Credential != ""}
+			}
+			for key, profile := range e.Providers.Exec {
+				row.Providers["provider.exec:"+key] = pluginwire.ProviderDiagnostic{ArgumentForms: len(profile.Args)}
+			}
+		}
 		if failure := r.failures[name].ReloadError; failure != nil {
 			row.Status = "error"
 			row.ReloadErrorScope = failure.Scope

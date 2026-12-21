@@ -2,6 +2,7 @@
 package fixture
 
 import (
+	"context"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"syscall"
 
 	"github.com/worksonmyai/kontora/internal/plugin/lua"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
 const maxSize = 4 << 20
@@ -136,6 +138,17 @@ func newFixture(input envelope) (*Fixture, error) {
 // Options installs the fixture hosts before the Lua script loads. VM resets reuse the same state and transcript.
 func (f *Fixture) Options() lua.Options {
 	return lua.Options{
+		ProviderHTTP: func(_ context.Context, req pluginwire.ProviderHTTPRequest) (lua.HTTPResult, error) {
+			res, err := f.match("http.request", map[string]any{
+				"method": req.Method, "provider": req.Provider, "path": req.Path, "headers": req.Headers, "body": string(req.Body),
+			})
+			r := res.http
+			return lua.HTTPResult{Status: r.Status, Headers: r.Headers, Body: []byte(r.Body), BodyError: r.BodyError}, err
+		},
+		ProviderExec: func(_ context.Context, req pluginwire.ProviderExecRequest) (lua.ExecResult, error) {
+			res, err := f.match("exec", req)
+			return res.exec, err
+		},
 		HTTPClient:  &http.Client{Transport: fixtureTransport{f}},
 		Host:        fixtureHost{f},
 		LookupEnv:   func(key string) string { return f.env[key] },

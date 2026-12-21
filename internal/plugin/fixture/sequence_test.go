@@ -20,6 +20,7 @@ func TestFixtureSequenceValidation(t *testing.T) {
 		{"conflicting outcomes", `"steps":[{"result":null,"error":{"contains":"failed"}}]`, "both result and error"},
 		{"empty error", `"steps":[{"error":{}}]`, "nonempty contains"},
 		{"bad transcript", `"steps":[{"expect":null}]`, "expect must be an array"},
+		{"tool host call", `"steps":[{"method":"tool","expect":[{"op":"tickets.get","request":{"id":"a"},"result":{}}]}]`, "cannot expect host calls"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			seq, err := fixture.LoadSequence(writeFixture(t, `{"version":2,`+tc.fields+`}`))

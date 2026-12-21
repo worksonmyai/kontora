@@ -1,13 +1,13 @@
 package lua
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -27,13 +27,47 @@ func (v *vm) stateModule(opts *Options) *glua.LTable {
 			location = fmt.Sprintf("state file %q", stateFilePath(opts.StateDir))
 		}
 	}
-	mod := v.L.NewTable()
-	for _, op := range []string{"get", "set", "delete"} {
-		mod.RawSetString(op, v.callOnly("k.state."+op, func(L *glua.LState) int {
-			key, ok := L.Get(1).(glua.LString)
-			if !ok {
-				L.ArgError(1, "state key must be a string")
+	stateKey := func(L *glua.LState, prefix bool) string {
+		key, ok := L.Get(1).(glua.LString)
+		if !ok {
+			L.ArgError(1, "state key must be a string")
+		}
+		// Check before the worker encodes the request. JSON would replace invalid UTF-8 bytes.
+		if opts.StateVersion > 0 && (!prefix || key != "") {
+			if err := checkStateKey(string(key)); err != nil {
+				L.ArgError(1, err.Error())
 			}
+		}
+		return string(key)
+	}
+	mod := v.L.NewTable()
+	mod.RawSetString("batch", v.callOnly("k.state.batch", func(L *glua.LState) int {
+		if opts.StateVersion <= 0 || L.GetTop() != 1 {
+			L.RaiseError("k.state.batch requires a positive state_version and one array of operations")
+		}
+		changes := L.CheckTable(1)
+		if changes.Len() > maxBatchOps {
+			L.RaiseError("state batch exceeds %d operations", maxBatchOps)
+		}
+		if changes.Len() == 0 && checkArray(changes, 0) == nil {
+			changes = v.json.markArray(L.NewTable())
+		}
+		data := v.encodeStateValue(L, changes, "batch")
+		if len(data) > maxBatchBytes {
+			L.RaiseError("state batch exceeds %d bytes", maxBatchBytes)
+		}
+		markCommandEffect(L.Context())
+		if _, err := access(L.Context(), "batch", "", data, nil); err != nil {
+			L.RaiseError("k.state.batch: %s", err)
+		}
+		return 0
+	}))
+	for _, op := range []string{"get", "set", "delete", "scan"} {
+		mod.RawSetString(op, v.callOnly("k.state."+op, func(L *glua.LState) int {
+			if op == "scan" && (opts.StateVersion <= 0 || L.GetTop() != 1) {
+				L.RaiseError("k.state.scan requires a positive state_version and one prefix")
+			}
+			key := stateKey(L, op == "scan")
 			ctx := L.Context()
 			var data json.RawMessage
 			if op == "set" {
@@ -42,11 +76,14 @@ func (v *vm) stateModule(opts *Options) *glua.LTable {
 				}
 				data = v.encodeStateValue(L, L.Get(2), op)
 			}
-			value, err := access(ctx, op, string(key), data, nil)
+			if op == "set" || op == "delete" {
+				markCommandEffect(ctx)
+			}
+			value, err := access(ctx, op, key, data, nil)
 			if err != nil {
 				L.RaiseError("k.state.%s: %s", op, err)
 			}
-			if op != "get" {
+			if op != "get" && op != "scan" {
 				return 0
 			}
 			L.Push(v.decodeStateValue(L, value, location, op))
@@ -54,11 +91,7 @@ func (v *vm) stateModule(opts *Options) *glua.LTable {
 		}))
 	}
 	mod.RawSetString("update", v.callOnly("k.state.update", func(L *glua.LState) int {
-		key, ok := L.Get(1).(glua.LString)
-		if !ok {
-			L.ArgError(1, "state key must be a string")
-		}
-		return v.updateState(L, access, location, string(key), L.CheckFunction(2))
+		return v.updateState(L, access, location, stateKey(L, false), L.CheckFunction(2))
 	}))
 	return mod
 }
@@ -79,7 +112,16 @@ func (v *vm) decodeStateValue(state *glua.LState, data json.RawMessage, location
 	if data == nil {
 		return glua.LNil
 	}
-	decoded, err := v.json.decode(state.Context(), data)
+	depth := jsonDepth
+	if op == "scan" {
+		// The result array and each entry wrap a value that get can already decode.
+		depth += 2
+	}
+	value, err := unmarshalLuaJSON(data)
+	if err != nil {
+		state.RaiseError("k.state.%s: decode %s: %s", op, location, err)
+	}
+	decoded, err := v.json.fromGo(state.Context(), value, depth)
 	if err != nil {
 		state.RaiseError("k.state.%s: decode %s: %s", op, location, err)
 	}
@@ -112,6 +154,7 @@ func (v *vm) updateState(state *glua.LState, access stateStore, location, key st
 			return 0
 		}
 		data := v.encodeStateValue(state, value, "update")
+		markCommandEffect(ctx)
 		_, err = access(ctx, "update", key, data, previous)
 		if !errors.Is(err, ErrStateChanged) {
 			break
@@ -161,8 +204,14 @@ func stateFilePath(dir string) string {
 
 type stateObserver interface{ PluginStateChanged() }
 
-func stateAccess(ctx context.Context, dir, op, key string, data, previous json.RawMessage, observer stateObserver) (json.RawMessage, error) {
-	if dir == "" {
+// The daemon checks the active version and commits the first rename under
+// its publication lock. Never hold that lock during file preparation or sync.
+type stateInitializer interface {
+	InitializePluginState(ctx context.Context, version int, commit func() error) error
+}
+
+func (o Options) stateAccess(ctx context.Context, r stateOperation, observer stateObserver) (json.RawMessage, error) {
+	if o.StateDir == "" {
 		return nil, errors.New("state directory is not configured")
 	}
 	type outcome struct {
@@ -171,6 +220,9 @@ func stateAccess(ctx context.Context, dir, op, key string, data, previous json.R
 		failure any
 	}
 	done := make(chan outcome, 1)
+	if o.FixtureClock != nil {
+		o.FixtureClock = new(*o.FixtureClock)
+	}
 	// The worker holds the state lock even if cancellation has released the VM.
 	go func() {
 		var result outcome
@@ -178,7 +230,7 @@ func stateAccess(ctx context.Context, dir, op, key string, data, previous json.R
 			result.failure = recover()
 			done <- result
 		}()
-		result.value, result.err = stateTransaction(ctx, stateFilePath(dir), op, key, data, previous, observer)
+		result.value, result.err = o.stateTransaction(ctx, r, observer)
 	}()
 	select {
 	case result := <-done:
@@ -191,7 +243,8 @@ func stateAccess(ctx context.Context, dir, op, key string, data, previous json.R
 	}
 }
 
-func stateTransaction(ctx context.Context, path, op, key string, data, previous json.RawMessage, observer stateObserver) (json.RawMessage, error) {
+func (o Options) stateTransaction(ctx context.Context, r stateOperation, observer stateObserver) (json.RawMessage, error) {
+	path := stateFilePath(o.StateDir)
 	target, err := resolveStateFile(ctx, path)
 	if err != nil {
 		return nil, fmt.Errorf("resolve state file %q: %w", path, err)
@@ -203,22 +256,26 @@ func stateTransaction(ctx context.Context, path, op, key string, data, previous 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if op == "get" {
-		values, err := readState(ctx, target)
+	if r.op == "get" || r.op == "scan" {
+		s, err := readState(ctx, target)
 		if err == nil {
-			return values[key], nil
+			if err := s.checkVersion(o.StateVersion); err != nil {
+				return nil, err
+			}
+			value, _, err := s.run(r, o.stateNow())
+			return value, err
 		}
-		if !errors.Is(err, errCorruptState) {
+		if o.StateVersion > 0 || !errors.Is(err, errCorruptState) {
 			return nil, fmt.Errorf("read state file %q: %w", target, err)
 		}
 		// Re-read with the lock held before archiving: another call may have repaired it.
-	} else if op != "delete" {
+	} else if r.op != "delete" {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return nil, fmt.Errorf("write state file %q: %w", target, err)
 		}
 	}
 	lock, err := lockStateDir(ctx, dir)
-	if (op == "get" || op == "delete") && errors.Is(err, os.ErrNotExist) {
+	if (r.op == "get" || r.op == "delete") && errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
@@ -228,10 +285,10 @@ func stateTransaction(ctx context.Context, path, op, key string, data, previous 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	values, err := readState(ctx, target)
+	s, err := readState(ctx, target)
 	if err != nil {
 		readErr := fmt.Errorf("read state file %q: %w", target, err)
-		if !errors.Is(err, errCorruptState) {
+		if o.StateVersion > 0 || !errors.Is(err, errCorruptState) {
 			return nil, readErr
 		}
 		backup, archiveErr := archiveState(ctx, lock, target)
@@ -241,23 +298,23 @@ func stateTransaction(ctx context.Context, path, op, key string, data, previous 
 		// Report the corruption to this caller rather than silently using empty state.
 		return nil, errors.Join(readErr, archiveErr)
 	}
-	switch op {
-	case "get":
-		return values[key], nil
-	case "update":
-		if !bytes.Equal(values[key], previous) {
-			return nil, ErrStateChanged
-		}
-		fallthrough
-	case "set":
-		values[key] = data
-	case "delete":
-		if _, ok := values[key]; !ok {
-			return nil, nil
-		}
-		delete(values, key)
+	if err := s.checkVersion(o.StateVersion); err != nil {
+		return nil, err
 	}
-	if err := writeState(ctx, lock, target, values, observer); err != nil {
+	var firstVersion *int
+	if s.Values == nil {
+		firstVersion = &o.StateVersion
+	}
+	s.Version = o.StateVersion
+	value, changed, err := s.run(r, o.stateNow())
+	if err != nil || !changed {
+		return value, err
+	}
+	write, err := s.prepareWrite()
+	if err != nil {
+		return nil, err
+	}
+	if err := writeState(ctx, lock, target, write, observer, firstVersion); err != nil {
 		return nil, fmt.Errorf("write state file %q: %w", target, err)
 	}
 	return nil, nil
@@ -292,39 +349,79 @@ func resolveStateFile(ctx context.Context, path string) (string, error) {
 	return "", syscall.ELOOP
 }
 
-func readState(ctx context.Context, path string) (map[string]json.RawMessage, error) {
+func readState(ctx context.Context, path string) (stateData, error) {
+	var s stateData
+	if err := ctx.Err(); err != nil {
+		return s, err
+	}
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
-		return make(map[string]json.RawMessage), nil
+		return s, nil
 	}
 	if err != nil {
-		return nil, err
+		return s, err
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		return nil, err
+		return s, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, errors.New("state file must be a regular file")
+		return s, errors.New("state file must be a regular file")
 	}
-	var values map[string]json.RawMessage
-	err = jsonv2.UnmarshalRead(contextReader{ctx, file}, &values)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, ctxErr
+	dec := jsontext.NewDecoder(contextReader{ctx, file})
+	s.size = info.Size()
+	if dec.PeekKind() == '[' {
+		err := s.decodeVersioned(dec)
+		return s, err
 	}
-	if err != nil {
-		_, syntax := errors.AsType[*jsontext.SyntacticError](err)
-		_, semantic := errors.AsType[*jsonv2.SemanticError](err)
-		if syntax || semantic {
-			return nil, fmt.Errorf("%w: %w", errCorruptState, err)
+	err = jsonv2.UnmarshalDecode(dec, &s.Values)
+	if err == nil {
+		_, err = dec.ReadToken()
+		if err == nil || s.Values == nil {
+			return s, fmt.Errorf("%w: expected one state document", errCorruptState)
 		}
-		return nil, err
+		if errors.Is(err, io.EOF) {
+			return s, nil
+		}
 	}
-	if values == nil {
-		return nil, fmt.Errorf("%w: state file must contain a JSON object", errCorruptState)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return s, ctxErr
 	}
-	return values, nil
+	_, syntax := errors.AsType[*jsontext.SyntacticError](err)
+	_, semantic := errors.AsType[*jsonv2.SemanticError](err)
+	if syntax || semantic || errors.Is(err, io.EOF) {
+		return s, fmt.Errorf("%w: %w", errCorruptState, err)
+	}
+	return s, err
+}
+
+func (s *stateData) decodeVersioned(dec *jsontext.Decoder) error {
+	if s.size > maxStateBytes {
+		return fmt.Errorf("state exceeds %d bytes", maxStateBytes)
+	}
+	if _, err := dec.ReadToken(); err != nil {
+		return err
+	}
+	// Keep the legacy repair for an empty array. A newer envelope must stay in place.
+	if dec.PeekKind() == ']' {
+		return errCorruptState
+	}
+	if err := jsonv2.UnmarshalDecode(dec, s, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return fmt.Errorf("invalid versioned state: %w", err)
+	}
+	if end, err := dec.ReadToken(); err != nil || end.Kind() != ']' {
+		return errors.New("invalid versioned state envelope")
+	}
+	if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) || s.Version <= 0 || s.Version > maxLuaInteger || s.Values == nil {
+		return errors.New("invalid versioned state")
+	}
+	for key, deadline := range s.Expires {
+		if _, ok := s.Values[key]; !ok || deadline.IsZero() {
+			return errors.New("invalid state expiry")
+		}
+	}
+	return s.checkQuotas()
 }
 
 func archiveState(ctx context.Context, dir *os.File, path string) (string, error) {
@@ -358,7 +455,23 @@ func archiveState(ctx context.Context, dir *os.File, path string) (string, error
 	return backup, nil
 }
 
-func writeState(ctx context.Context, dir *os.File, path string, values map[string]json.RawMessage, observer stateObserver) error {
+func (s stateData) prepareWrite() (func(io.Writer) error, error) {
+	if s.Version == 0 {
+		return func(w io.Writer) error {
+			return jsonv2.MarshalWrite(w, s.Values, jsonv2.Deterministic(true), jsontext.WithIndent("  "))
+		}, nil
+	}
+	encoded, err := s.encodeVersioned()
+	if err != nil {
+		return nil, err
+	}
+	return func(w io.Writer) error {
+		_, err := w.Write(encoded)
+		return err
+	}, nil
+}
+
+func writeState(ctx context.Context, dir *os.File, path string, write func(io.Writer) error, observer stateObserver, firstVersion *int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -367,7 +480,7 @@ func writeState(ctx context.Context, dir *os.File, path string, values map[strin
 		return err
 	}
 	defer os.Remove(file.Name())
-	err = jsonv2.MarshalWrite(file, values, jsonv2.Deterministic(true), jsontext.WithIndent("  "))
+	err = write(file)
 	if err == nil {
 		err = ctx.Err()
 	}
@@ -380,7 +493,13 @@ func writeState(ctx context.Context, dir *os.File, path string, values map[strin
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := os.Rename(file.Name(), path); err != nil {
+	commit := func() error { return os.Rename(file.Name(), path) }
+	if host, ok := observer.(stateInitializer); ok && firstVersion != nil {
+		err = host.InitializePluginState(ctx, *firstVersion, commit)
+	} else {
+		err = commit()
+	}
+	if err != nil {
 		return err
 	}
 	// Readers see the replacement even if the caller has left or the directory sync fails.

@@ -16,7 +16,7 @@ run in the daemon. API 2 uses separate workers with explicit grants.
   For recent calls and workflow waits, see `kontora skills show plugins 'Inspect plugin attempts'`.
 - For new Lua code, start with `kontora skills show plugins 'Build an API 2 package'`.
   For a complete offline example, run `kontora skills show plugins 'Test a workflow action'`.
-  `plugin new` generates legacy scripts. To maintain one, see
+  To maintain a legacy script, see
   `kontora skills show plugins 'Develop a plugin'`.
 - For a user request, see `kontora skills show plugins 'Run a command'`.
   For background work, see `kontora skills show plugins 'Recover event delivery'`.
@@ -38,6 +38,22 @@ or run local commands. Get approval before changing a live config or running
 a callback against a real service.
 
 ## Build an API 2 package
+
+Create a package in a new directory outside the daemon's watched paths:
+
+```sh
+kontora plugin new --package ./report --template action
+kontora plugin lint ./report
+kontora plugin test ./report
+```
+
+Choose `action`, `channel`, `command`, `hook`, `schedule`, `subscription`,
+`view` or `wait`. Each template includes `plugin.lua` and a passing fixture.
+Before an upgrade, run `kontora plugin diff OLD NEW` with local package paths.
+The command fails on potentially incompatible changes, such as a removed
+callback, a new permission or a changed workflow port. It does not compare
+handler behavior. Check the operator's grants, provider bindings, settings,
+stored state and workflow routes separately.
 
 Read `kontora plugin schema` before writing Lua. With no target it loads no
 plugin. Look up `features`, `host` and `$defs`. For example, with `jq`:
@@ -86,6 +102,11 @@ gets a fresh worker, so keep persistent data in `k.state`, not Lua globals.
   A permanent error is not a refusal.
 - For workflow actions and waits declare supported `inputs`, not `needs`.
   Bind them on each node. See `kontora skills show pipelines 'Plugin workflow inputs'`.
+  For `workflow_bindings`, declare `produces` by port and `accepts` by input name.
+  Each contract needs a positive integer `version` and public `fields`.
+  Return `data` on the declared port. Read the accepted object from
+  `input.bindings.checks` for `bindings: {checks: {node: ci, port: pass}}`.
+  Use `outputs` for delivery reports. A manual release cannot supply `data`.
 
 For `check`, `describe` and `call`, use `./ci` for a directory or
 `package:./ci.lua` for a single API 2 file. A plain `./ci.lua` selects the
@@ -97,6 +118,16 @@ Use `kontora plugin schema --lua ./ci` for editor definitions that include
 this package's public fields. Keep generated files and archives outside the
 package. For a multi-file example with a command, wait and views, see
 [Forge CI](https://github.com/worksonmyai/kontora/tree/main/docs/examples/plugins/forge-ci).
+
+## Preview a package and migrate state
+
+Run `kontora plugin dev DIR` for a read-only loopback preview of package fixtures. Refresh the page after edits. A bad draft leaves the last successful preview visible. Put local dependencies under `deps/`. Pin each source path and SHA-256 to a `lib/` destination in `dependencies.json`. Test and pack `docs/examples/plugins/release-slots` for an example.
+
+Require `view_controls` and set `features = {'view_controls'}` on a page, queue, ticket panel, ticket tab or workflow evidence view. A table action needs its original one-based `row`, a snapshot `ticket` and a local ticket `command`. Use `preset` for fixed arguments, `choices` for string options and `disabled_reason` to block a control. Check the rules in the command too. Test `input.inspection` against the previous view in the same fixture.
+
+Require `state_store` and set a positive `state_version` for `k.state.scan(prefix)` and `k.state.batch(changes)`. Use `state.read` for scans and `state.write` for batches. Each change needs `op` and `key`. A `set` also needs `value` and can include `ttl` in seconds. Use `delete` to remove a key.
+
+Inspect the instance directory with `kontora plugin state inspect DIR`. Stop all writers before `kontora plugin state migrate DIR --from 0 --to 1`. Version 0 is the old format. Add `--changes FILE` for a JSON array of batch operations. Save the backup path. Restore that file as `state.json` before rolling back to an incompatible version.
 
 ## Test a workflow action
 
@@ -336,12 +367,16 @@ wait settings or channel credentials from the configured route. See
 
 ## Test a callback offline
 
-For API 2, use `kontora plugin test PACKAGE FILE.json` with a local package
-path and a version 2 fixture. Set `grants`, `plugin_with`, synthetic `env`,
+For API 2, run `kontora plugin test DIR` to check all `tests/**/*.json` files
+in path order. Each file has its own state, clock, grants and delivery journal.
+An empty suite fails. To run one fixture, use `kontora plugin test PACKAGE FILE.json`
+with a local package path and a version 2 fixture.
+
+Set `grants`, `plugin_with`, synthetic `env`,
 initial `state` and `clock` as needed. Supply 1–256 `steps` with `method`,
 `input` and expected host calls in `expect`. Select an action or probe with
 `input.mode` and a delivery with `input.channel.type`. Use the step's `id`
-for commands, views, hooks, schedules and subscriptions. Assert `result`
+for commands, views, tools, hooks, schedules and subscriptions. Assert `result`
 or `error`, `state` and `absent` keys. Use `advance` to move the shared clock
 before a step. Test a durable failure with `subscription`, then `retry` after
 the delay. Each step runs in a worker against offline hosts, not the live board.
@@ -556,7 +591,7 @@ Return no value or `nil` as the first result. Kontora ignores later results.
 The daemon logs handler errors and does not retry them.
 
 `kontora plugin list` shows the active `on` event names in `events`. It lists
-API 2 `subscriptions` separately with `id` (`PLUGIN/SUBSCRIPTION`), `event`
+API 2 `subscriptions` separately with `id` (`PLUGIN/SUBSCRIPTION`), `event` or `topic`
 and `durable` (`false` for best-effort delivery). A rejected reload keeps the
 previous declarations.
 
@@ -589,9 +624,21 @@ Use `plugin call ... event --fixture FILE` to test one legacy handler. For
 API 2, use `plugin test` with `method: event` for `on` or `method: subscription`
 for `subscriptions`. Test real delivery only on an approved scratch board.
 
+## Explain evidence in Pi
+
+Declare `plugin_tools` in `required_features`. Each entry in `tools` needs `id`, `label`, `description`, `snapshot` and `run(input)`. The snapshot contract must match one producer port. Return plain text using only `input.snapshot` and `input.args`. Optional `fields` describe public string, int or bool arguments without defaults. Do not call the host, including logging.
+
+Use a graph agent stage with `plugin_tools: {ci: forge/explain}` and set `bindings: {ci: {node: ci, port: pass}}` on the agent node. Enable the loopback web listener. The effective agent must be Pi. Call `kontora_plugin_ci` only in that invocation. For offline tests use `method: tool` and assert `result.text` as in `docs/examples/plugins/forge-ci/tests/explain.json`.
+
+## Publish a topic
+
+Use `plugin_events` for notifications. Declare `topics` with matching versions and public fields on both packages. Request and grant `events.publish:TOPIC` on the sender and `events.subscribe:TOPIC` on the receiver. Set `event_routes` on the publisher to map a topic to a list of `PLUGIN/SUBSCRIPTION` IDs. The receiver uses `topic` instead of `event` and requires `durable = true`.
+
+Only actions, commands and schedules can call `k.events.emit {topic='build', request_id=id, data=report}`. The returned `event_id` confirms admission. Reuse the same request ID and data on retry within 24 hours. Deduplicate delivery by `input.event.id`. A [signed webhook](https://worksonmyai.github.io/kontora/api/#plugin-webhooks) can request an earlier poll, but only the probe chooses the port. Never use a notification as deployment evidence.
+
 ## Recover event delivery
 
-API 2 `subscriptions` entries have `id`, `event`, `handle(input)` and optional
+API 2 lifecycle `subscriptions` entries have `id`, `event`, `handle(input)` and optional
 `durable` and `timeout`. Read `input.event`, `input.attempt` and `input.plugin`.
 The events are `ticket_created`, `ticket_updated`, `status_changed`, `note_added`,
 `worktree_created`, `worktree_removed`, `stage_started`, `stage_completed`,

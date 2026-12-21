@@ -29,6 +29,7 @@ Set `version` to `2` and supply `steps` (1 to 256). Optional fields are `plugin_
 | `probe`, `action`, `deliver`, `doctor`, `event` | Use the same [input as for one call](plugin-development.md#test-a-callback-offline). Select with `input.mode` or `input.channel.type`, never a step `id`. Supply `with` for probe, action or delivery settings. |
 | `command` | Set `id` to the local command ID. Put `request_id`, `args` and, for ticket commands, `ticket_id` and `revision` inside `input`. Set `input.confirmed` if required. See the [command and panel fixture](plugin-development.md#test-the-command-and-panel-together). |
 | `view` | Give the view `id` and `input.tickets` snapshot. Use one primary ticket for a panel or tab. Supply only evidence permitted by the grants. |
+| `tool` | Set `id` to the local tool name. Supply `input.snapshot` and `input.args` as objects. Check `result.text`. No host calls are allowed. See [Forge CI](examples/plugins/forge-ci/tests/explain.json). |
 | `hook`, `schedule` | Set `id` to a declared callback. Supply hook context in `input`. The schedule uses the fixture clock. |
 | `subscription` | Supply the subscription `id` and event in `input`. Use an event ID to check duplicate attempts. |
 | `retry` | Use the same subscription `id` and `advance` to the retry time. A permanent failure has no retry. |
@@ -36,6 +37,22 @@ Set `version` to `2` and supply `steps` (1 to 256). Optional fields are `plugin_
 Give each step its own ordered `expect` array. Use `result` for an exact JSON comparison or `error` for an expected callback failure, for example `{"contains":"retry later","retry_after":"5s","permanent":false}`. A transcript mismatch still fails the test. For a declared command refusal, match `"error": {"contains": "refused: This ticket has no reported CI commit"}`. The runner uses the declared public message only if the command returned before any possible effect. Use `state` to check selected keys after the callback and `absent` to check deleted keys. The runner reports the failing step without printing actual host arguments.
 
 API 2 resource operations such as `tickets.query`, `runs.outputs` and `workflows.history` take the Lua options object directly as `request`. Supply the JSON value returned by the host or a structured error, for example `{"code":"conflict","message":"revision changed"}`. See `kontora plugin schema` for the operations and fields. For `tickets.create`, omit `request_id` from the expectation if Lua also omits it. The fixture generates `fixture-N`, where `N` is the expectation number across all steps, starting at 1. The live daemon uses random IDs.
+
+### Test a row action and expiry
+
+Run `kontora plugin test docs/examples/plugins/release-slots`. The [fixture](examples/plugins/release-slots/tests/reserve.json) reserves a slot with an atomic batch. Its view has two controls with the same ticket and command but different presets. Advancing the clock by an hour changes the first control's choices. The old confirmation fails, while the other region's control still works.
+
+Set `input.inspection` on the command step to the qualified `view`, original `tickets` if present and complete bound `control`. The runner compares it with the last view step and a fresh render over the same tickets. Supply `revision` on a detail ticket to check a changed revision. Board snapshots have no per-ticket revision. Versioned fixtures use the same quotas and expiry rules as disk storage.
+
+### Script a topic publication
+
+For [a publisher](plugin-development.md#publish-a-topic), include `events.publish:build` in `grants`. Match the request and supply an acceptance in the step's `expect` list:
+
+```json
+[{"op":"events.emit","request":{"topic":"build","request_id":"build-42","data":{"commit":"abc","status":"passed"}},"result":{"event_id":"evt-42"}}]
+```
+
+The fixture does not route the event. Test the receiving subscription separately with the event ID, `kind`, `version` and `data` in `input.event`.
 
 ### Script an API 2 write
 
@@ -78,7 +95,13 @@ error instead of returning a result.
 
 ## HTTP
 
-Use `http.request` for `k.http.request`. Match all of these fields:
+Use `http.request` for `k.http.request`. For a named provider, put `provider.http:ci` in fixture `grants`. Match the request before the host adds credentials:
+
+```json
+{"provider":"ci","path":"/checks/123","method":"GET","headers":{},"body":""}
+```
+
+For direct requests, match all of these fields:
 
 | Request field | Value |
 | --- | --- |
@@ -104,7 +127,7 @@ An `error` string simulates a failure before response headers. Use
 
 ## Commands
 
-Use `exec` for `k.exec`. The fixture does not look up an executable or start a
+Use `exec` for `k.exec`. For a named profile, put `provider.exec:checks` in fixture `grants` and match `{"profile":"checks","args":["--version"]}`. The fixture does not look up an executable or start a
 process. Match all of these fields:
 
 | Request field | Value |

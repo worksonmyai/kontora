@@ -88,8 +88,10 @@ func response(value any, err error) message {
 }
 
 func hostMayHaveEffect(op string) bool {
-	grant, write := pluginwire.ResourcePermissions(op)
-	return grant == "" || write
+	// Only known resource reads are safe before a refusal. Provider calls can
+	// take effect even if the worker never receives the response.
+	def, known := pluginwire.LookupResource(op)
+	return !known || def.Mutation
 }
 
 func refusalResult(id string, possibleEffect bool) message {
@@ -101,6 +103,14 @@ func refusalResult(id string, possibleEffect bool) message {
 
 func (m message) callbackResult(req request, entered, possibleEffect bool) (message, error) {
 	if m.Refusal == "" {
+		if req.Method == "invoke" && req.Kind == "tool" && m.Code == "" && m.Resource == nil {
+			if !entered || m.Reset || m.Error != "" {
+				return message{}, errors.New("unexpected worker tool result")
+			}
+			if err := checkToolResult(m.Data); err != nil {
+				return message{}, err
+			}
+		}
 		return m, nil
 	}
 	if !entered || req.Method != "invoke" || req.Kind != "command" || m.Code != "" || m.Error != "" || m.Resource != nil || m.Reset || m.Data != nil || m.Permanent || m.RetryAfter != 0 {

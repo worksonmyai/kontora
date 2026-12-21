@@ -188,11 +188,12 @@ type HistoryEntry struct {
 	DefinitionFingerprint string `yaml:"definition_fingerprint,omitempty" json:"definition_fingerprint,omitempty"`
 	Template              string `yaml:"template,omitempty" json:"template,omitempty"`
 
-	Verdict  string             `yaml:"verdict,omitempty" json:"verdict,omitempty"`
-	NextStep string             `yaml:"next_step,omitempty" json:"next_step,omitempty"`
-	Wake     *WakeContext       `yaml:"wake,omitempty" json:"wake,omitempty"`
-	Wait     *WorkflowWait      `yaml:"wait,omitempty" json:"wait,omitempty"`
-	Outputs  *runoutput.Outputs `yaml:"outputs,omitempty" json:"outputs,omitempty"`
+	Verdict      string             `yaml:"verdict,omitempty" json:"verdict,omitempty"`
+	NextStep     string             `yaml:"next_step,omitempty" json:"next_step,omitempty"`
+	Wake         *WakeContext       `yaml:"wake,omitempty" json:"wake,omitempty"`
+	Wait         *WorkflowWait      `yaml:"wait,omitempty" json:"wait,omitempty"`
+	Outputs      *runoutput.Outputs `yaml:"outputs,omitempty" json:"outputs,omitempty"`
+	PluginResult *PluginResult      `yaml:"plugin_result,omitempty" json:"plugin_result,omitempty"`
 	// Captures are the reported files Kontora copied for this run.
 	Captures     []runoutput.Capture `yaml:"captures,omitempty" json:"captures,omitempty"`
 	Continuation bool                `yaml:"continuation,omitempty" json:"continuation,omitempty"`

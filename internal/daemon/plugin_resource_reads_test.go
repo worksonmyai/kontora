@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -13,14 +14,30 @@ import (
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/ticket"
-	"github.com/worksonmyai/kontora/internal/web"
 )
+
+func requirePluginResourceResponse(t *testing.T, op string, data json.RawMessage) {
+	t.Helper()
+	def, ok := pluginwire.LookupResource(op)
+	require.True(t, ok, op)
+	require.NoError(t, def.ValidateResponse(data), op)
+	if data.Kind() == 'n' {
+		return
+	}
+	// Fixtures can omit fields. A daemon response must also include every required field.
+	response := reflect.New(def.Response).Interface()
+	require.NoError(t, json.Unmarshal(data, response), op)
+	encoded, err := json.Marshal(response)
+	require.NoError(t, err, op)
+	require.JSONEq(t, string(data), string(encoded), op)
+}
 
 func readPluginResource(t *testing.T, d *Daemon, op, input string) string {
 	t.Helper()
 	host := d.pluginHost("reader").(pluginwire.ResourceHost)
 	data, err := host.Resource(t.Context(), op, json.RawMessage(input))
 	require.NoError(t, err, op)
+	requirePluginResourceResponse(t, op, data)
 	return string(data)
 }
 
@@ -28,25 +45,35 @@ func TestPluginResourceTicketReads(t *testing.T) {
 	h := newHarness(t)
 	h.cfg.Plugins = map[string]config.Plugin{"reader": {Package: "plugin.lua"}, "old": {Path: "plugin.lua"}}
 	d := h.newDaemon(h.cfg)
-	for _, id := range []string{"test-a", "test-b", "other"} {
+	doc := strings.Replace(h.taskMD("test-a", "open", "one-stage"), "created:", "deps: [test-b]\ninputs: {publish: false}\ncreated:", 1)
+	doc += "\n## Notes\n\n**2026-01-02 · author · abcd**\n\nReady\n"
+	seedPluginEventTicket(h, d, "test-a", doc)
+	for _, id := range []string{"test-b", "other"} {
 		path := h.writeTicket(id+".md", h.taskMD(id, "open", "one-stage"))
 		d.installTicketLocked(id, newTicketState(h.readTask(id+".md"), path))
 	}
 	host := d.pluginHost("reader")
-	get := func() web.TicketInfo {
+	get := func() pluginwire.TicketInfo {
 		t.Helper()
 		data, err := host.GetTicket(t.Context(), "test-a")
 		require.NoError(t, err)
-		var info web.TicketInfo
+		requirePluginResourceResponse(t, "tickets.get", data)
+		var info pluginwire.TicketInfo
 		require.NoError(t, json.Unmarshal(data, &info))
 		return info
 	}
 	original := get()
 	require.Equal(t, "primary", original.Source)
+	require.Equal(t, false, original.Inputs["publish"])
+	require.Len(t, original.Deps, 1)
+	require.Equal(t, "Test ticket test-b", original.Deps[0].Title)
+	require.Len(t, original.Notes, 1)
+	require.Equal(t, "Ready", original.Notes[0].Text)
 	require.Len(t, original.Revision, 64)
 	require.Equal(t, pluginTicketRevision(h.readTask("test-a.md")), original.Revision)
 	data, err := host.ListTickets(t.Context(), nil)
 	require.NoError(t, err)
+	requirePluginResourceResponse(t, "tickets.list", data)
 	require.Contains(t, string(data), original.Revision)
 	legacy := d.pluginHost("old")
 	data, err = legacy.GetTicket(t.Context(), "test-a")
@@ -57,15 +84,10 @@ func TestPluginResourceTicketReads(t *testing.T) {
 	_, err = host.ListTickets(t.Context(), json.RawMessage(`{"unknown":true}`))
 	require.Error(t, err)
 
-	type page struct {
-		Tickets []web.TicketInfo `json:"tickets"`
-		Total   int              `json:"total"`
-		Cursor  string           `json:"cursor"`
-	}
-	query := func(cursor string) page {
+	query := func(cursor string) pluginwire.TicketPage {
 		t.Helper()
 		raw := readPluginResource(t, d, "tickets.query", fmt.Sprintf(`{"source":"primary","text":"test-","column":"open","limit":1,"cursor":%q}`, cursor))
-		var result page
+		var result pluginwire.TicketPage
 		require.NoError(t, json.Unmarshal([]byte(raw), &result))
 		require.Equal(t, 2, result.Total)
 		require.Len(t, result.Tickets, 1)
@@ -82,7 +104,7 @@ func TestPluginResourceTicketReads(t *testing.T) {
 	require.Error(t, err)
 
 	// The watcher has not observed the external edit yet.
-	h.writeTicket("test-a.md", strings.Replace(h.taskMD("test-a", "open", "one-stage"), "created:", "custom: changed\ncreated:", 1))
+	h.writeTicket("test-a.md", strings.Replace(doc, "created:", "custom: changed\ncreated:", 1))
 	changed := get()
 	require.Equal(t, original.Body, changed.Body)
 	require.NotEqual(t, original.Revision, changed.Revision)
@@ -166,12 +188,24 @@ graph_state:
   execution_id: exec
   revision: 4
   definition_fingerprint: fingerprint
-  wait: {id: wait, phase: pending, command: secret, output: secret}
+  wait:
+    id: wait
+    phase: pending
+    command: secret
+    output: secret
+    log_path: secret
+    probe_error: secret
+    inputs:
+      bindings: [previous.outputs]
+      commit: abc
+      outputs: {commit: {sha: secret}}
+  wake: {output: secret}
   wait_history: [{id: older, command: secret}]
   transitions: [{from: build, port: pass, to: verify, revision: 4}]
   previous_executions:
     - execution_id: prior
       wait: {id: old, command: secret}
+      wake: {output: secret}
       wait_history: [{id: oldest, output: secret}]
 ---
 # Test
@@ -186,6 +220,7 @@ graph_state:
 	require.NotContains(t, string(data), "history")
 	require.NotContains(t, string(data), "graph_execution")
 	const id = `{"id":"test"}`
+	require.JSONEq(t, `null`, readPluginResource(t, d, "runs.outputs", `{"id":"test","invocation_id":"first"}`))
 	for _, tc := range []struct{ op, input, want string }{
 		{"runs.list", id, `"invocation_id":"first"`},
 		{"runs.get", `{"id":"test","stage":"build","run":1}`, `"invocation_id":"second"`},
@@ -203,7 +238,37 @@ graph_state:
 			require.NotContains(t, raw, "secret")
 			if strings.HasPrefix(tc.op, "workflows.") {
 				require.Contains(t, raw, pluginTicketRevision(h.readTask("test.md")))
+				if tc.op != "workflows.history" {
+					require.Contains(t, raw, `"commit":"abc"`)
+				}
 			}
+		})
+	}
+}
+
+func TestPluginResourceEmptyWorkflow(t *testing.T) {
+	h := newHarness(t)
+	d := h.newDaemon(h.cfg)
+	seedPluginEventTicket(h, d, "plain", h.taskMD("plain", "open", "one-stage"))
+	seedPluginEventTicket(h, d, "graph", `---
+id: graph
+status: paused
+graph_state: {version: 1, execution_id: exec, revision: 1}
+---
+# Graph
+`)
+	for _, tc := range []struct{ id, op, extra string }{
+		{"plain", "workflows.get", ""},
+		{"plain", "workflows.waits", ""},
+		{"plain", "workflows.history", ""},
+		{"graph", "workflows.waits", `,"execution_id":"exec","wait":null,"wait_history":[]`},
+		{"graph", "workflows.history", `,"execution_id":"exec","transitions":null,"overrides":null,"previous_executions":null`},
+	} {
+		t.Run(tc.id+"/"+tc.op, func(t *testing.T) {
+			rev := pluginTicketRevision(h.readTask(tc.id + ".md"))
+			want := fmt.Sprintf(`{"id":%q,"source":"primary","revision":%q%s}`, tc.id, rev, tc.extra)
+			got := readPluginResource(t, d, tc.op, fmt.Sprintf(`{"id":%q}`, tc.id))
+			require.JSONEq(t, want, got)
 		})
 	}
 }
@@ -219,6 +284,9 @@ func TestPluginResourceConfigReads(t *testing.T) {
 		raw := readPluginResource(t, d, op, `{}`)
 		require.Contains(t, raw, `"name":"`+name+`"`)
 		require.NotContains(t, raw, "secret")
+		if op == "pipelines.list" {
+			require.Contains(t, raw, `"inputs":null`)
+		}
 	}
 }
 

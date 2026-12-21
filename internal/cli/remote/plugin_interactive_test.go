@@ -144,6 +144,49 @@ func TestPluginHistoryAndTrace(t *testing.T) {
 	}
 }
 
+func TestInteractivePluginControlInspection(t *testing.T) {
+	const control = `{"type":"form","row":2,"command":"ci/check","ticket":"one","preset":{"attempt":0,"publish":false},"choices":{"region":["east","west"]}}`
+	const model = `{"components":[{"type":"table","columns":["Build"],"rows":[["Zulu"],["Alpha"]],"actions":[` + control + `],"page_size":1,"searchable":true,"sortable":true}]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/plugins/view":
+			_, _ = io.WriteString(w, model)
+		case "/api/plugins/run":
+			body, err := io.ReadAll(r.Body)
+			assert.NoError(t, err)
+			assert.JSONEq(t, `{"board":"b","source":"primary","revision":"gen","request_id":"r","command":"ci/check","ticket":"one","target_revision":"rev","confirmed":true,"args":{"attempt":0,"publish":false,"region":"east"},"inspection":{"view":"ci/jobs","tickets":["one"],"control":`+control+`}}`, string(body))
+			_, _ = io.WriteString(w, `{"request_id":"r","status":"complete"}`)
+		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	client := New(srv.URL, "")
+	view, err := client.PluginView(pluginwire.ViewRequest{Board: "b", Source: "primary", Revision: "gen", View: "ci/jobs", Tickets: []string{"one"}})
+	require.NoError(t, err)
+	raw, err := json.Marshal(view)
+	require.NoError(t, err)
+	require.JSONEq(t, model, string(raw))
+	_, err = client.RunPlugin(pluginwire.CommandRequest{
+		Board: "b", Source: "primary", Revision: "gen", RequestID: "r", Command: "ci/check", Ticket: "one", TargetRevision: "rev", Confirmed: true,
+		Args:       json.RawMessage(`{"attempt":0,"publish":false,"region":"east"}`),
+		Inspection: &pluginwire.ControlInspection{View: "ci/jobs", Tickets: []string{"one"}, Control: view.Components[0].Actions[0]},
+	})
+	require.NoError(t, err)
+}
+
+func TestInteractivePluginRejectsAmbiguousControls(t *testing.T) {
+	for _, field := range []string{`"future_constraint":true`, `"disabled_reason":"blocked","disabled_reason":""`, `"preset":{"job":"a","job":"b"}`} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"components":[{"type":"button","command":"ci/run",`+field+`}]}`)
+		}))
+		t.Cleanup(srv.Close)
+		result, err := New(srv.URL, "").PluginView(pluginwire.ViewRequest{})
+		require.ErrorContains(t, err, "invalid plugin view response")
+		require.Zero(t, result)
+	}
+}
+
 func TestInteractivePluginOutcomes(t *testing.T) {
 	for _, tc := range []struct {
 		name                      string
@@ -308,8 +351,12 @@ func TestInteractivePluginRedirectPolicy(t *testing.T) {
 
 func TestInteractivePluginMutationGuard(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/plugins/run" {
+		switch r.URL.Path {
+		case "/api/plugins/run":
 			t.Error("plugin command bypassed the write guard")
+		case "/api/plugins/view":
+			_, _ = io.WriteString(w, `{"components":[]}`)
+			return
 		}
 		_, _ = io.WriteString(w, `{"request_id":"r","status":"complete"}`)
 	}))

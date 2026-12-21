@@ -157,7 +157,7 @@ func (c *Collector) Host(ctx context.Context, operation string, duration time.Du
 	}
 	if grant, _ := pluginwire.ResourcePermissions(operation); grant == "" {
 		switch operation {
-		case "http", "exec", "state", "log", "env", "credential":
+		case "http", "exec", "state", "log", "env", "credential", "provider.http", "provider.exec", "events.emit":
 		default:
 			operation = "other"
 		}

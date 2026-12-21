@@ -272,6 +272,7 @@ func (defs pluginDefs) declarations() {
 	defs["WebViewDescriptor"].Properties["kind"].Enum = []string{pluginwire.WebViewKindHumanReviewQueue}
 	defs.viewDeclarations()
 	root.AllOf = []*pluginType{
+		requireSchemaFeature(schemaProperty("tools", &pluginType{MinItems: new(1)}), "plugin_tools"),
 		requireSchemaFeature(schemaProperty("views", &pluginType{Contains: viewFeature("view_controls")}), "view_controls"),
 		requireSchemaFeature(schemaProperty("views", &pluginType{Contains: viewFeature("review_report")}), "review_report"),
 		requireSchemaFeature(schemaProperty("state_version", &pluginType{Min: new(1)}), "state_store"),

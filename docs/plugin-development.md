@@ -2,6 +2,8 @@
 
 Write plugins in Lua 5.1. Use an API 2 package for new integrations. Existing unversioned and API 1 scripts still work as single files. See [Plugins](plugins.md) for installation, bundled examples and rollback.
 
+[Start an API 2 package](#start-an-api-2-package), [test offline](#test-a-callback-offline), [look up permissions](#api-2-permissions-and-resources) or [port a script](#port-a-script-to-api-2).
+
 ## Choose an extension
 
 Use a [graph check](configuration.md#workflow-graphs) for a command that passes or fails. Use a condition to route a review verdict. Neither needs Lua.
@@ -11,6 +13,9 @@ Use a [graph check](configuration.md#workflow-graphs) for a command that passes 
 | Perform a step and choose an outgoing edge | An [action](#run-an-action). Make retries safe. |
 | Poll an external service until it reports an outcome | A [wait](#poll-a-wait-mode). Keep the probe safe to repeat. |
 | Let someone refresh a ticket panel | A [command and view](#add-commands-and-views). The command updates state and the view reads it. |
+| Show checks for a selected report | A local [review report view](#bind-a-view-to-a-saved-report). |
+| Explain a workflow result to a Pi agent | A [read-only tool](#explain-accepted-evidence) bound to a graph node and port. |
+| Notify another package | A [topic](#publish-a-topic) and a durable subscription. |
 | Decide whether a stage may start | A [hook](#choose-a-background-callback-or-hook). A subscription cannot stop a launch. |
 | Observe events or run periodic Lua without an agent | A [subscription or schedule](#choose-a-background-callback-or-hook). |
 | Send a routed notification | A [channel](#deliver-a-notification). |
@@ -19,9 +24,10 @@ For a complete action, fixture, graph and scenario without a source checkout, ru
 
 ## Inspect the installed API
 
-`kontora plugin schema` without a target prints the installed API 2 contract without loading a plugin. For example, use `jq` to find the permission and request fields for adding a note:
+Check `kontora version` and `kontora plugin -h` before using examples from a newer release. Run `kontora plugin schema` on each host to check feature support without loading a plugin:
 
 ```sh
+kontora plugin schema | jq '.api_version, .features'
 kontora plugin schema | jq '.host["tickets.note"], .["$defs"].NoteRequest'
 kontora plugin schema | jq '.["$defs"] | {CommandDescriptor, CommandInput, ViewInput, ViewModel}'
 ```
@@ -30,7 +36,17 @@ kontora plugin schema | jq '.["$defs"] | {CommandDescriptor, CommandInput, ViewI
 
 ## Start an API 2 package
 
-Save this as `flags/plugin.lua`. The command changes a flag in plugin state, not the ticket. The panel reads that state without running the command.
+Create a package with a passing fixture in a new directory outside the daemon's watched paths:
+
+```sh
+kontora plugin new --package ./report --template action
+kontora plugin lint ./report
+kontora plugin test ./report
+```
+
+Choose `action`, `channel`, `command`, `hook`, `schedule`, `subscription`, `view` or `wait`. `test` runs all JSON fixtures under `tests/` in path order. Each file starts with fresh state. An empty suite fails. Before an upgrade, compare declarations with `kontora plugin diff OLD NEW`. These offline checks cannot verify live provider access.
+
+For a separate command and panel example, save this as `flags/plugin.lua`. The command changes a flag in plugin state, not the ticket. The panel reads that state without running the command.
 
 ```lua
 local k = require("kontora")
@@ -131,8 +147,6 @@ kontora plugin check ./my-ci.lua
 kontora plugin describe ./my-ci.lua
 ```
 
-`kontora plugin new --package DIR --template action` creates an API 2 package with a fixture. Run `kontora plugin test DIR` to check all JSON fixtures under `tests/` in path order. Each file starts with fresh state. An empty suite fails. `kontora plugin lint DIR` checks one package offline. `kontora plugin diff OLD NEW` compares declarations before an upgrade. Neither command can verify live provider access.
-
 Without `--package`, `new` creates a legacy script and defaults to the wait template. Use `--channel` for a notification template or `--action` for an action template. The parent directory must exist. `new` refuses to overwrite an existing file. `check` loads the script, validates its descriptor, and warns about `min_poll` values below `10s`. `describe` prints the descriptor as JSON. Both commands execute the script's top level without calling handlers.
 
 For the installed binary's authoring guide and starter examples, run `kontora skills show plugins 'Develop a plugin'`.
@@ -188,7 +202,7 @@ API 2 uses one namespace for these names and the IDs of commands, views, hooks, 
 
 Both numbered APIs include `api_version` in plugin context. `version` names your release; `kontora_version` identifies the host. Neither is the package SHA-256 or the running instance's `active_runtime.install_id`.
 
-For optional features, check `k.features.views` or another feature in a callback. The feature table is available after declaration, not while building the descriptor. Supported names are `actions`, `channels`, `commands`, `durable_events`, `events`, `hooks`, `permissions`, `plugin_events`, `plugin_tools`, `providers`, `schedules`, `state_store`, `view_controls`, `views`, `waits`, `workflow_bindings` and `workflow_inputs`. A feature is not a grant. Unknown required features prevent loading.
+For optional features, check `k.features.views` or another feature in a callback. The feature table is available after declaration, not while building the descriptor. Supported names are `actions`, `channels`, `commands`, `durable_events`, `events`, `hooks`, `permissions`, `plugin_events`, `plugin_tools`, `providers`, `review_report`, `schedules`, `state_store`, `view_controls`, `views`, `waits`, `workflow_bindings` and `workflow_inputs`. A feature is not a grant. Unknown required features prevent loading.
 
 ### Settings fields
 
@@ -265,7 +279,9 @@ Use `children` for nesting. Stay within four component levels, 256 components, 4
 
 ### Bind a view to a saved report
 
-For a panel in **Changes**, add `review_report` and `view_controls` to `required_features` alongside `views` and `commands`. Request `tickets.read`. Declare the view with `kind = "workflow_evidence"`, `features = { "view_controls", "review_report" }` and `commands = { "refresh" }` for a ticket-scoped command.
+The owner's web board shows the panel in **Changes**. Connected boards cannot use `review_report` views or any commands they reference, even through another view.
+
+For this panel, add `review_report` and `view_controls` to `required_features` alongside `views` and `commands`. Request `tickets.read`. Declare the view with `kind = "workflow_evidence"`, `features = { "view_controls", "review_report" }` and `commands = { "refresh" }` for a ticket-scoped command.
 
 Read `input.tickets[1].review` in `render` and `input.review` in the inspected command. The host supplies `id`, `project`, `stage`, zero-based `run`, `project_revision`, `provider_revision`, optional `head` and optional `external = { repository, review_id }`. The ID in `review_id` is a string. This contract exposes neither report text nor files. A direct command has no inspected report; don't guess the latest one.
 
@@ -273,7 +289,7 @@ Render from state only. Include the ticket, report ID and both opaque revisions 
 
 With `config.read`, the inspected command also gets `input.review.project_path`. Compare it with the path from `k.projects.list({})` and check `review_evidence` and `github_repo` before contacting a provider. Don't trust command arguments for the association.
 
-See [GitHub Review](plugins.md#github-review) for the grants. Its offline fixtures pair a view with a command carrying the same `inspection.report_id`. Run `kontora plugin test ./plugins/github-review` from the checkout.
+See [GitHub Review](plugins.md#github-review) for the grants. Its [offline fixtures](plugin-fixture-operations.md#test-a-row-action-and-expiry) copy the selected report ID into the command's `input.inspection.report_id`. Run `kontora plugin test ./plugins/github-review` from the checkout.
 
 ### Add row actions
 
@@ -614,6 +630,8 @@ Declare the same `topics.build` contract on the receiver. Request `events.subscr
 
 The returned `event_id` confirms that the daemon saved the data and selected subscriptions together. It does not confirm delivery. Retries within 24 hours return the original ID without adding work, even if the operator has since changed the route. Handlers can see the same ID more than once.
 
+[Test the Forge CI receiver offline](plugin-fixture-operations.md#test-a-topic-receiver). Set `input.id` and `input.data` directly in the subscription step. The runner wraps the event for Lua.
+
 ### Choose a background callback or hook
 
 Use `subscriptions` to react to an observation, `hooks` to decide whether execution should proceed, and `schedules` for periodic work. These API 2 declarations take a unique `id` and an optional positive `timeout` capped at one minute. Callbacks receive `input.plugin` with settings and API version.
@@ -775,7 +793,7 @@ end
 
 `query` returns `tickets`, `total` and an optional `cursor`. Repeat the same filters with that cursor for the next page. Filters also include `text`, `project`, `agent`, `epic` and `flags`. On a stale page, restart at the first page. For `k.runs.outputs { id = id, invocation_id = invocation }`, use the invocation from run history, or replace `invocation_id` with `stage` and zero-based `run`. Ticket reads alone do not include run history or graph state.
 
-**Writes.** A ticket command that adds one note can use the inspected revision directly:
+**Writes.** For a command that only adds a note, request and grant `tickets.note` instead of `tickets.write`. Use the inspected revision directly:
 
 ```lua
 run = function(input)
@@ -812,7 +830,12 @@ Each write also needs `source = "primary"` and its own `request_id`. Revisions a
 
 For a direct request, `k.http.request { url, method, headers, body, timeout }` requires `url`. For a named request, replace `url` with `provider` and `path`. `method` defaults to `GET`. Headers are a string-to-string table; `body` is a string. `timeout` defaults to `"30s"`. Set a positive duration to override it. The HTTP request cannot extend the callback's deadline.
 
-The result has `status`, `headers`, and `body`. If the body read fails, the result includes the status, any partial bytes and `body_error`. Check the status before retrying a write. The server may already have accepted it. The function reads at most the first 4 MiB and does not set `body_error` just because it reached that limit. HTTP errors and redirects return a result. The function does not follow redirects. Failures before response headers raise a temporary error. Response header names use HTTP capitalization (for example `Retry-After`). Repeated values are joined with `, ` except `Set-Cookie`, which is a list.
+Neither form follows redirects. Both return `4xx` and `5xx` responses for Lua to handle.
+
+- Direct requests return `3xx` responses. API 2 requires the exact origin grant and rejects URL credentials, a different `Host` and protocol upgrades (`101`).
+- Named providers reject `1xx` and all `3xx` except `304 Not Modified`. Use only `Accept`, `Content-Type`, `User-Agent`, `Idempotency-Key`, `If-Match`, `If-None-Match`, `If-Modified-Since` and `If-Unmodified-Since`. The host supplies any configured bearer token.
+
+The result has `status`, `headers`, and `body`. If the body read fails, the result includes the status, any partial bytes and `body_error`. Check the status before retrying a write. The server may already have accepted it. The function reads at most the first 4 MiB and does not set `body_error` just because it reached that limit. Failures before response headers raise a temporary error. Response header names use HTTP capitalization (for example `Retry-After`). Repeated values are joined with `, ` except `Set-Cookie`, which is a list.
 
 ### Run a command
 

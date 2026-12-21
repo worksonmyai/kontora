@@ -84,7 +84,7 @@ var Commands = []Command{
 	}},
 	{Name: "init", Group: "Tickets", Desc: "Set up a ticket for daemon processing", Config: true, Store: true, Remote: true, TicketID: true, Flags: []Flag{
 		{Name: "pipeline", Desc: "Pipeline name, or \"none\" (required in remote mode)", Value: "pipeline"},
-		{Name: "path", Desc: "Repository path (required in remote mode)", Value: "path"},
+		{Name: "path", Desc: "Repository path on the daemon host (required in remote mode)", Value: "path"},
 		{Name: "agent", Desc: "Agent name, or \"none\"", Value: "agent"},
 		{Name: "stage", Desc: "Starting pipeline stage (local mode only)", Value: "stage"},
 		{Name: "status", Desc: "Initial status", Value: "text", Choices: []string{"open", "todo"}},
@@ -230,7 +230,7 @@ var Commands = []Command{
 		{Name: "edit", Desc: "Edit configuration", Config: true, Remote: true},
 		{Name: "get", Desc: "Read one running setting", Args: "KEY", Config: true, Remote: true},
 	}},
-	{Name: "plugin", Group: "Other", Desc: "Develop Lua packages locally or inspect and run plugins on a daemon", Subcommands: []Command{
+	{Name: "plugin", Group: "Other", Desc: "Develop Lua packages locally or inspect and run plugins on a daemon", Args: "COMMAND", Subcommands: []Command{
 		{Name: "list", Desc: "Show live plugin status and unconfigured bundled plugins", Config: true, Remote: true},
 		{Name: "catalog", Desc: "Print the daemon's applied commands, views and settings as JSON", Config: true, Remote: true, Flags: []Flag{
 			{Name: "ticket", Desc: "Include the revision of this exact primary ticket", Value: "id"},
@@ -262,7 +262,7 @@ var Commands = []Command{
 		{Name: "schema", Desc: "Print the Lua API 2 schema, host signatures and permissions. Add a package to include its fields.", Args: "[NAME|PATH]", Config: true, Flags: []Flag{{Name: "lua", Desc: "Generate Lua language server definitions"}}},
 		{Name: "test", Desc: "Run a version 2 JSON fixture offline. Without FILE, run all tests/**/*.json in the package.", Args: "PACKAGE [FILE]"},
 		{Name: "dev", Args: "DIR", Desc: "Preview a local package on loopback with disposable fixture data."},
-		{Name: "state", Args: "inspect DIR | migrate DIR --from N --to N [--changes FILE]", Desc: "Inspect or migrate an offline plugin state directory. Stop the daemon before migration.", Flags: []Flag{
+		{Name: "state", Args: "inspect DIR | migrate DIR --from N --to N [--changes FILE]", Desc: "Inspect or migrate local state outside remote mode. Stop the daemon before migration.", Flags: []Flag{
 			{Name: "from", Value: "version", Desc: "Expected current state version (0 for unversioned data)"},
 			{Name: "to", Value: "version", Desc: "New state version"},
 			{Name: "changes", Value: "file", Desc: "JSON array of state changes"},
@@ -275,7 +275,7 @@ var Commands = []Command{
 		{Name: "dependencies", Args: "NAME", Desc: "Show saved bindings, packaged libraries and consumers", Config: true, Flags: []Flag{{Name: "json", Desc: "Print JSON"}}},
 		{Name: "disable", Args: "NAME", Desc: "Preview removal from the first supplied config. Repeat --config for other consumers", Config: true, Flags: []Flag{{Name: "apply", Desc: "Back up and remove the instance"}}},
 		{Name: "uninstall", Args: "DIGEST", Desc: "Preview archive removal. Supply every config sharing the offline store", Config: true, Flags: []Flag{{Name: "plugins-dir", Value: "directory", Desc: "Absolute plugin store path"}, {Name: "apply", Desc: "Remove after backup"}, {Name: "exclusive", Desc: "Confirm exclusive maintenance"}, {Name: "backup", Value: "file", Desc: "New archive backup outside the store"}}},
-		{Name: "export", Desc: "Export a verified package selection without settings or grants", Config: true, Flags: []Flag{{Name: "output", Value: "file", Desc: "New installation manifest"}}},
+		{Name: "export", Desc: "Export a verified package selection without settings or grants. Requires one --config and --output.", Config: true, Flags: []Flag{{Name: "output", Value: "file", Desc: "New installation manifest"}}},
 		{Name: "import", Args: "FILE", Desc: "Verify and install a selection without activation", Flags: []Flag{{Name: "sha256", Value: "digest", Desc: "Trusted manifest SHA-256"}, {Name: "archives-dir", Value: "directory", Desc: "Archives named by digest"}, {Name: "plugins-dir", Value: "directory", Desc: "Fresh unwatched plugin store"}}},
 		{Name: "pack", Desc: "Pack a local Lua package and print its SHA-256", Args: "PATH", Flags: []Flag{{Name: "output", Value: "file", Desc: "Write to a new file"}}},
 		{Name: "verify", Desc: "Check an offline archive and print its SHA-256", Args: "ARCHIVE", Flags: []Flag{{Name: "sha256", Value: "digest", Desc: "Compare against a trusted digest"}}},

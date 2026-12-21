@@ -573,19 +573,23 @@ func (d *Daemon) runGraphAgent(ctx context.Context, t *ticket.Ticket, p spawnAge
 	return d.runAgentOnce(ctx, t, p, binary, nil), replacement
 }
 
-func graphAgentPrompts(agent config.Agent, rendered, brief string, inv session.Invocation) (string, string, string) {
+func graphAgentPrompts(agent config.Agent, rendered, brief string, inv session.Invocation, reviewEvidence bool) (string, string, string) {
 	rendered += graphResultInstructions(inv)
 	if !inv.AllowOutputs {
 		return rendered, brief, ""
 	}
+	outputs := graphOutputInstructions
+	if reviewEvidence {
+		outputs += graphReviewInstructions
+	}
 	switch {
 	case agent.IsPi():
 		// Pi treats each --append-system-prompt value as a possible file path.
-		return rendered, brief, graphOutputInstructions
+		return rendered, brief, outputs
 	case agent.IsClaude():
-		return rendered, brief + graphOutputInstructions, ""
+		return rendered, brief + outputs, ""
 	default:
-		return rendered + graphOutputInstructions, brief, ""
+		return rendered + outputs, brief, ""
 	}
 }
 
@@ -607,6 +611,13 @@ const graphOutputInstructions = "\n\n## Delivery outputs\n" +
 	"Use clean worktree-relative paths. Submitting the result copies each reported regular file of up to 100 MiB, so it stays available after the worktree is removed.\n" +
 	"On resume or retry, check which delivery actions already succeeded. Reuse verified results without repeating those writes.\n" +
 	"Reporting grants no permission to write. A report cannot publish anything or release a workflow wait.\n"
+
+const graphReviewInstructions = "\n## Optional review evidence\n" +
+	"On success, Kontora uses the first local outputs.documents entry with kind: review as the review report.\n" +
+	"Without that marker, Kontora uses the only local .md or .markdown document. Multiple candidates disable this fallback.\n" +
+	"The report includes all local PNGs in outputs.artifacts (.png or media_type: image/png). Anyone with board access can read these files. Keep secrets out.\n" +
+	"Limits: 64 KiB of UTF-8 Markdown, four PNGs of up to 16,777,216 pixels each, 8 MiB total.\n" +
+	"Do not create a review report unless the task calls for one.\n"
 
 func graphResultInstructions(inv session.Invocation) string {
 	text := "\n\n## Workflow result\n"

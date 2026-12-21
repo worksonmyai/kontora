@@ -77,6 +77,8 @@ Paths refer to the daemon host, not your client machine. For example, after repl
 kontora new --status open --path /srv/projects/myrepo "Add a health check endpoint"
 ```
 
+Keep `--status open` for a draft. Remote `new` can start an ordinary ticket immediately, even with `auto_pick_up: false`. Remote `init` also defaults to `todo` for ordinary tickets. It requires `--path` even for epics.
+
 See the [CLI reference](cli.md#remote-mode) for supported commands. Setup, daemon startup, and operations on local ticket files must run on the daemon host.
 
 ## Connect from a browser
@@ -201,8 +203,11 @@ Existing connections have no plugin access.
 4. Open a Studio ticket on MacBook. Check the machine, package versions and
    status. Depending on the package, you can see card badges, ticket panels,
    tabs and workflow evidence.
-5. To allow all ticket commands, review the [access rules](configuration.md#remote-plugin-access)
+5. To allow ticket commands, review the [access rules](configuration.md#remote-plugin-access)
    first. Change `views` to `commands` and restart Studio.
+
+Views with the `review_report` feature and all commands they list stay on
+Studio, even if another view lists the same command.
 
 Check the machine and ticket ID before confirming a command. A Studio ticket
 is primary on Studio. A local ticket with the same ID has separate views and
@@ -507,6 +512,7 @@ server {
     proxy_set_header Content-Type $http_content_type;
     proxy_set_header X-Kontora-Confirm $http_x_kontora_confirm;
     proxy_set_header Accept-Encoding $http_accept_encoding;
+    proxy_set_header If-Match $http_if_match;
     proxy_set_header If-None-Match $http_if_none_match;
     proxy_set_header Last-Event-ID $http_last_event_id;
     proxy_set_header Upgrade $http_upgrade;
@@ -589,7 +595,9 @@ signed-in requests return `401` until both services use the new token.
 
 The `/oauth2/` handlers never forward to Kontora. The proxy redirects only a top-level browser navigation to `/`. Requests to `/api/` and `/ws/` without a session get `401`, even if the request includes the daemon token. The board hostname returns `404` for `/health`.
 
-`satisfy all` keeps other Nginx access rules from substituting for the OAuth2 Proxy session check. The `10m` body limit allows ticket imports and raw Settings saves within Kontora's own limits. The session check has short timeouts so a stalled auth service does not tie up new requests for the stream idle period.
+`satisfy all` keeps other Nginx access rules from substituting for the OAuth2 Proxy session check. The session check has short timeouts so a stalled auth service does not tie up new requests for the stream idle period. Keep `If-Match` in the header list so Kontora can check that activity pages belong to the same run.
+
+The `10m` body limit allows ticket imports and raw Settings saves within Kontora's own limits. To allow [file inputs](configuration.md#file-inputs) up to Kontora's 100 MiB per file, set `client_max_body_size 100m;`. Each file uses a separate request. Nginx returns HTTP 413 for larger requests before they reach Kontora.
 
 The long idle timeouts apply to the board event stream (`/api/events`), the Assistant thread stream (`/api/assistant/threads/{id}/stream`), and both WebSocket routes (`/ws/terminal/{id}` and `/ws/automations/{id}/{n}`). The board stream has no heartbeat, so Nginx closes it after the read timeout if it receives no data. After reloading, open a ticket terminal and an automation terminal in the browser. Confirm each connects and exchanges data.
 

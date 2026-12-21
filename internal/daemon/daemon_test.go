@@ -1121,7 +1121,7 @@ func assertSafeHandoff(t *testing.T, got, taskID string, isPipeline bool) {
 	for _, want := range []string{
 		"## Handoff instructions",
 		"Prefer `kontora_note` and `kontora_summary` when available",
-		"`kontora view --notes " + taskID + "` prints only the notes",
+		"`kontora view --notes " + taskID + "` prints all notes and any later sections",
 		"bound to the current ticket",
 		"file-writing tool",
 		"unique scratch paths outside the repository",
@@ -1132,7 +1132,8 @@ func assertSafeHandoff(t *testing.T, got, taskID string, isPipeline bool) {
 		"a few-line summary",
 		"the outcome, decisions and their reasons, open problems, and test status",
 		"Do not restate the ticket or earlier notes",
-		"If submission fails or lacks acknowledgement, read `kontora view " + taskID + "` to check the outcome",
+		"If submission fails or lacks acknowledgement, run `kontora view --json " + taskID + "`",
+		"Check `id`, then look for the note in `body` or compare the saved `summary` with your submission",
 		"Do not retry blindly or switch transports automatically",
 		"If the save remains unresolved, report the failure and stop dependent work",
 		"Before asking clarification questions, read the current ticket with `kontora view " + taskID + "`",
@@ -1293,6 +1294,14 @@ func TestAgentInteractiveMode(t *testing.T) {
 			require.NoError(t, <-errCh)
 		})
 	}
+}
+
+func TestDockerPiSupportsSupervisedRuns(t *testing.T) {
+	cfg, err := config.Load("../../docker/kontora/config.yaml")
+	require.NoError(t, err)
+	agent := cfg.Agents["pi"]
+	require.True(t, agent.IsPi())
+	require.NoError(t, validateSupervisedAgent(agent))
 }
 
 // TestPiCheckpointExtension verifies that a pi agent with a positive

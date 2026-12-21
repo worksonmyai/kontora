@@ -39,8 +39,9 @@ kontora view --body TICKET_ID
 kontora run TICKET_ID
 ```
 
-`--quiet` prints only the new ID. Without `--status open` the ticket is `todo`,
-and a daemon with `auto_pick_up: true` can start it before you read it.
+`--quiet` prints only the new ID. Without `--status open`, this ticket defaults
+to `todo` and can start before you read it. Remote `new` can start it even
+with `auto_pick_up: false`.
 
 Make one ticket wait for another:
 
@@ -115,7 +116,8 @@ current stage. On your own ticket, `done`, `cancel`, `move`, `pause`, `retry`,
 `skip`, `set-stage`, `schedule`, `workflow-restart`, and `release` are refused.
 Kontora also refuses `archive` and deployment `release` from stage agents.
 `plugin run` and `plugin redeliver` are unavailable even for another ticket.
-Only an operator can use `plugin resolve-delivery`.
+Only an operator can use `plugin resolve-delivery`. Stage agents cannot use
+`plugin install`, `plugin disable`, `plugin uninstall`, `plugin export` or `plugin import`.
 Do not work around the restrictions. Kontora owns the next status.
 
 Follow the run prompt. For unsupervised legacy stages, exit 0 on success and
@@ -158,6 +160,7 @@ Do not embed generated text in shell arguments or payload-bearing shell commands
 Do not create the files with `echo` or `printf`.
 
 If a launched submission fails or lacks acknowledgement, read the ticket before resubmitting.
+Run `kontora view --json TICKET_ID`. Check `id`, then inspect `body` for the note or `summary` for the saved summary.
 The write outcome may be unknown. Do not retry automatically or switch submission methods automatically.
 
 ## kontora publish-review
@@ -248,6 +251,23 @@ single objects. The other kinds are nonempty ordered lists of objects:
 | `previews` | `url`, `sha` | `environment`, `expires_at` |
 | `deployments` | `environment`, `sha`, `url` | `deployed_at` |
 | `releases` | `tag`, `sha`, `url` | `version` |
+
+If the project sets `review_evidence: true`, a graph agent can include a review
+in the `complete` result. Use paths relative to the worktree root. For example,
+the `outputs` object can contain:
+
+```json
+{
+  "documents": [{"title":"Review", "kind":"review", "path":"review.md"}],
+  "artifacts": [{"name":"Settings", "media_type":"image/png", "path":"settings.png"}]
+}
+```
+
+Keep the Markdown within 64 KiB and include at most four PNGs (8 MiB total
+including Markdown). If you verified a pull request, add `outputs.pull_request`.
+Anyone with board access can read saved files. Keep secrets out of them.
+Do not use `kontora publish-review` for graph runs. See
+`kontora skills show pipelines 'Review evidence'` for selection rules and limits.
 
 Use full Git SHAs (40 or 64 hex digits), valid branch names, and a single-line
 commit subject. Use `https://github.com/OWNER/REPO/pull/NUMBER` for a pull request.
@@ -379,15 +399,17 @@ A supervisor turn ends with a version 4 result:
 ```json
 {"outcome":"yield","summary":"Started two children.","next_step":"Integrate both when they finish.","children":["kon-a1","kon-a2"]}
 {"outcome":"yield","summary":"Need a scope decision.","next_step":"Apply the answer.","question":{"text":"Keep the old API?","recommendation":"Yes, for one release."}}
-{"outcome":"complete","summary":"Integrated all children.","evidence":{"head":"FULL_SHA","verification":"go test ./... passed","children":[{"id":"kon-a1","commit":"SHA"},{"id":"kon-a2","disposition":"cancelled, not needed"}]}}
+{"outcome":"complete","summary":"Integrated all children.","evidence":{"head":"FULL_SHA","verification":"go test ./... passed","children":[{"id":"kon-a1","commit":"SHA"},{"id":"kon-a2","disposition":"Verified compatibility; no code change needed."}]}}
 ```
 
 `yield` requires `next_step` and a `question`, watched `children`, or both. The
 epic parks: it uses no supervisor slot and keeps its branch and worktree.
 Kontora queues the next turn when the operator answers or a watched child
-changes. `complete` requires `evidence`: `head` must match the epic branch, every
-done child needs a commit in that head or a disposition, and `verification` is
-required. A complete result moves the epic to `human_review`.
+changes. `complete` requires at least one child. Every child must be `done`,
+legacy `closed` or `human_review`. Cancelled and archived children block
+completion, even with a disposition. In `evidence`, supply the epic branch
+`head`, the `verification` you ran and every child's ID with either a commit
+in that head or a disposition. Successful completion moves the epic to `human_review`.
 
 ## kontora resource
 
@@ -509,11 +531,13 @@ daemon requires a bearer token, supply it with `--token` or `KONTORA_TOKEN`.
 Supported: `ls`, `view`, `new`, `init`, `update`, `delete`, `run`, `schedule`,
 `pause`, `retry`, `cancel`, `done`, `move`, `skip`, `set-stage`, `note`,
 `summary`, `dep`, `undep`, `link`, `unlink`, `logs`, `activity`, `changes`,
-`stats`, `workflow-restart`, `release`, all `ticket` and `automation` children,
+`stats`, `workflow-restart`, `release`, all `ticket`, `template` and `automation` subcommands,
 `review`, `annotate`, `config`, `attach`. For `plugin`, the daemon commands are
 `list`, `reload`, `catalog`, `run`, `request`, `inspect`, `permissions`, `logs`,
 `history`, `failures`, `trace`, `explain`, `deliveries`, `redeliver` and
-`resolve-delivery`. Other `plugin` commands run locally.
+`resolve-delivery`. With `KONTORA_URL` set, the CLI rejects `plugin state` and
+the local store commands: `install`, `installed`, `dependencies`, `disable`,
+`uninstall`, `export`, `import` and `rollback`. Other `plugin` commands run locally.
 
 Rejected, because they act on local files: `edit`, `search`, `archive`,
 `estimate-compaction`, `sessions`, `doctor`, `start`, `setup`.
@@ -736,8 +760,10 @@ kontora new --template implement-handoff --path /absolute/path/to/repo --input f
 Use `--description-file` for anything longer than a line. The body is written
 after a generated `# <title>` heading.
 
-A ticket created with `--status open` is never visible as `todo`, so a daemon
-with `auto_pick_up: true` cannot claim it before you finish editing it.
+Use `--status open` to save a draft. The daemon never sees it as `todo`.
+Local `new` without a template relies on automatic pickup. Remote `new` and
+`new --template` use the daemon, which queues a dependency-ready `todo` ticket
+even with `auto_pick_up: false`.
 
 With `--kind epic`, omit pipeline, parent and schedule flags. `--agent` selects
 the future supervisor without starting it. Project defaults are skipped.
@@ -889,14 +915,16 @@ own the ticket's execution.
 ## kontora init
 
 `kontora init TICKET_ID [flags]` — mark an existing ticket file `kontora: true`
-so the daemon will run it. Without flags it prompts for the missing fields, so
-always name them from a script or an agent.
+so the daemon can run it. Local `init` can prompt for a pipeline and status.
+Specify both for ordinary tickets in scripts. Remote `init` never prompts.
 
-- `--path PATH` — repository path. Required when the frontmatter has none.
+- `--path PATH` — repository path. Required locally if the ticket has none.
+  Remote `init` always requires a path on the daemon host, including for epics.
 - `--pipeline NAME` — pipeline, or `none` for a standalone ticket.
 - `--agent NAME` — agent, or `none` to skip the project default.
 - `--stage NAME` — starting legacy stage. Graphs must start at `entry`; arbitrary starting nodes are refused.
-- `--status STATUS` — `open` or `todo`. Defaults to asking.
+- `--status STATUS` — `open` or `todo`. For ordinary tickets, local `init`
+  asks and remote `init` defaults to `todo`. Use `--status open` for a draft.
 
 ```sh
 kontora init TICKET_ID --path /absolute/path/to/repo --pipeline default --status open
@@ -923,13 +951,16 @@ every child to use the same Git repository. The epic's project must set
 Local `init` requires a running daemon when starting an epic.
 It queues the supervisor even with `auto_pick_up: false`.
 
-For ordinary tickets in remote mode, `--pipeline` and `--path` are both required. Remote `init` rejects `--stage`.
+Remote `init` requires `--pipeline` for ordinary tickets and rejects `--stage`.
+It queues dependency-ready `todo` tickets even with `auto_pick_up: false`.
+Local `init` on an ordinary ticket relies on automatic pickup.
 
 ## kontora run
 
 `kontora run TICKET_ID` — enqueue an `open` or `todo` ticket. Needs a running
-daemon. A ticket whose deps are not all closed is reported as blocked, naming
-them, rather than queued.
+daemon. If a dependency blocks the ticket, `run` lists the blockers and leaves
+the ticket in `todo` outside the queue. With `auto_pick_up: false`, run
+`kontora run TICKET_ID` again after the last blocker clears.
 
 If you moved a running graph ticket to `open`, `run` checks that the previous
 invocation stopped and clears it, as `retry` does. If the daemon cannot confirm
@@ -971,8 +1002,8 @@ kontora schedule TICKET_ID --clear
 Scheduling a `todo` ticket returns it to `open` and drops it from the queue.
 Setting a schedule is refused on a running, closed or archived ticket, and while
 a Plannotator session or a pending annotation owns it; `--clear` is refused only
-while the ticket is running. `kontora run` clears the schedule and queues the
-ticket now.
+while the ticket is running. `kontora run` clears the schedule and sets `todo`.
+The daemon queues the ticket only if its dependencies allow it.
 
 ## kontora pause
 
@@ -1611,12 +1642,13 @@ run or a configuration key.
 
 `kontora review TICKET_ID` — open the ticket's diff in Plannotator. The daemon
 spawns the binary, so in remote mode the window opens on the daemon host. The
-ticket has to be in `human_review`.
+ticket must be in `human_review`. Plannotator refuses graph tickets. Use
+`kontora changes TICKET_ID` to inspect committed changes instead.
 
 ## kontora annotate
 
 `kontora annotate TICKET_ID` — open the ticket's markdown in Plannotator, on
-the daemon host in remote mode.
+the daemon host in remote mode. Requires a non-graph ticket in `open`.
 
 ## kontora phase-complete
 
@@ -1763,6 +1795,9 @@ lets plugin callbacks run local commands and make HTTP requests. Temporary
 isolate other effects.
 
 ## kontora plugin
+
+Use `kontora plugin -h` to browse commands by task. For one command and its flags,
+run `kontora skills show cli 'kontora plugin new'`, replacing `new` with the command name.
 
 `kontora plugin list` prints live plugin status, errors, and counters as JSON.
 It includes unconfigured bundled plugins. If `status` is `error`, read
@@ -1946,7 +1981,7 @@ the ticket lookup.
 
 ## kontora help
 
-`kontora help` — print the command list. `kontora <verb> -h` prints that verb's
+`kontora help` prints the command list. Use `kontora help COMMAND [SUBCOMMAND]` without a board connection. `kontora <verb> -h` prints that verb's
 synopsis, description, flags and section name in this topic, and exits without
 doing anything. Put `-h` right after the verb: `kontora note kon-1 -h` fails
 because `-h` comes after the ticket ID. Use `kontora note -h`, without a ticket

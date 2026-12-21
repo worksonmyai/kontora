@@ -102,10 +102,25 @@ stages:
 | `timeout` | Longest time the agent may run, such as `30m` or `1h30m`. |
 | `model` | Passed as `--model`, replacing any `--model` in the agent's `args`. One value for every agent, or a map from agent name or agent kind (`claude`, `pi`) to a value. An agent name wins over its kind. |
 | `effort` | Reasoning effort, passed as `--effort` to `claude` and `--thinking` to `pi`. It takes the same two forms as `model` and overrides the agent's own `effort`. |
+| `plugin_tools` | Map up to eight aliases to read-only tools from API 2 packages. Only Pi graph agent nodes can use them. |
 
 Only `claude` and `pi` take `model` and `effort`. A pipeline step whose stage
 resolves either one for another agent fails to load. When a ticket's own
 `agent` field picks such an agent, the ticket pauses instead.
+
+To let Pi explain a plugin wait's result, set `plugin_tools: {ci: forge/explain}`
+on the stage. Suppose `checks` is the wait and `pass` is its success port. On each
+agent node using that stage, set `bindings: {ci: {node: checks, port: pass}}`.
+Every path to the agent must take `checks.pass`. The port's result must match
+the tool's snapshot contract. Bind each alias exactly once, with no extras.
+Aliases match `[a-z][a-z0-9_]{0,39}`. Use `package`, not `path` or bundled scripts.
+Legacy steps, `rework`, automations and the assistant cannot select these tools.
+
+Set `web.enabled: true` with a listener reachable over loopback. The effective agent
+must be Pi even after a ticket override. Pi exposes `kontora_plugin_ci` only for
+that invocation. The tool sees the frozen result and call arguments. Use public
+data only: the transcript can include the response. This does not restrict Pi's
+other tools. See `kontora skills show plugins 'Explain evidence in Pi'`.
 
 Prompt templates are Go `text/template` with these expressions:
 
@@ -136,6 +151,28 @@ Choose the handoff the next stage needs:
   A check can supply a log excerpt. An agent needs an explicit result to supply a summary or verdict.
 - For structured data in an API 2 action or wait, bind `previous.outputs` or
   `delivery.commit`. See `kontora skills show pipelines 'Plugin workflow inputs'`.
+
+## Review evidence
+
+A project's `review_evidence: true` enables optional capture. Anyone with board
+access can read saved files, even after worktree cleanup. Keep secrets out of
+reports and screenshots. Enable collection only where needed. It does not
+require every stage to write a report.
+
+For a successful graph agent's `complete` result, Kontora uses local `path`
+entries, not URLs:
+
+- The first `outputs.documents` entry with `kind: review` supplies the Markdown.
+  Without that marker, Kontora uses a single `.md` or `.markdown` document.
+  If there are several, Kontora does not guess.
+- All `outputs.artifacts` entries with `media_type: image/png` or a `.png`
+  extension supply images. This includes PNGs reported for other purposes.
+
+Limit the report to 64 KiB of UTF-8 Markdown and four PNGs of at most
+16,777,216 pixels each. The combined limit is 8 MiB. If the review exceeds a
+limit, Kontora skips the review without invalidating otherwise valid outputs.
+A report does not replace a required verdict. For legacy runs with
+`KONTORA_REVIEW_STAGING_FILE`, see `kontora skills show cli 'kontora publish-review'`.
 
 ## Pipeline steps
 
@@ -248,7 +285,7 @@ Every node has `id` and `type`. Each type accepts only these other fields:
 
 | Type | Fields |
 |------|--------|
-| `agent` | `stage` names a prompt template and `agent` names a configured agent. Optional `completion: exit_code` allows exit-code completion without a report. Optional `verdicts` declares the allowed verdicts, `wake` permits suspension, `handoff: previous` supplies predecessor evidence, and `final_outcome: true` saves the agent's summary when the node ends the pipeline successfully. |
+| `agent` | `stage` names a prompt template and `agent` names a configured agent. Optional `completion: exit_code` allows exit-code completion without a report. Optional `verdicts` declares the allowed verdicts, `wake` permits suspension, `handoff: previous` supplies predecessor evidence, `bindings` supplies snapshots for the stage's `plugin_tools`, and `final_outcome: true` saves the agent's summary when the node ends the pipeline successfully. |
 | `check` | `command` runs in the worktree. `timeout` must be positive. |
 | `condition` | Exactly one of `when` or a nonblank `command`. Only `command` accepts a `timeout`, which defaults to `1m`. |
 | `loop` | A positive `max`. |
@@ -261,7 +298,8 @@ with `wake`, even outside epic supervision. After runner checks pass, a valid
 `complete` result takes `complete` on exit zero. Nonzero exit uses the `failed`
 behavior. If the node declares `verdicts`, a `complete` result must include one.
 A review with findings completes with a verdict and does not count as a runner
-failure. Checks use observed exit codes.
+failure. Checks use observed exit codes. For optional capture of Markdown and
+PNGs on opted-in projects, see `kontora skills show pipelines 'Review evidence'`.
 
 An agent node can opt into `completion: exit_code` only without `verdicts` or
 `wake`. Kontora refuses to launch it for a child of an activated epic. If the
@@ -661,6 +699,8 @@ do not infer permission to push or deploy from a report.
 For Lua, a fixture and a complete graph, run `kontora skills show plugins 'Test a workflow action'`.
 
 Use `bindings` to select named results from earlier plugin actions or waits.
+For a Pi agent node, the binding names must match the stage's `plugin_tools`
+aliases. See `kontora skills show pipelines Stages`.
 For example, the [release graph](https://worksonmyai.github.io/kontora/plugin-development/#configure-a-simulated-release)
 passes two results to one action:
 
@@ -1072,9 +1112,10 @@ covers daemon-process interruption, not exactly-once arbitrary shell effects or
 host-power-loss durability. Metrics are emitted once per logical run within a
 live daemon, not guaranteed exactly once across restart.
 
-Supervised Pi ticket agents require TUI mode inside tmux. Their launches reject
-`--print`/`-p` and `--mode json`/`rpc`: Pi's non-TUI abort does not clear queues.
-Unrelated tickets and dashboard assistant modes are unchanged.
+All Pi graph agents and supervised Pi ticket agents require TUI mode inside tmux.
+Their launches reject `--print`/`-p` and `--mode json`/`rpc`: Pi's non-TUI abort
+does not clear queues. This restriction does not apply to ordinary unsupervised
+legacy runs or the dashboard assistant.
 
 `KONTORA_EXIT_CODE` remains runner exit status. `KONTORA_RUN_OUTCOME` gives hooks
 the pre-hook semantic outcome; later hooks and child checks can reject completion.

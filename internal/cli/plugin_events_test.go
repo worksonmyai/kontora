@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -53,6 +55,22 @@ func TestPluginSequenceEmit(t *testing.T) {
 	_, err = runPackageFixture(t, topicPackage, `{"version":2,"steps":[
   {"method":"command","input":{"request_id":"ci-1"},"result":{"id":"denied"}}]}`)
 	require.NoError(t, err)
+}
+
+func TestDocumentedForgeTopicReceiver(t *testing.T) {
+	doc, err := os.ReadFile("../../docs/plugin-fixture-operations.md")
+	require.NoError(t, err)
+	_, section, ok := strings.Cut(string(doc), "### Test a topic receiver\n")
+	require.True(t, ok)
+	_, block, ok := strings.Cut(section, "```json\n")
+	require.True(t, ok)
+	fixture, _, ok := strings.Cut(block, "\n```")
+	require.True(t, ok)
+	path := filepath.Join(t.TempDir(), "notify.json")
+	require.NoError(t, os.WriteFile(path, []byte(fixture), 0o600))
+	var out bytes.Buffer
+	require.NoError(t, TestPlugin(t.Context(), &out, "../../docs/examples/plugins/forge-ci", path))
+	require.Equal(t, "OK: forge-ci (1 steps)\n", out.String())
 }
 
 func TestPluginSequenceTopic(t *testing.T) {

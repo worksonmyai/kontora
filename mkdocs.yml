@@ -34,11 +34,13 @@ nav:
       - Migrate a pipeline safely: workflow-migration.md
       - Remote access: remote.md
       - Automations: automations.md
-      - Plugins: plugins.md
-      - Plugin development: plugin-development.md
+  - Lua plugins:
+      - Start here: plugin-guide.md
+      - Install and operate: plugins.md
+      - Develop a plugin: plugin-development.md
+      - Test with fixtures: plugin-fixture-operations.md
   - Reference:
       - CLI: cli.md
-      - Plugin fixture operations: plugin-fixture-operations.md
       - Configuration: configuration.md
       - Tickets: tickets.md
       - API: api.md

@@ -1,5 +1,7 @@
 # Plugin fixture operations
 
+Start with [a callback sequence](#callback-sequences), [test a topic receiver](#test-a-topic-receiver) or script [a ticket write](#script-an-api-2-write), [HTTP](#http) or [a command](#commands). Check `kontora version` and `kontora plugin test -h` before using the examples.
+
 The fixture's `expect` array lists the effects of one callback in order. Each
 entry has an `op`, a `request`, and exactly one of `result` or `error`. Indexes
 in fixture errors start at 1. An unexpected call fails the fixture even if the
@@ -31,7 +33,7 @@ Set `version` to `2` and supply `steps` (1 to 256). Optional fields are `plugin_
 | `view` | Give the view `id` and `input.tickets` snapshot. Use one primary ticket for a panel or tab. Supply only evidence permitted by the grants. |
 | `tool` | Set `id` to the local tool name. Supply `input.snapshot` and `input.args` as objects. Check `result.text`. No host calls are allowed. See [Forge CI](examples/plugins/forge-ci/tests/explain.json). |
 | `hook`, `schedule` | Set `id` to a declared callback. Supply hook context in `input`. The schedule uses the fixture clock. |
-| `subscription` | Supply the subscription `id` and event in `input`. Use an event ID to check duplicate attempts. |
+| `subscription` | Set the step `id` to the local subscription ID. Put the event fields directly in `input`, including `input.id` for the event ID. Lua receives `input.event`. |
 | `retry` | Use the same subscription `id` and `advance` to the retry time. A permanent failure has no retry. |
 
 Give each step its own ordered `expect` array. Use `result` for an exact JSON comparison or `error` for an expected callback failure, for example `{"contains":"retry later","retry_after":"5s","permanent":false}`. A transcript mismatch still fails the test. For a declared command refusal, match `"error": {"contains": "refused: This ticket has no reported CI commit"}`. The runner uses the declared public message only if the command returned before any possible effect. Use `state` to check selected keys after the callback and `absent` to check deleted keys. The runner reports the failing step without printing actual host arguments.
@@ -44,6 +46,8 @@ Run `kontora plugin test docs/examples/plugins/release-slots`. The [fixture](exa
 
 Set `input.inspection` on the command step to the qualified `view`, original `tickets` if present and complete bound `control`. The runner compares it with the last view step and a fresh render over the same tickets. Supply `revision` on a detail ticket to check a changed revision. Board snapshots have no per-ticket revision. Versioned fixtures use the same quotas and expiry rules as disk storage.
 
+For a [report view](plugin-development.md#bind-a-view-to-a-saved-report), give the view one ticket with `revision` and `review`. Set `review.id`, `project`, `stage` and zero-based `run` inside the review object. Copy `review.id` to the command's `input.inspection.report_id`. Do not supply `input.review` on the command. The runner adds it after checking the inspection. Run `kontora plugin test ./plugins/github-review` from the checkout for examples.
+
 ### Script a topic publication
 
 For [a publisher](plugin-development.md#publish-a-topic), include `events.publish:build` in `grants`. Match the request and supply an acceptance in the step's `expect` list:
@@ -52,11 +56,37 @@ For [a publisher](plugin-development.md#publish-a-topic), include `events.publis
 [{"op":"events.emit","request":{"topic":"build","request_id":"build-42","data":{"commit":"abc","status":"passed"}},"result":{"event_id":"evt-42"}}]
 ```
 
-The fixture does not route the event. Test the receiving subscription separately with the event ID, `kind`, `version` and `data` in `input.event`.
+The fixture does not route the event. Test the receiver separately.
+
+### Test a topic receiver
+
+Save this as `notify.json` in the Kontora checkout root. [Forge CI](examples/plugins/forge-ci/plugin.lua) records the event ID without changing the workflow result.
+
+```json
+{
+  "version": 2,
+  "grants": ["events.subscribe:build", "state.write"],
+  "steps": [{
+    "method": "subscription",
+    "id": "notify",
+    "input": {
+      "id": "evt-42", "kind": "build", "version": 1,
+      "data": {"commit": "abc", "status": "passed"}
+    },
+    "state": {"last_notification": "evt-42"}
+  }]
+}
+```
+
+```sh
+kontora plugin test docs/examples/plugins/forge-ci notify.json
+```
+
+The outer `version` selects the fixture format. `input.version` must match the topic contract. The runner wraps the event for Lua, so `handle(input)` reads `input.event.id` and `input.event.data`. Do not add an `event` wrapper in the fixture.
 
 ### Script an API 2 write
 
-For the [ticket note callback](plugin-development.md#api-2-permissions-and-resources), request `tickets.write` in Lua and include it in fixture `grants`. If the command receives ticket `demo-1`, revision `r1` and request ID `note-1`, the step's `expect` array is:
+For the [ticket note callback](plugin-development.md#api-2-permissions-and-resources), request `tickets.note` in Lua and include it in fixture `grants`. If the command receives ticket `demo-1`, revision `r1` and request ID `note-1`, the step's `expect` array is:
 
 ```json
 [
@@ -98,8 +128,10 @@ error instead of returning a result.
 Use `http.request` for `k.http.request`. For a named provider, put `provider.http:ci` in fixture `grants`. Match the request before the host adds credentials:
 
 ```json
-{"provider":"ci","path":"/checks/123","method":"GET","headers":{},"body":""}
+{"provider":"ci","path":"/checks/123","method":"GET","headers":{"Accept":"application/json"},"body":""}
 ```
+
+Named requests match the header spelling and **string values** from Lua. Use `{}` for no headers. The worker checks the [allowed headers](plugin-development.md#http-requests) and rejects `1xx` and `3xx` responses except `304`. Direct requests return redirects. Neither follows them.
 
 For direct requests, match all of these fields:
 
@@ -113,8 +145,7 @@ For direct requests, match all of these fields:
 
 API 2 rejects credentials in the URL. To test a bearer token, supply a synthetic `env.CI_TOKEN` and grant `credential:CI_TOKEN` and the exact HTTP origin. Set `headers = { Authorization = "Bearer " .. k.credentials.get("CI_TOKEN") }` in Lua. For `env.CI_TOKEN` set to `fake`, expect `"headers":{"Authorization":["Bearer fake"]}`.
 
-The fixture uses the normal HTTP response reader. It does not dial or use a
-cookie jar. The `result` object requires an integer `status` (100 to 999), a
+Neither fixture dials a server or uses a cookie jar. For both, `result` requires an integer `status` (100 to 999), a
 `headers` object of names to arrays of strings, and a `body` string. Use `{}`
 and `""` for empty headers and body. Set an optional `body_error` string to
 simulate a read error after the supplied bytes. The supported values are

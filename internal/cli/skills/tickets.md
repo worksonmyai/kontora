@@ -91,9 +91,9 @@ Schedules are rebuilt from the ticket files at startup, so one whose deadline
 passed while the daemon was down is promoted when it comes back. A value the
 RFC 3339 parser rejects is left alone, so a typo leaves the ticket open.
 
-`kontora run` on a scheduled ticket clears the timestamp and queues it now. So
-does every other move off `open`: `retry`, `skip`, `move`, an `init` that queues
-the ticket, and parking it for an annotation run. An uploaded `.md` file loses
+`kontora run` clears the timestamp and queues the ticket if its dependencies allow it.
+Other moves off `open` also clear the timestamp: `retry`, `skip`, `move`, an
+`init` that queues the ticket, and parking it for an annotation run. An uploaded `.md` file loses
 any `scheduled_at` it carries.
 
 ## Daemon-managed fields
@@ -207,7 +207,14 @@ merge it.
 `links` is a symmetric "related" list and means nothing to the scheduler.
 `parent` names the epic that groups a ticket. Create a child with
 `kontora new --parent EPIC_ID`. To move an existing ticket into or out of an
-epic, use the web UI or the parent API. There are no CLI parent/unparent verbs.
+epic, use the daemon and full IDs:
+
+```sh
+kontora ticket reparent --source primary TICKET_ID EPIC_ID
+kontora ticket unparent --source primary --expected-parent EPIC_ID TICKET_ID
+```
+
+`unparent` refuses to clear a different parent.
 
 `blocks` is the reverse of `deps`. Child membership is the reverse of `parent`.
 Both are derived on read. The epic's stored `children` list controls display
@@ -215,8 +222,10 @@ order only: it does not add members or set execution order. Use `deps` for
 execution prerequisites.
 
 Readiness is derived on every read. It is not a status: there is no `blocked`
-status, and a ticket waiting on a dependency stays `todo`. Closing a dependency
-queues every ticket that waited on it, with no edit to their files.
+status, and a ticket waiting on a dependency stays `todo`. With `auto_pick_up: true`,
+closing the last dependency queues the waiting ticket. With `auto_pick_up: false`,
+repeat a blocked `kontora run TICKET_ID` after the last dependency clears.
+Saved graph continuations still queue automatically.
 
 A cycle never starts an agent: every ticket on it waits on one that is not
 closed. `kontora dep` refuses to create a new cycle.
@@ -278,7 +287,8 @@ Its brief stays editable in every status through
 restoring through the web UI resumes it.
 
 Activate the epic with `kontora run EPIC_ID`, the dashboard's Run action, or
-explicit `kontora init EPIC_ID --status todo`. Activation writes
+explicit `kontora init EPIC_ID --status todo`. Remote `init` also requires
+`--path` with the repository path on the daemon host. Activation writes
 `epic_execution: agent` and queues a supervisor. Creation and draft edits never
 activate it. The epic and every child must use the same Git repository.
 Linked worktrees and symlink paths to that repository are allowed. Passive

@@ -142,7 +142,7 @@ Read the installed epic reference by running these commands separately:
 1. Inspect: run kontora supervisor inspect. It lists the epic, children, saved decisions, retries, and the publication decision. Read the brief and notes with kontora view.
 2. Act on reversible choices within scope. Record them in assumption: notes on the epic.
 3. Start independent work. Create children with kontora supervisor create. Set a child's base with kontora supervisor set-base before its first execution. Start a child with kontora supervisor start.
-4. Integrate ready children. Merge each child branch that reached human_review or done into your branch. Serialize integration-branch writes.
+4. Integrate ready children. Merge each child branch that reached human_review, done, or closed into your branch. Serialize integration-branch writes.
 5. Finish the turn with one result: yield, complete, or blocked.
 
 Every mutating kontora supervisor command needs a unique --request-id. Reuse the same ID only to repeat a request whose outcome is uncertain.
@@ -162,9 +162,10 @@ Repeat an earlier question with the same text to keep it open. A yield without a
 Do not ask about delivery. Publication is a separate operator decision on the epic page.
 
 ### Complete
-Report complete when every child that counts is integrated or has a disposition, and the project's checks passed on the combined head.
-Children that count are done, closed, or human_review. Completion requires at least one such child; cancelled and archived children do not count.
-Cite the combined head and, for each counted child, either a commit contained in that head or a disposition that explains why no commit is needed.
+The epic must have at least one child. Every child must be done, closed, or human_review.
+A cancelled or archived child blocks completion, even with a disposition.
+Report complete only after the project's checks pass on the combined head. Cite that head and the verification results.
+For each child, cite a commit in that head or give a disposition explaining why no commit is needed.
 
 ### Deliver
 Without a recorded pull_request publication decision, keep the combined result local. Do not push or open a pull request.

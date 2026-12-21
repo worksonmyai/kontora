@@ -4,8 +4,9 @@
 
 Kontora plugins use Lua 5.1. They add views, notification channels, workflow
 waits and actions, and lifecycle handlers. API 2 packages can also add commands,
-synchronous hooks and schedules. They do not add agent tools. Legacy scripts
-run in the daemon. API 2 uses separate workers with explicit grants.
+synchronous hooks, schedules and read-only tools for opted-in Pi graph stages.
+Legacy scripts run in the daemon. API 2 uses separate workers with explicit grants.
+Check `kontora version`, `kontora plugin -h` and `kontora plugin schema` on the target host before using newer features.
 
 - To use `slack/message` or `github/checks`, start with the bundled scripts.
   Neither is enabled by default. See `kontora skills show config Plugins` for
@@ -30,6 +31,9 @@ run in the daemon. API 2 uses separate workers with explicit grants.
 | Poll an external service | A `wait` with a repeatable `probe`. A pending wait frees the worker slot. |
 | Perform a workflow step and choose an edge | An `action`. Handle retries of the same visit. |
 | Let a person refresh data from a panel | A `command` to fetch and store data, a `view` to display it. |
+| Explain an accepted workflow result to Pi | A graph stage with `plugin_tools`. See `kontora skills show plugins 'Explain evidence in Pi'`. |
+| Show GitHub checks for a saved report | A local `review_report` view. See `kontora skills show plugins 'GitHub Review'`. |
+| Notify another package | See `kontora skills show plugins 'Publish a topic'`. |
 | Refuse a stage launch | A synchronous `hook` with `on_failure = "pause"`. A `subscription` only observes. |
 | Run periodic Lua without an agent | A `schedule`. For a scheduled agent run, see `kontora skills show config automations`. |
 
@@ -251,6 +255,16 @@ Do not use the CLI to repeat it or look up its receipt.
    for declining before any possible effect. Inspect uncertain effects on the board and at the provider. Never generate
    another ID just to recover the result or reuse an ID with different input.
 
+## GitHub Review
+
+On the owner's web board, open **Changes** and select a saved report under **Review evidence**. Reading the report needs no plugin. The optional [GitHub Review package](https://worksonmyai.github.io/kontora/plugins/#github-review) adds **Refresh checks** for a public GitHub.com pull request. The project needs `review_evidence: true` and a matching `github_repo`. Use the anonymous GET provider, not `gh` or a token.
+
+Only the refresh command contacts GitHub. It reuses fresh results for two minutes and reads one page per endpoint. Check the fetch time and compare the PR head with the report HEAD. Treat incomplete, stale or unavailable checks as inconclusive. The command cannot approve work or release a wait.
+
+For your own API 2 panel, request `tickets.read`. Include `view_controls` and `review_report` in both `required_features` and the `workflow_evidence` view's `features`. Read `input.tickets[1].review` in the view and `input.review` in its inspected ticket command. These contain metadata, not report text or files. A direct `plugin run` has no selected report. Never infer one from the latest run.
+
+Check `.features` in `kontora plugin schema`. From the Kontora checkout, run `kontora plugin test ./plugins/github-review` offline. Copy `review.id` from the view's ticket to the command's `input.inspection.report_id`. See [report bindings](https://worksonmyai.github.io/kontora/plugin-development/#bind-a-view-to-a-saved-report).
+
 ## Remote ticket commands
 
 Only the web board combines servers. First upgrade the ticket owner and
@@ -261,9 +275,11 @@ owner and restart it after each change.
 - `off` (default) leaves card access unchanged and exposes no plugin API.
 - `views` shares package status, badges, ticket panels, tabs and workflow
   evidence without command controls.
-- `commands` adds all ticket commands and receipt lookup for that client.
+- `commands` adds eligible ticket commands and receipt lookup for that client.
   Review the owner's grants. A ticket command can change other tickets or
   call a provider. There is no per-command allowlist.
+
+`review_report` views stay local to the owner. The owner excludes every command these views reference, even if another view also uses it. All other ticket commands qualify.
 
 Check the machine and ticket before confirming. The ticket must be primary
 on that server. Never substitute a local ticket with the same ID or a ticket
@@ -379,7 +395,9 @@ initial `state` and `clock` as needed. Supply 1–256 `steps` with `method`,
 for commands, views, tools, hooks, schedules and subscriptions. Assert `result`
 or `error`, `state` and `absent` keys. Use `advance` to move the shared clock
 before a step. Test a durable failure with `subscription`, then `retry` after
-the delay. Each step runs in a worker against offline hosts, not the live board.
+the delay. Use `id` for the subscription and `input.id` for the event.
+Put `kind`, `version` and `data` for a topic directly in `input`. The runner
+wraps the event as `input.event` for Lua. Each step uses offline hosts.
 See [Plugin fixture operations](https://worksonmyai.github.io/kontora/plugin-fixture-operations/).
 
 For a complete fixture and graph, run `kontora skills show plugins 'Test a workflow action'`.
@@ -547,7 +565,15 @@ loads:
   `{status, headers, body}` and `body_error` if the read failed. Check the
   status before retrying a write. The server may already have accepted it.
   It does not follow redirects and reads at most 4 MiB of the body. `method`
-  defaults to `GET` and `timeout` to `"30s"`.
+  defaults to `GET` and `timeout` to `"30s"`. Direct requests return redirects.
+  API 2 direct requests need an exact `http:ORIGIN` grant.
+- For a named API 2 provider, replace `url` with `provider` and `path`.
+  Request `provider.http:NAME`. The operator sets the origin and optional
+  bearer token. Use only `Accept`,
+  `Content-Type`, `User-Agent`, `Idempotency-Key`, `If-Match`, `If-None-Match`,
+  `If-Modified-Since` and `If-Unmodified-Since`. The host rejects `1xx` and
+  all `3xx` except `304`. In fixtures, named request headers have string
+  values. Direct request headers and all response headers use arrays of strings.
 - `k.exec { cmd, dir, env, stdin, timeout, stdout_tail }` runs `cmd`, a list of
   the executable and its arguments, without a shell. It returns
   `{code, stdout, stderr}`, and a non-zero exit is a result. It keeps the
@@ -626,7 +652,7 @@ for `subscriptions`. Test real delivery only on an approved scratch board.
 
 ## Explain evidence in Pi
 
-Declare `plugin_tools` in `required_features`. Each entry in `tools` needs `id`, `label`, `description`, `snapshot` and `run(input)`. The snapshot contract must match one producer port. Return plain text using only `input.snapshot` and `input.args`. Optional `fields` describe public string, int or bool arguments without defaults. Do not call the host, including logging.
+Declare `plugin_tools` in `required_features`. Each entry in `tools` needs `id`, `label`, `description`, `snapshot` and `run(input)`. The snapshot contract must match one producer port. Return plain text using only `input.snapshot` and `input.args`. Optional `fields` describe public string, int or bool arguments without defaults. Do not call the host, including logging. Arguments and output each have an 8 KiB limit. The daemon allows three seconds per call and 32 calls per invocation across all selected tools.
 
 Use a graph agent stage with `plugin_tools: {ci: forge/explain}` and set `bindings: {ci: {node: ci, port: pass}}` on the agent node. Enable the loopback web listener. The effective agent must be Pi. Call `kontora_plugin_ci` only in that invocation. For offline tests use `method: tool` and assert `result.text` as in `docs/examples/plugins/forge-ci/tests/explain.json`.
 
@@ -635,6 +661,8 @@ Use a graph agent stage with `plugin_tools: {ci: forge/explain}` and set `bindin
 Use `plugin_events` for notifications. Declare `topics` with matching versions and public fields on both packages. Request and grant `events.publish:TOPIC` on the sender and `events.subscribe:TOPIC` on the receiver. Set `event_routes` on the publisher to map a topic to a list of `PLUGIN/SUBSCRIPTION` IDs. The receiver uses `topic` instead of `event` and requires `durable = true`.
 
 Only actions, commands and schedules can call `k.events.emit {topic='build', request_id=id, data=report}`. The returned `event_id` confirms admission. Reuse the same request ID and data on retry within 24 hours. Deduplicate delivery by `input.event.id`. A [signed webhook](https://worksonmyai.github.io/kontora/api/#plugin-webhooks) can request an earlier poll, but only the probe chooses the port. Never use a notification as deployment evidence.
+
+Test the [Forge CI receiver](https://worksonmyai.github.io/kontora/plugin-fixture-operations/#test-a-topic-receiver) separately. A scripted `events.emit` returns an acceptance without routing the event.
 
 ## Recover event delivery
 
@@ -682,8 +710,8 @@ local doctor callbacks, cannot use these resources.
 
 For API 2, look up each operation in `kontora plugin schema` under `host`.
 Request its permission in Lua and get the matching operator grant. For example,
-a ticket command with `tickets.write` can add one note using the inspected
-revision. The command below has no result fields:
+a command that only adds a note needs `tickets.note`, not `tickets.write`.
+Use the inspected revision. The command below has no result fields:
 
 ```lua
 run = function(input)

@@ -28,6 +28,8 @@ For setup and examples, see the [Configuration reference](https://worksonmyai.gi
 | `plugins_dir` | `~/.kontora/plugins` | Base for relative plugin paths, installed packages and local state. Requires a restart. |
 | `plugins` | none | Named Lua scripts or packages. See Plugins. |
 | `pocket_id` | none | Private Pocket ID YAML path, absolute or relative to the selected config directory. Enables native sign-in at startup. |
+| `remote_servers` | `[]` | Other boards whose primary tickets this board can display and control. See Remote boards. |
+| `remote_access` | unset | This board's ID and the clients allowed to control its primary tickets. See Remote boards. |
 | `branch_prefix` | `kontora` | Prefix of a ticket's work branch. A project can override it. |
 | `branch_naming` | `mode: slug` | How a ticket with an empty `branch` is named. `off` uses `<prefix>/<id>`. |
 | `default_agent` | inferred | Agent for tickets with no pipeline. Defaults to `claude` when an agent has that name, otherwise the only agent. |
@@ -68,6 +70,22 @@ Creation leaves epics passive. Activate explicitly with `kontora run EPIC_ID`
 or init with `--status todo`. The epic and children must share one Git repository.
 See `kontora skills show config Compatibility` before activating epics.
 
+## Remote boards
+
+- On the client board, add a `remote_servers` entry with `name`, `url` and
+  `token_file`. Set `id` if the display name differs from the owner's `remote_access.id`.
+  Use an HTTPS origin without a trailing slash. HTTP works only on loopback.
+- On the ticket owner, set `remote_access.id` and list each client under
+  `remote_access.clients` with `name` and `token_file`. The two files for one
+  direction must contain the same token. Use absolute or `~/` paths. Never
+  reuse a web token or the token for the reverse direction.
+- Grant access only to trusted boards. Their operators can start agents and use
+  writable terminals even with `plugin_access: off` (the default). Set `plugin_access`
+  on the owner's client entry to `views` or `commands` for additional plugin access.
+
+Edit these fields on disk and restart the affected daemons. See
+[Remote setup](https://worksonmyai.github.io/kontora/remote/#use-one-board-for-several-servers).
+
 ## agents
 
 Map of agent name to the binary that runs it. Any CLI that takes a prompt can
@@ -97,6 +115,9 @@ Kontora resolves `binary` as an executable and passes `args` literally.
 Shell functions and aliases do not apply. Configure wrappers explicitly in
 `binary` and `args`.
 
+Pi requires terminal UI mode in tmux for graph nodes, epic supervisors and supervised children.
+Kontora rejects `--print`, `-p`, `--mode json` and `--mode rpc` at launch.
+
 An agent without `failure_patterns` uses these defaults. They match provider
 and agent error output, not source code or prose. A list you set replaces them,
 so copy the defaults you want to keep.
@@ -115,6 +136,11 @@ so copy the defaults you want to keep.
 ## stages and pipelines
 
 `stages:` maps a stage name to its prompt template, timeout, model and effort.
+A graph stage can also select up to eight read-only `plugin_tools` from API 2
+packages. Each graph agent node using it needs matching `bindings`, a Pi agent
+and a web listener reachable over loopback. Legacy steps and `rework` cannot use
+these tools. See `kontora skills show pipelines Stages`.
+
 `pipelines:` maps each name to either a legacy ordered step list or a version 2
 workflow graph. Legacy steps name a stage, agent and success/failure policies.
 A legacy step's `max_retries` defaults to `0` when omitted.
@@ -246,7 +272,7 @@ recorded checkout; no `github_pr`, `git_branch` or `file` inputs). An in-place
 action sets `action_run` on the ticket, which blocks retry, moves, review,
 archive, deletion and cleanup until it ends, also for offline CLI commands.
 
-For pull request lookups, set the project's `github_repo` to `owner/repo`.
+For pull request lookups, set `github_repo: owner/repo` unless the project key already names that repository.
 The project path must be a checkout of that repository, with the same fetch
 and push destination at `origin`. Sign in to `gh` on the daemon host.
 
@@ -268,6 +294,8 @@ projects:
 | Field | Description |
 |-------|-------------|
 | `path` | Repository directory. Required. |
+| `github_repo` | GitHub `owner/repo` for pull request lookups. Defaults to the project key if it has this format. Repository names must be unique across projects, ignoring case. |
+| `review_evidence` | Save optional review reports and PNGs from new agent runs. Defaults to `false`. Does not require `github_repo`. |
 | `pipeline` | Ordinary pipeline default at creation or initialization for this path. |
 | `epic_child_pipeline` | Pipeline default for ordinary children of any actual epic, passive or agent. Required for epic activation, Run, and Retry. If unset, ordinary child creation and initialization fall back to `pipeline`. |
 | `agent` | Default agent for the same. |
@@ -276,6 +304,10 @@ projects:
 | `hooks` | Lifecycle hooks scoped to this project. |
 | `notify` | Optional status default before global `notifications.default_statuses`. `[]` means Off. |
 | `notify_channels` | Channel override before `notifications.default`; `[none]` silences delivery. |
+
+Anyone with board access can read saved evidence. Disabling `review_evidence`
+stops collection and report plugin views. It does not erase history or revoke
+file access. See `kontora skills show pipelines 'Review evidence'` for capture rules.
 
 The name is what `--project` on `ls`, `search`, `archive` and `stats` matches.
 Two projects may not resolve to the same directory. Matching is lexical after
@@ -917,7 +949,10 @@ Notification defaults affect later ordinary creation and explicit initialization
 not saved choices or automatic lifecycle transitions.
 An invalid child-pipeline reference rejects the reload and keeps the running config.
 
-`min_free_disk_mib`, `max_concurrent_agents` and `max_concurrent_epic_supervisors` reload live.
+`min_free_disk_mib` reloads live. Raising it can delay new launches until more
+space is available. It does not stop running agents.
+
+`max_concurrent_agents` and `max_concurrent_epic_supervisors` reload live.
 Raising a limit lets queued work start. Lowering a limit does not stop running
 agents; new work waits until usage falls below the limit.
 
@@ -934,8 +969,12 @@ the `web` block except for `web.theme`, and the whole `metrics` block. A reload
 keeps the running value and logs a warning naming each ignored field. A file
 that fails to load leaves the running configuration in place.
 
-To add, change, or remove `pocket_id`, stop the daemon and edit `config.yaml`
-directly. Raw Settings saves and config reloads refuse changes to this field.
+Live reload rejects a switch between a legacy list and a graph under the same pipeline name.
+Keep the existing definition and add the other format under a new name.
+
+Changes to `remote_servers`, `remote_access` or `pocket_id` reject the entire
+reload or Raw Settings save. Stop the daemon, edit `config.yaml` directly and
+restart to apply these changes.
 
 ## Compatibility
 

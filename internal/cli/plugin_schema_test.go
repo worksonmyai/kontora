@@ -30,6 +30,10 @@ func TestPluginSchema(t *testing.T) {
 	root := s.Defs["Descriptor"]
 	require.ElementsMatch(t, []string{"name", "api_version"}, root.Required)
 	require.Equal(t, 2, root.Properties["api_version"].Const)
+	require.Contains(t, root.AllOf, &pluginType{
+		If:   schemaProperty("tools", &pluginType{MinItems: new(1)}),
+		Then: schemaProperty("required_features", &pluginType{Contains: &pluginType{Enum: []string{"plugin_tools"}}}),
+	})
 	require.ElementsMatch(t, []string{"api_version", "name", "version", "min_host_version", "required_features", "state_version", "permissions", "settings", "actions", "channels", "waits", "commands", "tools", "views", "web_views", "hooks", "schedules", "subscriptions", "topics", "doctor", "on"}, slices.Collect(maps.Keys(root.Properties)))
 	for _, tc := range []struct{ group, callback string }{
 		{"actions", "run"}, {"waits", "probe"}, {"channels", "deliver"}, {"commands", "run"},

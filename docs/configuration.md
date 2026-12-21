@@ -59,7 +59,7 @@ kontora run TICKET_ID
 ```
 
 Without `--status open`, an ordinary `kontora new` creates a `todo` ticket.
-With the default `auto_pick_up: true`, a running daemon can start it immediately.
+With the default `auto_pick_up: true`, a running daemon can start it immediately. Remote `new` can start it even with `auto_pick_up: false`.
 
 ## Adding a starter recipe
 
@@ -222,7 +222,9 @@ API. Even with `off`, the client can start agents and use writable terminals.
 |-------|------------------------|
 | `off` (default) | No plugin access. Existing connections keep their ticket access. |
 | `views` | Read package versions and status, display ticket views and receive plugin updates. The owner removes command controls. |
-| `commands` | Everything in `views`, plus all ticket commands and their receipts for this client. |
+| `commands` | Everything in `views`, plus ticket commands and their receipts for this client, with the exception below. |
+
+The owner excludes views with the `review_report` feature and every command they list, even if another view lists the same command.
 
 There is no per-command allowlist. Ticket scope selects the initial target.
 It does not limit the plugin's [grants](#plugin-grants). A command can change
@@ -473,7 +475,7 @@ pipelines:
 | `min_free_disk_mib` | no | `2048` | Minimum free space in MiB on each filesystem that holds `worktrees_dir`, `logs_dir`, or `tickets_dir`. Set `0` to disable the check. Negative values are invalid. |
 | `max_concurrent_agents` | no | `3` | Maximum simultaneous worker runs. Epic supervisors use a separate pool. Zero or omission uses `3`; negative values are rejected. Reload changes the limit without stopping running agents. |
 | `max_concurrent_epic_supervisors` | no | `4` | Maximum simultaneous epic supervisors, in addition to worker capacity. Zero or omission uses `4`; negative values are rejected. Reload changes the limit without stopping running supervisors. |
-| `auto_pick_up` | no | `true` | Automatically claim eligible `todo` tickets. Set `false` to require explicit starts for new work. Explicit runs, pipeline continuations, and recovery remain possible. Reloads live; see [pickup behavior](#what-reloads-live). |
+| `auto_pick_up` | no | `true` | Automatically claim eligible `todo` tickets. With `false`, the daemon still queues explicit starts, including `todo` tickets created through the API. Pipeline continuations and recovery remain possible. Reloads live; see [pickup behavior](#what-reloads-live). |
 | `instance_name` | no | `os.Hostname()` | Identifies this daemon in the web board and when several daemons share a synced `tickets_dir`. Written to a ticket's `claimed_by` on pickup (see [multi-machine tickets](tickets.md#running-on-multiple-machines)). If the hostname is unavailable, the daemon uses `default` for claims and the board shows no machine name. Set distinct names for daemons that share a hostname. Changes require a daemon restart. |
 | `instance_color` | no | Based on `instance_name` | Color for the browser tab and desktop header. Set `indigo`, `cyan`, `amber`, `green`, `rose`, or `mauve` to override the automatic color. Changes apply on config reload. |
 | `author` | no | the OS user | The name a note written by a person is signed with: the web composer's, and a bare `kontora note`. An agent's own note is signed with `$KONTORA_AGENT` instead, and Kontora's own with `kontora` (see [notes](tickets.md#notes)). Cannot contain `·`, a newline or `**`. |
@@ -1226,7 +1228,7 @@ only succeeds or fails, so a legacy review stage cannot send work back on a
 | Waits and plugin actions | No. | `wait` and `action` nodes. |
 | Ticket `stage` field | The stage name. | The node ID. |
 | `skip` and `set-stage` | Yes. | Yes, for stopped work through the owning daemon. |
-| Annotations and Plannotator rework | Yes. | Refused. |
+| Plannotator diff review, rework and annotation | Yes. | Refused. |
 | [`running_status`](#running-in-a-custom-column) | Yes. | No. |
 | Simulation | No. | [`kontora workflow-simulate`](cli.md#kontora-workflow-simulate). |
 
@@ -1554,7 +1556,7 @@ Operator pauses stay in effect. Timeouts and unconfirmed stops of checks,
 actions or hooks still pause the ticket. Kontora does not resume a visit if the
 workflow definition changed or finalization began without a saved transition.
 
-Graphs refuse annotations and Plannotator rework, and epic supervisors cannot
+Plannotator refuses diff review and annotation for graph tickets. Epic supervisors cannot
 use graphs. Use YAML for graph authoring, not a
 legacy stage-list editor. Upgrade all CLI and daemon binaries that read the
 config or share the ticket store together before enabling graphs. Older loaders
@@ -1912,8 +1914,7 @@ preserve all failure and retry behavior.
 | `on_failure: back` | A bounded loop can return to the previous agent node. Legacy `back` has no limit; graph cycles require a loop with a positive budget. |
 
 A loop's budget counts every repeat in the execution. A timeout pauses the
-current visit instead of taking `failed`. Graphs refuse annotations and
-Plannotator rework and do not support custom running columns (`running_status`).
+current visit instead of taking `failed`. Graphs do not support Plannotator diff review, annotation, rework or custom running columns (`running_status`).
 
 ## Ticket templates
 
@@ -2560,8 +2561,8 @@ plannotator:
 | `timeout` | no | `30m` | How long a session may stay open before it is cancelled. Must not be negative. `0s` selects the default. |
 | `reviews_dir` | no | `~/.kontora/plannotator-reviews` | Where captured feedback waits for the agent that consumes it. Requires a daemon restart. |
 
-Graph annotations and Plannotator rework are deferred and refused, even when
-an open or human-review status would otherwise permit them.
+Plannotator refuses both diff review and annotation for graph tickets, even in
+`human_review` or `open`.
 
 Only one Plannotator process runs per ticket, so a review and an annotation
 cannot overlap. While a session is open the scheduler leaves the ticket alone,
@@ -3494,9 +3495,14 @@ work start. Lowering a limit does not stop running agents; new work waits until
 usage falls below the limit.
 
 Enabling `auto_pick_up` queues existing claimable `todo` tickets. Disabling it
-stops automatic starts, including tickets already queued. Explicit runs and
-pipeline continuations still start. Recovery of interrupted work and scheduled
-automations are not disabled by `auto_pick_up: false`.
+stops automatic starts, including tickets already queued for automatic pickup.
+Explicit runs and pipeline continuations still start. Recovery of interrupted work
+and scheduled automations are not disabled by `auto_pick_up: false`.
+
+Remote `kontora new` and `kontora init` count as explicit starts when they save a
+`todo` ticket. Local file writes do not. If a dependency blocks `kontora run`
+with automatic pickup off, repeat the command after the last blocker clears.
+Saved graph continuations still queue automatically.
 
 Editing `projects`, including `epic_child_pipeline`, or `default_pipeline` reloads live.
 The new defaults affect later creation and initialization, without rewriting existing

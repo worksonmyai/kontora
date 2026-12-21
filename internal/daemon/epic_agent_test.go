@@ -371,7 +371,9 @@ func TestEpicAgentRoleSurvivesFreshAndCustomResumePrompts(t *testing.T) {
 				"Do not ask about delivery.", "kontora supervisor publish",
 				"Without a recorded pull_request publication decision, keep the combined result local.",
 				"Do not push or run gh yourself.", "Kontora moves a validated complete result to human_review.",
-				"cancelled and archived children do not count",
+				"at least one child. Every child must be done, closed, or human_review.",
+				"A cancelled or archived child blocks completion, even with a disposition.",
+				"For each child, cite a commit in that head or give a disposition",
 			} {
 				assert.Contains(t, got, clause)
 			}

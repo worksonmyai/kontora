@@ -19,7 +19,6 @@ agents:
   pi:
     binary: pi
     args:
-      - -p
       - --no-session
 
 stages:

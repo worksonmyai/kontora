@@ -102,6 +102,9 @@ agents:
 Kontora reads the real agent through the `--` separator for `nono` and `op`, so
 resume support still works behind those two wrappers.
 
+For Pi, use terminal UI mode for graph nodes, epic supervisors and supervised children.
+Kontora refuses `--print`, `-p`, `--mode json` and `--mode rpc` on those launches.
+
 For OpenCode ticket stages, use `binary: opencode` and `args: ["run", "--"]`.
 Put OpenCode options before `--`. Use `failure_patterns: []` for new OpenCode
 entries so a provider error that OpenCode retries does not pause the ticket.
@@ -111,12 +114,17 @@ Kontora uses the process exit code and keeps the raw log.
 
 Top-level keys: `tickets_dir`, `secondary_tickets_dirs`, `logs_dir`, `worktrees_dir`, `attachments_dir`,
 `branch_prefix`, `branch_naming`, `editor`, `pager`, `default_agent`, `default_pipeline`,
-`max_concurrent_agents`, `max_concurrent_epic_supervisors`, `auto_pick_up`,
+`min_free_disk_mib`, `max_concurrent_agents`, `max_concurrent_epic_supervisors`, `auto_pick_up`,
 `instance_name`, `instance_color`, `author`, `tmux_session`, `statuses`, `environment`, `hooks`,
 `system_prompt`, `resume_prompt`, `annotation_prompt`, `summary_model`, `summary_effort`,
-`summary_prompt`, `web`, `pocket_id`, `agents`, `stages`, `pipelines`, `templates`, `projects`,
+`summary_prompt`, `web`, `pocket_id`, `remote_servers`, `remote_access`,
+`agents`, `stages`, `pipelines`, `templates`, `projects`,
 `automations`, `bots`, `plannotator`, `assistant`, `metrics`, `notifications`, `plugins`, `plugins_dir`.
 See `kontora skills show config 'Top-level fields'` for defaults.
+
+Configure remote boards only with explicit approval. A client board can start
+agents and use writable terminals. See `kontora skills show config 'Remote boards'`.
+Use separate token files for each direction. Never reuse the web token.
 
 `summary_prompt` sets plain-text instructions for the background final outcome
 pass. Graph pipelines can override it. Use `final_outcome: true` on a terminal
@@ -196,6 +204,12 @@ ticket-level agent replaces the agent on every step of its pipeline at runtime.
 Set a project agent only when one agent should run the whole pipeline for that
 repository.
 
+For GitHub pull request lookups, set the project's `github_repo` to `owner/repo`.
+A project key in that format supplies the default. Each repository must be unique.
+Ask before enabling `review_evidence: true`. Anyone with board access can read
+saved reports and screenshots. Collection does not require `github_repo`.
+See `kontora skills show pipelines 'Review evidence'` before choosing report outputs.
+
 ## Plugins
 
 Leave plugins disabled unless requested. Start with `kontora skills show plugins 'Choose a plugin'`.
@@ -212,6 +226,11 @@ Use only trusted source. Loading the config evaluates plugin entry points.
 - For graph actions and waits, use the config key as the prefix in `mode`.
   Bind required inputs on the node. Read `kontora skills show pipelines 'Plugin workflow inputs'`.
   Check every outcome edge. A plugin wait also needs a positive timeout and a `timeout` edge.
+- For read-only Pi tools, set `plugin_tools` on the stage and matching `bindings`
+  on each graph agent node. Only API 2 packages can supply tools.
+  Legacy steps and `rework` cannot use them.
+  Enable the web listener on loopback. Check that agent overrides still select Pi.
+  See `kontora skills show pipelines Stages` for limits and an example.
 
 ## Epic-child pipeline defaults
 
@@ -452,6 +471,9 @@ A running daemon reloads these without a restart: `agents`, `stages`,
 `notifications`, `plugins`, `instance_color`, `web.theme` and `assistant`. The `plannotator` block reloads live except for
 `plannotator.reviews_dir`. The CLI reads `editor` and `pager` on the next command.
 
+`min_free_disk_mib` reloads live. It sets the minimum free space before a ticket
+launch (default `2048` MiB). Zero disables the check. Negative values are invalid.
+
 Both concurrency limits apply to the next admission. Raising a limit lets queued
 work start. Lowering a limit does not stop running agents; new work waits until
 usage falls below the limit.
@@ -467,7 +489,13 @@ turn remains stoppable.
 These need a daemon restart: `tickets_dir`, `secondary_tickets_dirs`, `worktrees_dir`,
 `logs_dir`, `attachments_dir`, `plugins_dir`, `instance_name`, `tmux_session`, `plannotator.reviews_dir`,
 `web` except `web.theme`, and `metrics`. The daemon keeps the running values on reload.
-A change to `pocket_id` rejects the reload. Ask the operator to stop the daemon before changing it.
+
+When converting a legacy pipeline to a graph or back, keep the old definition.
+Use a new name for the other format. Reusing the name rejects the entire reload.
+
+Changes to `remote_servers`, `remote_access` or `pocket_id` reject the entire reload
+and Raw Settings save. Ask the operator to stop the daemon before editing these
+fields on disk. Restart to apply them.
 
 A running agent keeps the prompt, arguments, model, timeout, and binary it
 started with. An edit takes effect on the next stage that spawns. Changes to project

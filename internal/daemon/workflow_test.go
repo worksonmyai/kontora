@@ -1447,13 +1447,17 @@ func TestGraphResultInstructions(t *testing.T) {
 		t.Run(tc.binary, func(t *testing.T) {
 			agent := config.Agent{Binary: tc.binary}
 			inv := session.Invocation{Version: session.GraphResultVersion}
-			prompt, brief, system := graphAgentPrompts(agent, "Prompt", "Brief", inv)
+			prompt, brief, system := graphAgentPrompts(agent, "Prompt", "Brief", inv, true)
+			require.NotContains(t, prompt+brief+system, "Optional review evidence")
 			for _, part := range []string{prompt, brief, system} {
 				require.NotContains(t, part, "## Delivery outputs")
 			}
 
 			inv.AllowOutputs = true
-			prompt, brief, system = graphAgentPrompts(agent, "Prompt", "Brief", inv)
+			prompt, brief, system = graphAgentPrompts(agent, "Prompt", "Brief", inv, false)
+			require.Contains(t, prompt+brief+system, "## Delivery outputs")
+			require.NotContains(t, prompt+brief+system, "Optional review evidence")
+			prompt, brief, system = graphAgentPrompts(agent, "Prompt", "Brief", inv, true)
 			for i, part := range []string{prompt, brief, system} {
 				if i != tc.promptTarget {
 					require.NotContains(t, part, "## Delivery outputs")
@@ -1462,6 +1466,12 @@ func TestGraphResultInstructions(t *testing.T) {
 				for _, field := range []string{"commit", "pull_request", "ci", "artifacts", "documents", "issues", "pushes", "previews", "deployments", "releases"} {
 					require.Contains(t, part, "outputs."+field)
 				}
+				require.Contains(t, part, "kind: review")
+				require.Contains(t, part, "only local .md or .markdown document")
+				require.Contains(t, part, "media_type: image/png")
+				require.Contains(t, part, "Anyone with board access")
+				require.Contains(t, part, "64 KiB of UTF-8 Markdown, four PNGs of up to 16,777,216 pixels each, 8 MiB total")
+				require.Contains(t, part, "Do not create a review report unless the task calls for one")
 				require.Contains(t, part, "Reuse verified results without repeating those writes")
 				require.Contains(t, part, "cannot publish anything or release a workflow wait")
 			}

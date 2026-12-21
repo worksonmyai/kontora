@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/worksonmyai/kontora/internal/config"
 )
 
 const validSetupConfig = `tickets_dir: ~/.kontora/tickets
@@ -24,6 +28,34 @@ pipelines:
       on_success: human_review
       on_failure: pause
 `
+
+func TestDocumentedTopLevelConfigKeys(t *testing.T) {
+	var want []string
+	for field := range reflect.TypeFor[config.Config]().Fields() {
+		key, _, _ := strings.Cut(field.Tag.Get("yaml"), ",")
+		if field.IsExported() && key != "-" {
+			want = append(want, key)
+		}
+	}
+
+	_, list, ok := strings.Cut(agentSetupPrompt, "Top-level keys: ")
+	require.True(t, ok)
+	list, _, ok = strings.Cut(list, ".\n")
+	require.True(t, ok)
+	keys := strings.FieldsFunc(list, func(r rune) bool { return strings.ContainsRune("`, \n", r) })
+	assert.ElementsMatch(t, want, keys, "setup --agent")
+
+	var buf bytes.Buffer
+	require.NoError(t, Skills(&buf, []string{"show", "config", "Top-level fields"}))
+	var fields []string
+	for line := range strings.Lines(buf.String()) {
+		if strings.HasPrefix(line, "| `") {
+			cell, _, _ := strings.Cut(line[2:], "|")
+			fields = append(fields, strings.Split(strings.Trim(cell, " `"), "`, `")...)
+		}
+	}
+	assert.ElementsMatch(t, want, fields, "skills show config 'Top-level fields'")
+}
 
 func TestWriteAgentSetupPrompt(t *testing.T) {
 	cases := []struct {

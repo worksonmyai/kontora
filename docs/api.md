@@ -29,7 +29,7 @@ When the web server is enabled, the following endpoints are exposed:
 |----------|-------------|
 | `GET /` | Static dashboard UI. |
 | `GET /api/tickets` | List all board tickets (JSON). `?all=true` adds the ones whose status has no board column: archived, legacy `closed`, and any foreign status. |
-| `POST /api/tickets` | Create a new ticket (JSON body: `title`, `path`, optional `pipeline`, `agent`, `status`, `body`, `branch`, `base_branch`, `scheduled_at`, `kind`, `parent`, `notify`, `notify_channels`). The notify fields are arrays; an absent `notify` inherits project then global status defaults for ordinary tickets, while `[]` stores persistent Off. Unknown statuses or channels return 400. A `scheduled_at` creates the ticket `open` and cannot be combined with another status; one that is malformed or already past answers 400. |
+| `POST /api/tickets` | Create a new ticket (JSON body: `title`, `path`, optional `pipeline`, `agent`, `status`, `body`, `branch`, `base_branch`, `scheduled_at`, `kind`, `parent`, `notify`, `notify_channels`). The daemon queues dependency-ready `todo` tickets even with `auto_pick_up: false`. The notify fields are arrays; an absent `notify` inherits project then global status defaults for ordinary tickets, while `[]` stores persistent Off. Unknown statuses or channels return 400. A `scheduled_at` creates the ticket `open` and cannot be combined with another status; one that is malformed or already past answers 400. |
 | `GET /api/tickets/{id}` | Get [ticket details](#ticket-detail-views) as JSON. The reserved `archived` path lists Archive rows. |
 | `GET /api/ticket/{id}` | Get one primary ticket, including a ticket with the ID `archived`. |
 | `POST /api/bootstrap` | Read the first board windows and global activity counts for the applied config revision. See [Board startup](#board-startup). |
@@ -84,7 +84,7 @@ When the web server is enabled, the following endpoints are exposed:
 | `POST /api/tickets/{id}/summary` | Set the ticket's `summary` field (`{"text": "..."}` body). |
 | `GET /api/tickets/{id}/changes` | Commits and changed files on the ticket's branch relative to its `base_branch`, or the repo's default branch when unset. Empty payload when the ticket has no branch or the branch was deleted. With `?view=opening`, the response also includes `id`, `path` and the original `base_branch`. The board checks these fields and `branch` against the ticket it opens in parallel. Archived tickets return 204 for this view. |
 | `GET /api/tickets/{id}/chain` | The dependency chain through the ticket: everything it transitively waits on, itself, and everything that transitively waits on it. |
-| `POST /api/tickets/{id}/init` | Initialize a ticket or save run settings on an initialized `open` ticket (`path`, optional `pipeline`, `agent`, `branch`, `status`, `notify`, `notify_channels`). `status` is `todo` by default; `open` leaves the ticket a draft and keeps its `scheduled_at` if set. For an `open` graph ticket moved during a run, confirm the prior invocation stopped and clear it before saving. Refuse if the stop is unconfirmed. Omitted `notify` preserves a saved choice or resolves project then global defaults when unset; `[]` stores Off. Defaults use the final requested path. See [notifications](tickets.md#notifications). |
+| `POST /api/tickets/{id}/init` | Initialize a ticket or save run settings on an initialized `open` ticket (`path`, optional `pipeline`, `agent`, `branch`, `status`, `notify`, `notify_channels`). `path` is required even for epics. For ordinary tickets, `status` defaults to `todo` and the daemon queues dependency-ready work even with `auto_pick_up: false`. `open` leaves the ticket a draft and keeps its `scheduled_at` if set. For an `open` graph ticket moved during a run, confirm the prior invocation stopped and clear it before saving. Refuse if the stop is unconfirmed. Omitted `notify` preserves a saved choice or resolves project then global defaults when unset; `[]` stores Off. Defaults use the final requested path. See [notifications](tickets.md#notifications). |
 | `POST /api/tickets/{id}/dep` | Make the ticket wait on another one (`{"related": ["<id>"]}` body, exactly one id). |
 | `POST /api/tickets/{id}/undep` | Drop a dependency edge (`{"related": ["<id>"]}` body, exactly one id). |
 | `POST /api/tickets/{id}/link` | Relate the ticket to each id in `{"related": [...]}`, on both sides. |
@@ -937,6 +937,8 @@ The catalog includes `protocol: 1`, `operations`, `features`, `packages`
 (`name`, `version`, `status`), `board`, `revision`, `views` and `commands`.
 Offer commands only if `operations` includes `run` and `requests`.
 With `commands` access, `?ticket=ID` also returns `target_revision`.
+The owner excludes views with the `review_report` feature and every command
+listed by those views, even if another view lists the same command.
 The owner omits settings forms, grants, logs and raw errors. An incompatible
 catalog disables plugins only for that server.
 
@@ -1227,7 +1229,7 @@ Ordinary graph retry repeats the same executable identity with a fresh physical
 invocation, preserving execution ID, visit ID and loop counts. Retry at an `end`
 node is refused. Use `set-stage` to select an executable node in the current
 execution, or `workflow-restart` to start at entry with a fresh execution.
-Graph annotations and Plannotator rework are refused.
+Plannotator refuses both diff review and annotation for graph tickets.
 
 `POST /api/tickets/{id}/set-stage` takes an executable node ID in `stage`.
 It preserves status, attempt, schedule, worktree, and run history. Only selecting
@@ -1522,8 +1524,10 @@ Creation never starts an agent. A passive epic can store agent and branch settin
 but has no pipeline, worktree or run history. Their status summarizes children, and their brief stays
 editable in every status. Epics cannot nest.
 
-`POST /api/tickets/{id}/run` explicitly activates a passive epic. Initialization
-with explicit `{"status":"todo"}` also activates it; omit pipeline and stage.
+`POST /api/tickets/{id}/run` explicitly activates a passive epic. To activate it
+through `POST /api/tickets/{id}/init`, supply the daemon-host path and explicit
+`todo` status, for example `{"path":"/srv/projects/myrepo","status":"todo"}`.
+Omit pipeline and stage.
 Activation writes `epic_execution: "agent"`, resolves the supervisor agent and
 queues the epic. The epic and every child must use the same Git repository.
 Linked worktrees and symlink paths to that repository are allowed. Passive epics
@@ -2077,7 +2081,9 @@ Relations ride both ticket payloads as arrays of `{id, title, status}`. `GET /ap
 
 A `children` entry carries more than the other relation arrays, so a sub-ticket row renders without another request: `stage`, `stage_index` and `stage_count` for the child's position in its own pipeline, and `started_at` and `completed_at` for its wall time. `stage_index` is 1-based and absent when the child's stage is not in its pipeline. The timestamps bound the child's whole run, first pickup to last exit, rather than the current stage. `execution_active` identifies default and custom-active children; `completed_at` is absent while the child is active.
 
-Both ticket payloads carry `project`, the configured project whose path is the ticket's, and the derived readiness: `ready` when no dependency holds the ticket back, and `blockers` naming the dependency ids that do when one does. Neither is stored; see [dependency-aware scheduling](tickets.md#dependency-aware-scheduling). `POST /api/tickets/{id}/run` answers with the ticket, so a caller can see from `blockers` whether the ticket it just moved to `todo` will actually be picked up.
+Both ticket payloads include `project`, the configured project that matches the ticket's path. Kontora derives `ready` and `blockers` on each read. `ready` is true when no dependency blocks the ticket. `blockers` lists the IDs of unresolved dependencies. See [dependency-aware scheduling](tickets.md#dependency-aware-scheduling).
+
+`POST /api/tickets/{id}/run` returns the ticket. If `blockers` is nonempty, the ticket stays in `todo` outside the queue. With `auto_pick_up: false`, repeat the run request after the last blocker clears.
 
 The four relation endpoints take the same body, `{"related": [...]}`, and answer with the changed ticket. They return 400 for an empty list, an empty id, or more than one id on the two dependency verbs; 404 for an id no ticket answers; and 409 when the ticket is related to itself or when a dependency would close a cycle, with the cycle named in the error. A rejected call writes no file. Repeating a call that has nothing left to do returns 200 and writes nothing.
 

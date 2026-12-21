@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 )
 
@@ -12,6 +13,19 @@ const (
 	GettingStartedURL = docsBaseURL + "/getting-started/"
 	CLIReferenceURL   = docsBaseURL + "/cli/"
 )
+
+var pluginHelpGroups = []struct {
+	title, guide string
+	commands     []string
+}{
+	{"Develop and test locally", "Build an API 2 package", []string{"new", "schema", "check", "describe", "lint", "test", "dev", "diff", "call"}},
+	{"Inspect and reload the daemon", "Validate and enable", []string{"list", "catalog", "inspect", "permissions", "logs", "reload"}},
+	{"Run commands", "Run a command", []string{"run", "request"}},
+	{"Diagnose attempts", "Inspect plugin attempts", []string{"history", "failures", "trace", "explain"}},
+	{"Recover deliveries", "Recover event delivery", []string{"deliveries", "redeliver", "resolve-delivery"}},
+	{"Manage local packages", "Manage installed packages", []string{"pack", "verify", "install", "installed", "dependencies", "disable", "uninstall", "export", "import", "rollback"}},
+	{"Manage offline state", "Preview a package and migrate state", []string{"state"}},
+}
 
 // LookupCommand finds a verb in the command table. A two-word name such as
 // "config edit" names a subcommand.
@@ -35,6 +49,10 @@ func LookupCommand(name string) (Command, bool) {
 
 // WriteCommandHelp prints usage without constructing the command's runtime parser.
 func WriteCommandHelp(w io.Writer, name string) bool {
+	switch name {
+	case "plugin state inspect", "plugin state migrate":
+		name = "plugin state"
+	}
 	cmd, ok := LookupCommand(name)
 	if !ok {
 		return false
@@ -47,7 +65,11 @@ func WriteCommandHelp(w io.Writer, name string) bool {
 				continue
 			}
 			if f.TakesValue() {
-				fs.String(alias, "", f.Desc+" (`"+f.Value+"`)")
+				desc := f.Desc
+				if len(f.Choices) > 0 {
+					desc += ": " + strings.Join(f.Choices, ", ")
+				}
+				fs.String(alias, "", desc+" (`"+f.Value+"`)")
 			} else {
 				fs.Bool(alias, false, f.Desc)
 			}
@@ -87,7 +109,16 @@ func WriteUsage(fs *flag.FlagSet) {
 		synopsis = append(synopsis, cmd.Args)
 	}
 	fmt.Fprintf(w, "Usage: %s\n\n%s\n", strings.Join(synopsis, " "), cmd.Desc)
-	if len(cmd.Subcommands) > 0 {
+	if name == "plugin" {
+		fmt.Fprintln(w, "\nUse kontora help plugin COMMAND for flags and the matching guide.")
+		for _, group := range pluginHelpGroups {
+			fmt.Fprintf(w, "\n%s:\n", group.title)
+			for _, child := range group.commands {
+				sub, _ := LookupCommand("plugin " + child)
+				fmt.Fprintf(w, "  %-16s %s\n", child, sub.Desc)
+			}
+		}
+	} else if len(cmd.Subcommands) > 0 {
 		fmt.Fprintf(w, "\nCommands:\n")
 		for _, sub := range cmd.Subcommands {
 			fmt.Fprintf(w, "  %-10s %s\n", sub.Name, sub.Desc)
@@ -98,8 +129,15 @@ func WriteUsage(fs *flag.FlagSet) {
 		fs.PrintDefaults()
 	}
 	switch name {
+	case "new":
+		fmt.Fprintln(w, "\nUse --status open for a draft. Ordinary unscheduled tickets default to todo and can start immediately.")
+		fmt.Fprintln(w, "With --template ID, omit TITLE. Templates and epics default to open.")
+	case "init":
+		fmt.Fprintln(w, "\nFor ordinary tickets, local init asks for status. Remote init defaults to todo and clears any schedule. Use --status open to keep a draft.")
 	case "plugin", "plugin new", "plugin check", "plugin describe", "plugin schema", "plugin test":
 		fmt.Fprintln(w, "\nOffline example: kontora skills show plugins 'Test a workflow action'")
+	case "plugin install", "plugin installed", "plugin dependencies", "plugin disable", "plugin uninstall", "plugin export", "plugin import", "plugin rollback", "plugin state":
+		fmt.Fprintln(w, "\nLocal operation only. Kontora refuses this command when KONTORA_URL is set.")
 	case "plugin call":
 		fmt.Fprintln(w, "\nUse package:PATH for a single API 2 file. For commands and views, use plugin test instead.")
 		fmt.Fprintln(w, "Fixtures: kontora skills show plugins 'Test a callback offline'")
@@ -114,7 +152,7 @@ func WriteUsage(fs *flag.FlagSet) {
 		refuseOwnTicket = true
 	case "release":
 		fmt.Fprintln(w, "\nA stage agent cannot release its own wait or publish deployment receipts.")
-	case "archive", "plugin run", "plugin redeliver", "plugin resolve-delivery":
+	case "archive", "plugin run", "plugin redeliver", "plugin resolve-delivery", "plugin install", "plugin disable", "plugin uninstall", "plugin export", "plugin import":
 		fmt.Fprintln(w, "\nThis command is not available to stage agents.")
 	}
 	if refuseOwnTicket {
@@ -125,6 +163,14 @@ func WriteUsage(fs *flag.FlagSet) {
 func WriteUsageFooter(w io.Writer, name string) {
 	verb, sub, _ := strings.Cut(name, " ")
 	section := verb
+	if verb == "plugin" && sub != "" {
+		for _, group := range pluginHelpGroups {
+			if slices.Contains(group.commands, sub) {
+				fmt.Fprintf(w, "\nGuide: kontora skills show plugins '%s'\n", group.guide)
+				break
+			}
+		}
+	}
 	if verb == "automation" {
 		section = name
 	}
@@ -147,7 +193,7 @@ func commandDocsURL(verb, sub string) string {
 		return docsBaseURL + "/automations/"
 	case "plugin":
 		switch sub {
-		case "new", "check", "call", "describe", "schema", "test":
+		case "new", "check", "call", "describe", "schema", "test", "dev", "lint", "diff":
 			return docsBaseURL + "/plugin-development/"
 		default:
 			return docsBaseURL + "/plugins/"

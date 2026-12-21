@@ -35,7 +35,7 @@ See [Shell completions](configuration.md#shell-completions) for ticket ID sugges
 | `TICKETS_DIR` | the same commands | Compatibility alias for the standalone `ticket` CLI. Read only when `KONTORA_TICKETS_DIR` is unset or blank. |
 | `KONTORA_AGENT` | `kontora note` | The configured name of the agent the run belongs to. The daemon exports it to the agents it spawns, so an agent's own note is signed with the name it runs as. `--author` outranks it. |
 | `KONTORA_STAGE` | agents and hooks | The stage the run belongs to. |
-| `KONTORA_TICKET_ID` | stage agents and lifecycle commands | Current ticket; blocks `done`, `cancel`, `move`, `pause`, `retry`, `skip`, `set-stage`, `schedule`, `workflow-restart`, and `release` on that ticket. Stage agents also cannot run `archive`, `plugin run`, `plugin redeliver`, `plugin resolve-delivery` or publish deployment receipts with `release`. |
+| `KONTORA_TICKET_ID` | stage agents and lifecycle commands | Current ticket; blocks `done`, `cancel`, `move`, `pause`, `retry`, `skip`, `set-stage`, `schedule`, `workflow-restart`, and `release` on that ticket. Stage agents also cannot run `archive`, `plugin run`, `plugin redeliver`, `plugin resolve-delivery` or the [restricted plugin store commands](#kontora-plugin). They cannot publish deployment receipts with `release`. |
 | `KONTORA_RESULT_VERSION` | `result`, `wait` | Bound protocol: `1` for legacy supervised runs, `2` for graph agents, `3` for wake-enabled graph agents. |
 | `KONTORA_WAKE_MAX` | `result`, `wait` | Captured positive wake allowance for version 3. |
 | `KONTORA_CHECK_TIMEOUT` | `result`, `wait` | Captured positive probe timeout as a Go duration for version 3. |
@@ -205,7 +205,9 @@ Creates a ticket and prints its ID. Locally, omitting `--path` with `--parent EP
 | `--file ID=PATH` | Attach a local file to a template `file` input. See [attached files](#attached-files). |
 | `--quiet` | Print only the new ticket ID. |
 
-The ticket file is written once, complete. A ticket created with `--status open` is therefore never visible as `todo`, so a daemon with `auto_pick_up: true` watching the directory cannot claim it before you finish editing it. `--status open` also skips the repository check creation normally runs, because an open ticket is not ready to run.
+Use `--status open` to save a draft. Kontora writes the ticket once, so the daemon never sees it as `todo`. Draft creation also skips the repository check.
+
+Local `new` without a template writes a file and relies on automatic pickup. Remote `new` and `new --template` create tickets through the daemon. The daemon queues a dependency-ready `todo` ticket even with `auto_pick_up: false`.
 
 For ordinary tickets, an explicit `--pipeline` wins. Otherwise Kontora uses the
 matching project's `epic_child_pipeline` for a child of any actual epic, passive or
@@ -386,15 +388,15 @@ Local delete refuses if a launch is still reserved or the running daemon may sti
 
 ### `kontora init TICKET_ID [flags]`
 
-Marks an existing ticket file `kontora: true` so the daemon will run it. Without flags it prompts for the missing fields; naming them makes the command non-interactive, which is what a script or a coding agent needs.
+Marks an existing ticket `kontora: true`. For ordinary tickets, local `init` can prompt for a pipeline and status. Specify both in scripts. Remote `init` never prompts.
 
 | Flag | Description |
 |------|-------------|
-| `--path PATH` | Repository path. Required when the frontmatter has none. |
+| `--path PATH` | Repository path. Required locally if the ticket has none. Remote `init` always requires a path on the daemon host, including for epics. |
 | `--pipeline NAME` | Pipeline to run, or `none` for a standalone ticket. |
 | `--agent NAME` | Agent to use, or `none` to skip the project default. |
 | `--stage NAME` | Starting legacy stage. Graphs must start at their configured entry node; arbitrary starting nodes are refused. |
-| `--status STATUS` | `open` or `todo`. Defaults to asking. |
+| `--status STATUS` | `open` or `todo`. For ordinary tickets, local `init` asks and remote `init` defaults to `todo`. Pass `--status open` to keep a draft. |
 
 For ordinary tickets, pipeline precedence is explicit request, stored nonempty
 pipeline, project `epic_child_pipeline` for an actual epic child, project `pipeline`,
@@ -414,13 +416,13 @@ saved execution or schedule state. See [Migrate a pipeline safely](workflow-migr
 
 For an epic, explicit `--status todo` activates a supervisor. The epic's project must set `epic_child_pipeline`, and every child must use the epic's repository. Omit `--pipeline` and `--stage`; use `--agent` to select the supervisor. Passive epic initialization without explicit `--status todo` is refused. Starting an epic through local `init` requires a running daemon, so it queues the supervisor even with `auto_pick_up: false`.
 
-For ordinary tickets in remote mode, `--pipeline` and `--path` are both required, because the pickers cannot run over HTTP. Remote `init` rejects `--stage` and starts at the legacy pipeline's first stage or the graph's entry. Initializing a [scheduled](tickets.md#scheduled-pickup) ticket with `--status todo` queues it now and drops the timestamp; `--status open` keeps it.
+Remote `init` requires `--pipeline` for ordinary tickets and rejects `--stage`. For a new pipeline, execution starts at the first legacy stage or the graph's entry. Remote `init` queues dependency-ready `todo` tickets even with `auto_pick_up: false`. Local `init` on an ordinary ticket relies on automatic pickup. Initializing a [scheduled](tickets.md#scheduled-pickup) ticket as `todo` drops the timestamp; `--status open` keeps it.
 
 ## Lifecycle
 
 ### `kontora run TICKET_ID`
 
-Enqueues an `open` or `todo` ticket. Requires a running daemon; see [local daemon connections](#local-daemon-connections). If any dependencies are not closed, the command lists the blockers and the daemon waits for them to close. See [dependency-aware scheduling](tickets.md#dependency-aware-scheduling).
+Requests a run for an `open` or `todo` ticket. Requires a running daemon; see [local daemon connections](#local-daemon-connections). If a dependency blocks the ticket, `run` lists the blockers and leaves the ticket in `todo` outside the queue. With `auto_pick_up: false`, run `kontora run TICKET_ID` again after the last blocker clears. See [dependency-aware scheduling](tickets.md#dependency-aware-scheduling).
 
 If you moved a running graph ticket to `open`, `run` first checks that the
 previous invocation stopped and clears it, as `retry` does. If the daemon cannot
@@ -453,7 +455,7 @@ Sets or clears the time the daemon moves an `open` ticket to `todo`. Requires a 
 
 Exactly one of the three is required. An explicit empty `--at` or `--after` is an error. Scheduling a `todo` ticket returns it to `open` and drops it from the ready queue; the timestamp is what puts it back. Setting a schedule is refused on a running, closed or archived ticket, and while a Plannotator session or a pending annotation owns the ticket. `--clear` is refused only while the ticket is running, so a timestamp left behind anywhere can be removed without editing the file.
 
-`kontora run` on a scheduled ticket clears the timestamp and queues it now, in one write.
+`kontora run` clears the timestamp and sets `todo` in one write. The daemon queues the ticket only if its dependencies allow it.
 
 ### `kontora pause TICKET_ID`
 
@@ -560,7 +562,7 @@ If the daemon is too old for `--from`, the CLI reports that an upgrade is needed
 It does not restart at entry.
 
 To select a node without resetting the execution, use [`set-stage`](#kontora-set-stage-ticket_id-stage_or_node).
-Graph annotations and Plannotator rework are deferred and refused. Upgrade all
+Plannotator refuses both diff review and annotation for graph tickets. Upgrade all
 CLI and daemon binaries sharing config or tickets together. Recovery
 does not promise exactly-once shell or hook effects, host-power-loss durability,
 or containment of arbitrary detached processes.
@@ -1106,8 +1108,9 @@ Use `kontora automation attach REF --run N` to select an exact run or use a conf
 
 ### `kontora review TICKET_ID` / `kontora annotate TICKET_ID`
 
-For graph tickets, `annotate` is refused. `review` can show the diff, but feedback cannot start automatic rework.
-For eligible tickets, open the diff or markdown in [Plannotator](https://plannotator.ai). The daemon spawns the binary, so in remote mode the window opens on the daemon host, not on the caller's screen. `review` needs the ticket to be in `human_review`.
+Kontora refuses both [Plannotator](https://plannotator.ai) commands for graph tickets. Use `kontora changes TICKET_ID` to inspect committed changes instead.
+
+For other tickets, `review` opens the diff in `human_review` and `annotate` opens the ticket markdown in `open`. The window opens on the daemon host, even in remote mode.
 
 ## Supervised results
 
@@ -1673,7 +1676,9 @@ Pass `--run-plugin-doctor` only if you trust the config and its scripts. The fla
 
 ### `kontora plugin`
 
-For new extensions, start with the [API 2 guide](plugin-development.md#choose-an-extension).
+Start with the [Lua plugin guide](plugin-guide.md). Run `kontora plugin -h` to browse commands by task. For one command, try `kontora help plugin new` or `kontora skills show cli 'kontora plugin new'`.
+
+With `KONTORA_URL` set, the CLI rejects `plugin state` and the local store commands: `install`, `installed`, `dependencies`, `disable`, `uninstall`, `export`, `import` and `rollback`. Run them on the store host with `KONTORA_URL` unset. Stage agents cannot use `install`, `disable`, `uninstall`, `export` or `import`, even locally.
 Use `plugin test` to execute Lua offline and `workflow-simulate` to check graph routing separately.
 
 | Command | What it does |
@@ -1875,13 +1880,13 @@ Prints the version.
 
 ## Remote mode
 
-Setting `--url` or `KONTORA_URL` points every client command at a daemon over HTTP instead of the local files. See [Remote access](remote.md) for daemon-side setup.
+Setting `--url` or `KONTORA_URL` points supported client commands at a daemon over HTTP instead of the local files. See [Remote access](remote.md) for daemon-side setup.
 
 The HTTPS board hostname in native Pocket ID mode is for browsers. A daemon
 bearer token does not authenticate CLI requests there. Use the
 [local daemon connection](#local-daemon-connections) instead.
 
-Supported: `ls`, `view`, `new`, `init`, `update`, `delete`, `run`, `schedule`, `pause`, `retry`, `workflow-restart`, `release`, `cancel`, `done`, `move`, `skip`, `set-stage`, `note`, `summary`, `dep`, `undep`, `link`, `unlink`, `logs`, `activity`, `changes`, `stats`, all `ticket` and `automation` children, `review`, `annotate`, `config`, `attach` and [daemon plugin commands](#daemon-plugin-commands), including `plugin list` and `plugin reload`. Other `plugin` commands run locally.
+Supported: `ls`, `view`, `new`, `init`, `update`, `delete`, `run`, `schedule`, `pause`, `retry`, `workflow-restart`, `release`, `cancel`, `done`, `move`, `skip`, `set-stage`, `note`, `summary`, `dep`, `undep`, `link`, `unlink`, `logs`, `activity`, `changes`, `stats`, all `ticket`, `template` and `automation` subcommands, `review`, `annotate`, `config`, `attach` and [daemon plugin commands](#daemon-plugin-commands), including `plugin list` and `plugin reload`. With `KONTORA_URL` set, the CLI rejects [plugin state and store commands](#kontora-plugin). Other `plugin` commands run locally.
 
 Rejected, because they act on local files: `edit`, `search`, `archive`, `estimate-compaction`, `sessions`, `doctor`, `start`, `setup`.
 

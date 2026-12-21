@@ -3,10 +3,48 @@ package cli
 import (
 	"bytes"
 	"flag"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 )
+
+func TestPluginHelpAndSkills(t *testing.T) {
+	var menu, headings bytes.Buffer
+	assert.True(t, WriteCommandHelp(&menu, "plugin"))
+	assert.NoError(t, Skills(&headings, []string{"list", "cli"}))
+	var grouped, registered []string
+	for _, group := range pluginHelpGroups {
+		grouped = append(grouped, group.commands...)
+		assert.Contains(t, menu.String(), group.title+":")
+		var guide bytes.Buffer
+		assert.NoError(t, Skills(&guide, []string{"show", "plugins", group.guide}))
+	}
+	plugin, _ := LookupCommand("plugin")
+	for _, child := range plugin.Subcommands {
+		registered = append(registered, child.Name)
+		name := "kontora plugin " + child.Name
+		assert.Contains(t, headings.String(), "\n"+name+"\n")
+		var section bytes.Buffer
+		assert.NoError(t, Skills(&section, []string{"show", "cli", name}))
+		assert.Contains(t, section.String(), "Usage: "+name)
+		assert.Contains(t, section.String(), child.Desc)
+		for _, f := range child.AllFlags() {
+			assert.Contains(t, section.String(), "\n  -"+f.Name)
+		}
+	}
+	assert.ElementsMatch(t, registered, grouped)
+	for name, want := range map[string]string{
+		"plugin state inspect": "inspect DIR",
+		"plugin state migrate": "migrate DIR",
+		"plugin new":           strings.Join(PluginTemplates, ", "),
+		"plugin install":       "not available to stage agents",
+	} {
+		var out bytes.Buffer
+		assert.True(t, WriteCommandHelp(&out, name))
+		assert.Contains(t, out.String(), want)
+	}
+}
 
 func TestWriteUsage(t *testing.T) {
 	cases := []struct {
@@ -35,7 +73,7 @@ func TestWriteUsage(t *testing.T) {
 		},
 		{
 			name: "new",
-			want: []string{"Usage: kontora new [flags] TITLE\n", "\nDocs: https://worksonmyai.github.io/kontora/tickets/\n"},
+			want: []string{"Usage: kontora new [flags] TITLE\n", "--status open", "default to todo", "omit TITLE", "\nDocs: https://worksonmyai.github.io/kontora/tickets/\n"},
 		},
 		{
 			name: "release",
@@ -55,6 +93,10 @@ func TestWriteUsage(t *testing.T) {
 				"Usage: kontora config get [flags] KEY\n\nRead one running setting\n",
 				"\nReference: kontora skills show cli \"kontora config\"\nDocs: https://worksonmyai.github.io/kontora/configuration/\n",
 			},
+		},
+		{
+			name: "init",
+			want: []string{"Remote init defaults to todo", "--status open"},
 		},
 		{
 			name: "plugin test",

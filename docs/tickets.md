@@ -130,7 +130,7 @@ Set these fields when creating a ticket, manually or with `kontora new`. Both `k
 
 `deps`, `links` and `parent` name other tickets. On the **Ticket** tab, **Depends on** shows what the ticket is waiting for and how many direct dependencies are done. **Related** shows `links`, and **Unblocks** shows the derived `blocks`. Select a known ticket to open it. On desktop the parent appears in the breadcrumb between **Board** and the open ticket’s ID.
 
-`deps` and `links` are written by [`kontora dep`, `kontora undep`, `kontora link` and `kontora unlink`](cli.md#relations). `parent` is written by `kontora new` with a parent flag, by the epic page, or by hand. Only `deps` controls scheduling, through [dependency-aware scheduling](#dependency-aware-scheduling). `parent` supplies epic context and can select a creation or initialization default; it does not set execution order.
+`deps` and `links` are written by [`kontora dep`, `kontora undep`, `kontora link` and `kontora unlink`](cli.md#relations). Set `parent` with `kontora new --parent`, `kontora ticket reparent` or the epic page. Clear it with `kontora ticket unparent`. Only `deps` controls scheduling, through [dependency-aware scheduling](#dependency-aware-scheduling). `parent` supplies epic context and can select a creation or initialization default; it does not set execution order.
 
 ```yaml
 deps: [kon-a1b2]
@@ -166,7 +166,16 @@ kontora new --kind epic --status open "Add authentication"
 kontora new --parent EPIC_ID --status open "Implement the login API"
 ```
 
-Replace `EPIC_ID` with the ID printed by the first command. To file an existing ticket under an epic, use `POST /api/tickets/{id}/parent`. Both child creation and reparenting require an existing epic. Epics do not nest: setting `parent` on a ticket whose `kind` is `epic` is refused.
+Replace `EPIC_ID` with the ID printed by the first command. In remote mode, add `--path` with the repository path on the daemon host to both commands.
+
+To move an existing ticket into an epic or remove it, use the daemon and full IDs:
+
+```bash
+kontora ticket reparent --source primary TICKET_ID EPIC_ID
+kontora ticket unparent --source primary --expected-parent EPIC_ID TICKET_ID
+```
+
+`unparent` refuses to clear a different parent. Both child creation and reparenting require an existing epic. Epics cannot nest.
 
 An ordinary child of any actual epic can use the matching project's
 `epic_child_pipeline`. This applies under passive and agent epics, independently of
@@ -202,7 +211,7 @@ The daemon rewrites a passive epic's status whenever its children change. Archiv
 
 A passive epic's brief stays editable in every status. Manual status changes, pause, retry, skip and schedule are refused. Archiving stops status derivation; restoring resumes it.
 
-Open the epic from the Board sidebar and select **start epic**, or select **Start epic…** on its ticket page. Submit the setup form with **Start epic**. From the CLI, use `kontora run EPIC_ID` or `kontora init EPIC_ID --status todo`. Activation writes `epic_execution: agent` and queues the epic. Creating an epic, editing its brief or changing its children does not activate it. The epic and every child must name the same Git repository. Linked worktrees and symlink paths to that repository are allowed. Passive epics can group different repositories until activation.
+Open the epic from the Board sidebar and select **start epic**, or select **Start epic…** on its ticket page. Submit the setup form with **Start epic**. From the CLI, use `kontora run EPIC_ID` or `kontora init EPIC_ID --status todo`. Remote `init` also requires `--path` with the repository path on the daemon host. Activation writes `epic_execution: agent` and queues the epic. Creating an epic, editing its brief or changing its children does not activate it. The epic and every child must name the same Git repository. Linked worktrees and symlink paths to that repository are allowed. Passive epics can group different repositories until activation.
 
 Before activation, set `epic_child_pipeline` on the epic's project. Choose a
 pipeline that commits locally without publishing. Activation and the epic's Run
@@ -448,7 +457,7 @@ There is no reset-to-default action in the dashboard. Remove the stored `notify`
 The footer sets when the ticket starts:
 
 - **Draft** saves an Open ticket without running it. On the desktop ticket page, select **Run…** to review the saved settings, then select **Run**, or **Queue** if a dependency blocks it. Imported and scheduled tickets open the setup form instead; submit it with **Set up and run**.
-- **Queue** moves the ticket to Todo and requests pickup, even when automatic pickup is off. A queued ticket does not have a running agent yet.
+- **Queue** moves the ticket to Todo and requests pickup, even when automatic pickup is off. If a dependency blocks pickup and automatic pickup is off, request a run again when the ticket is ready.
 - **Schedule** keeps the ticket Open until a time. Pick a preset, or type a date and time or a delay such as `24h`. Choosing **Draft** or **Queue** again clears the time.
 
 Press ⌘Enter or Ctrl+Enter to submit from anywhere in the dialog.
@@ -681,7 +690,7 @@ The daemon rebuilds its wake-ups from the ticket files at startup, so a schedule
 
 A promotion is deferred, not lost, while a run or a Plannotator session owns the ticket; it happens once that ends. A value the RFC 3339 parser rejects is left alone and shown as it stands, so a hand-edited typo leaves the ticket open rather than starting it at an instant nobody asked for.
 
-`kontora run` on a scheduled ticket removes the timestamp and sets `status: todo` in the same save, and queues the ticket even with `auto_pick_up: false`. Every other lifecycle move off `open` drops the timestamp too: `retry`, `skip`, `move`, an `init` that queues the ticket, and parking the ticket for an [annotation run](configuration.md#plannotator). Each of them has already answered the question the schedule was asking. An uploaded `.md` file loses any `scheduled_at` it carries, for the same reason the upload is clamped to `open`: it arrives as a draft, not as a run request.
+`kontora run` on a scheduled ticket removes the timestamp and sets `status: todo` in the same save. The daemon queues a dependency-ready ticket even with `auto_pick_up: false`. Every other lifecycle move off `open` drops the timestamp too: `retry`, `skip`, `move`, an `init` that queues the ticket, and parking the ticket for an [annotation run](configuration.md#plannotator). Each of them has already answered the question the schedule was asking. An uploaded `.md` file loses any `scheduled_at` it carries, for the same reason the upload is clamped to `open`: it arrives as a draft, not as a run request.
 
 #### Automations
 
@@ -888,7 +897,7 @@ confirm with **Restart from NODE**. The daemon refuses the restart while a
 wait, continuation, claim or recovery record still owns the execution. If the
 ticket or config changes after the preview, request a new preview before confirming.
 
-Graph annotations and Plannotator rework are deferred and refused. Upgrade all
+Plannotator refuses both diff review and annotation for graph tickets. Upgrade all
 clients and daemons sharing config or ticket storage together.
 Neither recovery nor restart guarantees exactly-once
 shell effects or containment of arbitrary detached processes.
@@ -1050,7 +1059,8 @@ Readiness is derived on every read. It is not a status and is not written to any
 
 The queue reacts to the whole store, not just to edits of the waiting ticket:
 
-- Closing a dependency queues every ready ticket that waited on it, with no further edit to their files. This includes changes in configured secondary folders.
+- With `auto_pick_up: true`, closing the last dependency queues the waiting ticket. This includes changes in configured secondary folders.
+- With `auto_pick_up: false`, a blocked `kontora run` does not reserve a place in the queue. Run `kontora run TICKET_ID` again after the last blocker clears. Saved graph continuations still queue automatically.
 - Adding a dependency to a queued ticket drops it from the queue again. A ticket that is already running is left alone: an edge added mid-run does not interrupt it.
 - Deleting a resolved dependency blocks its dependents again, because the id now names nothing.
 - Readiness is checked twice, once when the ticket joins the queue and once when the agent is about to be spawned, which closes the gap between the two.

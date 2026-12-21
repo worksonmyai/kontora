@@ -100,7 +100,8 @@ retry, skip, set-stage, schedule, workflow-restart and release on {{ .Ticket }}.
 Do not edit the ticket file by hand unless this run explicitly asks you to
 revise its body. The daemon owns the frontmatter. Stage agents cannot run
 archive, publish deployment receipts, or use plugin run, plugin redeliver or
-plugin resolve-delivery.
+plugin resolve-delivery. Stage agents also cannot use plugin install,
+disable, uninstall, export or import.
 
 Record what you did using the shared handoff instructions in the run prompt.
 Use "kontora skills list" for topics and "kontora skills show <topic> [SECTION]"
@@ -3048,7 +3049,8 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 	brief := stageBrief(p.cfg.SystemPrompt, p.ticketID, p.stageName)
 	var piAppendPrompt string
 	if p.boundExecution != nil {
-		rendered, brief, piAppendPrompt = graphAgentPrompts(p.agentCfg, rendered, brief, p.boundExecution.Invocation)
+		_, project, _ := p.cfg.ProjectFor(t.Path)
+		rendered, brief, piAppendPrompt = graphAgentPrompts(p.agentCfg, rendered, brief, p.boundExecution.Invocation, project.ReviewEvidence)
 	}
 	rendered = withFinalOutcomeInstructions(rendered, p.finalOutcome)
 
@@ -3361,7 +3363,7 @@ func buildOperationalAppendix(taskID, filePath, wtPath string, isPipeline bool, 
 	fmt.Fprintf(&b, "- Worktree: %s\n", wtPath)
 	fmt.Fprintf(&b, "- `kontora view %s` — prints ticket contents to stdout\n", taskID)
 	fmt.Fprintf(&b, "- `kontora view --last 5 %s` prints recent notes and any later sections\n", taskID)
-	fmt.Fprintf(&b, "- `kontora view --notes %s` prints only the notes, for a ticket too long to read at once\n", taskID)
+	fmt.Fprintf(&b, "- `kontora view --notes %s` prints all notes and any later sections\n", taskID)
 	b.WriteString("- Do not search $HOME for tickets or config; use the paths above.\n")
 	b.WriteString("\n## Handoff instructions\n")
 	b.WriteString("Prefer `kontora_note` and `kontora_summary` when available. These tools are bound to the current ticket; pass the text in their `text` field.\n")
@@ -3371,7 +3373,7 @@ func buildOperationalAppendix(taskID, filePath, wtPath string, isPipeline bool, 
 	fmt.Fprintf(&b, "  kontora note %s < /absolute/path/note.md\n", taskID)
 	fmt.Fprintf(&b, "  kontora summary %s < /absolute/path/summary.txt\n", taskID)
 	b.WriteString("Do not put payload text in shell arguments. Do not create these files with `echo`, `printf`, or other payload-bearing shell commands.\n")
-	fmt.Fprintf(&b, "If submission fails or lacks acknowledgement, read `kontora view %s` to check the outcome.\n", taskID)
+	fmt.Fprintf(&b, "If submission fails or lacks acknowledgement, run `kontora view --json %s`.\nCheck `id`, then look for the note in `body` or compare the saved `summary` with your submission.\n", taskID)
 	b.WriteString("Do not retry blindly or switch transports automatically.\n")
 	b.WriteString("If the save remains unresolved, report the failure and stop dependent work.\n")
 	b.WriteString("\n## User clarifications\n")

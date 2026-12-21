@@ -4,7 +4,11 @@ Lua plugins can send notifications, run workflow actions, poll for results, and 
 
 Choose the source before loading any code. Bundled plugins and `path` scripts run in the host process with its privileges. `package` runs API 2 in a separate worker, even during validation. The host checks grants on each call. **Use trusted authors for both.** Worker limits contain failures; they do not make hostile code safe.
 
-For the installed binary's plugin reference, run `kontora skills show plugins`.
+- [Install an API 2 package](#install-an-api-2-package) or [build one](plugin-development.md#start-an-api-2-package).
+- [Send Slack notifications](#send-notifications-to-slack), [show checks on a saved report](#github-review) or [wait for a pushed commit](#wait-for-github-checks).
+- [Inspect attempts](#inspect-plugin-attempts) or [troubleshoot a reload](#reload-and-troubleshoot).
+
+Check `kontora version` and `kontora plugin -h` on the target host. For the installed binary's plugin reference, run `kontora skills show plugins`.
 
 ## Enable a plugin
 
@@ -80,9 +84,9 @@ For a command you ran directly on a daemon, use `kontora plugin request REQUEST_
 
 ### Use a plugin on a connected server
 
-[Upgrade the ticket owner and the connecting board](remote.md#use-studios-plugins-on-macbook) before enabling `plugin_access` on the owner. The default is `off`. With `views`, the web board shows the owner's badges, ticket panels, tabs and workflow evidence without command controls. Board views, queues and board commands stay local. Connect directly to the owner to install or reload packages, change settings or manage deliveries.
+[Upgrade the ticket owner and the connecting board](remote.md#use-studios-plugins-on-macbook) before enabling `plugin_access` on the owner. The default is `off`. With `views`, the web board shows the owner's badges, ticket panels, tabs and workflow evidence without command controls. Board views, queues and board commands stay local. The owner also excludes `review_report` views and every command they reference, even if another view uses the same command. Connect directly to the owner to install or reload packages, change settings or manage deliveries.
 
-With `commands`, every operator on the connecting board can run **all** of the owner's ticket commands. Review the [grants](#choose-grants) first. A ticket command can affect other tickets and external services. For example, when you refresh checks for a Studio ticket from MacBook, Studio contacts the provider with Studio's credentials.
+With `commands`, every operator on the connecting board can run all remaining ticket commands on the owner. Review the [grants](#choose-grants) first. A ticket command can affect other tickets and external services. For example, when you run a Forge CI refresh for a Studio ticket from MacBook, Studio contacts the provider with Studio's credentials.
 
 The web board keeps views separate by server, even when ticket IDs and plugin names match. Only primary tickets on the owner qualify. If the plugin stream drops, card updates can continue. The board disables commands until the stream reconnects and the owner's views refresh.
 
@@ -125,9 +129,12 @@ See [notification defaults and routing](configuration.md#notifications) for whic
 
 Open **Changes → Review evidence** on a primary ticket. Select a report to see its Markdown and screenshots. Check the stage, time and **Historical evidence** label, then choose **Open run** to inspect the producing run. This works without a diff or plugin. Kontora displays validated PNGs separately, not HTML or images embedded in the Markdown.
 
-To add checks for a public GitHub.com PR, [enable review evidence](configuration.md#review-evidence) and set `github_repo` to the recorded repository. From the Kontora checkout, test and pack the independent API 2 package:
+The optional [GitHub Review package](https://github.com/worksonmyai/kontora/tree/main/plugins/github-review) adds checks for public GitHub.com pull requests. It uses a [report view](plugin-development.md#bind-a-view-to-a-saved-report) on the owner's web board. A connected board cannot show this view or run its refresh command. A direct `plugin run` has no selected report.
+
+[Enable review evidence](configuration.md#review-evidence) and set `github_repo` to the recorded `OWNER/REPO`. Check that the host supports `review_report`, then test and pack the package from the Kontora checkout:
 
 ```sh
+kontora plugin schema | jq -e '.features | index("review_report") != null'
 kontora plugin test ./plugins/github-review
 kontora plugin pack ./plugins/github-review --output ./github-review.tar
 ```
@@ -155,6 +162,12 @@ Compare the fetch time and **PR head** with **Report HEAD**. The latter is the c
 - **passed**, **pending**, **failed** or **no checks** describe what GitHub returned, not mergeability.
 - **incomplete** means the data was partial or invalid. **unavailable** means checks couldn't be fetched, for example during throttling.
 - **stale** means the snapshot expired or the PR moved during refresh. Refresh again before relying on it.
+
+A refresh makes at most four requests, with a three-second timeout per request and 15 seconds for the command. The package keeps at most 64 snapshots. It reads one page per endpoint and reports **incomplete** for any of these cases:
+
+- GitHub advertises another page, returns more than 100 check runs or returns 100 or more commit statuses, including repeated contexts.
+- A response body exceeds 2 MiB.
+- GitHub returns no check runs and the package cannot confirm that the head belongs to the same repository, including fork pull requests.
 
 Checks never change the saved report, approve work or release the [workflow wait](#wait-for-github-checks).
 

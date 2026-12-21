@@ -24,6 +24,8 @@ brew install kontora
 kontora version
 ```
 
+This site follows `main`. A release or Homebrew installation may have fewer commands. Check `kontora skills list` for the reference that ships with your binary. Use `kontora help COMMAND` to check a command before running it.
+
 For a source build, see the [README](https://github.com/worksonmyai/kontora#install).
 
 ## Set up one agent

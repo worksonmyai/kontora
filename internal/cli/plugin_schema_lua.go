@@ -66,7 +66,7 @@ func (defs pluginDefs) hostCalls() map[string]pluginCall {
 		},
 		"http.request": {
 			Signature:   "fun(options: {provider: string, path: string, " + httpOptions + "}|{url: string, " + httpOptions + "}): {status: integer, headers: table<string,string|string[]>, body: string, body_error?: string}",
-			Description: "For a named provider, use a relative path instead of a URL. The operator sets the origin and credentials.",
+			Description: "Use provider and path for an operator-defined origin and credentials. Named requests allow only Accept, Content-Type, User-Agent, Idempotency-Key, If-Match, If-None-Match, If-Modified-Since and If-Unmodified-Since. They reject 1xx and 3xx except 304. Direct URL requests return redirects. Neither follows them.",
 			Permission:  "provider.http:NAME or http:ORIGIN",
 		},
 		"exec": {

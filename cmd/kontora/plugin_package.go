@@ -86,7 +86,11 @@ func cmdPluginStore(fs *flag.FlagSet, sub string) error {
 		count = 0
 	}
 	if sub != "import" {
-		fs.Func("config", "saved config file (repeat for shared stores)", func(path string) error { m.Configs = append(m.Configs, config.ExpandTilde(path)); return nil })
+		usage := "saved config file (repeat for shared stores)"
+		if sub == "export" {
+			usage = "one saved config file (required)"
+		}
+		fs.Func("config", usage, func(path string) error { m.Configs = append(m.Configs, config.ExpandTilde(path)); return nil })
 	}
 	if sub == "installed" || sub == "uninstall" || sub == "import" {
 		fs.StringVar(&m.PluginsDir, "plugins-dir", "", "absolute store directory")

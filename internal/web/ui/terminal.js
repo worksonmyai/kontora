@@ -825,12 +825,16 @@ export function kontoraTerminal() {
       termState.fit = fit;
       termState.renderer = null;
       this._applyTerminalRenderer();
-      // Unlike term.onResize, this runs after layout and also sees cell height changes.
-      termState.screenObserver = new ResizeObserver(() => {
-        if (termState.term === term) this._measureTerminalStatusClearance();
-      });
-      var screen = term.element?.querySelector('.xterm-screen');
-      if (screen) termState.screenObserver.observe(screen);
+      // Only the desktop chat button needs clearance. Don't observe the phone
+      // grid while xterm resizes it to fit the host.
+      if (!termState.mobile) {
+        // Unlike term.onResize, this runs after layout and also sees cell height changes.
+        termState.screenObserver = new ResizeObserver(() => {
+          if (termState.term === term) this._measureTerminalStatusClearance();
+        });
+        var screen = term.element?.querySelector('.xterm-screen');
+        if (screen) termState.screenObserver.observe(screen);
+      }
     },
 
     // Called when a terminal opens. A retained terminal changes renderer only

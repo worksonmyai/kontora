@@ -997,10 +997,16 @@ export function kontoraActivity() {
           frame = null;
           if (!alive()) return;
           if (!visible() || openingKey() !== openKey) return clearTooltip();
-          if (pending && pending.signature === signature() && !self.detailLoading) {
+          // Detail can render before its cost read. Reveal immediately, then
+          // account for the estimate narrowing the viewport once, unless input
+          // cancels the reveal or a newer cost request supersedes this one.
+          if (pending?.costSeq != null && pending.costSeq !== self._ticketCostSeq) pending = null;
+          if (pending && pending.signature === signature() && !self.detailLoading &&
+              (pending.costSeq == null || self.ticketCost)) {
             var target = [...viewport.querySelectorAll('[data-stage]')]
               .find(el => el.dataset.stage === pending.stage);
-            pending = null;
+            if (self.ticketCost || self._ticketCostSeq == null) pending = null;
+            else pending.costSeq = self._ticketCostSeq;
             if (target) {
               var bounds = viewport.getBoundingClientRect();
               var selected = target.getBoundingClientRect();

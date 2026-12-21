@@ -2604,8 +2604,12 @@ describe('API-backed Automations', { concurrency: 2 }, () => {
         await model(page, 'automationsDraft.timeout').fill('45m');
         const agent = editor.locator('#automation-agent:visible');
         const fallback = editor.locator('select');
-        if (await agent.count()) { await agent.click(); await page.getByRole('option', { name: /fixture-agent/ }).click(); }
-        else if (await fallback.count()) await fallback.selectOption('fixture-agent');
+        if (await agent.count()) {
+          await agent.evaluate(el => el.scrollIntoView({ block: 'center' }));
+          await inViewport(agent);
+          await agent.click();
+          await page.getByRole('option', { name: /fixture-agent/ }).click();
+        } else if (await fallback.count()) await fallback.selectOption('fixture-agent');
         for (const name of ['every hour', 'every 6h', 'daily 09:00', 'weekdays 09:00', 'nightly 03:00', 'mondays 10:00']) {
           await automationButton(page, name).click(); assert.equal(await automationButton(page, name).getAttribute('aria-pressed'), 'true');
         }
@@ -6875,7 +6879,12 @@ describe('desktop stage ribbon browser regressions', () => {
 
   test('desktop stage ribbon same-stage snapshots ticks and resizes preserve manual browsing', { timeout: 60000 }, async t => {
     await withPage(t, 1024, 'light', async (page, fixture) => {
-      await openTicket(page, 'kon-ribbon'); await ribbonRevealed(page, ribbonStages[10]);
+      const pricing = fixture.holdRead('/api/tickets/kon-ribbon/cost');
+      await openTicket(page, 'kon-ribbon'); await pricing.started;
+      await ribbonRevealed(page, ribbonStages[10]);
+      pricing.release();
+      await expect(desktopRibbon(page).locator('.stage-ribbon-totals')).toContainText('$12.34');
+      await ribbonRevealed(page, ribbonStages[10]);
       const viewport = ribbonViewport(page);
       assert.ok(await viewport.evaluate(el => el.scrollWidth > el.clientWidth), 'The ribbon must overflow');
       await expect(viewport).toHaveCSS('scrollbar-width', 'none');
@@ -9086,6 +9095,7 @@ describe('embedded responsive browser UI', { concurrency: shards === 1 ? 4 : 2 }
       await withPage(t, width, theme, async (page, fixture) => {
         // The fixture store deliberately survives to verify persistence.
         t.beforeEach(async () => {
+          await page.evaluate(() => window.__fixtureDrainStartupReads());
           await page.setViewportSize({ width, height: 900 });
           await page.goto(base, { waitUntil: 'domcontentloaded' });
           await ready(page);
@@ -9252,6 +9262,8 @@ describe('embedded responsive browser UI', { concurrency: shards === 1 ? 4 : 2 }
           assert.equal(mutation?.body.status, 'open');
           assert.equal(mutation.body.scheduled_at, '2099-09-01T09:00:00Z');
           await page.waitForURL('**/#/');
+          await ready(page);
+          await page.evaluate(() => window.__fixtureDrainStartupReads());
           await page.reload({ waitUntil: 'domcontentloaded' });
           await openTicket(page, mutation.ticket.id);
           await visible(page.getByRole('heading', { name: /Scheduled browser fixture$/ }));
@@ -11474,9 +11486,18 @@ describe('start-dialog notification availability', { concurrency: 2 }, () => {
     }, { config: { channels: ['ops'], default_channels: [] }, ticket: { notify: [], notify_channels: [] } });
   });
 
+  function holdConfigRetry(fixture) {
+    // The preload and startup fetch can be separate requests. Fail both until
+    // the board is ready, then hold the start dialog's retry.
+    fixture.behavior.configFailure = false;
+    return fixture.holdRead('/api/config');
+  }
+
   test('pending configuration blocks an unset start until global defaults are visible', async t => {
     await withPage(t, 390, 'dark', async (page, fixture) => {
+      const retry = holdConfigRetry(fixture);
       const dialog = await openStartDialog(page);
+      await expect.poll(() => retry.claimed).toBe(true);
       await unavailableControls(dialog, true);
       assert.equal(await followsDefaults(page), true);
       assert.deepEqual(await choices(page), { notify: [], notify_channels: [] });
@@ -11484,22 +11505,24 @@ describe('start-dialog notification availability', { concurrency: 2 }, () => {
       await visible(dialog.getByText('Waiting for notification configuration. Close and reopen this dialog if loading does not finish.', { exact: true }));
       assert.deepEqual(fixture.mutations, []);
       assert.equal(fixture.requests.includes('POST /api/tickets/kon-draft/init'), false);
-      fixture.releaseConfig();
+      retry.release();
       await expect.poll(() => choices(page)).toEqual({ notify: needsMe, notify_channels: [] });
       await expect(dialog.getByRole('radio', { name: 'when it needs me', exact: true })).toHaveAttribute('aria-checked', 'true');
       assert.equal(await followsDefaults(page), true);
       assert.deepEqual(await start(page, fixture, dialog), { notify: undefined, notify_channels: [] });
       assert.equal(Object.hasOwn(fixture.mutations[0].body, 'notify'), false);
-    }, { configRetryPending: true, config: { channels: ['ops'], default_channels: ['ops'], default_notify: needsMe } });
+    }, { configFailure: true, config: { channels: ['ops'], default_channels: ['ops'], default_notify: needsMe } });
   });
 
   for (const pending of [true, false]) {
     test(`${pending ? 'pending' : 'failed'} config disables even Off without changing initial choices`, async t => {
       const initial = { notify: ['paused'], notify_channels: ['ops'] };
       await withPage(t, 1280, 'dark', async (page, fixture) => {
+        const retry = pending ? holdConfigRetry(fixture) : null;
         const failure = pending ? null : page.waitForResponse(r => r.url() === base + '/api/config' && r.status() === 503);
         let dialog = await openStartDialog(page);
-        if (failure) await failure;
+        if (retry) await expect.poll(() => retry.claimed).toBe(true);
+        else await failure;
         await unavailableControls(dialog, true);
         const help = dialog.locator('#init-notify-help');
         await visible(help);
@@ -11510,8 +11533,8 @@ describe('start-dialog notification availability', { concurrency: 2 }, () => {
         await visible(dialog.getByText('Waiting for notification configuration. Close and reopen this dialog if loading does not finish.', { exact: true }));
         assert.deepEqual(fixture.mutations, []);
         assert.equal(fixture.requests.includes('POST /api/tickets/kon-draft/init'), false);
-        if (pending) {
-          fixture.releaseConfig();
+        if (retry) {
+          retry.release();
         } else {
           fixture.behavior.configFailure = false;
           await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -11529,7 +11552,7 @@ describe('start-dialog notification availability', { concurrency: 2 }, () => {
         assert.equal(await dialog.getByRole('button', { name: 'ops', exact: true }).isDisabled(), false);
         assert.deepEqual(await choices(page), initial);
         assert.deepEqual(await start(page, fixture, dialog), initial);
-      }, { configRetryPending: pending, configFailure: !pending,
+      }, { configFailure: true,
         config: { channels: ['ops'], default_channels: ['ops'] }, ticket: initial });
     });
   }
@@ -11560,6 +11583,8 @@ for (const width of [390, 1280]) {
       const rows = archive.locator(width === 390 ? '[data-archive-mobile-open]' : '.archive-row-title');
       const more = archive.getByRole('button', { name: /^Show more/ });
       for (let i = 2; i <= 6; i++) {
+        await scroller.evaluate(el => { el.scrollTop = el.scrollHeight; });
+        await expect(more).toBeInViewport();
         await more.click();
         await page.waitForFunction(count => {
           const state = Alpine.$data(document.body);

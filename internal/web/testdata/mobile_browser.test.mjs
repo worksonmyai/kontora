@@ -4729,9 +4729,10 @@ for (const width of [390, 1280]) test(`graph board-card progress / ${width}px`, 
       await menuButton.focus();
     }
 
+    await expect.poll(() => page.evaluate(() => Alpine.$data(document.body).boardQueryDirty)).toBe(false);
     const held = fixture.holdSnapshot();
-    await page.evaluate(() => { void Alpine.$data(document.body).refreshScopedBoard(); });
-    await held.started;
+    await page.evaluate(() => { void Alpine.$data(document.body).refreshScopedBoard({ retry: true })?.catch(() => {}); });
+    await expect.poll(() => held.claimed, { message: 'Fixture did not intercept the board query' }).toBe(true);
     fixture.behavior.boardFailure = 'Fixture board refresh failed';
     delete record.workflow_card_progress;
     await publish();

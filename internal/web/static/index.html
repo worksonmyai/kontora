@@ -734,10 +734,11 @@
     .kt-foot-project { flex: 0 1 auto; min-width: 4ch; overflow: hidden; text-overflow: ellipsis; color: rgb(var(--tx-2)); }
     .kt-foot-id { flex: none; max-width: calc(100% - 4ch - 48px); white-space: normal; }
     .kt-foot:has(.kt-foot-machine) .kt-foot-id { max-width: calc(100% - 13ch - 55px); }
+    .kt-foot:has(span.kt-foot-machine) .kt-foot-id { flex-shrink: 1; }
     .kt-foot-id:has(.card-pr-link) { flex-shrink: 1; min-width: 10ch; }
     .kt-foot-agent { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
     .kt-foot-machine {
-      display: inline-flex; align-items: center; gap: 4px; flex: 0 10 auto; min-width: 9ch; max-width: 45%;
+      display: inline-flex; align-items: center; gap: 4px; flex: none; min-width: 9ch; max-width: 45%;
       padding: 0; border: 0; background: none; color: inherit; font: inherit; white-space: nowrap;
     }
     .kt-foot .kt-foot-machine.machine-tag { height: auto; flex-shrink: 10; max-width: 45%; padding: 0; border: 0; border-radius: 0; background: none; color: inherit; font: inherit; }

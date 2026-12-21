@@ -556,6 +556,11 @@ export function fixtures({ base, assets, engine }, options = {}) {
   const holdSnapshot = () => holdRead(boardQueryPath, { method: 'POST' });
   const holdDetail = (folder, id = 'kon-draft') => holdRead(detailPath(folder, id));
   const pendingSnapshot = options.pendingSnapshot ? holdSnapshot() : null;
+  function failBoardRead(route, path) {
+    if (!behavior.boardFailure || readQueues.get(path)?.length) return;
+    expectedHTTPFailures.push(base + path);
+    return json(route, { error: behavior.boardFailure }, 503);
+  }
   async function readResponse(route, path, value) {
     const failureURL = route.request().url?.() || base + path;
     const held = readQueues.get(path)?.shift();
@@ -634,16 +639,16 @@ export function fixtures({ base, assets, engine }, options = {}) {
       const { config_revision, board } = request.postDataJSON();
       assert.equal(config_revision, config.revision);
       boardQueries.push(board);
+      const failure = failBoardRead(route, path);
+      if (failure) return failure;
       return readResponse(route, path, { config_revision, board: { ...scoped.board(board, options.boardNow), ...boardActivityFixture(records, config, sources()) } });
     }
     if (method === 'POST' && path === boardQueryPath) {
       if (pocketID) assert.equal(await request.headerValue('origin'), base);
       const query = request.postDataJSON();
       boardQueries.push(query);
-      if (behavior.boardFailure && !readQueues.get(path)?.length) {
-        expectedHTTPFailures.push(base + path);
-        return json(route, { error: behavior.boardFailure }, 503);
-      }
+      const failure = failBoardRead(route, path);
+      if (failure) return failure;
       const result = scoped.board(query, options.boardNow);
       if (result.review_ids?.length) {
         const first = records.get(key('primary', result.review_ids[0]));

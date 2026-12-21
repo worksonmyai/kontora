@@ -123,6 +123,11 @@ func TestForgeCI(t *testing.T) {
 	d, stop := start()
 	got := h.waitForStatus(id+".md", ticket.StatusHumanReview, 10*time.Second)
 	requireWorkflowWaitTestIdle(t, d)
+	require.Eventually(t, func() bool {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return d.workflowPluginPolls[id] == nil
+	}, 5*time.Second, 10*time.Millisecond, "plugin poll must finish publishing before reading views")
 	require.Equal(t, parked.History, got.History)
 	require.Len(t, got.GraphState.WaitHistory, 1)
 	require.Equal(t, wait.ID, got.GraphState.WaitHistory[0].ID)

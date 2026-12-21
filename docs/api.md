@@ -936,6 +936,13 @@ The owner echoes its ID in `X-Kontora-Board`. The client does not forward browse
 cookies or follow redirects. An invalid token returns `401`, a wrong board ID
 returns `403` and an unsupported version returns `404`.
 
+The owner returns `403` if the transport is not allowed. By default, use HTTPS
+or a loopback connection with a loopback `Host`. Plain HTTP from a Tailscale IP
+requires [transport: tailnet-http](configuration.md#remote-servers) for the
+authenticated client. The owner checks the connection address, not forwarded
+client headers. Owners with native Pocket ID accept only loopback connections
+with a loopback `Host`.
+
 The peer API uses the relative paths above except for `GET tickets`.
 Subscribe to `GET /api/peer/v1/events` before reading `GET /api/peer/v1/cards`.
 The cards endpoint returns an array of primary cards only. Read it again after

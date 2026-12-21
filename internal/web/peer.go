@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -45,7 +46,7 @@ type PeerClient struct {
 
 func WithPeers(access config.RemoteAccess, servers []config.RemoteServer) ServerOption {
 	return func(s *Server) error {
-		if err := access.Validate(); err != nil {
+		if err := access.Validate(s.pocketID != nil); err != nil {
 			return err
 		}
 		if access.ID == "" && len(servers) == 0 {
@@ -74,7 +75,7 @@ func WithPeers(access config.RemoteAccess, servers []config.RemoteServer) Server
 			}
 			s.peerCredentials = append(s.peerCredentials, peerCredential{
 				token:    token,
-				identity: config.RemoteClient{Name: c.Name, PluginAccess: c.EffectivePluginAccess()},
+				identity: config.RemoteClient{Name: c.Name, PluginAccess: c.EffectivePluginAccess(), Transport: c.Transport},
 			})
 		}
 		s.peers = make(map[string]*PeerClient, len(servers))
@@ -90,14 +91,42 @@ func WithPeers(access config.RemoteAccess, servers []config.RemoteServer) Server
 			if err != nil {
 				return fmt.Errorf("remote server %s: %w", dest.Name, err)
 			}
+			base, err := peerBase(dest)
+			if err != nil {
+				return fmt.Errorf("remote server %s: %w", dest.Name, err)
+			}
 			s.peers["server-"+dest.BoardID()] = &PeerClient{
-				base: dest.URL + peerPrefix, board: dest.BoardID(), token: token,
+				base: base, board: dest.BoardID(), token: token,
 				client:    http.Client{Transport: transport, CheckRedirect: noRedirect},
 				runClient: http.Client{Transport: runTransport, CheckRedirect: noRedirect},
 			}
 		}
 		return nil
 	}
+}
+
+func peerBase(dest config.RemoteServer) (string, error) {
+	if dest.Transport != config.TailnetHTTP {
+		return dest.URL + peerPrefix, nil
+	}
+	u, err := url.Parse(dest.URL)
+	if err != nil {
+		return "", err
+	}
+	ip, err := netip.ParseAddr(u.Hostname())
+	if err != nil {
+		return "", err
+	}
+	ip = ip.Unmap()
+	host := ip.String()
+	if ip.Is6() {
+		host = "[" + host + "]"
+	}
+	if port := u.Port(); port != "" {
+		host += ":" + port
+	}
+	u.Host = host
+	return u.String() + peerPrefix, nil
 }
 
 func (s *Server) peerTransport(next http.Handler) http.Handler {
@@ -117,15 +146,6 @@ func (s *Server) peerTransport(next http.Handler) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		addr, err := netip.ParseAddrPort(r.RemoteAddr)
-		local := err == nil && addr.Addr().Unmap().IsLoopback()
-		host, _ := splitAuthority(r.Host)
-		private := local && LoopbackHost(host)
-		secure := r.TLS != nil || local && (isHTTPS(r) || isForwardedWSS(r))
-		if !private && (s.pocketID != nil || !secure) {
-			writeJSONError(w, http.StatusForbidden, "peer access requires a private loopback connection or HTTPS")
-			return
-		}
 		token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		var identity config.RemoteClient
 		for _, credential := range s.peerCredentials {
@@ -135,6 +155,20 @@ func (s *Server) peerTransport(next http.Handler) http.Handler {
 		}
 		if identity.Name == "" || !bearer || len(r.Header.Values("Authorization")) != 1 {
 			writeJSONError(w, http.StatusUnauthorized, "invalid peer credential")
+			return
+		}
+		addr, err := netip.ParseAddrPort(r.RemoteAddr)
+		local := err == nil && addr.Addr().Unmap().IsLoopback()
+		host, _ := splitAuthority(r.Host)
+		private := local && LoopbackHost(host)
+		secure := r.TLS != nil || local && (isHTTPS(r) || isForwardedWSS(r))
+		tailnet := err == nil && identity.Transport == config.TailnetHTTP && config.IsTailnetAddr(addr.Addr())
+		if !private && s.pocketID != nil {
+			writeJSONError(w, http.StatusForbidden, "peer access with Pocket ID requires a loopback connection and loopback Host")
+			return
+		}
+		if !private && !secure && !tailnet {
+			writeJSONError(w, http.StatusForbidden, "peer access requires loopback, HTTPS or transport: tailnet-http on a Tailscale address")
 			return
 		}
 		if len(r.Header.Values(peerBoardHeader)) != 1 || r.Header.Get(peerBoardHeader) != s.boardID {

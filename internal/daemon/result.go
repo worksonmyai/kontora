@@ -49,6 +49,9 @@ func resultRecoveryPrompt(graph bool, epicID string) string {
 	return ""
 }
 
+const stageFailureInstructions = `Use outcome "failed" to apply the stage's failure policy even on exit 0. Include only outcome and a nonblank summary explaining the failure. Use blocked if you need intervention.
+`
+
 const unattendedEnv = "KONTORA_UNATTENDED"
 
 const unattendedInstructions = `
@@ -295,6 +298,7 @@ func (d *Daemon) bindExecution(t *ticket.Ticket, p spawnAgentParams, params *Run
 	if err != nil {
 		return nil, err
 	}
+	inv.AllowStageFailure = !supervisor && p.isPipeline
 	rec := &executionRecord{Invocation: inv, EpicID: epicID, Instance: d.instanceName,
 		Worktree: p.wtPath, Pipeline: t.Pipeline, TicketStage: t.Stage, Attempt: t.Attempt,
 		Branch: t.Branch, RepoPath: t.Path, RepoCommonDir: commonDir, Phase: "preparing", Agent: p.agentName, Run: p.run,
@@ -443,6 +447,7 @@ func bindGraphInvocation(rec *executionRecord, t *ticket.Ticket, p spawnAgentPar
 		}
 	}
 	rec.Invocation.ExitCodeCompletion = node.Completion == config.WorkflowCompletionExitCode
+	rec.Invocation.AllowStageFailure = node.Type == "agent"
 	rec.Invocation.AllowOutputs = node.Type == "agent"
 	if rec.Invocation.AllowOutputs {
 		rec.Invocation.Worktree = rec.Worktree
@@ -491,13 +496,15 @@ func classifyExecution(rec *executionRecord, run *agentRun, failure string) {
 		classifyGraphExecution(rec, run, failure)
 		return
 	}
-	report, absent, err := session.InspectResult(rec.Invocation.ResultPath)
+	report, absent, err := rec.Invocation.InspectResult()
 	run.Reported = !absent
 	switch {
 	case err == nil && report.Outcome == "blocked":
 		run.Outcome, run.OutcomeReason = "blocked", blockedReportReason(report)
 	case failure != "":
 		run.Outcome, run.OutcomeReason = "failed", failure
+	case err == nil && report.Outcome == "failed":
+		classifyReportedFailure(run, report)
 	case run.Result.ExitCode != 0:
 		run.Outcome, run.OutcomeReason = "failed", fmt.Sprintf("agent exited with code %d", run.Result.ExitCode)
 	case err != nil:
@@ -512,8 +519,21 @@ func classifyExecution(rec *executionRecord, run *agentRun, failure string) {
 	}
 }
 
+func classifyReportedFailure(run *agentRun, report session.Result) {
+	run.ReportedFailure = true
+	run.Outcome, run.OutcomeReason = "failed", report.Summary
+	if run.Result.Interruption != nil {
+		run.ForcePause = true
+		run.OutcomeReason = run.Result.Interruption.Error()
+	}
+	if run.PendingQuestion != nil {
+		run.ForcePause = true
+		run.OutcomeReason += pendingQuestionSuffix(*run.PendingQuestion)
+	}
+}
+
 func readGraphReport(inv session.Invocation) (session.Result, bool, error) {
-	report, absent, err := session.InspectResult(inv.ResultPath, inv.Version)
+	report, absent, err := inv.InspectResult()
 	if absent {
 		return session.Result{}, false, errors.New("result protocol: missing current-invocation report")
 	}
@@ -545,6 +565,8 @@ func classifyGraphExecution(rec *executionRecord, run *agentRun, failure string)
 		run.Outcome, run.OutcomeReason = "blocked", blockedReportReason(report)
 	case failure != "":
 		run.Outcome, run.OutcomeReason = "failed", failure
+	case report.Outcome == "failed":
+		classifyReportedFailure(run, report)
 	case run.Result.ExitCode != 0:
 		run.Outcome, run.OutcomeReason = "failed", fmt.Sprintf("agent exited with code %d", run.Result.ExitCode)
 	case report.Outcome == "waiting":
@@ -1739,6 +1761,10 @@ func (d *Daemon) recordStoppedInvocation(root, ctx context.Context, path, agent,
 }
 
 func evaluateAgentExit(t *ticket.Ticket, p *handleExitParams, hookErr error) (pipeline.Action, error) {
+	if hookErr != nil && p.runData.ReportedFailure && !p.runData.ForcePause {
+		p.runData.ForcePause = true
+		p.runData.OutcomeReason += "; " + hookErr.Error()
+	}
 	if hookErr != nil && p.runData.Execution != nil && p.runData.Outcome == "complete" {
 		p.runData.Outcome, p.runData.OutcomeReason, p.runData.ForcePause = "failed", hookErr.Error(), true
 	}

@@ -292,6 +292,40 @@ func TestResultBindingRelativeLogsDir(t *testing.T) {
 	assert.Equal(t, rec.Invocation, loaded.Invocation)
 }
 
+func TestResultFailureRestart(t *testing.T) {
+	for _, phase := range []string{"running", "transition"} {
+		t.Run(phase, func(t *testing.T) {
+			f := newResultFixture(t)
+			f.rec.Invocation.AllowStageFailure = true
+			require.NoError(t, saveExecution(f.h.cfg, f.rec))
+			_, err := f.rec.Invocation.PublishResult(session.Result{Outcome: "failed", Summary: "Migration failed"})
+			require.NoError(t, err)
+			if phase == "transition" {
+				after := f.tkt.Clone()
+				run := agentRun{Result: process.Result{Termination: process.TerminationProcessGroupGone, ExitedAt: time.Now().UTC().Truncate(time.Second)}}
+				classifyExecution(f.rec, &run, "")
+				appendRunHistory(after, run, "agent2", "step2", 3)
+				require.NoError(t, after.SetField("status", "paused"))
+				require.NoError(t, after.SetField("last_error", run.OutcomeReason))
+				require.NoError(t, persistTransition(f.h.cfg, f.rec, after))
+			}
+			got := f.reconcile(t)
+			if phase == "running" {
+				require.Equal(t, ticket.StatusTodo, got.Status)
+				require.Equal(t, 2, got.Attempt)
+				require.Empty(t, got.History)
+				return
+			}
+			require.Equal(t, ticket.StatusPaused, got.Status)
+			require.Equal(t, "Migration failed", got.LastError)
+			require.Len(t, got.History, 1)
+			require.Equal(t, ticket.RunOutcomeFailed, got.History[0].RunOutcome)
+			require.Zero(t, got.History[0].ExitCode)
+			require.Equal(t, got.History, f.reconcile(t).History)
+		})
+	}
+}
+
 func TestResultSameDaemonTransitionReplay(t *testing.T) {
 	for _, pipelineName := range []string{"one-stage", ""} {
 		t.Run("pipeline="+pipelineName, func(t *testing.T) {

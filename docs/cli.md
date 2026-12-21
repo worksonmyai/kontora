@@ -44,6 +44,7 @@ See [Shell completions](configuration.md#shell-completions) for ticket ID sugges
 | `KONTORA_DEFINITION_FINGERPRINT` | graph results | Bound effective workflow definition fingerprint. |
 | `KONTORA_RESULT_VERDICTS` | graph results | JSON array of this node's declared verdicts. |
 | `KONTORA_RESULT_ALLOW_OUTPUTS` | `result` and Pi | The daemon sets `1` for graph agent nodes and in-place follow-ups. Do not set it in agent or check configuration. |
+| `KONTORA_ALLOW_STAGE_FAILURE` | `result` and Pi | The daemon sets `1` for supervised list steps and graph agents. Only these invocations can report `failed`. |
 | `KONTORA_EXIT_CODE_COMPLETION` | graph results and Pi | The daemon sets `1` for an invocation bound to `completion: exit_code`. Set the mode in the workflow definition, not the environment. |
 | `KONTORA_INVOCATION_ID` | `result` | Identity of this physical invocation; changes on retry and resume-to-fresh fallback. |
 | `KONTORA_RESULT_TICKET` | `result` | Exact ticket identity bound to this invocation. |
@@ -1194,6 +1195,24 @@ and checks the acknowledgement. The CLI accepts identical resubmissions. A
 conflicting submission cannot replace the first result. A late result cannot
 finalize a replacement invocation. Notes, summaries, final prose, question
 markers, and phase checkpoints are not terminal results.
+
+#### Report a stage failure
+
+When the stage failed and Kontora should apply its failure policy, submit:
+
+```json
+{"outcome":"failed","summary":"The migration still fails on an empty database."}
+```
+
+Only supervised list steps and graph agents can report `failed`, including
+agents with `completion: exit_code`. Supply only `outcome` and a nonblank
+`summary`. Omit `next_step`, `verdict`, `outputs` and `wait`. Use `blocked`
+for required intervention. For an expected review decision, use `complete`
+with the declared verdict.
+
+After runner checks pass, Kontora applies `on_failure` or follows the graph's
+`failed` edge even on exit 0. Without that edge, the graph pauses at the same
+visit. Ordinary list steps still signal failure with a nonzero exit.
 
 #### Delivery outputs
 

@@ -219,6 +219,19 @@ CLI reads stdin; the input-file path must be absolute.
 ```
 
 Versions 1 and 2 accept `complete` and `blocked`. Version 3 also accepts `waiting`.
+Only supervised list steps and graph agents get `KONTORA_ALLOW_STAGE_FAILURE=1`.
+They can report a failure with exactly these fields:
+
+```json
+{"outcome":"failed","summary":"The migration still fails on an empty database."}
+```
+
+After runner checks pass, `failed` applies `on_failure` or takes the `failed`
+edge even on exit 0, including `completion: exit_code`. Without that edge the
+graph pauses at the same visit. Ordinary list steps need a nonzero exit.
+Use `blocked` for required intervention and `complete` with a declared verdict
+for an expected review decision.
+
 Version 4 is for epic supervisor turns. It accepts `yield`, `complete` and `blocked`,
 and forbids `verdict` and `wait`. See `kontora supervisor` below.
 `summary` must be nonblank;

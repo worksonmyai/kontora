@@ -56,7 +56,7 @@ func ReportResult(subjectID, inputFile string, stdin io.Reader, out io.Writer, g
 	if err != nil {
 		return fmt.Errorf("reading result input: %w", err)
 	}
-	result, err := session.DecodeResult(data, inv.Version)
+	result, err := inv.DecodeResult(data)
 	if err != nil {
 		return err
 	}
@@ -90,7 +90,7 @@ func publishInvocationResult(inv session.Invocation, result session.Result, out 
 	if err != nil {
 		return err
 	}
-	if _, err := session.PublishResult(inv.ResultPath, result, inv.Version); err != nil {
+	if _, err := inv.PublishResult(result); err != nil {
 		return err
 	}
 	return json.NewEncoder(out).Encode(struct {

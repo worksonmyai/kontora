@@ -1017,6 +1017,11 @@ func TestWorkflowExitCodeCompletion(t *testing.T) {
 		providerErr, hookErr, blockedEdge bool
 		uncertain, unverifiedExit         bool
 	}{
+		{name: "report overrides zero", payload: failedReport, wantStage: "stop", status: ticket.StatusPaused, outcome: ticket.RunOutcomeFailed, reason: "Migration failed"},
+		{name: "report explains nonzero", payload: failedReport, exit: 7, wantStage: "stop", status: ticket.StatusPaused, outcome: ticket.RunOutcomeFailed, reason: "Migration failed"},
+		{name: "provider pauses reported failure", payload: failedReport, providerErr: true, wantStage: "work", status: ticket.StatusPaused, outcome: ticket.RunOutcomeFailed, reason: "agent error"},
+		{name: "hook pauses reported failure", payload: failedReport, hookErr: true, wantStage: "work", status: ticket.StatusPaused, outcome: ticket.RunOutcomeFailed, reason: "stage_end"},
+		{name: "runner pauses reported failure", payload: failedReport, runnerErr: errors.New("launch failed"), wantStage: "work", status: ticket.StatusPaused, outcome: ticket.RunOutcomeFailed, reason: "launch failed"},
 		{name: "zero follows complete", wantStage: "end", status: ticket.StatusHumanReview, outcome: ticket.RunOutcomeComplete},
 		{name: "nonzero follows failed", exit: 7, wantStage: "stop", status: ticket.StatusPaused, outcome: ticket.RunOutcomeFailed},
 		{name: "confirmed high exit follows failed", exit: 143, wantStage: "stop", status: ticket.StatusPaused, outcome: ticket.RunOutcomeFailed},
@@ -1057,6 +1062,7 @@ func TestWorkflowExitCodeCompletion(t *testing.T) {
 				inv, err := session.InvocationFromEnv(func(key string) string { return p.Env[key] })
 				require.NoError(t, err)
 				require.True(t, inv.ExitCodeCompletion)
+				require.Contains(t, renderedPrompt(p), stageFailureInstructions)
 				require.NotContains(t, p.Args, "--append-system-prompt")
 				prompt := renderedPrompt(p)
 				require.Contains(t, prompt, "outputs.commit")
@@ -1099,6 +1105,10 @@ func TestWorkflowExitCodeCompletion(t *testing.T) {
 			if tc.outcome != "" {
 				require.Len(t, got.History, 1)
 				require.Equal(t, tc.outcome, got.History[0].RunOutcome)
+			}
+			if tc.payload == failedReport && tc.wantStage == "stop" {
+				require.Equal(t, tc.exit, got.History[0].ExitCode)
+				require.Equal(t, "Migration failed", got.History[0].OutcomeReason)
 			}
 			if tc.wantStage == "work" {
 				require.Empty(t, got.GraphState.Transitions)
@@ -1332,19 +1342,19 @@ func TestWorkflowClaudeDroppedStream(t *testing.T) {
 }
 
 func TestWorkflowFailureWithoutEdgeRetry(t *testing.T) {
-	for _, mode := range []string{"check", "report", config.WorkflowCompletionExitCode} {
+	for _, mode := range []string{"check", "report", "reported failure", config.WorkflowCompletionExitCode} {
 		t.Run(mode, func(t *testing.T) {
 			h := newHarness(t)
 			const id = "tst-retry-visit"
 			const nodeID = "work"
 			node := config.WorkflowNode{ID: nodeID, Type: "agent", Stage: "step1", Agent: "agent1"}
 			passPort, failPort := "complete", "failed"
-			exitCode := mode == config.WorkflowCompletionExitCode
+			exitCode := mode == config.WorkflowCompletionExitCode || mode == "reported failure"
 			switch mode {
 			case "check":
 				node = config.WorkflowNode{ID: nodeID, Type: "check", Command: "true", Timeout: config.Duration{Duration: time.Minute}}
 				passPort, failPort = "pass", "fail"
-			case config.WorkflowCompletionExitCode:
+			case config.WorkflowCompletionExitCode, "reported failure":
 				node.Completion = config.WorkflowCompletionExitCode
 			}
 			h.cfg.Pipelines["graph"] = config.PipelineDefinition{Graph: &config.WorkflowGraph{Version: 2, Entry: nodeID, Nodes: []config.WorkflowNode{
@@ -1376,7 +1386,10 @@ func TestWorkflowFailureWithoutEdgeRetry(t *testing.T) {
 				}
 				now := time.Now()
 				result := process.Result{StartedAt: now, ExitedAt: now, NormalExit: true, Termination: process.TerminationProcessGroupGone}
-				if len(launches) == 1 {
+				if len(launches) == 1 && mode == "reported failure" {
+					_, err := inv.PublishResult(session.Result{Outcome: "failed", Summary: "Migration failed"})
+					require.NoError(t, err)
+				} else if len(launches) == 1 {
 					result.ExitCode = 7
 				}
 				return result, nil
@@ -1389,7 +1402,11 @@ func TestWorkflowFailureWithoutEdgeRetry(t *testing.T) {
 			paused := h.readTask(id + ".md")
 			require.Equal(t, ticket.StatusPaused, paused.Status)
 			require.Equal(t, nodeID, paused.Stage)
-			require.Contains(t, paused.LastError, "exited with code 7 (no "+failPort+" edge)")
+			if mode == "reported failure" {
+				require.Contains(t, paused.LastError, "Migration failed")
+			} else {
+				require.Contains(t, paused.LastError, "exited with code 7 (no "+failPort+" edge)")
+			}
 			require.Empty(t, paused.GraphState.Transitions)
 			require.Nil(t, paused.GraphState.LastResult)
 			require.Empty(t, paused.GraphState.LoopCounts)
@@ -1432,6 +1449,7 @@ func TestWorkflowFailureWithoutEdgeRetry(t *testing.T) {
 func TestGraphResultInstructions(t *testing.T) {
 	for _, verdicts := range [][]string{nil, {"needs changes", "approve"}, {"修正", "quote\"and\\slash"}} {
 		text := graphResultInstructions(session.Invocation{Version: session.GraphResultVersion, Verdicts: verdicts})
+		require.NotContains(t, text, stageFailureInstructions)
 		if len(verdicts) == 0 {
 			require.NotContains(t, text, "declared verdict")
 			continue

@@ -109,7 +109,7 @@ func TestResultClassification(t *testing.T) {
 			} else if tc.report != "" {
 				publishDaemonResult(t, path, tc.report)
 			}
-			rec := &executionRecord{Invocation: session.Invocation{ResultPath: path}}
+			rec := &executionRecord{Invocation: session.Invocation{Version: session.ResultVersion, ResultPath: path}}
 			run := agentRun{Result: process.Result{ExitCode: tc.exit}}
 			classifyExecution(rec, &run, tc.failure)
 			assert.Same(t, rec, run.Execution)
@@ -145,6 +145,9 @@ func TestResultNetworkFailureSafety(t *testing.T) {
 		{name: "required report absent without network error", noNetwork: true, want: "protocol_error", reason: "missing current-invocation report"},
 		{name: "clean exit completion without network error", noNetwork: true, exitCompletion: true, want: "complete", reason: "agent exited with code 0"},
 		{name: "complete report", report: "complete", want: "failed", wantPause: true},
+		{name: "reported failure with provider error", report: "failed", want: "failed", wantPause: true},
+		{name: "reported failure with question", report: "failed", noNetwork: true, question: true, want: "failed", wantPause: true, reason: "operator input"},
+		{name: "reported failure interrupted", report: "failed", noNetwork: true, interruption: context.DeadlineExceeded, want: "failed", wantPause: true, reason: "deadline exceeded"},
 		{name: "report wins after initial inspection", report: "late", want: "failed", wantPause: true, reason: "report appeared before finalization"},
 		{name: "blocked report", report: "blocked", want: "failed", wantPause: true, reason: "needs input"},
 		{name: "waiting report", report: "waiting", want: "failed", wantPause: true},
@@ -165,7 +168,7 @@ func TestResultNetworkFailureSafety(t *testing.T) {
 			params := RunnerParams{SessionID: resumeTestSessionID, Env: map[string]string{"CLAUDE_CONFIG_DIR": dir},
 				TerminalReported: func() bool { return terminalReported(path) }}
 			observed := watchRunnerReport(&params)
-			inv := session.Invocation{Version: session.GraphResultVersion, ResultPath: path, ExitCodeCompletion: tc.exitCompletion}
+			inv := session.Invocation{Version: session.GraphResultVersion, TicketID: "tst-network", AllowStageFailure: true, ResultPath: path, ExitCodeCompletion: tc.exitCompletion}
 			report := session.Result{Outcome: tc.report, Summary: "assigned stage finished"}
 			now := time.Now()
 			switch tc.report {
@@ -181,7 +184,7 @@ func TestResultNetworkFailureSafety(t *testing.T) {
 			if tc.report == "malformed" {
 				require.NoError(t, os.WriteFile(path, []byte("not JSON"), 0o600))
 			} else if tc.report != "" && tc.report != "late" {
-				_, err := session.PublishResult(path, report, inv.Version)
+				_, err := inv.PublishResult(report)
 				require.NoError(t, err)
 			}
 			if tc.report == "disappeared" {
@@ -197,6 +200,9 @@ func TestResultNetworkFailureSafety(t *testing.T) {
 			}
 			rec := &executionRecord{Invocation: inv, GraphBefore: &ticket.GraphState{}}
 			run := agentRun{Result: process.Result{ExitCode: tc.exitCode, NormalExit: !tc.unverified, Termination: evidence, Interruption: tc.interruption}}
+			if tc.question {
+				run.PendingQuestion = &waitingState{Tool: "AskUserQuestion", Question: "operator input"}
+			}
 			classifyExecution(rec, &run, "")
 			preserveReportObservation(&run, observed())
 			if tc.report == "late" {
@@ -206,9 +212,6 @@ func TestResultNetworkFailureSafety(t *testing.T) {
 			}
 			if tc.report == "waiting" {
 				require.Equal(t, "waiting", run.Outcome)
-			}
-			if tc.question {
-				run.PendingQuestion = &waitingState{Tool: "AskUserQuestion", Question: "operator input"}
 			}
 			if tc.forcePause {
 				run.ForcePause, run.OutcomeReason = true, "prior pause reason"

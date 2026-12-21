@@ -143,7 +143,7 @@ function loadExtension(source, ticketID, resultEnv = {}) {
   const env = { ...resultEnv, KONTORA_TICKET_ID: ticketID };
   const keys = [...RESULT_ENV_KEYS, "KONTORA_UNATTENDED", "KONTORA_RESULT_AUTOMATION", "KONTORA_RESULT_RUN_NUMBER", "KONTORA_TICKET_ID",
     "KONTORA_RESULT_VERDICTS", "KONTORA_RESULT_ALLOW_OUTPUTS", "KONTORA_WORKFLOW_EXECUTION_ID", "KONTORA_NODE_VISIT_ID", "KONTORA_DEFINITION_FINGERPRINT",
-    "KONTORA_WAKE_MAX", "KONTORA_CHECK_TIMEOUT", "KONTORA_EXIT_CODE_COMPLETION",
+    "KONTORA_WAKE_MAX", "KONTORA_CHECK_TIMEOUT", "KONTORA_EXIT_CODE_COMPLETION", "KONTORA_ALLOW_STAGE_FAILURE",
     "KONTORA_PLUGIN_TOOLS", "KONTORA_PLUGIN_TOOL_TOKEN", "KONTORA_PLUGIN_TOOL_URL"];
   const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
   try {
@@ -377,6 +377,42 @@ for (const [name, source] of [["enabled", ENABLED_SOURCE], ["disabled", DISABLED
     assert.deepEqual(tool.parameters.required, ["outcome", "summary"]);
     assert.deepEqual(tool.parameters.properties.outcome.enum, ["complete", "blocked"]);
     assert.deepEqual(Object.keys(tool.parameters.properties), ["outcome", "summary", "next_step"]);
+  });
+}
+
+for (const version of ["1", "2", "3"]) {
+  test(`v${version} stage failure needs permission and ends the invocation`, async (t) => {
+    const context = {
+      KONTORA_RESULT_VERSION: version, KONTORA_RESULT_VERDICTS: '["approve"]',
+      ...(version === "3" ? {
+        KONTORA_WORKFLOW_EXECUTION_ID: "workflow-1", KONTORA_NODE_VISIT_ID: "visit-2",
+        KONTORA_WAKE_MAX: "3", KONTORA_CHECK_TIMEOUT: "1m", KONTORA_DEFINITION_FINGERPRINT: "abc123",
+      } : {}),
+    };
+    const payload = { outcome: "failed", summary: "Migration failed" };
+    const old = resultFixture(t, DISABLED_SOURCE, context);
+    assert.deepEqual(old.api.tools.kontora_result.parameters.properties.outcome.enum, ["complete", "blocked"]);
+    assert.doesNotMatch(old.api.tools.kontora_result.description, /Use failed/);
+    await assert.rejects(() => old.submit(payload), /complete or blocked/);
+    const { api, ctx, env, submit } = resultFixture(t, DISABLED_SOURCE, { ...context, KONTORA_ALLOW_STAGE_FAILURE: "1" });
+    const tool = api.tools.kontora_result;
+    assert.deepEqual(tool.parameters.properties.outcome.enum, ["complete", "blocked", "failed"]);
+    assert.match(tool.description, /Use failed/);
+    if (version !== "1") {
+      const prompt = await api.fire("before_agent_start", { systemPrompt: "Original" }, ctx);
+      assert.match(prompt.systemPrompt, /Use failed/);
+    }
+    for (const extra of [{ next_step: "" }, { verdict: "approve" }, { outputs: null }, { wait: {} }, { reason: "extra" }]) {
+      assert.throws(() => tool.prepareArguments({ ...payload, ...extra }), /only outcome and summary/);
+      await assert.rejects(() => submit({ ...payload, ...extra }), /only outcome and summary/);
+    }
+    await assert.rejects(() => submit({ ...payload, summary: " " }), /nonblank/);
+    api.execHandler = async (_command, args) => {
+      assert.deepEqual(JSON.parse(readFileSync(args[2], "utf8")), payload);
+      return { code: 0, stdout: JSON.stringify({ accepted: true, invocation_id: env.KONTORA_INVOCATION_ID, outcome: "failed" }) };
+    };
+    assert.match((await submit(payload)).content[0].text, /accepted: failed/);
+    await assert.rejects(() => submit(payload), /terminal.*blocked/i);
   });
 }
 

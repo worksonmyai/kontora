@@ -627,6 +627,9 @@ func graphResultInstructions(inv session.Invocation) string {
 	} else {
 		text += fmt.Sprintf("Publish an invocation-bound version %d result with kontora_result or kontora result before ending.\n", inv.Version)
 	}
+	if inv.AllowStageFailure {
+		text += stageFailureInstructions + "Kontora follows the failed edge or pauses at this visit if there is no failed edge.\n"
+	}
 	text += "Use complete only when this node's assigned work is done. A blocked result requires next_step. Workflow participation grants no Git or publication permissions.\n"
 	if inv.Version == session.WaitResultVersion {
 		text += "Use kontora wait or kontora_wait to suspend until a timer or condition is ready. Include continuation instructions. Publication is not confirmation that suspension committed.\n"

@@ -72,6 +72,46 @@ func TestReportGraphResult(t *testing.T) {
 	}
 }
 
+func TestReportStageFailure(t *testing.T) {
+	const payload = `{"outcome":"failed","summary":"Migration failed"}`
+	t.Run("automation", func(t *testing.T) {
+		inv := session.Invocation{Version: 1, ID: "inv-auto", AutomationID: "auto-1", RunNumber: 1, ResultPath: filepath.Join(t.TempDir(), "result.json")}
+		env := inv.Env()
+		err := ReportResult(inv.AutomationID, "", strings.NewReader(payload), &bytes.Buffer{}, func(k string) string { return env[k] })
+		require.ErrorContains(t, err, "cannot report a stage failure")
+		require.NoFileExists(t, inv.ResultPath)
+	})
+	for _, version := range []int{1, 2, 3, 4} {
+		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
+			inv := waitInvocation(t)
+			inv.Version, inv.Verdicts = version, []string{"approve"}
+			var out bytes.Buffer
+			submit := func(data string, flags ...string) error {
+				out.Reset()
+				env := inv.Env()
+				return ReportResult(inv.SubjectID(), "", strings.NewReader(data), &out, func(k string) string { return env[k] }, flags...)
+			}
+			require.Error(t, submit(payload))
+			inv.AllowStageFailure = true
+			if version == 4 {
+				require.Error(t, submit(payload))
+				return
+			}
+			for _, field := range []string{`"next_step":""`, `"verdict":"approve"`, `"outputs":{"commit":` + outputCommit + `}`, `"wait":{"kind":"timer","until":"2099-01-01T00:00:00Z"}`, `"reason":"bad"`} {
+				require.Error(t, submit(strings.TrimSuffix(payload, "}")+","+field+"}"), field)
+			}
+			require.Error(t, submit(payload, "approve"))
+			require.Error(t, submit(strings.ReplaceAll(payload, "Migration failed", " ")))
+			require.NoFileExists(t, inv.ResultPath)
+			for range 2 {
+				require.NoError(t, submit(payload))
+				assert.JSONEq(t, `{"accepted":true,"invocation_id":"inv-wait","outcome":"failed"}`, out.String())
+			}
+			require.ErrorContains(t, submit(strings.ReplaceAll(payload, "Migration failed", "Other")), "conflicting")
+		})
+	}
+}
+
 func TestReportGraphResultFileAndConflict(t *testing.T) {
 	inv := session.Invocation{Version: session.GraphResultVersion, ID: "inv-2", TicketID: "kon-test", Stage: "review",
 		ResultPath: filepath.Join(t.TempDir(), "result.json"), Verdicts: []string{"approve", "changes"}}

@@ -32,6 +32,7 @@ const (
 	ResultAutomationEnvVar      = "KONTORA_RESULT_AUTOMATION"
 	ResultRunNumberEnvVar       = "KONTORA_RESULT_RUN_NUMBER"
 	ResultVerdictsEnvVar        = "KONTORA_RESULT_VERDICTS"
+	AllowStageFailureEnvVar     = "KONTORA_ALLOW_STAGE_FAILURE"
 	AllowOutputsEnvVar          = "KONTORA_RESULT_ALLOW_OUTPUTS"
 	ResultWorktreeEnvVar        = "KONTORA_RESULT_WORKTREE"
 	ExitCodeCompletionEnvVar    = "KONTORA_EXIT_CODE_COMPLETION"
@@ -73,6 +74,7 @@ type Invocation struct {
 	// Worktree is the checkout that output paths are relative to. Only an
 	// invocation that allows outputs has one; without it nothing is captured.
 	Worktree              string        `json:"worktree,omitempty"`
+	AllowStageFailure     bool          `json:"allow_stage_failure,omitempty"`
 	ExitCodeCompletion    bool          `json:"exit_code_completion,omitempty"`
 	WorkflowExecutionID   string        `json:"workflow_execution_id,omitempty"`
 	NodeVisitID           string        `json:"node_visit_id,omitempty"`
@@ -92,6 +94,10 @@ func (inv Invocation) SubjectID() string {
 // Env returns the context to overlay AFTER configured agent environment values.
 // Empty values clear inherited context belonging to the other subject kind.
 func (inv Invocation) Env() map[string]string {
+	allowStageFailure := ""
+	if inv.AllowStageFailure {
+		allowStageFailure = "1"
+	}
 	runNumber := ""
 	if inv.RunNumber != 0 {
 		runNumber = strconv.FormatUint(inv.RunNumber, 10)
@@ -120,6 +126,7 @@ func (inv Invocation) Env() map[string]string {
 		allowOutputs, worktree = "1", inv.Worktree
 	}
 	return map[string]string{
+		AllowStageFailureEnvVar:     allowStageFailure,
 		AllowOutputsEnvVar:          allowOutputs,
 		ResultWorktreeEnvVar:        worktree,
 		ExitCodeCompletionEnvVar:    exitCodeCompletion,
@@ -196,6 +203,12 @@ func InvocationFromEnv(getenv func(string) string) (Invocation, error) {
 		if !validResultText(inv.Stage) || strings.TrimSpace(inv.Stage) == "" || !SafeStage(inv.Stage) {
 			return Invocation{}, fmt.Errorf("%s must be a nonblank UTF-8 stage name without NUL or path separators", ResultStageEnvVar)
 		}
+	}
+	if raw := getenv(AllowStageFailureEnvVar); raw != "" {
+		if raw != "1" || inv.AutomationID != "" || inv.Version == SupervisorResultVersion {
+			return Invocation{}, fmt.Errorf("%s requires 1 and a pipeline ticket invocation", AllowStageFailureEnvVar)
+		}
+		inv.AllowStageFailure = true
 	}
 	if err := inv.loadExitCodeCompletion(getenv(ExitCodeCompletionEnvVar)); err != nil {
 		return Invocation{}, err
@@ -295,8 +308,11 @@ func validateResultPath(path string) error {
 func validResultText(s string) bool { return utf8.ValidString(s) && !strings.ContainsRune(s, '\x00') }
 
 func validateResult(result Result) error {
-	if result.Outcome != "complete" && result.Outcome != "blocked" && result.Outcome != "waiting" {
-		return fmt.Errorf("outcome must be complete, blocked or waiting")
+	if result.Outcome != "complete" && result.Outcome != "blocked" && result.Outcome != "waiting" && result.Outcome != "failed" {
+		return fmt.Errorf("invalid result outcome")
+	}
+	if result.Outcome == "failed" && (result.NextStep != "" || result.Verdict != "" || result.Outputs != nil || result.Wait != nil) {
+		return fmt.Errorf("failed result accepts only outcome and summary")
 	}
 	if !validResultText(result.Summary) || strings.TrimSpace(result.Summary) == "" {
 		return fmt.Errorf("summary must be nonempty UTF-8 without NUL")
@@ -355,7 +371,7 @@ func GraphVerdictFitsResult(verdict string) bool {
 }
 
 func ValidateGraphResult(result Result, verdicts []string) error {
-	if err := validateVersionResult(result, GraphResultVersion); err != nil {
+	if err := (Invocation{Version: GraphResultVersion}).validateVersionResult(result); err != nil {
 		return err
 	}
 	return validateGraphVerdict(result, verdicts)
@@ -419,6 +435,11 @@ func DecodeResult(data []byte, versions ...int) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	return Invocation{Version: version}.DecodeResult(data)
+}
+
+func (inv Invocation) DecodeResult(data []byte) (Result, error) {
+	version := inv.Version
 	if err := checkResultBytes(data); err != nil {
 		return Result{}, err
 	}
@@ -478,7 +499,10 @@ func DecodeResult(data []byte, versions ...int) (Result, error) {
 	}
 	result.Outcome, result.Summary = fields["outcome"], fields["summary"]
 	result.NextStep, result.Verdict = fields["next_step"], fields["verdict"]
-	if err := validateVersionResult(result, version); err != nil {
+	if result.Outcome == "failed" && len(fields) != 2 {
+		return Result{}, fmt.Errorf("failed result accepts only outcome and summary")
+	}
+	if err := inv.validateVersionResult(result); err != nil {
 		return Result{}, err
 	}
 	return result, nil
@@ -536,10 +560,19 @@ func ReadResult(path string, versions ...int) (Result, error) {
 
 // InspectResult distinguishes initial absence from a file disappearing after inspection.
 func InspectResult(path string, versions ...int) (result Result, absent bool, err error) {
-	return inspectResult(path, os.Open, versions...)
+	version, err := resultVersion(versions)
+	if err != nil {
+		return Result{}, false, err
+	}
+	return Invocation{Version: version, ResultPath: path}.InspectResult()
 }
 
-func inspectResult(path string, open func(string) (*os.File, error), versions ...int) (Result, bool, error) {
+func (inv Invocation) InspectResult() (Result, bool, error) {
+	return inv.inspectResult(os.Open)
+}
+
+func (inv Invocation) inspectResult(open func(string) (*os.File, error)) (Result, bool, error) {
+	path := inv.ResultPath
 	if err := validateResultPath(path); err != nil {
 		return Result{}, false, err
 	}
@@ -562,7 +595,7 @@ func inspectResult(path string, open func(string) (*os.File, error), versions ..
 	if string(data) == closedResultMarker {
 		return Result{}, false, errResultClosed
 	}
-	result, err := DecodeResult(data, versions...)
+	result, err := inv.DecodeResult(data)
 	return result, false, err
 }
 
@@ -592,10 +625,23 @@ func PublishResult(path string, result Result, versions ...int) (duplicate bool,
 	if err != nil {
 		return false, err
 	}
-	if err := validateResultPath(path); err != nil {
+	inv := Invocation{Version: version, ResultPath: path}
+	if err := inv.validateVersionResult(result); err != nil {
 		return false, err
 	}
-	if err := validateVersionResult(result, version); err != nil {
+	return inv.publishResult(result)
+}
+
+func (inv Invocation) PublishResult(result Result) (bool, error) {
+	if err := ValidateInvocationResult(result, inv); err != nil {
+		return false, err
+	}
+	return inv.publishResult(result)
+}
+
+func (inv Invocation) publishResult(result Result) (bool, error) {
+	path := inv.ResultPath
+	if err := validateResultPath(path); err != nil {
 		return false, err
 	}
 	var buf bytes.Buffer
@@ -613,7 +659,7 @@ func PublishResult(path string, result Result, versions ...int) (duplicate bool,
 		if !errors.Is(err, os.ErrExist) {
 			return false, fmt.Errorf("publishing result: %w", err)
 		}
-		existing, err := ReadResult(path, version)
+		existing, _, err := inv.InspectResult()
 		if errors.Is(err, errResultClosed) {
 			return false, err
 		}

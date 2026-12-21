@@ -2167,6 +2167,11 @@ export function kontoraDetail() {
         if (this._editorSaves[id]) this._editorSaves[id].draft = { ...submitted };
         return false;
       }
+      const current = this._editorSaves[id];
+      if (current && !current.pending && !current.failed && !current.blockReason && this._sameEditorDraft(submitted, current.ack)) {
+        current.draft = { ...submitted };
+        return true;
+      }
       var generation = this._editorGeneration;
       this.editSubmitting = true;
       this.editSaved = false;

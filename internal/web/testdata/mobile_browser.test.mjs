@@ -6050,6 +6050,7 @@ async function observationHidden(page) {
   await expect(page.getByText('An explanation is still running.', { exact: true }).filter({ visible: true })).toHaveCount(0);
 }
 async function refreshObservation(page, fixture, enabled) {
+  await page.waitForFunction(() => !Alpine.$data(document.body).companionFetchPending);
   fixture.behavior.companionSnapshot = { ...fixture.behavior.companionSnapshot, enabled,
     revision: fixture.behavior.companionSnapshot.revision + 1 };
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
@@ -6282,6 +6283,7 @@ for (const width of [390, 1280]) {
         const tabs = surface.getByRole('navigation', { name: 'Assistant views', exact: true });
         await tabs.getByRole('button', { name: 'Inbox', exact: true }).click();
         if (state === 'disconnected') {
+          await page.waitForFunction(() => !Alpine.$data(document.body).companionFetchPending);
           fixture.behavior.companionFailure = 'Fixture companion offline';
           await page.evaluate(() => window.dispatchEvent(new Event('focus')));
           await page.waitForFunction(() => Alpine.$data(document.body).companionDisconnected);

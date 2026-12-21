@@ -214,7 +214,7 @@ func TestFileInputOwnershipSurvivesArchiveAndEndsAtDeletion(t *testing.T) {
 				path := filepath.Join(h.tasksDir, created.ID+".md")
 				raw, err := os.ReadFile(path)
 				require.NoError(t, err)
-				replaced := strings.Replace(string(raw), "created: "+stored.Created.UTC().Format("2006-01-02T15:04:05Z"), "created: 2099-01-01T00:00:00Z", 1)
+				replaced := strings.Replace(string(raw), "created: "+ticketGeneration(stored), "created: 2099-01-01T00:00:00Z", 1)
 				require.NotEqual(t, string(raw), replaced)
 				require.NoError(t, os.WriteFile(path, []byte(replaced), 0o644))
 			}

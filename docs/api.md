@@ -1682,18 +1682,20 @@ or invalid required report also pauses it. These pauses preserve the worktree
 and retry count. Complete reports do not override execution or provider
 failures, hooks, or child validation.
 
-An [eligible Claude dropped stream](configuration.md#claude-dropped-streams)
+An eligible [Pi output limit](configuration.md#pi-output-limits) or
+[Claude dropped stream](configuration.md#claude-dropped-streams)
 applies the list step's `on_failure` policy or follows the graph agent's
 `failed` edge. This applies to live pipeline agents, including supervised
 children. A graph with no `failed` edge pauses on the same visit. A retry
 reuses the worktree. Kontora does not promise to resume the conversation.
-Standalone runs still pause on provider errors. Pipeline agents pause on other
-provider errors too.
+The Pi output-limit rule does not apply to standalone runs, annotations,
+supervisor turns, automations or nonzero exits. Other provider errors still pause.
 
 History exposes optional `run_outcome`, `outcome_reason`, and `invocation_id`
 separately from `exit_code` (runner exit status, or `-1` when recovery could not
-observe it). For an eligible dropped stream, history records `run_outcome: failed`,
-the provider reason, and the original exit code, even `0`. Stage metrics count
+observe it). Both failures record `run_outcome: failed` and the original exit
+code. If Pi reached the output limit without text or a tool call, `exit_code`
+is `0` and `outcome_reason` mentions the output limit. Stage metrics count
 a failure. If the policy pauses the ticket or parks it for review, `last_error`
 keeps the provider reason alongside any graph routing reason.
 
@@ -1706,7 +1708,7 @@ real history are not also counted as synthetic legacy runs.
 Recovery reconciles invocation metadata, reports, and finalization before
 replacement. It confirms termination first; uncertainty retains reservations and
 prevents branch reuse. Recovery cannot advance a graph from a result report
-alone or infer dropped-stream eligibility. A marker precedes hooks, and the
+alone or infer eligibility for either provider failure. A marker precedes hooks, and the
 daemon saves a replayable transition after hooks and child checks. Replay uses
 invocation identity to avoid duplicate history. It does not rerun hooks or
 spend another retry or loop repeat. Unknown hook effects pause for

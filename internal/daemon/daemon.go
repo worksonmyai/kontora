@@ -3234,18 +3234,19 @@ func (d *Daemon) finishResumeRecord(p spawnAgentParams, wroteResume bool) bool {
 
 func (d *Daemon) validateAgentAttempt(taskCtx context.Context, p spawnAgentParams, params RunnerParams, logStart int64, startedAt time.Time, run agentRun) agentAttempt {
 	attempt := agentAttempt{run: run, ok: true, started: true}
-	pipelineClaude := p.isPipeline && !p.annotation && p.supervisorTurn == nil && p.agentCfg.IsClaude()
+	pipelineStage := p.isPipeline && !p.annotation && p.supervisorTurn == nil
+	pipelineClaude := pipelineStage && p.agentCfg.IsClaude()
 	if taskCtx.Err() != nil || run.Result.ExitCode < 0 || (run.Result.ExitCode != 0 && !pipelineClaude) {
 		return attempt
 	}
-	reason, kind, disposition := d.detectAgentError(p.agentCfg, params, logStart, startedAt, run.Result)
+	reason, kind, disposition := d.detectAgentError(p.agentCfg, params, logStart, startedAt, run.Result, pipelineStage)
 	if disposition == agentErrorNone || (run.Result.ExitCode != 0 && kind != metrics.ErrorKindSessionAPI) {
 		return attempt
 	}
 	p.log.Warn("agent error detected", "stage", p.stageName, "reason", reason, "kind", kind)
 	d.metrics.AgentError(taskCtx, p.stageName, p.agentName, kind)
 	failure := "agent error: " + reason
-	if disposition == agentErrorStageFailure && pipelineClaude && canRouteProviderFailure(run) {
+	if disposition == agentErrorStageFailure && (pipelineClaude || pipelineStage && p.agentCfg.IsPi()) && canRouteProviderFailure(run) {
 		closed := true
 		if run.Execution != nil {
 			var err error
@@ -4298,31 +4299,32 @@ func finalAssistantMessage(log *slog.Logger, params RunnerParams, startedAt time
 // clean exit code: quota/usage limits and API errors. Claude and pi runs are
 // checked structurally from session JSONL. Failure patterns match assistant
 // text in sessions and raw output for agents without sessions.
-func (d *Daemon) detectAgentError(agentCfg config.Agent, params RunnerParams, logStart int64, startedAt time.Time, result process.Result) (reason, kind string, disposition agentErrorDisposition) {
+func (d *Daemon) detectAgentError(agentCfg config.Agent, params RunnerParams, logStart int64, startedAt time.Time, result process.Result, pipelineStage bool) (reason, kind string, disposition agentErrorDisposition) {
 	if params.SessionID != "" || params.SessionDir != "" {
 		path, isPi := sessionFile(params, startedAt)
 		if path == "" {
 			return "", "", agentErrorNone
 		}
 		if isPi {
-			if reason, ok := scanPiSessionError(path, startedAt); ok {
-				return reason, metrics.ErrorKindSessionAPI, agentErrorPause
+			reason, disposition = scanPiSessionError(path, startedAt)
+			if disposition == agentErrorStageFailure && (!pipelineStage || result.ExitCode != 0) {
+				disposition = agentErrorNone
 			}
 		} else {
 			reason, disposition = scanClaudeSessionError(path, startedAt)
-			if disposition == agentErrorPause {
-				return reason, metrics.ErrorKindSessionAPI, disposition
-			}
 		}
-		patternReason, matched := matchSessionFailurePatterns(path, isPi, startedAt, agentCfg.FailurePatterns)
-		if disposition == agentErrorStageFailure {
-			if matched {
-				disposition = agentErrorPause
-			}
+		if disposition == agentErrorPause {
 			return reason, metrics.ErrorKindSessionAPI, disposition
 		}
+		patternReason, matched := matchSessionFailurePatterns(path, isPi, startedAt, agentCfg.FailurePatterns)
 		if matched {
+			if !isPi && disposition == agentErrorStageFailure {
+				return reason, metrics.ErrorKindSessionAPI, agentErrorPause
+			}
 			return patternReason, metrics.ErrorKindFailurePattern, agentErrorPause
+		}
+		if disposition == agentErrorStageFailure {
+			return reason, metrics.ErrorKindSessionAPI, disposition
 		}
 		return "", "", agentErrorNone
 	}

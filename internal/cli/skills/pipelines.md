@@ -28,7 +28,7 @@ only succeeds or fails, so a legacy review stage cannot send work back on a
 | Valid `blocked` result | Pauses a supervised run. | After runner checks pass, takes `blocked` if configured. Otherwise, pauses the same visit. |
 | Timeout | The step's `on_failure`. | The ticket pauses. |
 | Exit 0 without a result or provider error | Success, except for activated epic children. | The visit pauses by default. `completion: exit_code` can take `complete` after a confirmed normal stop and successful safety checks. |
-| Eligible Claude dropped stream | The step's `on_failure`, even on exit 0. | Follows `failed` if configured. Otherwise, the same visit pauses. |
+| Eligible Pi output limit or Claude dropped stream | The step's `on_failure`, even on exit 0. | Follows `failed` if configured. Otherwise, the same visit pauses. |
 | Automatic retry | `on_failure: retry` with `max_retries`. | A `loop` node on the `failed` edge. |
 | Manual retry after a pause | `kontora retry` runs the step again. | `kontora retry` runs the same node again, but is refused at an `end` node. Use `set-stage` to keep the current execution, or `workflow-restart` for a fresh execution at `entry` or at a node selected with `--from NODE`. |
 | Route on a review verdict | No. | `verdicts` on the agent node and a `when` condition. |
@@ -318,10 +318,11 @@ previously observed reports prevent exit-code fallback. So do timeouts,
 interruptions, infrastructure errors, and uncertain termination. Recovery cannot
 infer an exit result.
 
-An eligible Claude dropped stream takes `failed` instead of `complete`, even on
-exit zero. If `failed` leads to a loop, the loop uses a repeat when one is
+An eligible Pi output limit or Claude dropped stream takes `failed` instead of
+`complete`, even on exit zero. If `failed` leads to a loop, the loop uses a repeat when one is
 available and follows `exhausted` otherwise. Other provider errors pause the
-visit. See `kontora skills show pipelines 'Claude dropped streams'`.
+visit. See `kontora skills show pipelines 'Pi output limits'` and
+`kontora skills show pipelines 'Claude dropped streams'`.
 
 For unattended runs, set `KONTORA_UNATTENDED: "1"` in `agents.<name>.environment`
 before starting the workflow. The agent setting overrides the top-level `environment`.
@@ -1013,7 +1014,8 @@ A stage fails when the agent exits non-zero or exceeds the stage timeout.
 After a clean exit, Kontora also checks for provider errors and matches against
 `failure_patterns`. These normally pause the ticket before pipeline evaluation,
 without consuming a retry. Kontora adds the reason as a system note. An eligible
-Claude dropped stream applies `on_failure` instead. See
+Pi output limit or Claude dropped stream applies `on_failure` instead. See
+`kontora skills show pipelines 'Pi output limits'` and
 `kontora skills show pipelines 'Claude dropped streams'`.
 
 Session-backed runs match `failure_patterns` against assistant text only. If the
@@ -1024,6 +1026,19 @@ confirms the previous launch stopped or never started. For `claude` and `pi`,
 the run can resume the interrupted conversation. A resumed run gets
 `resume_prompt` instead of the stage prompt, so the agent can continue its work.
 Supervised work first follows the reconciliation rules below.
+
+## Pi output limits
+
+On exit `0`, check the final Pi assistant message from this invocation. Kontora
+requires a valid timestamp, `stopReason: "length"` and a `content` array that
+is empty or contains only thinking and blank text. Partial text, a `toolCall`,
+missing or malformed content, or a later successful reply rules out this failure.
+
+The stop and report checks in `kontora skills show pipelines 'Claude dropped streams'`
+also apply here. A matching `failure_patterns` rule still pauses the ticket.
+Eligible list steps apply `on_failure`. Graph agents follow `failed` or pause on
+the same visit if the edge is absent. Nonzero exits, standalone runs, annotations,
+supervisor turns and automations keep their usual behavior.
 
 ## Claude dropped streams
 
@@ -1078,6 +1093,7 @@ A `complete` report means the current stage's work is complete. It does not
 mean the whole ticket is accepted. A clean runner exit with an invalid required
 report pauses the stage with a protocol error. A missing required report does
 as well, unless a live pipeline agent meets the checks in
+`kontora skills show pipelines 'Pi output limits'` or
 `kontora skills show pipelines 'Claude dropped streams'`.
 After runner checks pass, a graph agent's `blocked` result follows its
 configured `blocked` edge or pauses the same visit if there is no edge. In a

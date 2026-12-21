@@ -1107,12 +1107,14 @@ func TestWorkflowExitCodeCompletion(t *testing.T) {
 	}
 }
 
-func TestWorkflowClaudeDroppedStream(t *testing.T) {
+func TestWorkflowClaudeDroppedStreamAndPiLimit(t *testing.T) {
 	for _, tc := range []struct {
 		name, completion                                      string
 		retrySucceeds, noEdge, replay, rejectHook, supervised bool
-		lateReport, missingActionInputs                       bool
+		lateReport, missingActionInputs, pi                   bool
 	}{
+		{name: "Pi exit_code retries then succeeds", pi: true, completion: config.WorkflowCompletionExitCode, retrySucceeds: true},
+		{name: "Pi required report without failed edge", pi: true, noEdge: true},
 		{name: "required report retries then succeeds", retrySucceeds: true},
 		{name: "publication closes before stage_end", lateReport: true},
 		{name: "failed edge to action with missing inputs", missingActionInputs: true},
@@ -1152,6 +1154,11 @@ func TestWorkflowClaudeDroppedStream(t *testing.T) {
 			}
 			h.cfg.Pipelines["graph"] = config.PipelineDefinition{Graph: graph}
 			h.cfg.Agents["agent1"] = config.Agent{Binary: "claude"}
+			wantReason := claudeDroppedStreamReason
+			if tc.pi {
+				h.cfg.Agents["agent1"] = config.Agent{Binary: "pi"}
+				wantReason = piLimitReason
+			}
 			claudeDir := t.TempDir()
 			h.cfg.Environment = map[string]string{"CLAUDE_CONFIG_DIR": claudeDir}
 			transcriptDir := filepath.Join(claudeDir, "projects", "graph-worktree")
@@ -1210,6 +1217,10 @@ func TestWorkflowClaudeDroppedStream(t *testing.T) {
 					_, err := session.PublishResult(inv.ResultPath, session.Result{Outcome: "complete", Summary: "retry finished"}, inv.Version)
 					return result, err
 				}
+				if tc.pi {
+					writePiLimitSession(t, p, now)
+					return result, nil
+				}
 				require.NotEmpty(t, p.SessionID)
 				return result, os.WriteFile(filepath.Join(transcriptDir, p.SessionID+".jsonl"), []byte(claudeDroppedStream(now)), 0o600)
 			}), WithFinalSummarySpawner(func(context.Context, FinalSummaryParams) (string, error) { return "workflow summary", nil }))...)
@@ -1256,7 +1267,7 @@ func TestWorkflowClaudeDroppedStream(t *testing.T) {
 			require.Equal(t, ticket.RunOutcomeFailed, first.History[0].RunOutcome)
 			require.Zero(t, first.History[0].ExitCode)
 			require.Equal(t, launches[0].Env[session.InvocationIDEnvVar], first.History[0].InvocationID)
-			require.Contains(t, first.History[0].OutcomeReason, claudeDroppedStreamReason)
+			require.Contains(t, first.History[0].OutcomeReason, wantReason)
 			require.Empty(t, first.InvocationID)
 			wantOutcomes := map[string]int64{"failure": 1}
 			wantHooks := "failed\n"
@@ -1273,7 +1284,7 @@ func TestWorkflowClaudeDroppedStream(t *testing.T) {
 				require.Empty(t, first.GraphState.LoopCounts)
 				if tc.noEdge {
 					require.Contains(t, first.LastError, "no failed edge")
-					require.Contains(t, first.LastError, claudeDroppedStreamReason)
+					require.Contains(t, first.LastError, wantReason)
 				} else {
 					require.Contains(t, first.LastError, "stage_end")
 					require.Contains(t, first.LastError, "exited with code 7")

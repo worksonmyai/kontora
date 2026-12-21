@@ -126,7 +126,38 @@ func TestResultClassification(t *testing.T) {
 	})
 }
 
+func TestPiLimitOutsidePipelineStage(t *testing.T) {
+	h := newHarness(t)
+	d := h.newDaemon(h.cfg)
+	now := time.Now()
+	params := RunnerParams{SessionDir: t.TempDir()}
+	writePiLimitSession(t, params, now)
+	for _, tc := range []struct {
+		name  string
+		spawn spawnAgentParams
+	}{
+		{"standalone", spawnAgentParams{}},
+		{"annotation", spawnAgentParams{isPipeline: true, annotation: true}},
+		{"supervisor", spawnAgentParams{isPipeline: true, supervisorTurn: &supervisorTurn{}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := tc.spawn
+			p.agentCfg, p.log = config.Agent{Binary: "pi"}, discardLogger()
+			run := agentRun{Result: process.Result{NormalExit: true, Termination: process.TerminationWindowGone}}
+			attempt := d.validateAgentAttempt(t.Context(), p, params, 0, now, run)
+			require.True(t, attempt.ok)
+			require.Equal(t, run, attempt.run)
+		})
+	}
+}
+
 func TestResultNetworkFailureSafety(t *testing.T) {
+	for _, binary := range []string{"claude", "pi"} {
+		t.Run(binary, func(t *testing.T) { testProviderFailureSafety(t, binary) })
+	}
+}
+
+func testProviderFailureSafety(t *testing.T, binary string) {
 	h := newHarness(t)
 	d := h.newDaemon(h.cfg)
 	for _, tc := range []struct {
@@ -188,7 +219,14 @@ func TestResultNetworkFailureSafety(t *testing.T) {
 				require.True(t, params.TerminalReported())
 				require.NoError(t, os.Remove(path))
 			}
-			if !tc.noNetwork {
+			wantReason := claudeDroppedStreamReason
+			if binary == "pi" {
+				params.SessionID, params.SessionDir = "", t.TempDir()
+				wantReason = piLimitReason
+				if !tc.noNetwork {
+					writePiLimitSession(t, params, now)
+				}
+			} else if !tc.noNetwork {
 				writeDaemonClaudeSession(t, params, claudeDroppedStream(now))
 			}
 			evidence := tc.termination
@@ -218,15 +256,17 @@ func TestResultNetworkFailureSafety(t *testing.T) {
 			if tc.cancelled {
 				cancel()
 			}
-			p := spawnAgentParams{isPipeline: true, agentCfg: config.Agent{Binary: "claude"}, log: discardLogger()}
+			p := spawnAgentParams{isPipeline: true, agentCfg: config.Agent{Binary: binary}, log: discardLogger()}
 			attempt := d.validateAgentAttempt(ctx, p, params, 0, now, run)
 			applyLiveAgentCompletion(ctx, nil, &attempt)
 			require.True(t, attempt.ok && attempt.started)
 			assert.Equal(t, tc.want, attempt.run.Outcome)
 			assert.Equal(t, tc.wantPause, attempt.run.ForcePause)
 			assert.Equal(t, tc.exitCode, attempt.run.Result.ExitCode)
-			if !tc.noNetwork && !tc.cancelled {
-				assert.Contains(t, attempt.run.OutcomeReason, claudeDroppedStreamReason)
+			if binary == "pi" && tc.exitCode != 0 {
+				assert.NotContains(t, attempt.run.OutcomeReason, piLimitReason)
+			} else if !tc.noNetwork && !tc.cancelled {
+				assert.Contains(t, attempt.run.OutcomeReason, wantReason)
 			}
 			assert.Contains(t, attempt.run.OutcomeReason, tc.reason)
 		})

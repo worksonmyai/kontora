@@ -1349,7 +1349,12 @@ code. These pauses keep the worktree and do not spend a retry or enter `back`.
 Otherwise, a normal nonzero exit without a provider error follows the legacy
 step's `on_failure` policy.
 
-An [eligible Claude dropped stream](configuration.md#claude-dropped-streams)
+If Pi reaches its output limit without text or a tool call, check `history` in
+`kontora view --json ID`. Look for `run_outcome: failed`, `exit_code: 0` and
+an `outcome_reason` that mentions the output limit.
+
+An eligible [Pi output limit](configuration.md#pi-output-limits) or
+[Claude dropped stream](configuration.md#claude-dropped-streams)
 follows `on_failure` in a list or `failed` in a graph, even on exit `0`.
 Without a `failed` edge, the graph pauses at the same visit. Kontora must confirm
 that the live pipeline agent stopped. The report must be absent and Kontora

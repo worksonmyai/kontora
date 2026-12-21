@@ -14,6 +14,7 @@ import (
 
 	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/plugin/lua"
+	"github.com/worksonmyai/kontora/internal/plugin/observe"
 	"github.com/worksonmyai/kontora/internal/plugin/packagefs"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
@@ -146,12 +147,15 @@ func (p *Plugin) call(ctx context.Context, timeout time.Duration, req request, o
 	} else if req.Method == "invoke" && (req.Kind == "subscription" || req.Kind == "schedule") {
 		slot = p.backgroundSlot
 	}
+	queued := time.Now()
 	select {
 	case slot <- struct{}{}:
 		defer func() { <-slot }()
 	case <-ctx.Done():
+		observe.From(ctx).Phase(ctx, "worker_queue", time.Since(queued))
 		return ctx.Err()
 	}
+	observe.From(ctx).Phase(ctx, "worker_queue", time.Since(queued))
 	if p.life.Err() != nil {
 		return fmt.Errorf("plugin is closed: %w", context.Canceled)
 	}

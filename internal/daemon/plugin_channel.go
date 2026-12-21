@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/notify"
+	"github.com/worksonmyai/kontora/internal/plugin/observe"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
@@ -17,6 +18,7 @@ type pluginChannel struct {
 	channel *pluginwire.Channel
 	plugins registry.Caller
 	route   *registry.NotificationRoute
+	history *observe.Recorder
 }
 
 func (c pluginChannel) Name() string { return c.channel.Name }
@@ -25,9 +27,28 @@ func (pluginChannel) Request(context.Context, notify.Event) (*http.Request, erro
 	return nil, errors.New("plugin channels require Deliver")
 }
 
+func (c pluginChannel) StartAttempt(ctx context.Context, ticketID string, attempt int) (context.Context, func(notify.AttemptResult)) {
+	name, _, _ := strings.CutLast(c.channel.Type, "/")
+	ctx, collector := c.history.Start(ctx, pluginwire.Trigger{
+		Plugin: name, Kind: "notification", Callback: c.channel.Type, TicketID: ticketID, Attempt: attempt,
+	})
+	return ctx, func(result notify.AttemptResult) {
+		decision := pluginwire.Stopped
+		switch {
+		case result.Success:
+			decision = pluginwire.Accepted
+		case !result.RetryAt.IsZero():
+			decision = pluginwire.Retry
+		}
+		collector.Finish(pluginwire.Resolution{Decision: decision, RetryAt: result.RetryAt})
+	}
+}
+
 func (c pluginChannel) Deliver(ctx context.Context, e notify.Event) (bool, time.Duration, error) {
+	collector := observe.From(ctx)
 	if c.plugins == nil {
-		name, _, _ := strings.Cut(c.channel.Type, "/")
+		collector.Outcome(pluginwire.Unavailable)
+		name, _, _ := strings.CutLast(c.channel.Type, "/")
 		return true, 0, fmt.Errorf("plugin %q is not loaded", name)
 	}
 	f := e.Fields
@@ -43,11 +64,17 @@ func (c pluginChannel) Deliver(ctx context.Context, e notify.Event) (bool, time.
 	} else {
 		err = c.plugins.Deliver(ctx, *c.channel, event)
 	}
-	if errors.Is(err, registry.ErrNotificationRouteChanged) {
-		return false, 0, notify.ErrRouteChanged
-	}
-	if err == nil {
+	switch {
+	case err == nil:
+		collector.Outcome(pluginwire.OK)
 		return false, 0, nil
+	case errors.Is(err, registry.ErrNotificationRouteChanged):
+		collector.Outcome(pluginwire.Unavailable)
+		return false, 0, notify.ErrRouteChanged
+	case errors.Is(err, registry.ErrUnavailable):
+		collector.Outcome(pluginwire.Unavailable)
+	default:
+		collector.Outcome(pluginwire.Error)
 	}
 	retry, after := true, time.Duration(0)
 	if failure, ok := errors.AsType[*pluginwire.CallError](err); ok {

@@ -51,6 +51,7 @@ func TestPluginNotifications(t *testing.T) {
 		{name: "question", waiting: true, attempts: 1, result: notify.ResultOK, log: "notification sent"},
 		{name: "custom waiting status", status: notify.StatusWaiting, attempts: 1, result: notify.ResultOK, log: "notification sent"},
 		{name: "no runtime", failure: registry.ErrUnavailable, attempts: 2, result: notify.ResultFailed, log: "plugin unavailable"},
+		{name: "route refused", failure: registry.ErrNotificationRouteChanged, attempts: 1, result: notify.ResultStoppedOnReload, log: "notification stopped on reload"},
 		{name: "permanent error with secret", failure: &pluginwire.CallError{Permanent: true, Err: errors.New("invalid token " + secret + ": " + secret)}, attempts: 1, result: notify.ResultFailed, log: "invalid token [redacted]: [redacted]"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -107,12 +108,85 @@ func TestPluginNotifications(t *testing.T) {
 				assert.Equal(t, want, event)
 				assert.Equal(t, pluginwire.Channel{Name: "team", Type: "fake/post", Settings: with, Secret: secret}, channels[i])
 			}
+			history, err := d.pluginHistory.History(pluginwire.HistoryQuery{Plugin: "fake", TicketID: "n-1"})
+			require.NoError(t, err)
+			require.Len(t, history.Attempts, tt.attempts)
+			last := history.Attempts[0]
+			assert.Equal(t, tt.attempts, last.Attempt)
+			assert.True(t, last.RetryAt.IsZero())
+			if tt.result == notify.ResultOK {
+				assert.Equal(t, pluginwire.Accepted, last.Decision)
+				assert.Equal(t, pluginwire.OK, last.Outcome)
+			} else {
+				assert.Equal(t, pluginwire.Stopped, last.Decision)
+				assert.True(t, last.Failed)
+			}
+			if tt.attempts == 2 {
+				first := history.Attempts[1]
+				assert.Equal(t, pluginwire.Retry, first.Decision)
+				assert.NotEqual(t, last.TraceID, first.TraceID)
+				assert.False(t, first.RetryAt.IsZero())
+			}
 			assert.NotContains(t, logs.String(), secret)
 			metric := collect()["kontora.notifications.sent"]
 			assert.Equal(t, map[string]int64{tt.result: 1}, sumByAttr(t, metric, "result"))
 			assert.Equal(t, map[string]int64{"team": 1}, sumByAttr(t, metric, "channel"))
 		})
 	}
+}
+
+func TestPluginNotificationTracePrivacy(t *testing.T) {
+	t.Setenv("KONTORA_TEST_PLUGIN_TOKEN", "private-token")
+	h := newReloadHarness(t)
+	path := filepath.Join(t.TempDir(), "chat.lua")
+	require.NoError(t, os.WriteFile(path, []byte(`
+local k = require('kontora')
+return k.plugin {
+  name = 'chat', version = '1',
+  channels = {{type = 'post', secret = true, settings = {{name = 'room', type = 'string', required = true}},
+    deliver = function(channel, event)
+      error(k.retry_after('25ms', 'private-error ' .. channel.secret .. ' ' .. channel.settings.room .. ' ' .. event.text))
+    end}},
+}`), 0o600))
+	mp, collect := h.manualMetrics()
+	d := h.newDaemonWithConfig(t, h.yaml(configOpts{extra: fmt.Sprintf(`plugins: {chat: {path: %q}}
+notifications:
+  attempts: 2
+  backoff: 1ms
+  channels:
+    team: {type: chat/post, secret_env: KONTORA_TEST_PLUGIN_TOKEN, with: {room: private-room}}
+`, path)}), WithMeterProvider(mp))
+	stop := runDaemon(t, d)
+	d.notifier.Waiting("n-1", []string{notify.StatusWaiting}, []string{"team"}, notify.Fields{Question: "private-question"})
+	require.Eventually(t, func() bool {
+		return strings.Contains(h.logBuf.String(), "private-error [redacted] private-room")
+	}, 5*time.Second, 5*time.Millisecond)
+	stop()
+
+	history, err := d.pluginHistory.History(pluginwire.HistoryQuery{Plugin: "chat", TicketID: "n-1"})
+	require.NoError(t, err)
+	require.Len(t, history.Attempts, 2)
+	last, first := history.Attempts[0], history.Attempts[1]
+	assert.Equal(t, pluginwire.Retry, first.Decision)
+	assert.GreaterOrEqual(t, first.RetryAt.Sub(first.StartedAt), 25*time.Millisecond)
+	assert.False(t, last.StartedAt.Before(first.RetryAt))
+	assert.Equal(t, pluginwire.Stopped, last.Decision)
+	assert.True(t, last.RetryAt.IsZero())
+	for i, row := range history.Attempts {
+		assert.Equal(t, pluginwire.Trigger{Plugin: "chat", Kind: "notification", Callback: "chat/post", TicketID: "n-1", Attempt: 2 - i}, row.Trigger)
+		assert.Equal(t, pluginwire.Error, row.Outcome)
+		assert.NotEmpty(t, row.InstallID)
+		trace, err := d.pluginHistory.Trace(row.TraceID)
+		require.NoError(t, err)
+		assert.Contains(t, trace.PhasesMS, "registry_queue")
+		data, err := json.Marshal(trace)
+		require.NoError(t, err)
+		assert.NotContains(t, string(data), "private-")
+	}
+	data, err := json.Marshal(history)
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), "private-")
+	assert.NotContains(t, fmt.Sprint(collect()), "private-")
 }
 
 func TestBundledSlackNotification(t *testing.T) {
@@ -317,6 +391,15 @@ notifications:
 			}
 			assert.Equal(t, "queued: done (was todo)", event.Text)
 			assert.Contains(t, logs.String(), `msg="notification stopped on reload" channel=team ticket=retry`)
+			history, err := d.pluginHistory.History(pluginwire.HistoryQuery{TicketID: "retry"})
+			require.NoError(t, err)
+			if tt.fromWebhook {
+				assert.Empty(t, history.Attempts)
+			} else {
+				require.Len(t, history.Attempts, 1)
+				assert.Equal(t, pluginwire.Stopped, history.Attempts[0].Decision)
+				assert.True(t, history.Attempts[0].RetryAt.IsZero())
+			}
 		})
 	}
 }

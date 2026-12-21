@@ -311,13 +311,17 @@ return k.plugin{name='ci', api_version=2, commands={{
 `
 	r := workerRegistry(t, script, lua.Options{})
 	generation := r.Interactive()[0].Generation
-	invoke := func(input string) error {
-		_, err := r.Invoke(t.Context(), "command", "ci/refresh", generation, func(context.Context, pluginwire.PluginContext) (json.RawMessage, error) {
+	invoke := func(input string, want pluginwire.Reason) error {
+		ctx, finish := observeAttempt(t, "command")
+		_, err := r.Invoke(ctx, "command", "ci/refresh", generation, func(context.Context, pluginwire.PluginContext) (json.RawMessage, error) {
 			return json.RawMessage(input), nil
 		})
+		trace := finish(want)
+		require.Equal(t, generation, trace.InstallID)
+		require.Equal(t, want, trace.Outcome)
 		return err
 	}
-	refusal, ok := errors.AsType[*pluginwire.CommandRefusal](invoke(`{}`))
+	refusal, ok := errors.AsType[*pluginwire.CommandRefusal](invoke(`{}`, pluginwire.Refused))
 	require.True(t, ok)
 	require.Equal(t, "no_report", refusal.ID)
 	status := r.List()[0]
@@ -326,7 +330,7 @@ return k.plugin{name='ci', api_version=2, commands={{
 	require.Zero(t, status.CallbackFailures)
 
 	for _, input := range []string{`{"fail":true}`, `{"log":true}`} {
-		err := invoke(input)
+		err := invoke(input, pluginwire.Error)
 		require.Error(t, err)
 		_, refused := errors.AsType[*pluginwire.CommandRefusal](err)
 		require.False(t, refused)
@@ -409,7 +413,13 @@ func TestCallsAndStatus(t *testing.T) {
 	require.Equal(t, []pluginwire.DoctorRow{{Level: "ok", Name: "studio", Detail: "dev"}}, rows)
 	channel := pluginwire.Channel{Type: "ci/post", Secret: "dummy-secret"}
 	require.NoError(t, r.Deliver(t.Context(), channel, pluginwire.Event{}))
-	err = r.Deliver(t.Context(), channel, pluginwire.Event{Text: "fail"})
+	delivery, finish := observeAttempt(t, "deliver")
+	err = r.Deliver(delivery, channel, pluginwire.Event{Text: "fail"})
+	trace := finish(pluginwire.Stopped)
+	require.Equal(t, pluginwire.Error, trace.Outcome)
+	data, encodeErr := json.Marshal(trace)
+	require.NoError(t, encodeErr)
+	require.NotContains(t, string(data), channel.Secret)
 	callErr, ok := errors.AsType[*pluginwire.CallError](err)
 	require.True(t, ok)
 	require.True(t, callErr.Permanent)
@@ -734,6 +744,7 @@ func TestWaitingNotificationCannotUseReloadedChannelAndRuntime(t *testing.T) {
 					return route
 				}
 				original := publish(testScript, channel)
+				old := r.List()[0].ActiveRuntime
 				finish := make(chan struct{})
 				active := holdProbe(t.Context(), r, "ci", finish)
 				synctest.Wait()
@@ -764,7 +775,13 @@ func TestWaitingNotificationCannotUseReloadedChannelAndRuntime(t *testing.T) {
 					require.NotSame(t, original, next)
 					require.Len(t, queued, 1, "reload must release the stale waiter without waiting for the slot")
 					require.ErrorIs(t, <-queued, ErrNotificationRouteChanged)
-					require.ErrorIs(t, r.DeliverNotification(t.Context(), original, pluginwire.Event{}), ErrNotificationRouteChanged)
+					ctx, complete := observeAttempt(t, "deliver")
+					require.ErrorIs(t, r.DeliverNotification(ctx, original, pluginwire.Event{}), ErrNotificationRouteChanged)
+					trace := complete(pluginwire.Stopped)
+					require.Equal(t, old.InstallID, trace.InstallID)
+					require.Equal(t, old.Version, trace.Version)
+					require.Equal(t, pluginwire.Unavailable, trace.Outcome)
+					require.NotContains(t, trace.PhasesMS, "execution")
 				}
 				time.Sleep(2 * time.Second)
 				close(finish)
@@ -804,24 +821,33 @@ func TestQueuedCallDeadlineAndShutdown(t *testing.T) {
 		active := holdProbe(t.Context(), r, "ci", nil)
 		synctest.Wait()
 
-		deadline, cancel := context.WithTimeout(t.Context(), time.Second)
+		probe, finishTimeout := observeAttempt(t, "probe")
+		deadline, cancel := context.WithTimeout(probe, time.Second)
 		defer cancel()
 		input := pluginwire.ProbeInput{Mode: "ci/build"}
 		_, err := r.Probe(deadline, input)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		status := r.List()[0]
+		timedOut := finishTimeout(pluginwire.Retry)
+		require.Equal(t, status.ActiveRuntime.InstallID, timedOut.InstallID)
+		require.Equal(t, pluginwire.Timeout, timedOut.Outcome)
+		require.Equal(t, map[string]float64{"registry_queue": 1000}, timedOut.PhasesMS)
 		require.EqualValues(t, 1, status.Calls)
 		require.EqualValues(t, 1, status.Errors)
 		require.EqualValues(t, 1, status.Timeouts)
 		require.Zero(t, status.CallbackFailures)
 		require.Equal(t, new(1000.0), status.LastRegistryQueueDelayMS)
 
-		waiting, cancelWaiting := context.WithCancel(t.Context())
+		probe, finishCanceled := observeAttempt(t, "probe")
+		waiting, cancelWaiting := context.WithCancel(probe)
 		canceled := startProbe(func() (pluginwire.ProbeResult, error) { return r.Probe(waiting, input) })
 		synctest.Wait()
 		time.Sleep(2 * time.Second)
 		cancelWaiting()
 		require.ErrorIs(t, (<-canceled).err, context.Canceled)
+		trace := finishCanceled(pluginwire.Discarded)
+		require.Equal(t, pluginwire.Canceled, trace.Outcome)
+		require.Equal(t, map[string]float64{"registry_queue": 2000}, trace.PhasesMS)
 		status = r.List()[0]
 		require.EqualValues(t, 2, status.Calls)
 		require.EqualValues(t, 2, status.Errors)

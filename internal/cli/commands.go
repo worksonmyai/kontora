@@ -245,6 +245,12 @@ var Commands = []Command{
 			{Name: "confirm", Desc: "Confirm you reconciled the ticket and any external effects"},
 		}},
 		{Name: "inspect", Desc: "Show applied versions, grants, callback and delivery counters as JSON", Args: "[NAME]", Config: true, Remote: true},
+		{Name: "history", Desc: "Print recent attempts for a plugin as JSON, newest first", Args: "NAME", Config: true, Remote: true, Flags: pluginHistoryFlags()},
+		{Name: "failures", Desc: "Print recent failed plugin attempts as JSON, newest first", Config: true, Remote: true, Flags: pluginHistoryFlags()},
+		{Name: "trace", Desc: "Print one retained plugin attempt with timings and host operations as JSON", Args: "TRACE_ID", Config: true, Remote: true},
+		{Name: "explain", Desc: "Print saved workflow state, current wait probes and historical attempts as JSON", Args: "--ticket ID", Config: true, Remote: true, Flags: []Flag{
+			{Name: "ticket", Desc: "Required: exact primary ticket ID", Value: "id"},
+		}},
 		{Name: "logs", Desc: "Show recent host diagnostics for a configured plugin", Args: "NAME", Config: true, Remote: true},
 		{Name: "permissions", Desc: "Compare requested permissions with applied grants", Args: "NAME", Config: true, Remote: true},
 		{Name: "schema", Desc: "Print the Lua API 2 schema, host signatures and permissions. Add a package to include its fields.", Args: "[NAME|PATH]", Config: true, Flags: []Flag{{Name: "lua", Desc: "Generate Lua language server definitions"}}},
@@ -276,6 +282,13 @@ var Commands = []Command{
 	{Name: "skills", Group: "Other", Desc: "Show the built-in reference docs", Subcommands: []Command{{Name: "list", Desc: "List topics or sections", Args: "[TOPIC]"}, {Name: "show", Desc: "Show a topic or section", Args: "TOPIC [SECTION]"}}},
 	{Name: "version", Group: "Getting started", Desc: "Print version"},
 	{Name: "completion", Group: "Other", Desc: "Generate shell completions", Subcommands: []Command{{Name: "bash", Desc: "Generate bash completions"}, {Name: "fish", Desc: "Generate fish completions"}, {Name: "zsh", Desc: "Generate zsh completions"}}},
+}
+
+func pluginHistoryFlags() []Flag {
+	return []Flag{
+		{Name: "limit", Desc: "Page size from 1 through 100 (default 50)", Value: "text"},
+		{Name: "cursor", Desc: "Continue from the previous page's next_cursor", Value: "id"},
+	}
 }
 
 func ticketCommands() []Command {

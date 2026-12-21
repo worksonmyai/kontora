@@ -10,6 +10,7 @@ import (
 
 	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/plugin/lua"
+	"github.com/worksonmyai/kontora/internal/plugin/observe"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
@@ -49,6 +50,7 @@ func (r *Registry) PrepareProbe(input pluginwire.ProbeInput) func(context.Contex
 	r.mu.Unlock()
 	return func(ctx context.Context) (pluginwire.ProbeResult, error) {
 		if expected == nil {
+			observe.From(ctx).Outcome(pluginwire.Unavailable)
 			return pluginwire.ProbeResult{}, &unavailableError{name: name}
 		}
 		return r.probe(ctx, input, expected)
@@ -86,6 +88,7 @@ func (r *Registry) PrepareAction(mode string) func(context.Context, pluginwire.A
 	r.mu.Unlock()
 	return func(ctx context.Context, input pluginwire.ActionInput, before func(context.Context) error) (pluginwire.ActionResult, error) {
 		if expected == nil {
+			observe.From(ctx).Outcome(pluginwire.Unavailable)
 			return pluginwire.ActionResult{}, &unavailableError{name: name}
 		}
 		return r.action(ctx, mode, input, expected, before)
@@ -126,6 +129,7 @@ func (r *Registry) PrepareEventHandler(name string) func(context.Context, event.
 	r.mu.Unlock()
 	return func(ctx context.Context, e event.Event) error {
 		if expected == nil {
+			observe.From(ctx).Outcome(pluginwire.Unavailable)
 			return &unavailableError{name: name}
 		}
 		return r.handleEvent(ctx, name, e, expected)
@@ -195,8 +199,14 @@ func withFallbackTimeout(ctx context.Context, fallback time.Duration) (context.C
 	return context.WithTimeout(ctx, fallback)
 }
 
-func call[T any](ctx context.Context, r *Registry, name, method string, route *NotificationRoute, expected *entry, invoke func(context.Context, *entry, pluginwire.PluginContext) (T, error)) (result T, err error) {
-	start := time.Now()
+type callback[T any] func(context.Context, *entry, pluginwire.PluginContext) (T, error)
+
+func call[T any](ctx context.Context, r *Registry, name, method string, route *NotificationRoute, expected *entry, invoke callback[T]) (T, error) {
+	return callQueued(ctx, r, time.Now(), name, method, route, expected, invoke)
+}
+
+// Interactive calls start waiting before they acquire the lock to pin a generation.
+func callQueued[T any](ctx context.Context, r *Registry, start time.Time, name, method string, route *NotificationRoute, expected *entry, invoke callback[T]) (result T, err error) {
 	slot := callbackSlot{name: name, background: method == "subscription" || method == "schedule"}
 	e, counts, err := r.dispatch(ctx, slot, route, expected)
 	if counts != nil {
@@ -205,11 +215,23 @@ func call[T any](ctx context.Context, r *Registry, name, method string, route *N
 	if e != nil {
 		defer r.finish(slot, e)
 	}
+	c := observe.From(ctx)
 	var attempted bool
-	if name != "" {
-		defer func() {
-			r.metrics.PluginCall(ctx, name, method, callOutcome(counts, method, attempted, err), time.Since(start))
-		}()
+	defer func() {
+		outcome := "unavailable"
+		if name != "" {
+			outcome = callOutcome(counts, method, attempted, err)
+			r.metrics.PluginCall(ctx, name, method, outcome, time.Since(start))
+		}
+		observeOutcome(c, outcome, err)
+	}()
+	var execution time.Time
+	if c != nil {
+		c.Phase(ctx, "registry_queue", time.Since(start))
+		if e != nil {
+			execution = time.Now()
+			defer func() { c.Phase(ctx, "execution", time.Since(execution)) }()
+		}
 	}
 	if err != nil {
 		return result, err
@@ -226,11 +248,34 @@ func call[T any](ctx context.Context, r *Registry, name, method string, route *N
 	if err != nil {
 		return result, err
 	}
-	ctx = lua.WithCallbackAttempt(ctx, func() { attempted = true })
+	ctx = e.trackHandlerEntry(ctx, c, execution, &attempted)
 	return invoke(ctx, e, pluginwire.PluginContext{Name: name, Instance: r.instance, KontoraVersion: r.version, APIVersion: e.Descriptor.APIVersion, Settings: settings})
 }
 
+func (e *entry) trackHandlerEntry(ctx context.Context, c *observe.Collector, start time.Time, attempted *bool) context.Context {
+	return lua.WithCallbackAttempt(ctx, func() {
+		*attempted = true
+		// Workers time their own entry frame. In-process scripts reach this
+		// point only after preflight and input conversion have succeeded.
+		if _, local := e.Runtime.(*lua.Plugin); local && c != nil {
+			c.Phase(ctx, "handler_entry", time.Since(start))
+		}
+	})
+}
+
 func (r *Registry) dispatch(ctx context.Context, slot callbackSlot, route *NotificationRoute, expected *entry) (*entry, *counters, error) {
+	// Rejections belong to the original target. Only an admitted, unpinned
+	// call can follow a replacement while waiting for a slot.
+	selected := expected
+	if c := observe.From(ctx); c != nil {
+		defer func() {
+			if selected != nil {
+				c.Runtime(selected.identity.InstallID, selected.identity.Version)
+			} else if route != nil {
+				c.Runtime(route.installID, route.version)
+			}
+		}()
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	name := slot.name
@@ -267,6 +312,7 @@ func (r *Registry) dispatch(ctx context.Context, slot callbackSlot, route *Notif
 		}
 		if counts == nil {
 			r.drain.Add(1)
+			selected = e
 		}
 		counts = e.counts
 		if err := ctx.Err(); err != nil {
@@ -274,6 +320,7 @@ func (r *Registry) dispatch(ctx context.Context, slot callbackSlot, route *Notif
 		}
 		done := r.running[slot]
 		if done == nil {
+			selected = e
 			r.running[slot] = make(chan struct{})
 			e.running++
 			return e, counts, nil
@@ -300,6 +347,18 @@ func (r *Registry) finish(slot callbackSlot, e *entry) {
 	r.releaseLocked(e)
 	close(r.running[slot])
 	delete(r.running, slot)
+}
+
+func observeOutcome(c *observe.Collector, outcome string, err error) {
+	if c == nil {
+		return
+	}
+	// Existing call metrics count cancellations as errors.
+	if outcome == "error" && errors.Is(err, context.Canceled) {
+		c.Outcome(pluginwire.Canceled)
+		return
+	}
+	c.Outcome(pluginwire.Reason(outcome))
 }
 
 func callOutcome(counts *counters, method string, attempted bool, err error) string {

@@ -64,7 +64,7 @@ func classifyPlugin(args []string) Decision {
 		return DecisionRead
 	}
 	switch args[0] {
-	case "catalog", "request", "list", "deliveries", "inspect", "logs", "permissions":
+	case "catalog", "request", "list", "deliveries", "inspect", "logs", "permissions", "history", "failures", "trace", "explain":
 		return DecisionRead
 	case "run", "redeliver":
 		return DecisionWrite

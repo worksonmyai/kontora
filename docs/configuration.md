@@ -572,8 +572,9 @@ in `config.yaml`, then restart the daemon.
 
 In legacy shared-token mode, most `/api/*` and `/ws/*` routes need no credentials
 if no token is set. [Plugin commands](api.md#plugin-commands), request lookup,
-diagnostics, [delivery inspection, redelivery and resolution](api.md#plugin-deliveries) require
-authentication even on loopback. Catalog and view requests follow normal board
+diagnostics, [attempt history and traces](api.md#plugin-attempts) and
+[delivery operations](api.md#plugin-deliveries) require operator authentication
+even on loopback. Catalog and view requests follow normal board
 access rules. Host and origin checks still apply. With a token, those routes
 require `Authorization: Bearer`, a `kontora_token` cookie, or a `token` query
 parameter. For [native Pocket ID sign-in](#pocket-id-config-file), see the
@@ -1826,7 +1827,11 @@ Do not set `environment` or `wake.check_timeout` on a plugin wait node.
 Add one edge for each port the mode declares and one for `timeout`. Plugin probes
 use no agent slot. At the deadline the daemon takes `timeout`
 only if the last recorded probe finished before the deadline and returned without
-error. Otherwise it pauses the ticket. Inspect `probe_error` and the deadline.
+error. Otherwise it pauses the ticket.
+
+Use `kontora plugin explain --ticket ID` to compare the saved wait with
+[recent probes](plugins.md#inspect-plugin-attempts). Check `probe_error` in the
+ticket detail and the saved deadline before retrying.
 `retry` can rearm an eligible wait with the same graph definition. After the
 deadline, retry can only take `timeout` and cannot run another probe. Let any
 saved transition or accepted release finish before deciding. If no probe result
@@ -2911,6 +2916,10 @@ The journal prunes only completed records. If journal storage fails,
 repair storage and restart the daemon. Keep the journal and the board's
 `.plugin-requests` and `.plugin-schedules` directories private and intact.
 
+Unlike the journal, [attempt history](plugins.md#inspect-plugin-attempts) stays
+in memory. Its limits are fixed. A restart clears traces without deleting
+command receipts or delivery records.
+
 Schedules use automation schedule and timezone rules without launching an
 agent. The daemon records the next slot before invoking the callback. It skips
 overlapping slots and slots over one minute late. It does not retry an admitted
@@ -3206,6 +3215,7 @@ metrics off.
 | `kontora.lifecycle.events` | counter | `{event}` | `consumer`, `result` |
 | `kontora.plugin.calls` | counter | `{call}` | `plugin`, `method`, `result` |
 | `kontora.plugin.call.duration` | histogram | `s` | `plugin`, `method`, `result` |
+| `kontora.plugin.phase.duration` | histogram | `s` | `phase` |
 | `kontora.plugin.reloads` | counter | `{reload}` | `plugin`, `result` |
 | `kontora.scheduler.active` | gauge | `{agent}` | none |
 | `kontora.scheduler.capacity` | gauge | `{agent}` | none |
@@ -3247,6 +3257,11 @@ For plugin calls, `method` is `probe`, `deliver`, `doctor`, `action`, `command`,
 `unavailable`. A command that returns a declared refusal before any possible
 effect counts as `refused`. Call duration includes time spent waiting for the
 plugin. Plugin reloads count runtime installs (`ok`) and failures (`error`) per plugin.
+
+`kontora.plugin.phase.duration` records `registry_queue`, `projection_queue`,
+`execution`, `worker_queue`, `startup`, `handler_entry`, `handler` and `host`.
+Each host operation contributes one `host` sample. Phases overlap, so do not
+add them to calculate elapsed time.
 
 A ticket that runs without a pipeline reports `pipeline=""` and `stage=default`,
 which is the same key its log and its history rows already use.

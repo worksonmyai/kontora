@@ -15,11 +15,13 @@ import (
 	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/launchjournal"
 	"github.com/worksonmyai/kontora/internal/pipeline"
+	"github.com/worksonmyai/kontora/internal/plugin/observe"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/ticket/app"
 	"github.com/worksonmyai/kontora/internal/worktree"
 )
 
@@ -195,6 +197,102 @@ func applyActionLaunchInputs(cfg *config.Config, t *ticket.Ticket, node config.W
 	return nil
 }
 
+type actionTraceKey struct{}
+
+// The graph task owns the trace across dispatch, stage_end and the history write.
+// A journal replay has no live task and must not create another attempt.
+type actionTrace struct {
+	collector  *observe.Collector
+	resolution pluginwire.Resolution
+}
+
+func actionTraceFrom(ctx context.Context) *actionTrace {
+	trace, _ := ctx.Value(actionTraceKey{}).(*actionTrace)
+	return trace
+}
+
+// Hooks and actions share the one-based attempt within this visit. A wake
+// continues the preceding attempt; the first run of a new visit is always 1.
+func pluginVisitAttempt(t *ticket.Ticket, rec *executionRecord) int {
+	attempt := 0
+	for i := range t.History {
+		row := &t.History[i]
+		if row.Kind != "" || row.WorkflowExecutionID != rec.Invocation.WorkflowExecutionID || row.NodeVisitID != rec.Invocation.NodeVisitID {
+			continue
+		}
+		if !row.Continuation || attempt == 0 {
+			attempt++
+		}
+	}
+	if rec.Continuation {
+		return max(1, attempt)
+	}
+	return attempt + 1
+}
+
+func actionTrigger(t *ticket.Ticket, rec *executionRecord, mode string) pluginwire.Trigger {
+	plugin, _, _ := strings.CutLast(mode, "/")
+	return pluginwire.Trigger{
+		Plugin: plugin, Kind: "action", Callback: mode, TicketID: t.ID, Workflow: t.Pipeline,
+		ExecutionID: rec.Invocation.WorkflowExecutionID, NodeID: rec.Invocation.Stage,
+		InvocationID: rec.Invocation.ID, Attempt: pluginVisitAttempt(t, rec),
+	}
+}
+
+func (a *actionTrace) returned(graph *config.WorkflowGraph, node, port string, err error) {
+	if a == nil {
+		return
+	}
+	if err != nil {
+		a.collector.Outcome(pluginwire.Error)
+		return
+	}
+	a.collector.Outcome(pluginwire.OK)
+	if _, ok := graph.Target(node, port); ok {
+		a.resolution.Port = port
+	}
+}
+
+func (a *actionTrace) finish(ctx context.Context) {
+	if a.resolution.Decision == "" {
+		a.resolution.Decision = pluginwire.Discarded
+		if ordinaryReservationRetained(ctx) {
+			a.resolution.Decision = pluginwire.Uncertain
+		}
+	}
+	a.collector.Finish(a.resolution)
+}
+
+func pluginWorkflowSaveFailure(err error) pluginwire.Reason {
+	switch {
+	case errors.Is(err, ticket.ErrPublished):
+		return pluginwire.Uncertain
+	case errors.Is(err, errExecutionChanged), errors.Is(err, app.ErrNotFound), errors.Is(err, app.ErrInvalidState):
+		// A guarded wait save reports a changed file as ErrInvalidState.
+		return pluginwire.Discarded
+	default:
+		return pluginwire.SaveFailed
+	}
+}
+
+func (a *actionTrace) recordSave(rec *executionRecord, err error) {
+	switch {
+	case err != nil:
+		a.resolution.Decision = pluginWorkflowSaveFailure(err)
+	case rec.Transition == nil || rec.Transition.History.RunOutcome != ticket.RunOutcomeComplete:
+		// An interrupted action saves failed history without a graph transition.
+		a.resolution.Decision = pluginwire.Failed
+	default:
+		// A saved history row alone does not mean the graph took the action edge.
+		edges := rec.Transition.GraphState.Transitions
+		n := len(rec.GraphBefore.Transitions)
+		a.resolution.Decision = pluginwire.Rejected
+		if a.resolution.Port != "" && n < len(edges) && edges[n].From == rec.Invocation.Stage && edges[n].Port == a.resolution.Port {
+			a.resolution.Decision = pluginwire.Accepted
+		}
+	}
+}
+
 type actionCall func(context.Context, pluginwire.ActionInput, func(context.Context) error) (pluginwire.ActionResult, error)
 
 func (d *Daemon) prepareAction(cfg *config.Config, mode string) (actionCall, error) {
@@ -253,6 +351,10 @@ func (d *Daemon) runActionNode(ctx context.Context, cfg *config.Config, t *ticke
 		run.OutcomeReason = err.Error()
 		return run
 	}
+	trace := actionTraceFrom(ctx)
+	if trace != nil {
+		callCtx, trace.collector = d.pluginHistory.Start(callCtx, actionTrigger(t, rec, input.Mode))
+	}
 	result, err := call(callCtx, input, func(dispatchCtx context.Context) error {
 		current := func() bool {
 			return d.config() == cfg && d.executionCurrent(dispatchCtx, t, path) && d.config() == cfg
@@ -287,6 +389,7 @@ func (d *Daemon) runActionNode(ctx context.Context, cfg *config.Config, t *ticke
 		d.publishLaunchObservation(d.ticketLaunchEvent(dispatchCtx, cfg, t, event.StageStarted, worktree))
 		return nil
 	})
+	trace.returned(cfg.Pipelines[t.Pipeline].Graph, node.ID, result.Port, err)
 	if j != nil && intent.Generation != "" && !errors.Is(err, process.ErrTerminationUncertain) {
 		err = errors.Join(err, d.stopActionLaunch(j, intent))
 	}

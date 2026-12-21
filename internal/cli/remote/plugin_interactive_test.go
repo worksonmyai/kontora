@@ -94,6 +94,56 @@ func TestInteractivePluginClient(t *testing.T) {
 	require.Equal(t, result, stored)
 }
 
+func TestPluginHistoryAndTrace(t *testing.T) {
+	const id = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	const cursor = "ZYXWVUTSRQPONMLKJIHGFEDCBA"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "Bearer secret", r.Header.Get("Authorization"))
+		assert.Equal(t, "operator", r.Header.Get(web.OperatorTokenHeader))
+		switch r.Method + " " + r.URL.RequestURI() {
+		case "GET /api/plugins/history?cursor=" + cursor + "&failures=true&limit=1&plugin=my+ci%26test&ticket=t%2B1%26x%3D2":
+			_, _ = io.WriteString(w, `{"omitted":1,"evicted":2,"attempts":[{"trace_id":"`+id+`","outcome":"timeout","decision":"retry","failed":true}],"next_cursor":"`+id+`"}`)
+		case "GET /api/plugins/traces/" + id:
+			_, _ = io.WriteString(w, `{"trace_id":"`+id+`","phases_ms":{"handler":4},"host":[{"operation":"http","duration_ms":3,"status":"ok","http_status":503}]}`)
+		case "GET /api/plugins/traces/" + id + "2":
+			_, _ = io.WriteString(w, `{"trace_id":"`+id+`"}`)
+		case "GET /api/plugins/history?cursor=" + id, "GET /api/plugins/traces/" + cursor:
+			w.WriteHeader(http.StatusGone)
+			_, _ = io.WriteString(w, `{"error":"plugin history expired or unavailable"}`)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+	client := New(srv.URL, "secret").WithOperatorToken("operator")
+	page, err := client.PluginHistory(pluginwire.HistoryQuery{Plugin: "my ci&test", TicketID: "t+1&x=2", Failures: true, Limit: 1, Cursor: cursor})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, page.Omitted)
+	require.EqualValues(t, 2, page.Evicted)
+	require.Equal(t, id, page.NextCursor)
+	require.Len(t, page.Attempts, 1)
+	require.Equal(t, pluginwire.Timeout, page.Attempts[0].Outcome)
+	require.Equal(t, pluginwire.Retry, page.Attempts[0].Decision)
+	trace, err := client.PluginTrace(page.Attempts[0].TraceID)
+	require.NoError(t, err)
+	require.Equal(t, 4.0, trace.PhasesMS["handler"])
+	require.Equal(t, []pluginwire.HostOperation{{Operation: "http", DurationMS: 3, Status: pluginwire.OK, HTTPStatus: 503}}, trace.Host)
+	_, err = client.PluginHistory(pluginwire.HistoryQuery{Cursor: id})
+	require.True(t, IsPluginHistoryExpired(err))
+	_, err = client.PluginTrace(cursor)
+	require.ErrorContains(t, err, "history expired")
+	trace, err = client.PluginTrace(id + "2")
+	require.ErrorContains(t, err, "requested plugin trace")
+	require.Zero(t, trace)
+	for _, invalid := range []string{"../run", "request-id", id + "?token=other", strings.ToLower(id)} {
+		_, err := client.PluginTrace(invalid)
+		require.ErrorContains(t, err, "trace ID")
+		_, err = client.PluginHistory(pluginwire.HistoryQuery{Cursor: invalid})
+		require.ErrorContains(t, err, "cursor")
+	}
+}
+
 func TestInteractivePluginOutcomes(t *testing.T) {
 	for _, tc := range []struct {
 		name                      string
@@ -229,6 +279,10 @@ func TestInteractivePluginRedirectPolicy(t *testing.T) {
 		_, err := client.PluginDiagnostics()
 		require.Error(t, err)
 		_, err = client.PluginDeliveries()
+		require.Error(t, err)
+		_, err = client.PluginHistory(pluginwire.HistoryQuery{})
+		require.Error(t, err)
+		_, err = client.PluginTrace("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 		require.Error(t, err)
 		require.ErrorContains(t, client.RedeliverPlugin("ci/index", "evt-1"), "outcome unknown")
 		req := web.PluginResolutionRequest{Subscription: "ci/index", EventID: "evt-1", Identity: "old-v1", Confirmed: true}

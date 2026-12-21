@@ -8,15 +8,20 @@ type Diagnostics struct {
 }
 
 type PluginDiagnostics struct {
-	Name         string   `json:"name"`
-	Status       string   `json:"status"`
-	DeclaredName string   `json:"declared_name,omitempty"`
-	Version      string   `json:"version,omitempty"`
-	APIVersion   int      `json:"api_version"`
-	InstallID    string   `json:"install_id,omitempty"`
-	SourceSHA256 string   `json:"source_sha256,omitempty"`
-	Permissions  []string `json:"permissions"`
-	Grants       []string `json:"grants"`
+	Name             string   `json:"name"`
+	Status           string   `json:"status"`
+	ReloadErrorScope string   `json:"reload_error_scope,omitempty"`
+	DeclaredName     string   `json:"declared_name,omitempty"`
+	Version          string   `json:"version,omitempty"`
+	APIVersion       int      `json:"api_version"`
+	InstallID        string   `json:"install_id,omitempty"`
+	SourceSHA256     string   `json:"source_sha256,omitempty"`
+	Permissions      []string `json:"permissions"`
+	Grants           []string `json:"grants"`
+
+	Events        []string                 `json:"events,omitempty"`
+	Subscriptions []DiagnosticSubscription `json:"subscriptions,omitempty"`
+	QueueDrops    []QueueDrop              `json:"queue_drops,omitempty"`
 
 	Calls             int64 `json:"calls"`
 	Errors            int64 `json:"errors"`
@@ -33,6 +38,19 @@ type PluginDiagnostics struct {
 	Failed          int64           `json:"failed"`
 	Quarantined     int64           `json:"quarantined"`
 	Logs            []DiagnosticLog `json:"logs"`
+}
+
+type DiagnosticSubscription struct {
+	ID      string `json:"id"`
+	Event   string `json:"event"`
+	Durable bool   `json:"durable"`
+}
+
+// A historical count belongs to a queue no longer used for best-effort delivery.
+type QueueDrop struct {
+	Queue      string `json:"queue"`
+	Dropped    int64  `json:"dropped"`
+	Historical bool   `json:"historical"`
 }
 
 // DiagnosticLog contains host-generated summaries only. Lua output, request

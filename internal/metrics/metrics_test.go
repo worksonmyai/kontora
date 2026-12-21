@@ -15,6 +15,9 @@ import (
 
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+
+	"github.com/worksonmyai/kontora/internal/plugin/observe"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
 // newTestRecorder returns a Recorder writing into a ManualReader, plus a
@@ -67,6 +70,18 @@ func attrMap(t *testing.T, m metricdata.Metrics) map[string]string {
 		t.Fatalf("%s: unexpected data type %T", m.Name, m.Data)
 	}
 	return out
+}
+
+func TestPluginPhase(t *testing.T) {
+	rec, collect := newTestRecorder(t)
+	history := observe.New(rec.PluginPhase)
+	ctx, c := history.Start(t.Context(), pluginwire.Trigger{Plugin: "ci", TicketID: "private-ticket", RequestID: "private-request"})
+	c.Phase(ctx, "private-phase", time.Second)
+	c.Host(ctx, "private-operation", 500*time.Millisecond, pluginwire.Denied, 0)
+	c.Finish(pluginwire.Resolution{Decision: pluginwire.Rejected})
+	m := collect()["kontora.plugin.phase.duration"]
+	require.Equal(t, map[string]string{"phase": "host"}, attrMap(t, m))
+	require.Equal(t, 0.5, m.Data.(metricdata.Histogram[float64]).DataPoints[0].Sum)
 }
 
 func TestDisabledRecorderRecordsNothing(t *testing.T) {

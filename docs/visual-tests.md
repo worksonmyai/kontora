@@ -266,6 +266,12 @@ states and filters on phones and Duo:
 - `human-review-mobile-dark`
 - `duo-closed-home-dark`, `duo-open-landscape-dark`, and `duo-open-portrait-dark`
 
+On December 21, 2026, Alexander Akhmetov approved the Plugins button in
+`stats-desktop-light` and `stats-mobile-light`. Both scenes passed ten
+comparisons each in the pinned renderer in 1 minute 53 seconds. The full
+check and repeat runs stopped at `assistant-recorded-mobile-dark`. The
+unchanged base produced the same Assistant screenshot.
+
 ## Read failures
 
 - Screenshot mismatches save actual, expected, and diff PNGs in `test-results/visual/`.

@@ -370,6 +370,7 @@ export function kontoraTickets() {
       // A page in the back/forward cache can keep an HTTP connection open until eviction.
       const hide = () => {
         pageHidden = true;
+        this.clearStatsPlugins?.();
         this.invalidateConfigReads();
         if (initialSnapshot) {
           startupConfig?.controller.abort();

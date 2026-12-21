@@ -70,7 +70,9 @@ When the web server is enabled, the following endpoints are exposed:
 | `POST /api/plugins/view` | Render a [read-only view](#plugin-views) over a primary board snapshot. |
 | `POST /api/plugins/run` | Invoke a [plugin command](#plugin-commands). Requires authentication. |
 | `GET /api/plugins/requests/{id}` | Read a [command receipt](#plugin-commands) without repeating the command. Requires authentication. |
-| `GET /api/plugins/diagnostics` | Inspect applied versions, permissions, grants and counters. Requires authentication. |
+| `GET /api/plugins/diagnostics` | Inspect [applied runtimes, grants and queues](#plugin-diagnostics). Requires authentication. |
+| `GET /api/plugins/history` | List [recent plugin attempts](#plugin-attempts). Requires authentication. |
+| `GET /api/plugins/traces/{trace_id}` | Inspect [one attempt](#plugin-attempts), including timings and host operations. Requires authentication. |
 | `GET /api/plugins/deliveries` | Inspect [durable subscription deliveries](#plugin-deliveries). Requires authentication. |
 | `POST /api/plugins/redeliver` | Requeue one [failed delivery](#plugin-deliveries). Requires authentication. |
 | `POST /api/plugins/resolve-delivery` | Record [operator reconciliation](#plugin-deliveries) without replay. Requires authentication. |
@@ -288,11 +290,11 @@ Add `?ticket=t-1` for the exact primary ticket's `target_revision`. Copy these
 identifiers unchanged into requests. Refetch the catalog after a reload or
 reconnect. A rejected reload leaves the previous catalog active.
 
-The catalog and view routes follow normal board access rules. The run, request
-lookup, diagnostics, deliveries, redeliver and resolve-delivery routes return `401` on a legacy
-board with no token. Configure authentication first. Bot, supervisor and worker
-credentials do not grant operator access. With Pocket ID, browser POSTs need
-the board's exact `Origin`.
+The catalog and view routes follow normal board access rules. Command,
+receipt, diagnostic, history, trace and delivery routes require operator
+authentication. They return `401` on a legacy board with no token. Bot,
+supervisor and worker credentials do not grant operator access. With Pocket ID,
+browser POSTs need the board's exact `Origin`.
 
 These routes send `Cache-Control: no-store`. The `run`, `view`, `redeliver` and `resolve-delivery`
 POSTs accept up to 512 KiB of JSON (`413` above that). Unknown fields, duplicate
@@ -306,8 +308,15 @@ keys and unexpected parameters return `400`. Commands and views require
 `name`. Compare `declared_name`, `version`, `api_version`, `source_sha256` and
 `install_id` with the release you expected. `permissions` lists what the
 package requested. `grants` lists what it can use, subject to callback scope.
+`reload_error_scope` identifies a failed candidate (`plugin`) or a failed
+config reload (`config`). An unrelated candidate failure leaves this field absent.
 
-`events_dropped` uses the same total since daemon startup as `GET /api/plugins`.
+`events`, `subscriptions` and `events_dropped` match `GET /api/plugins`.
+The optional `queue_drops` array breaks down the total by `queue`, for example
+`{"queue":"subscription:ci/watch","dropped":2,"historical":true}`.
+`historical` means the queue no longer handles best-effort deliveries.
+Dropped events have no callback trace.
+
 `calls`, `errors`, `timeouts`, `worker_resets`, `retries`, `uncertain_commands`
 and `view_failures` are runtime counters. They do not
 replace request lookup after a restart. `logs` contains up to 32 recent
@@ -315,6 +324,51 @@ host summaries with UTC timestamps, without Lua output or raw callback errors.
 `pending`, `failed`, `quarantined` and `queue_age_seconds` come from the
 delivery journal. Age measures the time since the oldest pending event,
 including work in progress or waiting for a retry.
+
+#### Plugin attempts
+
+`GET /api/plugins/history?plugin=ci&ticket=t-1&failures=true` lists completed
+attempts, newest first. All parameters are optional:
+
+- `plugin` and `ticket` match the exact configured name and ticket ID.
+- `failures=true` selects `failed: true`. `false` (default) includes all attempts.
+- `limit` accepts 1 to 100 (default 50). For the next page, pass `next_cursor` as `cursor` with the same filters.
+
+The response contains `attempts` and optional `next_cursor`. Three fields
+cover the whole daemon: `started_at` (when recording began), `omitted`
+(attempts never stored) and `evicted` (attempts removed to meet
+[retention limits](plugins.md#inspect-plugin-attempts)).
+
+Each attempt has `trace_id`, `plugin`, `kind`, `started_at`, `elapsed_ms`,
+`decision` and `failed`. Optional fields identify the runtime (`install_id`,
+`version`), `callback` and trigger, such as `ticket_id`, `execution_id`,
+`wait_id`, `request_id` or `event_id`. Reloads have their own `kind: "reload"`.
+A config-wide failure produces one entry with an empty `plugin`. Clearing a
+reload error without replacing the runtime does not produce an `applied` entry.
+
+`handler_entered: true` means the daemon observed entry into the Lua handler.
+Without that signal, `outcome` describes dispatch and can include a preflight error.
+`failed` covers both the call `outcome` and the daemon's `decision`.
+For example, `outcome: "ok"` with `decision: "discarded"` counts as a failure.
+Depending on the decision, the daemon can include `next_poll`, `port`,
+`retry_at` or `policy`.
+
+`GET /api/plugins/traces/{trace_id}` takes the exact `trace_id` without filters.
+It returns the attempt fields plus:
+
+- `phases_ms`: milliseconds by phase. Missing timings mean unavailable, not zero.
+- `host`: operations with `operation`, `duration_ms`, `status` and optional `http_status`. The field is `null` if empty.
+- `host_omitted`: the number of operations beyond the limit.
+
+Traces omit arguments, payloads, URLs, credentials, Lua output and raw errors.
+The daemon omits free-form identifiers and versions from traces. Each identifier
+can contain up to 512 ASCII letters, digits, periods, underscores, plus signs or
+hyphens. Plugin names also allow internal spaces. A slash separates a callback's
+plugin and local ID.
+
+Invalid IDs and unknown, repeated or invalid filters return `400`.
+A missing trace or a cursor outside the retained matches returns `410`.
+Restart the query without `cursor`. An empty result returns `200` with `attempts: []`.
 
 #### Plugin commands
 

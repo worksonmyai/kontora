@@ -22,6 +22,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/configload"
 	"github.com/worksonmyai/kontora/internal/plugin/catalog"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
 	"github.com/worksonmyai/kontora/internal/watcher"
@@ -99,11 +100,12 @@ func (d *Daemon) reloadConfigLocked() (_ *config.Config, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	started := time.Now()
 	loader := d.configLoader()
 	loader.WatchScripts = func(paths []string) { d.refreshConfigWatch(paths, true) }
 	defer func() {
 		if err != nil && ctx.Err() == nil {
-			d.pluginReloadFailed(err)
+			d.pluginReloadFailed(started, err)
 		}
 	}()
 	d.refreshConfigWatch(nil, false)
@@ -134,8 +136,10 @@ func (d *Daemon) reloadConfigLocked() (_ *config.Config, err error) {
 	// Clock adjustments must not move revisions backwards within a daemon.
 	next.RuntimeRevision = max(d.configRevision(cur)+1, time.Now().UnixMicro())
 	var specs map[string]registry.Spec
-	if d.pluginRuntime.Load() != nil {
+	var previous []pluginwire.PluginDiagnostics
+	if r := d.pluginRuntime.Load(); r != nil {
 		specs = pluginSpecs(next, plugins)
+		previous = r.Diagnostics()
 	}
 	var pluginsChanged bool
 	// Plugin wait probes must select and validate against the same published config and runtime.
@@ -191,6 +195,7 @@ func (d *Daemon) reloadConfigLocked() (_ *config.Config, err error) {
 		d.broker.Broadcast(web.TicketEvent{Type: "config_reloaded"})
 	}
 	if pluginsChanged {
+		d.recordPluginReload(started, previous)
 		d.pluginCatalogChanged()
 	}
 	return next, nil
@@ -258,19 +263,48 @@ func (d *Daemon) publishReloadConfig(next *config.Config, specs map[string]regis
 	return nil
 }
 
-func (d *Daemon) pluginReloadFailed(err error) {
+func (d *Daemon) recordPluginReload(started time.Time, previous []pluginwire.PluginDiagnostics) {
+	old := make(map[string]pluginwire.PluginDiagnostics, len(previous))
+	for _, p := range previous {
+		old[p.Name] = p
+	}
+	for _, p := range d.pluginRuntime.Load().Diagnostics() {
+		if old[p.Name].InstallID != p.InstallID {
+			d.pluginHistory.Reload(started, p.Name, p.InstallID, p.Version, pluginwire.Applied)
+		}
+		delete(old, p.Name)
+	}
+	for _, p := range old {
+		d.pluginHistory.Reload(started, p.Name, p.InstallID, p.Version, pluginwire.Removed)
+	}
+}
+
+func (d *Daemon) pluginReloadFailed(started time.Time, err error) {
 	r := d.pluginRuntime.Load()
 	if r == nil {
 		return
 	}
 	var changed bool
+	var name string
 	if failure, ok := errors.AsType[*catalog.ScriptError](err); ok {
-		changed = r.ReloadFailed(failure.Name, failure.Path, err)
+		name = failure.Name
+		changed = r.ReloadFailed(name, failure.Path, err)
 	} else if candidate, ok := errors.AsType[*config.PluginCandidateError](err); ok {
-		changed = r.CandidateValidationFailed(candidate.Name, candidate.Path, err)
+		name = candidate.Name
+		changed = r.CandidateValidationFailed(name, candidate.Path, err)
 	} else {
 		changed = r.ReloadFailed("", "", err)
 	}
+	var installID, version string
+	if name != "" {
+		for _, p := range r.Diagnostics() {
+			if p.Name == name {
+				installID, version = p.InstallID, p.Version
+				break
+			}
+		}
+	}
+	d.pluginHistory.Reload(started, name, installID, version, pluginwire.Failed)
 	if changed {
 		d.pluginCatalogChanged()
 	}

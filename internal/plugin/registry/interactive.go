@@ -10,7 +10,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/worksonmyai/kontora/internal/plugin/lua"
+	"github.com/worksonmyai/kontora/internal/plugin/observe"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
@@ -76,14 +76,16 @@ func (r *Registry) interactiveLocked(names []string) []InteractivePlugin {
 }
 
 func (r *Registry) Invoke(ctx context.Context, kind, id, generation string, prepare func(context.Context, pluginwire.PluginContext) (json.RawMessage, error)) (json.RawMessage, error) {
+	queued := time.Now()
 	name, _ := splitPluginType(id)
 	r.mu.Lock()
 	expected := r.entries[name]
 	r.mu.Unlock()
 	if expected == nil || expected.identity.InstallID != generation || expected.Descriptor.APIVersion != 2 {
+		observeRejected(ctx, expected, generation, "registry_queue", queued)
 		return nil, ErrUnavailable
 	}
-	return call(ctx, r, name, kind, nil, expected, func(ctx context.Context, e *entry, info pluginwire.PluginContext) (json.RawMessage, error) {
+	return callQueued(ctx, r, queued, name, kind, nil, expected, func(ctx context.Context, e *entry, info pluginwire.PluginContext) (json.RawMessage, error) {
 		input, err := prepare(ctx, info)
 		if err != nil {
 			return nil, err
@@ -98,13 +100,26 @@ func (r *Registry) Invoke(ctx context.Context, kind, id, generation string, prep
 	})
 }
 
+func observeRejected(ctx context.Context, e *entry, generation, phase string, queued time.Time) {
+	c := observe.From(ctx)
+	c.Phase(ctx, phase, time.Since(queued))
+	var version string
+	if e != nil && e.identity.InstallID == generation {
+		version = e.identity.Version
+	}
+	c.Runtime(generation, version)
+	c.Outcome(pluginwire.Unavailable)
+}
+
 // A projection runs in its own worker. It cannot take a workflow's callback slot.
 func (r *Registry) Project(ctx context.Context, id, generation string, input json.RawMessage) (out json.RawMessage, err error) {
+	queued := time.Now()
 	name, local := splitPluginType(id)
 	r.mu.Lock()
 	e := r.entries[name]
 	if r.ctx.Err() != nil || e == nil || e.identity.InstallID != generation || e.Descriptor.APIVersion != 2 || !slices.ContainsFunc(e.Descriptor.Views, func(v pluginwire.ViewDescriptor) bool { return v.ID == local }) {
 		r.mu.Unlock()
+		observeRejected(ctx, e, generation, "projection_queue", queued)
 		return nil, ErrUnavailable
 	}
 	r.drain.Add(1)
@@ -119,14 +134,22 @@ func (r *Registry) Project(ctx context.Context, id, generation string, input jso
 			out, err = nil, ErrUnavailable
 		}
 	}()
+	c := observe.From(ctx)
+	c.Phase(ctx, "projection_queue", time.Since(queued))
+	c.Runtime(e.identity.InstallID, e.identity.Version)
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	stop := context.AfterFunc(e.life, cancel)
 	defer stop()
 	start := time.Now()
 	var attempted bool
-	ctx = lua.WithCallbackAttempt(ctx, func() { attempted = true })
+	ctx = e.trackHandlerEntry(ctx, c, start, &attempted)
 	out, err = e.Runtime.Invoke(ctx, "view", id, input)
-	r.metrics.PluginCall(ctx, name, "view", callOutcome(e.counts, "view", attempted, err), time.Since(start))
+	// Cleanup can discard a successful projection. Record what the runtime returned.
+	elapsed := time.Since(start)
+	outcome := callOutcome(e.counts, "view", attempted, err)
+	r.metrics.PluginCall(ctx, name, "view", outcome, time.Since(start))
+	observeOutcome(c, outcome, err)
+	c.Phase(ctx, "execution", elapsed)
 	return out, err
 }

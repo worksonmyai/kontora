@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/configload"
+	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/launchjournal"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/process"
@@ -54,6 +55,150 @@ end}}}`
 	h.writeTicket(actionRecoveryID+".md", h.taskMD(actionRecoveryID, "todo", "graph"))
 	require.NoError(t, d.initialScan(h.tasksDir))
 	return h, d
+}
+
+func TestWorkflowPluginActionTrace(t *testing.T) {
+	const success = `return {port='opened', summary='secret-summary', output='secret-output'}`
+	for _, tc := range []struct {
+		name, body, port  string
+		outcome, decision pluginwire.Reason
+	}{
+		{"accepted", success, "opened", pluginwire.OK, pluginwire.Accepted},
+		{"changed claim", success, "opened", pluginwire.OK, pluginwire.Discarded},
+		{"interrupted save", success, "opened", pluginwire.OK, pluginwire.SaveFailed},
+		{"invalid port", `return {port='secret-port'}`, "", pluginwire.Error, pluginwire.Failed},
+		{"callback error", `error('secret-error')`, "", pluginwire.Error, pluginwire.Failed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, d := newActionRecoveryDaemon(t, tc.body, 5*time.Second, false)
+			dir := t.TempDir()
+			ready, release := filepath.Join(dir, "ready"), filepath.Join(dir, "release")
+			cfg := *d.config()
+			cfg.Hooks = config.Hooks{config.HookStageEnd: {{Run: fmt.Sprintf(`touch %q; while [ ! -e %q ]; do sleep 0.01; done`, ready, release)}}}
+			d.cfg.Store(&cfg)
+			query := pluginwire.HistoryQuery{Plugin: "ci", TicketID: actionRecoveryID}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan struct{})
+			go func() { defer close(done); d.runTicket(ctx, actionRecoveryID) }()
+			require.Eventually(t, func() bool { _, err := os.Stat(ready); return err == nil }, 5*time.Second, 10*time.Millisecond)
+			before, err := d.pluginHistory.History(query)
+			require.NoError(t, err)
+			require.Empty(t, before.Attempts, "stage_end has not allowed the history write yet")
+			path := filepath.Join(h.tasksDir, actionRecoveryID+".md")
+			active := h.readTask(actionRecoveryID + ".md")
+			if tc.decision == pluginwire.Discarded {
+				require.NoError(t, active.SetField("status", "paused"))
+				saveWorkflowWaitTestTicket(t, path, active)
+			}
+			if tc.decision == pluginwire.SaveFailed {
+				require.NoError(t, os.Chmod(path, 0o444))
+				t.Cleanup(func() { require.NoError(t, os.Chmod(path, 0o644)) })
+			}
+			require.NoError(t, os.WriteFile(release, nil, 0o600))
+			awaitActionRun(t, done)
+
+			history, err := d.pluginHistory.History(query)
+			require.NoError(t, err)
+			require.Len(t, history.Attempts, 1)
+			attempt := history.Attempts[0]
+			require.Equal(t, pluginwire.Trigger{Plugin: "ci", Kind: "action", Callback: "ci/open", TicketID: active.ID,
+				Workflow: "graph", ExecutionID: active.GraphState.ExecutionID, NodeID: "open", InvocationID: active.InvocationID, Attempt: 1}, attempt.Trigger)
+			require.Equal(t, tc.outcome, attempt.Outcome)
+			require.Equal(t, pluginwire.Resolution{Decision: tc.decision, Port: tc.port}, attempt.Resolution)
+			require.Equal(t, tc.decision != pluginwire.Accepted, attempt.Failed)
+			trace, err := d.pluginHistory.Trace(attempt.TraceID)
+			require.NoError(t, err)
+			require.Contains(t, trace.PhasesMS, "execution")
+			data, err := json.Marshal(trace)
+			require.NoError(t, err)
+			require.NotContains(t, string(data), "secret-")
+
+			saved := h.readTask(actionRecoveryID + ".md")
+			if tc.decision == pluginwire.Discarded || tc.decision == pluginwire.SaveFailed {
+				require.Empty(t, saved.History)
+			}
+			if tc.decision == pluginwire.SaveFailed {
+				require.NoError(t, os.Chmod(path, 0o644))
+				d.handleFileChanged(path)
+				d.background.Wait()
+				saved = h.readTask(actionRecoveryID + ".md")
+				replayed, err := d.pluginHistory.History(query)
+				require.NoError(t, err)
+				require.Equal(t, history, replayed)
+			}
+			if tc.decision != pluginwire.Discarded {
+				require.Len(t, saved.History, 1)
+				require.Equal(t, attempt.InvocationID, saved.History[0].InvocationID)
+			}
+		})
+	}
+}
+
+func TestWorkflowPluginActionSaveTrace(t *testing.T) {
+	for _, tc := range []struct {
+		name, point string
+		kind        event.Kind
+		decision    pluginwire.Reason
+	}{
+		{"published transition", "after-replace", event.StageCompleted, pluginwire.Uncertain},
+		{"published timeout", "after-replace", event.StageFailed, pluginwire.Uncertain},
+		{"unsaved timeout", "before-replace", event.StageFailed, pluginwire.SaveFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, timeout := `return {port='opened'}`, 5*time.Second
+			if tc.kind == event.StageFailed {
+				body, timeout = `while true do end`, 100*time.Millisecond
+			}
+			h, d := newActionRecoveryDaemon(t, body, timeout, false)
+			failTicketJournal(t, d, tc.point, tc.kind)
+			d.runTicket(t.Context(), actionRecoveryID)
+			history, err := d.pluginHistory.History(pluginwire.HistoryQuery{TicketID: actionRecoveryID})
+			require.NoError(t, err)
+			require.Len(t, history.Attempts, 1)
+			attempt := history.Attempts[0]
+			require.Equal(t, tc.decision, attempt.Decision)
+			saved := h.readTask(actionRecoveryID + ".md")
+			if tc.point == "before-replace" {
+				require.Empty(t, saved.History)
+			} else {
+				require.Len(t, saved.History, 1)
+				require.Equal(t, attempt.InvocationID, saved.History[0].InvocationID)
+				if tc.kind == event.StageFailed {
+					require.Contains(t, saved.LastError, "timed out")
+				}
+			}
+		})
+	}
+}
+
+func TestWorkflowPluginActionRetryTrace(t *testing.T) {
+	h := newHarness(t)
+	h.cfg.AutoPickUp = new(false)
+	h.cfg.Pipelines["graph"] = config.PipelineDefinition{Graph: &config.WorkflowGraph{Version: 2, Entry: "work",
+		Nodes: []config.WorkflowNode{checkoutAction(), {ID: "stop", Type: "end", Status: "human_review"}},
+		Edges: []config.WorkflowEdge{conditionTestEdge("work", "ok", "stop")}}}
+	port := "secret-undeclared-port"
+	d := h.newDaemon(h.cfg, WithPluginRegistry(&inputActionPlugin{run: func(pluginwire.ActionInput) pluginwire.ActionResult {
+		return pluginwire.ActionResult{Port: port}
+	}}))
+	h.writeTicket(actionRecoveryID+".md", h.taskMD(actionRecoveryID, "todo", "graph"))
+	require.NoError(t, d.initialScan(h.tasksDir))
+	d.runTicket(t.Context(), actionRecoveryID)
+	require.NoError(t, d.RetryTicket(actionRecoveryID))
+	port = "ok"
+	d.runTicket(t.Context(), actionRecoveryID)
+	history, err := d.pluginHistory.History(pluginwire.HistoryQuery{TicketID: actionRecoveryID})
+	require.NoError(t, err)
+	require.Len(t, history.Attempts, 2)
+	retry, first := history.Attempts[0], history.Attempts[1]
+	require.Equal(t, pluginwire.Resolution{Decision: pluginwire.Rejected}, first.Resolution)
+	require.Equal(t, pluginwire.Resolution{Decision: pluginwire.Accepted, Port: "ok"}, retry.Resolution)
+	require.Equal(t, 1, first.Attempt)
+	require.Equal(t, 2, retry.Attempt)
+	require.Equal(t, first.ExecutionID, retry.ExecutionID)
+	require.NotEqual(t, first.InvocationID, retry.InvocationID)
+	require.NotEqual(t, first.TraceID, retry.TraceID)
 }
 
 func TestWorkflowActionRevalidatesAfterRegistryWait(t *testing.T) {
@@ -97,6 +242,11 @@ return {port='opened'}`, ready, release, called)
 	}
 	awaitActionRun(t, done)
 	require.NoFileExists(t, called)
+	history, err := d.pluginHistory.History(pluginwire.HistoryQuery{TicketID: actionRecoveryID})
+	require.NoError(t, err)
+	require.Len(t, history.Attempts, 1)
+	require.Equal(t, pluginwire.Error, history.Attempts[0].Outcome)
+	require.Equal(t, pluginwire.Resolution{Decision: pluginwire.Discarded}, history.Attempts[0].Resolution)
 	got := h.readTask(actionRecoveryID + ".md")
 	require.Equal(t, ticket.StatusPaused, got.Status)
 	require.Empty(t, got.GraphState.Transitions)
@@ -149,6 +299,15 @@ return {port='opened'}`, pidPath)
 				cancel()
 			}
 			awaitActionRun(t, done)
+			history, err := d.pluginHistory.History(pluginwire.HistoryQuery{TicketID: actionRecoveryID})
+			require.NoError(t, err)
+			require.Len(t, history.Attempts, 1)
+			require.Equal(t, rec.Invocation.ID, history.Attempts[0].InvocationID)
+			decision := pluginwire.Discarded
+			if reason == "timeout" {
+				decision = pluginwire.Failed
+			}
+			require.Equal(t, pluginwire.Resolution{Decision: decision}, history.Attempts[0].Resolution)
 			require.ErrorIs(t, syscall.Kill(pid, 0), syscall.ESRCH)
 			stopped, err := j.Load(actionRecoveryID)
 			require.NoError(t, err)
@@ -167,6 +326,9 @@ return {port='opened'}`, pidPath)
 				require.Equal(t, ticket.StatusPaused, interrupted.Status)
 				if reason == "external pause" {
 					require.Empty(t, interrupted.History, "operator pause wins the execution patch")
+				} else {
+					require.Len(t, interrupted.History, 1)
+					require.Equal(t, ticket.RunOutcomeFailed, interrupted.History[0].RunOutcome)
 				}
 				require.NoError(t, d.RetryTicket(interrupted.ID))
 			}

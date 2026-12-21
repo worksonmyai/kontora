@@ -18589,6 +18589,92 @@ test("the stage panel's header carries the mode toggle and the rows follow it", 
   assert.equal(html.match(/x-for="s in statsStageRows\(\)"/g).length, 2);
 });
 
+test('plugin diagnostics ignore superseded reads and leave Stats filters and Assistant context alone', async () => {
+  const { ctx, state, timers } = statsState();
+  const calls = [];
+  ctx.fetch = (url, options) => {
+    const pending = deferred();
+    calls.push({ url, options, reply: data => pending.resolve({ ok: true, json: async () => data }) });
+    return pending.promise;
+  };
+  state.currentView = 'stats';
+  state.statsProject = 'project';
+  state.statsPipeline = 'verify';
+  state.openStats();
+  const query = state.statsQuery();
+  const old = state.openStatsPlugins();
+  assert.equal(state.statsPluginBusy, true);
+  assert.equal(state.statsPageContext(), null);
+  assert.deepEqual(calls.map(c => c.url), ['/api/stats?' + query, '/api/plugins/history', '/api/plugins/diagnostics']);
+  calls[0].reply({ project_matched: false });
+  timers.fn();
+  assert.equal(calls.length, 3);
+  const fresh = state.readStatsPlugins();
+  assert.equal(calls[1].options.signal.aborted, true);
+  calls[3].reply({ attempts: [{ trace_id: 'NEW' }], next_cursor: 'NEXT' });
+  calls[4].reply({ plugins: [{ name: 'applied' }] });
+  await fresh;
+  calls[1].reply({ attempts: [] });
+  calls[2].reply({ plugins: [] });
+  await old;
+  assert.equal(state.statsPluginRuntimes[0].name, 'applied');
+  assert.equal(state.statsPluginHistory.attempts[0].trace_id, 'NEW');
+  const detail = state.readStatsPlugins({ trace: 'NEW' });
+  const older = state.readStatsPlugins({ cursor: 'NEXT' });
+  assert.equal(calls[6].url, '/api/plugins/history?cursor=NEXT');
+  calls[6].reply({ attempts: [] });
+  await older;
+  calls[5].reply({ trace_id: 'NEW' });
+  await detail;
+  assert.equal(state.statsPluginTrace, null);
+  assert.equal(state.statsPluginHistory.attempts.length, 0);
+  const leaving = state.readStatsPlugins();
+  await state.gotoView('board');
+  calls[7].reply({ attempts: [{ trace_id: 'STALE' }] });
+  calls[8].reply({ plugins: [{ name: 'stale' }] });
+  await leaving;
+  assert.equal(state.statsPluginRuntimes, null);
+  assert.equal(state.statsPluginHistory, null);
+  assert.equal(state.statsQuery(), query);
+});
+
+test('plugin diagnostics keep authentication errors inline and discard private data on session change', async () => {
+  const { state, ctx } = statsState();
+  state.currentView = 'stats';
+  ctx.fetch = async url => url.endsWith('history') ? { status: 401 } : { ok: true, json: async () => ({ plugins: [{ name: 'private' }] }) };
+  await state.openStatsPlugins();
+  assert.equal(state.needsAuth, false);
+  assert.match(state.statsPluginError, /Operator authentication required/);
+  assert.equal(state.statsPluginRuntimes, null);
+  const late = deferred();
+  ctx.fetch = () => late.promise;
+  const read = state.readStatsPlugins();
+  state.needsAuth = true;
+  state.clearStatsPlugins();
+  state.needsAuth = false;
+  late.resolve({ ok: true, json: async () => ({ plugins: [{ name: 'private' }] }) });
+  await read;
+  assert.equal(state.statsPluginsOpen, false);
+  assert.equal(state.statsPluginRuntimes, null);
+  assert.equal(state.statsPluginHistory, null);
+});
+
+test('plugin diagnostics route expired Pocket ID sessions to sign-in', async () => {
+  for (const known of [true, false]) {
+    const { state, ctx } = statsState();
+    state.currentView = 'stats';
+    state.pocketIDAuth = known;
+    ctx.fetch = async url => url.endsWith('history')
+      ? { status: 401, headers: { get: key => !known && key === 'X-Kontora-Auth-Mode' ? 'pocket-id' : null } }
+      : { ok: true, json: async () => ({ plugins: [{ name: 'private' }] }) };
+    await state.openStatsPlugins();
+    assert.equal(state.needsAuth, true);
+    assert.equal(state.pocketIDAuth, true);
+    assert.equal(state.statsPluginsOpen, false);
+    assert.equal(state.statsPluginRuntimes, null);
+  }
+});
+
 test("the Stats poll runs only while Stats is the current view", async () => {
   const { state, timers, fetched } = statsState();
 

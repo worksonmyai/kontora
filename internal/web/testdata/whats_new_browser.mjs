@@ -58,8 +58,8 @@ export function registerWhatsNewTests(test, withPage) {
   });
 
   test("What's new opens after a daemon upgrade without reloading the board", async t => {
-    const since = '0.43.0';
-    const version = '0.44.0';
+    const since = '0.44.0';
+    const version = '0.45.0';
     const release = bundledReleases.find(release => release.version === version);
     await withPage(t, 1280, 'dark', async (page, fixture) => {
       await expect.poll(() => getStored(page, seenKey)).toBe(since);

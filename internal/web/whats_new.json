@@ -1,5 +1,36 @@
 [
   {
+    "version": "0.45.0",
+    "date": "2026-12-21",
+    "items": [
+      {
+        "area": "remote", "pipe": "cyan",
+        "title": "Run tickets on other machines from one board",
+        "body": "Connect other Kontora servers in the config, then pick a machine in New ticket. Their tickets appear on your board, where you can run them, read their activity, and use their terminal."
+      },
+      {
+        "area": "tickets", "pipe": "mauve",
+        "title": "Create tickets in a dialog",
+        "body": "New ticket opens over the board. Search templates in a picker that shows whether each one may push. Set the project, workflow, agent, and branch from one row, then choose Draft, Queue, or Schedule."
+      },
+      {
+        "area": "board", "pipe": "indigo",
+        "title": "See each ticket's state on its card",
+        "body": "Cards show their state above the title, such as Not running or Stale review. In progress and Done group cards by state, and the state counts filter the board. Paused cards show the next step or the reason the run stopped."
+      },
+      {
+        "area": "review", "pipe": "rose",
+        "title": "Read review evidence from agents",
+        "body": "Turn on review evidence for a project, and agents can submit a Markdown report with screenshots. Open it from Review evidence in the Changes pane. The optional GitHub Review package adds the pull request's current checks."
+      },
+      {
+        "area": "performance", "pipe": "none",
+        "title": "Faster board, less idle work",
+        "body": "The board loads tickets while it connects to the daemon, and long Activity transcripts load in pages. Hidden tabs wait until you return to reload tickets. An idle daemon makes fewer file checks and starts fewer Git processes."
+      }
+    ]
+  },
+  {
     "version": "0.44.0",
     "date": "2026-12-18",
     "items": [

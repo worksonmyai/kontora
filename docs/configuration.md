@@ -206,7 +206,14 @@ for setup and shell access requirements.
   ignoring case.
 - Set `url` to an HTTPS origin such as `https://studio.example.com:8443`.
   Omit credentials, paths, trailing slashes, queries and fragments. Kontora
-  verifies the certificate and refuses redirects. HTTP works only on loopback.
+  verifies the certificate and refuses redirects. The default `transport: https`
+  also allows HTTP on loopback.
+- For [HTTP over Tailscale](remote.md#connect-studio-to-macbook-over-a-tailnet-without-https),
+  set `transport: tailnet-http` on both the server entry and the owner's matching
+  client entry. The URL must use `http://` and an IP literal in `100.64.0.0/10`
+  or `fd7a:115c:a1e0::/48`, optionally followed by a port. The owner checks the
+  connection's source IP against the same ranges. Kontora does not verify the
+  tunnel. Owners with native Pocket ID reject this setting in `remote_access.clients`.
 - Use an absolute or `~/` path for `token_file`. Follow the [web token file](#web-token-file)
   size and content rules. Kontora rejects inline peer tokens.
 - Both ends must use the same token for one direction. Use a different token
@@ -460,8 +467,8 @@ pipelines:
 |-------|----------|---------|-------------|
 | `tickets_dir` | no | `~/.kontora/tickets` | Directory containing ticket markdown files. Overridden by `$TICKETS_DIR`, then `$KONTORA_TICKETS_DIR`, then `--tickets-dir` (see [environment variables](cli.md#environment-variables)). |
 | `secondary_tickets_dirs` | no | `[]` | Additional folders for browsing, editing, and changing idle tickets to non-running statuses. Each entry is a path string or a mapping with `path` and optional `name` and `color` strings. Kontora ignores entries that match the primary folder. Requires restart. See [secondary folders](#secondary-ticket-folders). |
-| `remote_servers` | no | `[]` | [Servers](#remote-servers) whose tickets this board can display and control. Requires restart. |
-| `remote_access` | no | unset | This board's ID and the [clients](#remote-servers) allowed to control its primary tickets. Requires restart. |
+| `remote_servers` | no | `[]` | [Servers](#remote-servers) whose tickets this board can display and control. Each `transport` defaults to `https`. Use `tailnet-http` for HTTP to a Tailscale IP. Requires restart. |
+| `remote_access` | no | unset | This board's ID and the [clients](#remote-servers) allowed to control its primary tickets. Each `transport` defaults to `https`. Set `tailnet-http` per client to allow HTTP from Tailscale IPs. Requires restart. |
 | `branch_prefix` | no | `kontora` | Git branch prefix. A project can override it (see [projects](#projects)). |
 | `branch_naming` | no | `mode: slug` | How the daemon names a ticket with an empty `branch` field (see [branch naming](#branch-naming)). |
 | `worktrees_dir` | no | `~/.kontora/worktrees` | Where git worktrees are created. |

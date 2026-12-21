@@ -251,6 +251,48 @@ is lost, check Studio before repeating the action. For an unconfirmed creation,
 the board keeps your draft. Select **I checked** and submit again only if Studio
 did not create the ticket.
 
+### Connect Studio to MacBook over a tailnet without HTTPS
+
+In this direction, Studio operators get shell access on MacBook. Studio can use
+native Pocket ID. MacBook must use a separate web token because native Pocket ID
+owners accept peers only over loopback.
+
+The peer token travels as plain HTTP inside Tailscale's WireGuard tunnel.
+Kontora trusts the IP ranges `100.64.0.0/10` and `fd7a:115c:a1e0::/48`.
+It does not check the network interface or verify that WireGuard protects the
+connection. Use this option only if both machines route these addresses through
+Tailscale.
+
+Generate a new `studio-to-macbook` token and copy it securely as above. On
+MacBook, keep your web token and replace `web.host` with `web.listen_hosts`.
+Use MacBook's Tailscale IP in both examples, not a MagicDNS name.
+
+```yaml
+web:
+  enabled: true
+  listen_hosts: [127.0.0.1, 100.68.187.116]
+  port: 8080
+remote_access:
+  id: macbook
+  clients:
+    - name: Studio
+      transport: tailnet-http
+      token_file: ~/.kontora/tokens/studio-to-macbook
+```
+
+On Studio, add MacBook to `remote_servers`:
+
+```yaml
+remote_servers:
+  - name: MacBook
+    id: macbook
+    url: http://100.68.187.116:8080
+    transport: tailnet-http
+    token_file: ~/.kontora/tokens/studio-to-macbook
+```
+
+Restart both daemons and open Studio's board to see MacBook's tickets.
+
 ## Sign in with Pocket ID
 
 Kontora can sign operators in with Pocket ID behind an HTTPS route on port 443.

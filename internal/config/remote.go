@@ -15,7 +15,24 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+const TailnetHTTP = "tailnet-http"
+
+var (
+	tailnetIPv4 = netip.MustParsePrefix("100.64.0.0/10")
+	tailnetIPv6 = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
+)
+
+func IsTailnetAddr(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return tailnetIPv4.Contains(ip) || tailnetIPv6.Contains(ip)
+}
+
+func validRemoteTransport(transport string) bool {
+	return transport == "" || transport == "https" || transport == TailnetHTTP
+}
+
 type RemoteServer struct {
+	Transport string `yaml:"transport,omitempty"`
 	Name      string `yaml:"name"`
 	ID        string `yaml:"id,omitempty"`
 	URL       string `yaml:"url"`
@@ -31,6 +48,7 @@ type RemoteAccess struct {
 }
 
 type RemoteClient struct {
+	Transport    string `yaml:"transport,omitempty"`
 	Name         string `yaml:"name"`
 	TokenFile    string `yaml:"token_file"`
 	PluginAccess string `yaml:"plugin_access,omitempty"`
@@ -72,8 +90,8 @@ func validateRemoteListYAML(section string, node *yaml.Node) error {
 			if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!str" {
 				return fmt.Errorf("%s[%d].%s must be a string", section, i, key)
 			}
-			if key == "plugin_access" && value.Value == "" {
-				return fmt.Errorf("%s[%d].plugin_access must not be empty", section, i)
+			if (key == "plugin_access" || key == "transport") && value.Value == "" {
+				return fmt.Errorf("%s[%d].%s must not be empty", section, i, key)
 			}
 		}
 	}
@@ -82,7 +100,7 @@ func validateRemoteListYAML(section string, node *yaml.Node) error {
 
 var boardIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 
-func (access RemoteAccess) Validate() error {
+func (access RemoteAccess) Validate(pocketID bool) error {
 	if (access.ID != "" || access.Clients != nil) && !boardIDPattern.MatchString(access.ID) {
 		return fmt.Errorf("remote_access.id must match %s", boardIDPattern)
 	}
@@ -90,6 +108,12 @@ func (access RemoteAccess) Validate() error {
 	for i, client := range access.Clients {
 		if err := validateRemotePeer(client.Name, client.TokenFile, clients); err != nil {
 			return fmt.Errorf("remote_access.clients[%d]: %w", i, err)
+		}
+		if !validRemoteTransport(client.Transport) {
+			return fmt.Errorf("remote_access.clients[%d].transport must be https or tailnet-http", i)
+		}
+		if pocketID && client.Transport == TailnetHTTP {
+			return fmt.Errorf("remote_access.clients[%d].transport cannot be tailnet-http with pocket_id", i)
 		}
 		switch client.EffectivePluginAccess() {
 		case "off", "views", "commands":
@@ -101,7 +125,7 @@ func (access RemoteAccess) Validate() error {
 }
 
 func (c *Config) validateRemoteConnections() error {
-	if err := c.RemoteAccess.Validate(); err != nil {
+	if err := c.RemoteAccess.Validate(c.PocketIDConfigPath != ""); err != nil {
 		return err
 	}
 	servers := make(map[string]bool)
@@ -120,8 +144,14 @@ func (c *Config) validateRemoteConnections() error {
 			return fmt.Errorf("remote_servers[%d]: duplicate board ID", i)
 		}
 		ids[id] = true
-		if !validRemoteURL(server.URL) {
-			return fmt.Errorf("remote_servers[%d].url must be an HTTPS origin without credentials, path, query or fragment (HTTP only on loopback)", i)
+		if !validRemoteTransport(server.Transport) {
+			return fmt.Errorf("remote_servers[%d].transport must be https or tailnet-http", i)
+		}
+		if !validRemoteURL(server.URL, server.Transport) {
+			if server.Transport == TailnetHTTP {
+				return fmt.Errorf("remote_servers[%d].url must be an HTTP origin with a Tailscale IP address for transport: tailnet-http", i)
+			}
+			return fmt.Errorf("remote_servers[%d].url must be an HTTPS origin without credentials, path, query or fragment (HTTP requires loopback or a Tailscale IP with transport: tailnet-http)", i)
 		}
 		if err := validateInstanceColor(server.Color); err != nil {
 			return fmt.Errorf("remote_servers[%d].color: %w", i, err)
@@ -145,7 +175,7 @@ func validateRemotePeer(name, path string, names map[string]bool) error {
 	return nil
 }
 
-func validRemoteURL(raw string) bool {
+func validRemoteURL(raw, transport string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || raw != u.Scheme+"://"+u.Host {
 		return false
@@ -156,7 +186,11 @@ func validRemoteURL(raw string) bool {
 		return false
 	}
 	loopbackHTTP := u.Scheme == "http" && (strings.EqualFold(host, "localhost") || ip.IsLoopback())
-	if u.Scheme != "https" && !loopbackHTTP {
+	if transport == TailnetHTTP {
+		if u.Scheme != "http" || !IsTailnetAddr(ip) {
+			return false
+		}
+	} else if u.Scheme != "https" && !loopbackHTTP {
 		return false
 	}
 	if port := u.Port(); port != "" {

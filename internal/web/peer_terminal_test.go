@@ -1,7 +1,9 @@
 package web
 
 import (
+	"context"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,22 +20,38 @@ func TestPeerTerminal(t *testing.T) {
 	ready := pane.file("ready")
 	pane.respawn("printf 'studio-ready\\n'; : > " + paneShellQuote(ready) + "; while IFS= read -r line; do printf 'echo:%s\\n' \"$line\"; done")
 	pane.waitFile(ready)
-	access := config.RemoteAccess{ID: "studio", Clients: []config.RemoteClient{{Name: "laptop", TokenFile: peerTokenFile(t, "secret-peer")}}}
-	owner, err := New(pane.srv.svc, NewSSEBroker(), "127.0.0.1", 0, "studio-web", nil, "", slog.Default(), WithPeers(access, nil))
+	access := config.RemoteAccess{ID: "studio", Clients: []config.RemoteClient{{Name: "laptop", Transport: "tailnet-http", TokenFile: peerTokenFile(t, "secret-peer")}}}
+	owner, err := New(pane.srv.svc, NewSSEBroker(), "100.68.187.116", 8080, "studio-web", nil, "", slog.Default(), WithPeers(access, nil))
 	require.NoError(t, err)
 	defer owner.stopPeers()
 	studio := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Cookie") != "" || r.URL.Query().Has("token") || r.Header.Get("Origin") != "" {
 			t.Error("browser credentials or origin sent to Studio")
 		}
+		if r.Host != "100.68.187.116:8080" || r.TLS != nil {
+			t.Errorf("unexpected peer destination: %s (TLS: %v)", r.Host, r.TLS != nil)
+		}
+		r.RemoteAddr = "100.70.1.2:5000"
 		owner.httpSrv.Handler.ServeHTTP(w, r)
 	}))
 	defer studio.Close()
-	board := peerBoard(t, studio.URL, &mockService{})
+	servers := []config.RemoteServer{{Name: "studio", URL: "http://100.68.187.116:8080", Transport: "tailnet-http", TokenFile: peerTokenFile(t, "secret-peer")}}
+	board, err := New(&mockService{}, NewSSEBroker(), "127.0.0.1", 0, "operator", nil, "", slog.Default(), WithPeers(config.RemoteAccess{}, servers))
+	require.NoError(t, err)
+	defer board.stopPeers()
+	peer := board.Peer("server-studio")
+	peer.client.Transport.(*http.Transport).DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr != "100.68.187.116:8080" {
+			t.Errorf("unexpected peer dial: %s", addr)
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, studio.Listener.Addr().String())
+	}
+	resp, err := peer.get(pane.ctx, "config")
+	require.NoError(t, err)
+	resp.Body.Close()
 	laptop := httptest.NewServer(board.httpSrv.Handler)
 	defer laptop.Close()
 	lost := make(chan struct{})
-	peer := board.Peer("server-studio")
 	peer.disconnected = lost
 	dial := func() *websocket.Conn {
 		t.Helper()

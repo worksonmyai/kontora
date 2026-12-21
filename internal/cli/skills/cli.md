@@ -117,7 +117,7 @@ current stage. On your own ticket, `done`, `cancel`, `move`, `pause`, `retry`,
 Kontora also refuses `archive` and deployment `release` from stage agents.
 `plugin run` and `plugin redeliver` are unavailable even for another ticket.
 Only an operator can use `plugin resolve-delivery`. Stage agents cannot use
-`plugin install`, `plugin disable`, `plugin uninstall`, `plugin export` or `plugin import`.
+`plugin cancel-job`, `plugin app`, `plugin install`, `plugin disable`, `plugin uninstall`, `plugin export` or `plugin import`.
 Do not work around the restrictions. Kontora owns the next status.
 
 Follow the run prompt. For unsupervised legacy stages, exit 0 on success and
@@ -533,10 +533,10 @@ Supported: `ls`, `view`, `new`, `init`, `update`, `delete`, `run`, `schedule`,
 `summary`, `dep`, `undep`, `link`, `unlink`, `logs`, `activity`, `changes`,
 `stats`, `workflow-restart`, `release`, all `ticket`, `template` and `automation` subcommands,
 `review`, `annotate`, `config`, `attach`. For `plugin`, the daemon commands are
-`list`, `reload`, `catalog`, `run`, `request`, `inspect`, `permissions`, `logs`,
+`list`, `reload`, `catalog`, `run`, `request`, `jobs`, `job`, `cancel-job`, `inspect`, `permissions`, `logs`,
 `history`, `failures`, `trace`, `explain`, `deliveries`, `redeliver` and
 `resolve-delivery`. With `KONTORA_URL` set, the CLI rejects `plugin state` and
-the local store commands: `install`, `installed`, `dependencies`, `disable`,
+the local store commands: `app`, `install`, `installed`, `dependencies`, `disable`,
 `uninstall`, `export`, `import` and `rollback`. Other `plugin` commands run locally.
 
 Rejected, because they act on local files: `edit`, `search`, `archive`,
@@ -1809,14 +1809,21 @@ accept `--url` and `--token`. `NAME` must be known to the daemon. A CLI-only
 `not_configured` entry does not qualify. If reload times out, check `plugin list`
 before retrying. The daemon may have applied the change.
 
-For commands and views, use `kontora plugin catalog [--ticket ID]` or press
-`x` in the connected TUI. `plugin run PLUGIN/COMMAND` can change tickets or
+`kontora plugin catalog [--ticket ID]` includes job launchers but omits paged and rich views.
+In the connected TUI, press `x` for plugins or `X` on the board for toolbar pages.
+`plugin run PLUGIN/COMMAND` can change tickets or
 contact an external service. Inspect the target, effects and confirmation
 first. Keep the request ID and any revisions `run` prints to stderr.
 After a disconnect, check `plugin request REQUEST_ID` first. Code `refused`
 means the command declined before any possible effect. For an identical
 retry, reuse the original `--request-id`, `--revision` and, for ticket commands,
 `--target-revision`. See `kontora skills show plugins 'Run a command'`.
+
+For a job launcher, a `complete` receipt means the daemon accepted the job.
+Use `kontora plugin jobs` to list retained jobs on the owning daemon.
+Pass `result.job_id` to `kontora plugin job JOB_ID` for progress and the final result.
+Use `kontora plugin cancel-job JOB_ID` to stop unfinished work. Check status after a lost reply.
+All three commands require operator authentication.
 
 Live diagnostics require operator authentication. Use `plugin inspect [NAME]`,
 `plugin permissions NAME` and `plugin logs NAME` for the applied runtime.
@@ -1831,7 +1838,7 @@ These read-only commands print JSON:
 `--cursor CURSOR` from `next_cursor`. If the cursor expires, start again without it.
 See `kontora skills show plugins 'Inspect plugin attempts'` for recovery.
 
-Stage agents cannot invoke `plugin run`, `plugin redeliver` or `plugin resolve-delivery`.
+Stage agents cannot invoke `plugin run`, `plugin cancel-job`, `plugin redeliver` or `plugin resolve-delivery`.
 Inspect `plugin deliveries` before considering
 `plugin redeliver PLUGIN/SUBSCRIPTION EVENT_ID`. Redelivery can repeat effects.
 After reconciling a quarantine, an operator can record cancellation without replay:
@@ -1845,7 +1852,7 @@ These subcommands run locally. For new Lua code, read
 | Command | What it does |
 |---------|--------------|
 | `kontora plugin schema [--lua] [NAME\|PATH]` | Print API 2 signatures and permissions, optionally with a local package's declarations, as JSON or Lua. |
-| `kontora plugin new --package DIR --template KIND` | Create an API 2 package and fixture in a new directory. Choose `action`, `channel`, `command`, `hook`, `schedule`, `subscription`, `view` or `wait`. |
+| `kontora plugin new --package DIR --template KIND` | Create an API 2 package and fixture in a new directory. Choose `action`, `application`, `channel`, `command`, `hook`, `schedule`, `subscription`, `view` or `wait`. |
 | `kontora plugin test DIR` | Run `tests/**/*.json` in path order. Each fixture starts with fresh state. An empty suite fails. |
 | `kontora plugin test PACKAGE FILE` | Test a local API 2 path with one version 2 JSON fixture. |
 | `kontora plugin lint PACKAGE` | Check API 2 declarations offline without running handlers. |
@@ -1857,6 +1864,7 @@ These subcommands run locally. For new Lua code, read
 | `kontora plugin verify FILE [--sha256 DIGEST]` | Check an archive. |
 | `kontora plugin install FILE --sha256 DIGEST` | Install without activating. Use an independently verified digest. Set `--plugins-dir` if the daemon uses a nondefault store. |
 | `kontora plugin installed [--plugins-dir DIR] [--config FILE] [--json]` | Inspect a local store. Repeat `--config` for saved references. Use `plugin inspect` for applied status. |
+| `kontora plugin app INSTANCE --config FILE --prefix PREFIX --project PROJECT --agent AGENT [--automations] [--apply DIGEST]` | Stop the daemon. Preview a pinned instance's additions. Repeat with the preview digest to save a backup and add the reviewed YAML. See `kontora skills show plugins 'Manage installed packages'`. |
 | `kontora plugin dependencies NAME --config FILE [--json]` | Show libraries, provider bindings and consumers without Lua. |
 | `kontora plugin disable NAME --config FILE [--apply]` | Offline only. Preview or back up and remove one API 2 entry from the first config. |
 | `kontora plugin uninstall DIGEST --plugins-dir DIR --config FILE [--apply --exclusive --backup FILE]` | Stop all consumers, supply every config and use a new backup outside the store. Reinstall the backup before restoring config. |

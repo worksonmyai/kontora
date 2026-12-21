@@ -39,6 +39,7 @@ type Plugin struct {
 	backgroundSlot chan struct{}
 	viewSlot       chan struct{}
 	toolSlot       chan struct{}
+	jobSlot        chan struct{}
 }
 
 func Load(ctx context.Context, snapshot packagefs.Snapshot, opts lua.Options, grants []string) (*Plugin, pluginwire.Descriptor, error) {
@@ -63,7 +64,7 @@ func Load(ctx context.Context, snapshot packagefs.Snapshot, opts lua.Options, gr
 	p := &Plugin{
 		setup: data, digest: snapshot.Digest, opts: opts,
 		slot: make(chan struct{}, 1), backgroundSlot: make(chan struct{}, 1),
-		viewSlot: make(chan struct{}, 1), toolSlot: make(chan struct{}, 1),
+		viewSlot: make(chan struct{}, 1), toolSlot: make(chan struct{}, 1), jobSlot: make(chan struct{}, 1),
 	}
 	m, err := p.run(ctx, request{Method: "load"})
 	if err != nil {
@@ -145,7 +146,7 @@ func (p *Plugin) Revoke() { p.revoke() }
 
 func (p *Plugin) Close(ctx context.Context) error {
 	p.Revoke()
-	for _, slot := range []chan struct{}{p.slot, p.backgroundSlot, p.viewSlot, p.toolSlot} {
+	for _, slot := range []chan struct{}{p.slot, p.backgroundSlot, p.viewSlot, p.toolSlot, p.jobSlot} {
 		select {
 		case slot <- struct{}{}:
 			<-slot
@@ -163,7 +164,10 @@ func (p *Plugin) call(ctx context.Context, timeout time.Duration, req request, o
 	defer stop()
 	slot := p.slot
 	view := req.Method == "invoke" && req.Kind == "view"
-	if req.Method == "invoke" {
+	switch req.Method {
+	case "job":
+		slot = p.jobSlot
+	case "invoke":
 		switch req.Kind {
 		case "view":
 			slot = p.viewSlot
@@ -200,7 +204,7 @@ func (p *Plugin) call(ctx context.Context, timeout time.Duration, req request, o
 		}
 		p = &projection
 	}
-	req.Log = req.Kind != "tool" && p.opts.Logger != nil
+	req.Log = req.Method != "job" && req.Kind != "tool" && p.opts.Logger != nil
 	req.Deadline, _ = ctx.Deadline()
 	m, err := p.run(ctx, req)
 	if (err != nil || m.Reset) && p.onReset != nil {
@@ -255,7 +259,31 @@ func (p *Plugin) Doctor(ctx context.Context, plugin pluginwire.PluginContext) ([
 	return out, err
 }
 
+func (p *Plugin) JobStep(ctx context.Context, id string, input pluginwire.JobInput) (pluginwire.JobStep, error) {
+	if !p.allowed["jobs.run"] {
+		return pluginwire.JobStep{}, errDenied
+	}
+	var step pluginwire.JobStep
+	err := p.call(ctx, time.Minute, request{Method: "job", ID: id, Job: &input}, &step)
+	if ctx.Err() != nil {
+		return pluginwire.JobStep{}, ctx.Err()
+	}
+	if p.life.Err() != nil {
+		return pluginwire.JobStep{}, context.Canceled
+	}
+	if err != nil {
+		return pluginwire.JobStep{}, err
+	}
+	if err := step.Validate(); err != nil {
+		return pluginwire.JobStep{}, err
+	}
+	return step, nil
+}
+
 func (p *Plugin) Invoke(ctx context.Context, kind, id string, input json.RawMessage) (json.RawMessage, error) {
+	if kind == "job" {
+		return nil, errDenied
+	}
 	if kind == "tool" {
 		return p.invokeTool(ctx, id, input)
 	}

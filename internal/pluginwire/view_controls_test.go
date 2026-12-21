@@ -114,6 +114,42 @@ func TestViewControlsBindAndInspect(t *testing.T) {
 	require.ErrorContains(t, err, "snapshot")
 }
 
+func TestRichViewControlTraversal(t *testing.T) {
+	desc, commands := controlCatalog("page")
+	desc.Features = append(desc.Features, "rich_views")
+	data := json.RawMessage(`{"components":[
+		{"type":"section","label":"Checks","ticket":"one","children":[
+			{"type":"tabs","children":[
+				{"type":"tab","label":"Retry","children":[{"type":"form","command":"retry","preset":{"region":"east"}}]},
+				{"type":"tab","label":"Rows","children":[{"type":"table","columns":["Build"],"rows":[["B"]],
+					"actions":[{"type":"button","command":"retry","row":1,"ticket":"two"}]}]}]}]},
+		{"type":"timeline","children":[{"type":"event","label":"Built","children":[
+			{"type":"button","command":"sync","disabled_reason":"Busy"}]}]}
+	]}`)
+	tickets := map[string]bool{"one": true, "two": true}
+	model, err := DecodeView(data, desc, tickets)
+	require.NoError(t, err)
+	require.ErrorContains(t, ValidateViewControls(model, desc, commands[:1]), "unknown view command")
+	require.NoError(t, ValidateViewControls(model, desc, commands))
+	revisions := map[string]string{"one": "rev1", "two": "rev2"}
+	bound := BindView(model, desc, commands, "", revisions)
+	require.Equal(t, revisions, bound.TargetRevisions)
+	checked, err := RevalidateView(bound, desc, commands, "", tickets)
+	require.NoError(t, err)
+	require.Equal(t, bound, checked)
+	var controls []Component
+	WalkControls(checked.Components, func(c Component) { controls = append(controls, c) })
+	require.Len(t, controls, 3)
+	for i, target := range []string{"one", "two", ""} {
+		require.Equal(t, target, controls[i].Ticket)
+		inspection := ControlInspection{Control: controls[i]}
+		require.Equal(t, i != 2, inspection.Matches(checked.Components, desc.Kind, target))
+	}
+	delete(tickets, "two")
+	_, err = RevalidateView(bound, desc, commands, "", tickets)
+	require.ErrorContains(t, err, "snapshot")
+}
+
 func TestViewControlsQueueSelection(t *testing.T) {
 	control := Component{Type: "button", Command: "ci/retry"}
 	inspection := ControlInspection{View: "ci/builds", Control: control}

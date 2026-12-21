@@ -34,9 +34,9 @@ func TestPluginSchema(t *testing.T) {
 		If:   schemaProperty("tools", &pluginType{MinItems: new(1)}),
 		Then: schemaProperty("required_features", &pluginType{Contains: &pluginType{Enum: []string{"plugin_tools"}}}),
 	})
-	require.ElementsMatch(t, []string{"api_version", "name", "version", "min_host_version", "required_features", "state_version", "permissions", "settings", "actions", "channels", "waits", "commands", "tools", "views", "web_views", "hooks", "schedules", "subscriptions", "topics", "doctor", "on"}, slices.Collect(maps.Keys(root.Properties)))
+	require.ElementsMatch(t, []string{"api_version", "name", "version", "min_host_version", "required_features", "state_version", "permissions", "settings", "actions", "channels", "waits", "commands", "jobs", "tools", "views", "web_views", "hooks", "schedules", "subscriptions", "topics", "doctor", "on"}, slices.Collect(maps.Keys(root.Properties)))
 	for _, tc := range []struct{ group, callback string }{
-		{"actions", "run"}, {"waits", "probe"}, {"channels", "deliver"}, {"commands", "run"},
+		{"actions", "run"}, {"waits", "probe"}, {"channels", "deliver"}, {"jobs", "step"},
 		{"tools", "run"}, {"views", "render"}, {"hooks", "run"}, {"schedules", "run"}, {"subscriptions", "handle"},
 	} {
 		name := strings.TrimPrefix(root.Properties[tc.group].Items.Ref, "#/$defs/")
@@ -57,6 +57,9 @@ func TestPluginSchema(t *testing.T) {
 		require.Contains(t, s.Defs[name].Properties["commit"].Description, "delivery.commit")
 	}
 	command := s.Defs["CommandDescriptor"]
+	require.NotContains(t, command.Required, "run")
+	require.NotContains(t, command.Required, "job")
+	require.Equal(t, []*pluginType{{Required: []string{"run"}}, {Required: []string{"job"}}}, command.OneOf)
 	require.Contains(t, command.Properties, "refusals")
 	require.NotContains(t, command.Required, "refusals")
 	require.Equal(t, false, command.Additional)

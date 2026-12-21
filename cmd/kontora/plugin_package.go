@@ -70,7 +70,7 @@ func cmdPluginPackage(fs *flag.FlagSet, sub string) {
 func checkPluginStoreMode(fs *flag.FlagSet, sub string) {
 	rejectInRemoteMode(fs.Name())
 	switch sub {
-	case "install", "disable", "uninstall", "export", "import":
+	case "app", "install", "disable", "uninstall", "export", "import":
 		if os.Getenv(config.TicketEnvVar) != "" {
 			log.Fatalf("a stage agent cannot use plugin %s", sub)
 		}

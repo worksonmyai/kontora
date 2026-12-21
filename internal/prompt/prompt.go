@@ -135,9 +135,13 @@ func Render(tmpl string, data Data, workDir string) (string, error) {
 	return RenderWithOptions(tmpl, data, workDir, Options{})
 }
 
-// RenderWithOptions renders tmpl with the given data, making additional helpers
-// available when opts provides the necessary inputs.
-func RenderWithOptions(tmpl string, data Data, workDir string, opts Options) (string, error) {
+// Validate checks prompt syntax and helper names without executing template actions.
+func Validate(source string) error {
+	_, err := parsePrompt(source, Data{}, "", Options{})
+	return err
+}
+
+func parsePrompt(source string, data Data, workDir string, opts Options) (*template.Template, error) {
 	logger := opts.Logger
 	if logger == nil {
 		logger = slog.Default()
@@ -150,7 +154,13 @@ func RenderWithOptions(tmpl string, data Data, workDir string, opts Options) (st
 		"plannotatorAnnotations": feedbackHelper(opts, data, logger, "plannotatorAnnotations", AnnotationsSuffix),
 	}
 
-	t, err := template.New("prompt").Funcs(funcMap).Parse(tmpl)
+	return template.New("prompt").Funcs(funcMap).Parse(source)
+}
+
+// RenderWithOptions renders tmpl with the given data, making additional helpers
+// available when opts provides the necessary inputs.
+func RenderWithOptions(tmpl string, data Data, workDir string, opts Options) (string, error) {
+	t, err := parsePrompt(tmpl, data, workDir, opts)
 	if err != nil {
 		return "", err
 	}

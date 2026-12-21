@@ -76,7 +76,7 @@ var providerTransport = func() *http.Transport {
 	return transport
 }()
 
-func providerHTTP(ctx context.Context, opts lua.Options, allowed map[string]bool, input []byte) (lua.HTTPResult, error) {
+func providerHTTP(ctx context.Context, opts lua.Options, allowed map[string]bool, input []byte, job bool) (lua.HTTPResult, error) {
 	var r providerHTTPRequest
 	if jsonv2.Unmarshal(input, &r, jsonv2.RejectUnknownMembers(true)) != nil || !allowed["provider.http:"+r.Provider] || !validProviderPath(r.Path) {
 		return lua.HTTPResult{}, errDenied
@@ -84,6 +84,21 @@ func providerHTTP(ctx context.Context, opts lua.Options, allowed map[string]bool
 	binding, bound := opts.Providers.HTTP[r.Provider]
 	if r.Method == "" || bound && !slices.Contains(binding.Methods, r.Method) {
 		return lua.HTTPResult{}, errDenied
+	}
+	if job {
+		// The operator binds a dedicated GET/HEAD-only provider. Don't
+		// inherit a mixed read/write binding even for a GET. Offline fixtures
+		// bind a transcript instead of a network origin.
+		if len(r.Body) != 0 || !jobReadMethod(r.Method) {
+			return lua.HTTPResult{}, errDenied
+		}
+		if bound {
+			if !pluginwire.ValidPermission("http:"+binding.Origin) || slices.ContainsFunc(binding.Methods, func(m string) bool { return !jobReadMethod(m) }) {
+				return lua.HTTPResult{}, errDenied
+			}
+		} else if opts.FixtureClock == nil || opts.ProviderHTTP == nil {
+			return lua.HTTPResult{}, errDenied
+		}
 	}
 	headers := providerHeaders(r.Headers)
 	if headers == nil {
@@ -113,6 +128,10 @@ func providerHTTP(ctx context.Context, opts lua.Options, allowed map[string]bool
 		return lua.HTTPResult{}, errDenied
 	}
 	return result, nil
+}
+
+func jobReadMethod(method string) bool {
+	return method == http.MethodGet || method == http.MethodHead
 }
 
 // Proxies and servers can use other headers to override routing, methods or authentication.

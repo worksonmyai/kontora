@@ -131,6 +131,8 @@ func sampleDevViews(plugin registry.InteractivePlugin) []fixture.Step {
 		steps[i] = fixture.Step{Method: "view", ID: view.ID}
 		if slices.Contains(view.Features, "review_report") {
 			steps[i].Input = json.RawMessage(`{"tickets":[{"id":"demo-1","title":"Check the release","status":"todo","revision":"v1","review":{"id":"review-demo","run":0,"stage":"build","project":"demo"}}]}`)
+		} else if view.Query != nil {
+			steps[i].Input = json.RawMessage(`{"tickets":[{"id":"demo-1","title":"Check the release","status":"todo"}],"page":{"query":{},"total":1,"snapshot":"sample"}}`)
 		} else if slices.Contains(plugin.Grants, "tickets.read") {
 			steps[i].Input = json.RawMessage(`{"tickets":[{"id":"demo-1","title":"Check the release","status":"todo"}]}`)
 		}
@@ -139,14 +141,19 @@ func sampleDevViews(plugin registry.InteractivePlugin) []fixture.Step {
 }
 
 func (r *pluginTestRunner) renderStep(page io.Writer, number int, step fixture.Step) error {
-	// Host transcripts, state and non-view results can include credentials.
+	// Never render transcripts, state or private job data. Only show job
+	// display text the author explicitly asserted in a passing fixture.
 	var row struct {
 		Number        int
 		Method, ID    string
 		ExpectedError bool
 		TicketID      string
-		Tickets       []pluginwire.ViewTicket `json:"tickets"`
-		Calls         []struct {
+		fixtureViewInput
+		Job struct {
+			Progress string `json:"progress"`
+			Result   string `json:"result"`
+		}
+		Calls []struct {
 			Op string `json:"op"`
 		}
 		pluginwire.ViewModel
@@ -154,10 +161,10 @@ func (r *pluginTestRunner) renderStep(page io.Writer, number int, step fixture.S
 	row.Number, row.Method, row.ID, row.ExpectedError = number, step.Method, step.ID, step.Error != nil
 	if step.Method == "view" && step.Error == nil {
 		row.ID, row.Components = r.inspected.desc.ID, r.inspected.components
-		if step.Input != nil {
-			if err := json.Unmarshal(step.Input, &row); err != nil {
-				return err
-			}
+		row.fixtureViewInput = r.inspected.fixtureViewInput
+	} else if step.Method == "job" && step.Result != nil {
+		if err := json.Unmarshal(step.Result, &row.Job); err != nil {
+			return err
 		}
 	} else if step.Input != nil {
 		var input struct {
@@ -184,15 +191,21 @@ var devBoard = template.Must(template.New("board").Parse(`
 {{if not .}}<p>Add a JSON fixture under <code>tests/</code> to preview your own tickets and provider responses.</p>{{end}}{{end}}
 {{define "step"}}<h3>{{.Number}}. {{.Method}} {{.ID}} {{.TicketID}}</h3>
 {{if .ExpectedError}}Expected error{{else if eq .Method "view"}}
+{{with .Page}}<p>{{len $.Tickets}} of {{.Total}} tickets
+{{with .Query}}{{if .Text}} · Search: {{.Text}}{{end}}{{if .Project}} · Project: {{.Project}}{{end}}{{if .Status}} · Status: {{.Status}}{{end}}{{if .Sort}} · Sort: {{.Sort}}{{end}}{{if .Cursor}} <button disabled>Previous</button>{{end}}{{end}}
+{{if .Next}} <button disabled>Next</button>{{end}}</p>{{end}}
 {{range .Tickets}}<p><code>{{.ID}}</code> {{.Title}} {{.Status}}</p>{{end}}
 {{range .Components}}{{template "component" .}}{{else}}No components{{end}}
-{{else}}Passed{{end}}
+{{else}}Passed{{with .Job.Progress}}<p>Progress: {{.}}</p>{{end}}{{with .Job.Result}}<pre>{{.}}</pre>{{end}}{{end}}
 {{if .Calls}}<p>Fixture calls: {{range .Calls}}<code>{{.Op}}</code> {{end}}</p>{{end}}{{end}}
 {{define "component"}}<div>
 {{if .Command}}{{if .Row}}Row {{.Row}}: {{end}}<button disabled>{{.Label}} {{.Command}}</button> {{.DisabledReason}}{{else}}<strong>{{.Label}}</strong>{{end}}
-{{.Text}} {{.Value}} {{.Ticket}} {{.URL}}
+{{if eq .Type "code"}}<pre><code>{{.Text}}</code></pre>{{else if eq .Type "diff"}}<pre>{{range .Lines}}{{if eq .Kind "add"}}+{{else if eq .Kind "remove"}}-{{else}} {{end}} {{.Text}}
+{{end}}</pre>{{else}}{{.Text}}{{end}} {{.Value}} {{.Ticket}} {{.URL}}
 {{if .Columns}}<table><thead><tr>{{range .Columns}}<th>{{.}}</th>{{end}}</tr></thead>
 <tbody>{{range .Rows}}<tr>{{range .}}<td>{{.}}</td>{{end}}</tr>{{end}}</tbody></table>{{end}}
 {{if .Tickets}}<ul>{{range .Tickets}}<li>{{.}}</li>{{end}}</ul>{{end}}
 {{range .Actions}}{{template "component" .}}{{end}}
-{{range .Children}}{{template "component" .}}{{end}}</div>{{end}}`))
+{{if eq .Type "timeline"}}<ol>{{range .Children}}<li>{{template "component" .}}</li>{{end}}</ol>
+{{else if eq .Type "tabs"}}{{range .Children}}<section>{{template "component" .}}</section>{{end}}
+{{else}}{{range .Children}}{{template "component" .}}{{end}}{{end}}</div>{{end}}`))

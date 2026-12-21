@@ -5,6 +5,7 @@ Lua plugins can send notifications, run workflow actions, poll for results, and 
 Choose the source before loading any code. Bundled plugins and `path` scripts run in the host process with its privileges. `package` runs API 2 in a separate worker, even during validation. The host checks grants on each call. **Use trusted authors for both.** Worker limits contain failures; they do not make hostile code safe.
 
 - [Install an API 2 package](#install-an-api-2-package) or [build one](plugin-development.md#start-an-api-2-package).
+- [Try Release Center](#try-release-center) to review a proposed workflow and run a read-only job.
 - [Send Slack notifications](#send-notifications-to-slack), [show checks on a saved report](#github-review) or [wait for a pushed commit](#wait-for-github-checks).
 - [Inspect attempts](#inspect-plugin-attempts) or [troubleshoot a reload](#reload-and-troubleshoot).
 
@@ -84,13 +85,81 @@ For a command you ran directly on a daemon, use `kontora plugin request REQUEST_
 
 ### Use a plugin on a connected server
 
-[Upgrade the ticket owner and the connecting board](remote.md#use-studios-plugins-on-macbook) before enabling `plugin_access` on the owner. The default is `off`. With `views`, the web board shows the owner's badges, ticket panels, tabs and workflow evidence without command controls. Board views, queues and board commands stay local. The owner also excludes `review_report` views and every command they reference, even if another view uses the same command. Connect directly to the owner to install or reload packages, change settings or manage deliveries.
+[Upgrade the ticket owner and the connecting board](remote.md#use-studios-plugins-on-macbook) before enabling `plugin_access` on the owner. The default is `off`. With `views`, the web board shows the owner's badges, ticket panels, tabs and workflow evidence without command controls. Board views, queues and board commands stay local. Paged views, rich views and jobs require a direct connection to the owner. The owner also excludes `review_report` views and every command they reference, even if another view uses the same command. Connect directly to the owner to install or reload packages, change settings or manage deliveries.
 
 With `commands`, every operator on the connecting board can run all remaining ticket commands on the owner. Review the [grants](#choose-grants) first. A ticket command can affect other tickets and external services. For example, when you run a Forge CI refresh for a Studio ticket from MacBook, Studio contacts the provider with Studio's credentials.
 
 The web board keeps views separate by server, even when ticket IDs and plugin names match. Only primary tickets on the owner qualify. If the plugin stream drops, card updates can continue. The board disables commands until the stream reconnects and the owner's views refresh.
 
 If you lose the reply, reopen the original ticket in the same tab and select [**Check status**](remote.md#recover-a-plugin-command). This works after a page reload or plugin removal if the client still has `commands` access. The board saves the request ID without the arguments and never resubmits the command automatically. A direct CLI or TUI connection cannot read another client's receipt.
+
+## Try Release Center
+
+[Release Center](examples/plugins/release-center/plugin.lua) lists release tickets and checks readiness. The scan does not start an agent, approve a release or deploy anything. You can try the fixtures from a Kontora checkout without a daemon or provider:
+
+```sh
+kontora plugin test docs/examples/plugins/release-center
+kontora plugin dev docs/examples/plugins/release-center
+```
+
+Open the printed loopback address for a read-only preview. Stop the preview with Ctrl+C.
+
+### Review the proposed workflow
+
+Use a stopped scratch board with a configured project and agent. [Pack, verify and install](#install-an-api-2-package) `docs/examples/plugins/release-center` into the scratch store. Installation and import leave the board config unchanged.
+
+Add the following instance to the scratch config. Replace the `package` line with the one from `install`. Use a dedicated test service that accepts repeated reads. For a passing scan, have it return `{"ready":true}` for both `GET /checks/1` and `GET /checks/2`.
+
+```yaml
+plugins:
+  releases:
+    package: packages/<verified-sha256>
+    grants: [tickets.read, jobs.run]
+    providers:
+      http:
+        readiness:
+          origin: http://127.0.0.1:8081
+          methods: [GET]
+```
+
+Run the preview locally with `KONTORA_URL` unset. Replace `demo` and `worker` with your project and agent names.
+
+```sh
+kontora plugin app releases --config scratch.yaml --prefix rel --project demo --agent worker
+```
+
+1. Check the package digest, requested permissions, features and capabilities. The CLI adds no grants, providers, hooks or board defaults.
+2. Review the `rel-draft` template, `rel-review` stage and `rel-ship` graph from [app.yaml](examples/plugins/release-center/app.yaml). Read the prompts, tools and executable steps. Check existing tickets for `rel-ship`. They could start when the daemon runs.
+3. For packages with automations, add `--automations` only if you want to review and copy them too. Kontora disables automatic starts for these copies. Manual and plugin starts remain possible.
+4. If you accept the additions, repeat the same command with `--apply` and the **preview digest**, not the archive digest.
+
+```sh
+kontora plugin app releases --config scratch.yaml --prefix rel --project demo --agent worker --apply "$PREVIEW_DIGEST"
+```
+
+The CLI checks the package, selection and config again under the offline lock. If any input changes, review a fresh preview. Resolve name collisions or ambiguous YAML before retrying. The CLI validates the full config, saves a private backup and adds the reviewed definitions. It leaves the daemon stopped. Protect the backup like the original config.
+
+### Run the scan
+
+After checking the saved config, start the scratch daemon with operator authentication. Connect directly to that daemon. Open **Release Center** from the board toolbar. Filter by text, project or status. Sort by title or creation time. The list shows two tickets per page. Open a ticket for the **Release** tab.
+
+In the connected TUI, press `X` on the board for plugin pages. Use `F` for text, `J` for project and `S` for status. Press `O` to change the sort order, `N` for the next page and `P` for the previous page.
+
+Select **Scan readiness** or run `kontora plugin run releases/scan`. Review the confirmation before proceeding. Check **Plugin jobs** on the web board for the result. `Ready` means both checks passed. Keep approval and deployment separate from the scan.
+
+### Recover a job
+
+If you lose the reply, use the same daemon, even after a restart. Do not start another scan to recover the result.
+
+```sh
+kontora plugin request REQUEST_ID
+kontora plugin jobs
+kontora plugin job JOB_ID
+```
+
+A `complete` command receipt gives you `result.job_id`. Check the job's own `status` and `result`. Only the owner with a matching receipt can resume work. A crash can repeat the last step. The daemon keeps up to 64 finished jobs. After it drops the details, replaying the original request still returns the same job ID.
+
+If a job pauses, check the installed digest, settings, bindings and grants against the original instance. Restore the original configuration only if you still trust it. Otherwise, use `kontora plugin cancel-job JOB_ID` or confirm cancellation in **Plugin jobs**. Cancellation stops further steps and discards late results. It cannot recall a request the provider already received.
 
 ## Send notifications to Slack
 
@@ -316,6 +385,8 @@ Before downgrading the binary, stop new work and let API 2 executions and delive
 ## Maintain a local package store
 
 `kontora plugin installed --plugins-dir DIR` verifies the archives without running Lua. Add `--config FILE` for each config that uses the store. A config alone selects its `plugins_dir`. `kontora plugin dependencies forge --config FILE` shows saved consumers, instances sharing the archive, libraries under `lib/` and named provider bindings. Both commands accept `--json`. A missing archive or unreadable config makes the inspection incomplete. The archive format does not declare a static version or the permissions requested by Lua. Check `plugin inspect` on the running daemon for the applied version, especially after a failed reload.
+
+You own the YAML copied by `plugin app`. Upgrades do not update it. Disable and uninstall do not delete it. Compare changes yourself and remove unwanted copies separately. Check `plugin dependencies` for references from the copied definitions. Finish or cancel outstanding jobs on the owner before stopping it. Unresolved jobs can block disable or uninstall even after a manual config edit.
 
 “Unused” only covers the supplied configs. Kontora cannot find other users of a store. If you cannot identify all of them, stop at inspection. Run maintenance as the daemon user with the same home and board paths. Finish pending workflows, hooks and deliveries. Remove references such as channels, routes and tools separately. Stop **all** daemons using the store, including older binaries that ignore archive leases. Keep them stopped until you finish.
 

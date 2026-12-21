@@ -38,8 +38,37 @@ func (s *pluginSchema) addPackage(d pluginwire.Descriptor) {
 		input["snapshot"] = schemaRef("ToolSnapshot" + suffix)
 		decl["run"] = &pluginType{Lua: "fun(input: Kontora.ToolInput" + suffix + "): string"}
 	}
+	jobArgs := make(map[string][]*pluginType)
+	for _, c := range d.Commands {
+		if c.Job != "" {
+			jobArgs[c.Job] = append(jobArgs[c.Job], schemaRef("CommandArgs"+packageTypeSuffix(c.ID)))
+		}
+	}
+	for _, job := range d.Jobs {
+		decl, suffix := defs.packageCallback("jobs", "name", job.Name)
+		args := jobArgs[job.Name]
+		input := defs.specialize("JobInput", suffix)
+		if len(args) == 1 {
+			input["args"] = args[0]
+		} else if len(args) > 1 {
+			// Launchers can have overlapping argument shapes.
+			input["args"] = &pluginType{AnyOf: args}
+		}
+		decl["step"] = &pluginType{Lua: "fun(input: Kontora.JobInput" + suffix + "): Kontora.JobStep"}
+	}
 	for _, c := range d.Commands {
 		decl, suffix := defs.packageCallback("commands", "id", c.ID)
+		variant := defs["CommandDescriptor"+suffix]
+		variant.OneOf = nil
+		if c.Job != "" {
+			delete(decl, "run")
+			decl["job"] = &pluginType{Type: "string", Enum: []string{c.Job}}
+			decl["scope"] = &pluginType{Type: "string", Enum: []string{"board"}}
+			variant.Required = append(slices.Clone(variant.Required), "job", "confirmation")
+			continue
+		}
+		delete(decl, "job")
+		variant.Required = append(slices.Clone(variant.Required), "run")
 		defs.specialize("CommandInput", suffix)["args"] = schemaRef("CommandArgs" + suffix)
 		result := "Kontora.CommandResult" + suffix
 		if len(c.Refusals) > 0 {

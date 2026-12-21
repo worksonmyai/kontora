@@ -17,6 +17,7 @@ Use a [graph check](configuration.md#workflow-graphs) for a command that passes 
 | Explain a workflow result to a Pi agent | A [read-only tool](#explain-accepted-evidence) bound to a graph node and port. |
 | Notify another package | A [topic](#publish-a-topic) and a durable subscription. |
 | Decide whether a stage may start | A [hook](#choose-a-background-callback-or-hook). A subscription cannot stop a launch. |
+| Show a searchable ticket list or resume a read-only scan | An [application page or job](#build-an-application). |
 | Observe events or run periodic Lua without an agent | A [subscription or schedule](#choose-a-background-callback-or-hook). |
 | Send a routed notification | A [channel](#deliver-a-notification). |
 
@@ -44,7 +45,7 @@ kontora plugin lint ./report
 kontora plugin test ./report
 ```
 
-Choose `action`, `channel`, `command`, `hook`, `schedule`, `subscription`, `view` or `wait`. `test` runs all JSON fixtures under `tests/` in path order. Each file starts with fresh state. An empty suite fails. Before an upgrade, compare declarations with `kontora plugin diff OLD NEW`. These offline checks cannot verify live provider access.
+Choose `action`, `application`, `channel`, `command`, `hook`, `schedule`, `subscription`, `view` or `wait`. `test` runs all JSON fixtures under `tests/` in path order. Each file starts with fresh state. An empty suite fails. Before an upgrade, compare declarations with `kontora plugin diff OLD NEW`. These offline checks cannot verify live provider access.
 
 For a separate command and panel example, save this as `flags/plugin.lua`. The command changes a flag in plugin state, not the ticket. The panel reads that state without running the command.
 
@@ -87,7 +88,7 @@ kontora plugin schema --lua ./flags
 
 `check` and `describe` evaluate the entry point, not the handlers. For a single API 2 file, pass `package:./flags.lua` to `check`, `describe` or `call`. A bare script path selects the legacy runtime **before** Lua runs. `schema` and `test` always use the package worker. In YAML use `package: flags.lua`, not the CLI prefix. [Enable the example](plugins.md#install-an-api-2-package) with the three grants above.
 
-Keep `plugin.lua` at the package root. Put optional modules under `lib/` and test data under `tests/`. The worker compiles every Lua module under `lib/` before activation. A syntax error rejects the package even if no callback has imported that module yet. `require("ci.client")` runs `lib/ci/client.lua` from the same package snapshot on first use. There is no system module search. Cyclic imports fail. Besides `plugin.lua`, `lib/**/*.lua` and files under `tests/`, a source directory can contain [pinned libraries](#preview-a-package-with-local-libraries) under `deps/` and `dependencies.json`. Keep the archive, editor files and generated definitions outside it.
+Keep `plugin.lua` at the package root. Put optional modules under `lib/` and test data under `tests/`. The worker compiles every Lua module under `lib/` before activation. A syntax error rejects the package even if no callback has imported that module yet. `require("ci.client")` runs `lib/ci/client.lua` from the same package snapshot on first use. There is no system module search. Cyclic imports fail. An [application](#build-an-application) can include `app.yaml` and `prompts/*.md`. A source directory can also contain [pinned libraries](#preview-a-package-with-local-libraries) under `deps/` and `dependencies.json`. Keep the archive, editor files and generated definitions outside it.
 
 The limit is 256 files totaling 4 MiB. Relative names are at most 100 bytes. Start each path segment with an ASCII letter, digit or underscore; later characters can also include `.` and `-`. Avoid symlinks, parent traversal and duplicate paths, including names differing only in case. Test data counts toward the limit and the digest. Never include real credentials.
 
@@ -191,6 +192,7 @@ return k.plugin {
 | `required_features` | API 2. List of features the host must support. |
 | `permissions` | API 2. List of [requested host permissions](#api-2-permissions-and-resources). |
 | `commands`, `views` | API 2. Lists of [interactive commands and read-only views](#add-commands-and-views). |
+| `jobs` | API 2. List of [resumable read-only jobs](#write-a-job-step). |
 | `tools` | API 2. [Read-only callbacks for Pi stages](#explain-accepted-evidence). |
 | `state_version` | API 2. Positive integer for [versioned state](#store-state). Omit for the legacy format. |
 | `subscriptions`, `hooks`, `schedules` | API 2. Lists of [event handlers, synchronous decisions and scheduled callbacks](#choose-a-background-callback-or-hook). |
@@ -202,7 +204,7 @@ API 2 uses one namespace for these names and the IDs of commands, views, hooks, 
 
 Both numbered APIs include `api_version` in plugin context. `version` names your release; `kontora_version` identifies the host. Neither is the package SHA-256 or the running instance's `active_runtime.install_id`.
 
-For optional features, check `k.features.views` or another feature in a callback. The feature table is available after declaration, not while building the descriptor. Supported names are `actions`, `channels`, `commands`, `durable_events`, `events`, `hooks`, `permissions`, `plugin_events`, `plugin_tools`, `providers`, `review_report`, `schedules`, `state_store`, `view_controls`, `views`, `waits`, `workflow_bindings` and `workflow_inputs`. A feature is not a grant. Unknown required features prevent loading.
+For optional features, check `k.features.views` or another feature in a callback. The feature table is available after declaration, not while building the descriptor. Supported names are `actions`, `channels`, `commands`, `durable_events`, `events`, `hooks`, `jobs`, `permissions`, `plugin_events`, `plugin_tools`, `providers`, `review_report`, `rich_views`, `schedules`, `state_store`, `view_controls`, `view_queries`, `views`, `waits`, `workflow_bindings` and `workflow_inputs`. A feature is not a grant. Unknown required features prevent loading.
 
 ### Settings fields
 
@@ -240,9 +242,9 @@ The applied catalog supplies field metadata for plugin, channel, action and wait
 
 ### Add commands and views
 
-A workflow action returns a port. A command runs only on user request and returns an object matching `result` (`{}` for no fields). The [flag example](#start-an-api-2-package) shows `fields`, `result` and a form bound to its command.
+A workflow action returns a port. A command runs only on user request. A [job launcher](#write-a-job-step) returns a job ID. An ordinary command returns an object matching `result` (`{}` for no fields). The [flag example](#start-an-api-2-package) shows `fields`, `result` and a form bound to its command.
 
-- Set `scope` to `board` or `ticket`. Supply `id`, `label` and `run`. Optional `effects` are descriptions, not permissions. Set `confirmation` to a prompt to require explicit approval. `timeout` is a positive duration, capped at one minute.
+- Set `scope` to `board` or `ticket`. Supply `id`, `label` and either `run` or `job`. Optional `effects` are descriptions, not permissions. Set `confirmation` to a prompt to require explicit approval. `timeout` is a positive duration, capped at one minute.
 - `run(input)` receives `plugin`, `board`, `source`, `request_id` and `args` with defaults applied. For ticket commands, `ticket_id` and `revision` identify the inspected ticket. The daemon checks the applied catalog and ticket revision again after waiting for the plugin. These checks do not lock the ticket during Lua execution.
 - Keep arguments and results within 32 KiB each. Return plain display text, not markup or terminal escapes. Sensitive result fields are withheld from clients. Do not return secrets.
 - Repeating the same request returns its recorded outcome. Reusing the ID with different input conflicts. Pass a stable key to external services that support deduplication. A timeout or lost acknowledgement does not prove that no effect occurred. See [command recovery](plugins.md#use-commands-and-views).
@@ -258,7 +260,8 @@ A view declares `id`, `kind`, `label`, `render` and optionally `commands`, a lis
 | `card_badge` | A batch of 1–100 visible primary tickets. Set `ticket` on each top-level component. |
 | `ticket_panel`, `ticket_tab`, `workflow_evidence` | One primary ticket with `revision`. `runs.read` adds run history and `workflows.read` adds graph execution data when available. |
 | `queue`, `board_filter` | Visible primary tickets. Return a `ticket_list` with the selected IDs in display order. |
-| `page`, `today_widget`, `settings`, `command_menu` | Visible primary tickets with `tickets.read`, otherwise an empty list. |
+| `page` with `query` | One [page of matching tickets](#build-an-application). Requires `tickets.read`. |
+| Unpaged `page`, `today_widget`, `settings`, `command_menu` | Visible primary tickets with `tickets.read`, otherwise an empty list. |
 
 The first three rows require `tickets.read`. Rows include `id`, `source`, `title`, `status`, `stage`, `pipeline` and, when available, `branch`. Only refer to IDs in the snapshot. Projections have a three-second deadline and can be cached for 30 seconds. Keep them deterministic.
 
@@ -276,6 +279,82 @@ Return `{ components = ... }`. For an empty view use `k.json.array({})` as the l
 A ticket command uses the control's `ticket`, then the nearest ancestor's `ticket`, then the requested detail ticket. For a standalone queue control, the selected ID must appear in a `ticket_list` and match any fixed target. Board commands ignore ticket IDs. Only the host adds `target_revisions` to the response.
 
 Use `children` for nesting. Stay within four component levels, 256 components, 4 KiB per string and 256 KiB for the model. The older `web_views` key below has a separate, fixed schema.
+
+### Build an application
+
+Start with a working package outside the daemon's watched directories:
+
+```sh
+kontora plugin new --package ./my-app --template application
+kontora plugin lint ./my-app
+kontora plugin test ./my-app
+kontora plugin dev ./my-app
+```
+
+[Release Center](examples/plugins/release-center/plugin.lua) combines a page, a ticket tab and a job. You can use each feature separately. Connect directly to the owning daemon from the web board or connected TUI. Older clients and peer boards cannot use these extensions.
+
+#### Page tickets before rendering
+
+Add `view_queries` to `required_features` and `tickets.read` to `permissions`. Set `query` on a `page`. Release Center also requires `view_controls` for the scan button's inspection:
+
+```lua
+{
+  id = "list", kind = "page", label = "Release Center", toolbar = true,
+  query = { filters = { "text", "project", "status" },
+            sort = { "title", "created_at" }, page_size = 2 },
+  features = { "view_controls" }, commands = { "scan" }, render = list,
+}
+```
+
+`toolbar` adds a shortcut. `query.page_size` selects 1–100 rows before Lua runs. In contrast, [table controls](#add-row-actions) only page through rows Lua already returned.
+
+The daemon filters visible, nonarchived primary tickets. `text` matches part of the title or ID without regard to case. `project` and `status` match exactly. The first declared sort key is the default. The daemon sorts in ascending order and breaks ties by ticket ID.
+
+`input.tickets` contains only the selected rows. `input.page` contains the normalized `query`, matching `total`, opaque `snapshot` and optional `next` cursor. Without `query`, the renderer gets its original input without `page`. Lua cannot fetch another page. The host checks [the inspected page](api.md#plugin-views) again before running a control.
+
+#### Group related information
+
+Add `rich_views` to `required_features` and to `features` on a `page` or `ticket_tab`. Use plain text. Omit HTML, scripts, terminal escapes and file paths. The host renders the components on desktop and phone. The TUI displays the content in sequence.
+
+| `type` | Content |
+| --- | --- |
+| `section` | A `label` and nonempty `children`. |
+| `tabs`, `timeline` | Optional `label` and one or more `tab` or `event` children, respectively. |
+| `tab`, `event` | A `label` and nonempty `children`. Use only inside the matching parent. |
+| `code` | Nonblank `text`. Can include newlines and tabs. |
+| `diff` | `lines` with 1–200 entries, each with `kind` (`context`, `add` or `remove`) and single-line `text`. |
+
+#### Write a job step
+
+Add `jobs` to `required_features`. Request `jobs.run` and any named HTTP provider the job needs. The operator must grant `jobs.run` and [bind the provider](configuration.md#plugin-providers). Declare a confirmed board command with a local `job` name instead of `run`:
+
+```lua
+commands = {{ id = "scan", label = "Scan readiness", scope = "board",
+  confirmation = "Run both readiness checks?", job = "readiness" }},
+jobs = {{ name = "readiness", step = readiness }},
+```
+
+Each `step(input)` runs in a fresh worker. `input.args` contains the validated arguments. Use public values only. `input.attempt` counts invocations, including retries. Choose the next operation from `input.checkpoint`, not the attempt number. The first invocation has no checkpoint.
+
+- To continue, return a JSON object as `checkpoint`, for example `{ checkpoint = { first_ready = true }, progress = "Checked 1 of 2" }`.
+- To finish, return a nonblank string, for example `{ result = "Ready" }`. Never return both `checkpoint` and `result`.
+
+Keep the checkpoint and result within 32 KiB each. Use plain text for the result and optional `progress` (up to 512 characters). Keep credentials and provider responses out of saved data and display text.
+
+A step can only make bodyless `GET` or `HEAD` requests through a dedicated named provider. Even a `GET` fails if the binding also permits writes. No direct URLs, state access, logging, ticket calls or executables are available. Choose endpoints safe to call again after a crash. Keep mutations in workflow actions with explicit approval and recovery.
+
+The daemon runs at most four steps concurrently and one per instance. It allows 60 seconds per step, three retries per failed step and 1,024 attempts within 24 hours per job. It accepts up to 64 unfinished jobs. See [offline job fixtures](plugin-fixture-operations.md#test-a-page-and-a-job) and [recovery](plugins.md#recover-a-job).
+
+#### Propose board configuration
+
+Put an optional [app.yaml](examples/plugins/release-center/app.yaml) at the package root. Use `version: 1` independently of the Lua API version. The operator reviews these additions separately from package installation.
+
+- In `templates`, name a local pipeline and omit `projects`. In `pipelines`, use version 2 graphs. Agent nodes name a local stage and omit `agent`.
+- In `stages`, use `prompt` or `prompt_file: prompts/review.md`. The CLI copies text from verified files directly under `prompts/`. It parses stage prompts without executing helpers.
+- Use `self/NAME` for plugin action and wait modes and for stage tools. The CLI substitutes the instance name. Built-in `human` and `deployment` waits keep their names.
+- Optional `automations` can also use `prompt_file`. Leave the path, agent and trigger project to the operator. Do not request a bot or unattended access.
+
+The operator [selects the prefix, project and agent](plugins.md#review-the-proposed-workflow). For example, `--prefix rel` turns `ship` into `rel-ship`. Keep the Lua IDs local. The prefix does not change `scan` or `list`.
 
 ### Bind a view to a saved report
 
@@ -772,7 +851,8 @@ List exact permission strings in `k.plugin { permissions = { ... } }`. The opera
 | `provider.exec:checks` | `k.exec { profile = "checks", args = { "--version" } }` uses the operator's executable and fixed environment. The entire argument list must match an allowed form. |
 | `http:https://ci.example.org` | `k.http.request` to that exact origin. Include a nondefault port explicitly. No paths, trailing slash or wildcards in the permission. |
 | `exec:/absolute/path` | `k.exec` with that exact executable and no environment overrides. Arguments are not restricted. `exec:*` allows unrestricted execution and environment overrides. |
-| `tickets.read` | `k.tickets.get`, `list`, `query`. |
+| `tickets.read` | `k.tickets.get`, `list`, `query`. Also required for paged views. |
+| `jobs.run` | Launch a declared [read-only job](#write-a-job-step) from a confirmed board command. |
 | `tickets.note`, `tickets.edit`, `tickets.pause` | `k.tickets.note`, `update` or `pause`, respectively. |
 | `tickets.relations` | `k.tickets.depend`, `undepend`, `link`, `unlink` and `parent`. |
 | `tickets.write` | `k.tickets.create`, `update`, `note`, `depend`, `undepend`, `link`, `unlink`, `parent`, `pause`. |
@@ -1145,6 +1225,6 @@ Both runtimes use gopher-lua (Lua 5.1) with restricted base, `string`, `table`, 
 
 **API 2 packages.** On Linux and macOS, the host starts a fresh worker for validation and for each callback. It checks the descriptor against the loaded snapshot before dispatch. Neither Lua globals nor the module cache survive a call. Workers have process, time, memory and message limits, including a 256 MiB peak memory check and at most 512 host calls per callback. These are failure limits, not a security sandbox.
 
-The daemon serializes ordinary calls for each plugin. Subscriptions and schedules share a separate background slot. Views have their own slot. These groups can overlap; use `k.state.update` for concurrent changes. Package probes and actions have at most 60 seconds, and a shorter workflow deadline still applies. `on` handlers have 30 seconds. Package delivery and doctor calls have at most 10 seconds. Leave time for queuing, host calls and returning the result.
+The daemon serializes ordinary calls for each plugin. Subscriptions and schedules share a separate background slot. Views and job steps each have a separate slot. These groups can overlap; use `k.state.update` for concurrent changes. Package probes and actions have at most 60 seconds, and a shorter workflow deadline still applies. `on` handlers have 30 seconds. Package delivery and doctor calls have at most 10 seconds. Leave time for queuing, host calls and returning the result.
 
 **Legacy scripts.** `require` only accepts `"kontora"`. Scripts run in the daemon or CLI process with no separate Lua heap limit. Calls run one at a time per plugin. Actions use the workflow node timeout, or 60 seconds for `plugin call`. Daemon deliveries use the notification attempt timeout. Globals can persist until replacement or a runtime reset. Cancellation, a callback deadline or a recovered Go panic can discard the Lua state. Use `k.state` for data that must survive a reset.

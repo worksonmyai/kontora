@@ -21,7 +21,7 @@ func (v *vm) describe(t *glua.LTable) (pluginwire.Descriptor, error) {
 	keys := []string{"name", "version", "api_version", "settings", "waits", "channels", "actions", "web_views", "on", "doctor"}
 	api2 := t.RawGetString("api_version") == glua.LNumber(2)
 	if api2 {
-		keys = append(keys, "min_host_version", "required_features", "state_version", "permissions", "commands", "tools", "views", "hooks", "schedules", "topics", "subscriptions")
+		keys = append(keys, "min_host_version", "required_features", "state_version", "permissions", "commands", "jobs", "tools", "views", "hooks", "schedules", "topics", "subscriptions")
 	}
 	d.checkKeys(keys...)
 	desc := pluginwire.Descriptor{

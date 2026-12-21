@@ -16,13 +16,15 @@ import (
 )
 
 type pluginRow struct {
-	text    string
-	command string
-	view    string
-	ticket  string
-	open    bool
-	control *pluginwire.Component
-	table   *pluginTable
+	text     string
+	command  string
+	view     string
+	ticket   string
+	open     bool
+	control  *pluginwire.Component
+	table    *pluginTable
+	tabGroup string
+	tabIndex int
 }
 
 type pluginScreen struct {
@@ -36,6 +38,12 @@ type pluginScreen struct {
 	tickets    []string
 	controlled map[string]bool
 	search     *pluginTable
+	toolbar    bool
+	reopen     string // Reload only this page, never a form or confirmation.
+	components []pluginwire.Component
+	nav        pluginNavigation
+	page       *pluginwire.ViewPage
+	filter     *pluginFilter
 	rows       []pluginRow
 	cursor     int
 	loading    bool
@@ -58,6 +66,10 @@ type pluginScreenMsg struct {
 }
 
 func (m *model) openPlugins() tea.Cmd {
+	return m.openPluginMenu(false, "")
+}
+
+func (m *model) openPluginMenu(toolbar bool, reopen string) tea.Cmd {
 	source := m.pluginSource()
 	if source == nil {
 		if m.source.Connected() {
@@ -72,7 +84,7 @@ func (m *model) openPlugins() tea.Cmd {
 		t = &m.detail.ticket
 	}
 	var id string
-	if t != nil {
+	if !toolbar && reopen == "" && t != nil {
 		if t.Source != "" {
 			m.setViewError(errors.New("plugins require a primary ticket"))
 			return nil
@@ -80,7 +92,7 @@ func (m *model) openPlugins() tea.Cmd {
 		id = t.ID
 	}
 	m.plugins.started = true
-	s := &pluginScreen{title: "Plugins", ticket: id, loading: true}
+	s := &pluginScreen{title: "Plugins", ticket: id, toolbar: toolbar, reopen: reopen, loading: true}
 	m.plugins.screen = s
 	if !m.plugins.streamLive {
 		m.stalePlugin("The event stream is disconnected.")
@@ -98,7 +110,15 @@ func (m *model) stalePlugin(reason string) {
 	if s == nil || s.requestID != "" {
 		return
 	}
-	m.plugins.screen = &pluginScreen{title: "Stale plugin data", rows: []pluginRow{{text: reason + " Reload before running a command."}}}
+	stale := &pluginScreen{title: "Stale plugin data", rows: []pluginRow{{text: reason + " Reload before running a command."}}, reopen: s.reopen, toolbar: s.toolbar}
+	for ; s != nil; s = s.prev {
+		if s.view.Query != nil {
+			stale.reopen = s.view.ID
+			stale.toolbar = s.prev != nil && s.prev.toolbar
+			break
+		}
+	}
+	m.plugins.screen = stale
 }
 
 func (m *model) finishPluginScreen(msg pluginScreenMsg) tea.Cmd {
@@ -123,7 +143,11 @@ func (m *model) finishPluginScreen(msg pluginScreenMsg) tea.Cmd {
 		return m.finishControlCheck(msg)
 	}
 	if msg.err != nil {
-		s.rows = []pluginRow{{text: "Failed: " + msg.err.Error()}}
+		if s.view.Query != nil && remote.IsConflict(msg.err) {
+			s.rows = []pluginRow{{text: "Stale page. Press r to reload from the first page."}}
+		} else {
+			s.rows = []pluginRow{{text: "Failed: " + msg.err.Error()}}
+		}
 		return nil
 	}
 	switch {
@@ -141,7 +165,7 @@ func (m *model) finishPluginScreen(msg pluginScreenMsg) tea.Cmd {
 		s.catalog = msg.catalog
 		// Only direct commands use the catalog revision for the highlighted ticket.
 		s.revisions = map[string]string{s.ticket: msg.catalog.TargetRevision}
-		s.menuRows()
+		return m.finishPluginMenu(s)
 	case s.view.ID != "":
 		s.revisions = msg.view.TargetRevisions
 		if s.hasControls() {
@@ -149,11 +173,12 @@ func (m *model) finishPluginScreen(msg pluginScreenMsg) tea.Cmd {
 			s.controlled = make(map[string]bool)
 			pluginwire.WalkControls(msg.view.Components, func(c pluginwire.Component) { s.controlled[c.Command] = true })
 		}
-		s.rows = componentRows(msg.view.Components)
-		if len(s.rows) == 0 {
-			s.rows = append(s.rows, pluginRow{text: "No data"})
+		s.page, s.components = msg.view.Page, msg.view.Components
+		if s.page != nil {
+			s.nav.query = s.page.Query
+			p.rememberView(s)
 		}
-		s.viewActions()
+		s.renderComponents()
 	case msg.opened.ID == s.ticket && msg.opened.Source == "":
 		p.screen = nil
 		var cmd tea.Cmd
@@ -209,7 +234,7 @@ func (s *pluginScreen) allowsTicketAction(command, id string) bool {
 }
 
 func (s *pluginScreen) hasControls() bool {
-	return slices.Contains(s.view.Features, "view_controls")
+	return s.view.Query != nil || slices.Contains(s.view.Features, "rich_views") || slices.Contains(s.view.Features, "view_controls")
 }
 
 func (s *pluginScreen) implicitCommand(id string) bool {
@@ -235,6 +260,10 @@ func (m *model) openPluginView(client *remote.Client, v pluginwire.ViewDescripto
 		s.ticket = prev.ticket
 		s.tickets = []string{s.ticket}
 	}
+	s.nav = m.plugins.navigation[s.viewKey()]
+	if v.Query != nil {
+		s.nav.reconcile(v.Query)
+	}
 	return m.loadPluginView(client, s, v, s.tickets)
 }
 
@@ -248,8 +277,16 @@ func (m model) loadPluginView(client *remote.Client, s *pluginScreen, v pluginwi
 		}
 	}
 	catalog := s.catalog
+	var query *pluginwire.PageQuery
+	if v.Query != nil {
+		q := s.nav.query
+		if s.form != nil {
+			q = s.form.inspection.Page.Query
+		}
+		query = &q
+	}
 	return func() tea.Msg {
-		view, err := fetchPluginView(client, catalog, v, ids, snapshot)
+		view, err := fetchPluginQuery(client, catalog, v, ids, snapshot, query)
 		return pluginScreenMsg{screen: s, view: view, err: err}
 	}
 }
@@ -260,6 +297,9 @@ func (m *model) pluginKey(key tea.KeyMsg) tea.Cmd {
 	switch {
 	case isKey(key, "ctrl+c"):
 		return tea.Quit
+	case s.filter != nil && source != nil && m.plugins.streamLive:
+		cmd, _ := m.pageKey(source.client, key)
+		return cmd
 	case s.search != nil:
 		s.tableKey(s.search, key, m.width)
 		return nil
@@ -290,7 +330,12 @@ func (m *model) pluginKey(key tea.KeyMsg) tea.Cmd {
 		m.plugins.screen = s.prev
 		return nil
 	case !s.confirm && isKey(key, "r"):
-		return m.openPlugins()
+		return m.reloadPluginMenu(s)
+	}
+	if s.page != nil && m.plugins.streamLive {
+		if cmd, handled := m.pageKey(source.client, key); handled {
+			return cmd
+		}
 	}
 	return m.navigatePlugin(source.client, key)
 }
@@ -323,6 +368,13 @@ func (m *model) pickPlugin(client *remote.Client, row pluginRow) tea.Cmd {
 	s := m.plugins.screen
 	s.notice = ""
 	switch {
+	case row.tabGroup != "":
+		if s.nav.tabs == nil {
+			s.nav.tabs = make(map[string]int)
+		}
+		s.nav.tabs[row.tabGroup] = row.tabIndex
+		m.plugins.rememberView(s)
+		s.renderComponents()
 	case row.open:
 		id, source := s.ticket, m.source
 		next := &pluginScreen{prev: s, title: "Open ticket", ticket: id, loading: true}
@@ -370,7 +422,7 @@ func (m *model) openPluginForm(client *remote.Client, c pluginwire.CommandDescri
 			s.notice = "Disabled: " + row.control.DisabledReason
 			return
 		}
-		inspection = &pluginwire.ControlInspection{View: s.view.ID, Tickets: s.tickets, Control: *row.control}
+		inspection = &pluginwire.ControlInspection{View: s.view.ID, Tickets: s.tickets, Control: *row.control, Page: s.page}
 	}
 	if err := c.Validate(); err != nil {
 		m.stalePlugin(err.Error())
@@ -415,6 +467,10 @@ func (m *model) finishControlCheck(msg pluginScreenMsg) tea.Cmd {
 		m.stalePlugin("Cannot verify the inspected view or ticket revision.")
 		return nil
 	}
+	if page := s.form.inspection.Page; page != nil && (msg.view.Page == nil || *page != *msg.view.Page) {
+		m.stalePlugin("The inspected page changed.")
+		return nil
+	}
 	if !s.form.inspection.Matches(msg.view.Components, s.prev.view.Kind, s.ticket) {
 		m.stalePlugin("The selected control changed.")
 		return nil
@@ -429,6 +485,12 @@ func (m *model) runPlugin(source *apiSource) tea.Cmd {
 	req := pluginwire.CommandRequest{
 		Board: s.catalog.Board, Revision: s.catalog.Revision, Source: primaryOwner, Command: command.ID,
 		RequestID: rand.Text(), Confirmed: true, Args: s.form.args, Inspection: s.form.inspection,
+	}
+	if req.Inspection != nil {
+		// The daemon re-renders the same view to verify the control.
+		req.Features = pluginViewFeatures(s.catalog, s.prev.view)
+	} else if command.Job != "" {
+		req.Features = []string{"jobs"}
 	}
 	if command.Scope == "ticket" {
 		req.Ticket, req.TargetRevision = s.ticket, s.form.revision
@@ -525,6 +587,10 @@ func (s *pluginScreen) render(width, height int, lastID string) string {
 			}
 			body = append(body, text)
 		}
+		if s.filter != nil {
+			body = append(body, s.filter.input.View(), styledHints([]string{"enter apply", "esc cancel"}))
+			return strings.Join(body, "\n")
+		}
 		if s.search != nil {
 			body = append(body, s.search.input.View(), styledHints([]string{"enter search", "esc cancel"}))
 			return strings.Join(body, "\n")
@@ -535,7 +601,12 @@ func (s *pluginScreen) render(width, height int, lastID string) string {
 			if cursor >= 0 && lines[cursor].table != nil {
 				hints = append(lines[cursor].table.hints(), hints...)
 			}
-			if slices.ContainsFunc(s.rows, func(r pluginRow) bool { return r.open || r.ticket != "" || r.command != "" || r.view != "" }) {
+			if s.page != nil {
+				hints = append(s.pageHints(), hints...)
+			}
+			if slices.ContainsFunc(s.rows, func(r pluginRow) bool {
+				return r.open || r.ticket != "" || r.command != "" || r.view != "" || r.tabGroup != ""
+			}) {
 				hints = append(hints, "enter select")
 			}
 			if lastID != "" {

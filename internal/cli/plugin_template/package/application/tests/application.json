@@ -1,0 +1,72 @@
+{
+  "version": 2,
+  "grants": ["tickets.read", "jobs.run", "provider.http:readiness"],
+  "steps": [
+    {
+      "method": "view", "id": "list",
+      "input": {
+        "page": {"query": {"sort": "title"}, "snapshot": "v1", "total": 3, "next": "second"},
+        "tickets": [{"id": "rel-1", "title": "Alpha"}, {"id": "rel-2", "title": "Beta"}]
+      },
+      "result": {
+        "page": {"query": {"sort": "title"}, "snapshot": "v1", "total": 3, "next": "second"},
+        "components": [
+          {"type": "table", "columns": ["ID", "Title"], "rows": [["rel-1", "Alpha"], ["rel-2", "Beta"]]},
+          {"type": "button", "command": "example-application/scan", "label": "Check readiness"}
+        ]
+      }
+    },
+    {
+      "method": "command", "id": "scan",
+      "input": {
+        "request_id": "scan-1", "confirmed": true, "args": {},
+        "inspection": {
+          "view": "example-application/list",
+          "page": {"query": {"sort": "title"}, "snapshot": "v1", "total": 3, "next": "second"},
+          "control": {"type": "button", "command": "example-application/scan", "label": "Check readiness"}
+        }
+      },
+      "result": {"job_id": "fixture-scan-1"}
+    },
+    {
+      "method": "view", "id": "details",
+      "input": {"tickets": [{"id": "rel-1", "status": "open"}]},
+      "result": {"components": [
+        {"type": "section", "label": "Release review", "children": [
+          {"type": "key_value", "label": "Status", "value": "open"},
+          {"type": "text", "text": "A readiness scan does not approve a release."}
+        ]}
+      ]}
+    },
+    {
+      "method": "job", "id": "readiness",
+      "input": {"args": {}, "attempt": 1},
+      "expect": [{
+        "op": "http.request",
+        "request": {"provider": "readiness", "method": "GET", "path": "/checks/1", "headers": {}, "body": ""},
+        "result": {"status": 200, "headers": {}, "body": "{\"ready\":true}"}
+      }],
+      "result": {"checkpoint": {"next": 2}, "progress": "1 of 2 checks passed"}
+    },
+    {
+      "method": "job", "id": "readiness",
+      "input": {"args": {}, "attempt": 2, "checkpoint": {"next": 2}},
+      "expect": [{
+        "op": "http.request",
+        "request": {"provider": "readiness", "method": "GET", "path": "/checks/2", "headers": {}, "body": ""},
+        "result": {"status": 200, "headers": {}, "body": "{\"ready\":true}"}
+      }],
+      "result": {"result": "Ready"}
+    },
+    {
+      "method": "job", "id": "readiness",
+      "input": {"args": {}, "attempt": 1},
+      "expect": [{
+        "op": "http.request",
+        "request": {"provider": "readiness", "method": "GET", "path": "/checks/1", "headers": {}, "body": ""},
+        "result": {"status": 200, "headers": {}, "body": "{\"ready\":false}"}
+      }],
+      "result": {"result": "Not ready"}
+    }
+  ]
+}

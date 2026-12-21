@@ -14,6 +14,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/automation"
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/event"
+	"github.com/worksonmyai/kontora/internal/plugin/jobs"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/store"
 )
@@ -35,7 +36,11 @@ func PluginRecoveryBlockers(cfg *config.Config, path, name string) ([]string, er
 	if err != nil {
 		return nil, fmt.Errorf("inspect %s: %w", journal, err)
 	}
-	check := recoveryInspection{cfg: cfg, name: name}
+	pending, err := jobs.Blockers(lock, name, "")
+	if err != nil {
+		return nil, fmt.Errorf("inspect plugin jobs: %w", err)
+	}
+	check := recoveryInspection{cfg: cfg, name: name, blockers: pending}
 	for _, d := range rows {
 		check.addf("%s delivery %s event %s", d.State, d.Subscription, d.Event.ID)
 	}

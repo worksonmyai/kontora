@@ -290,6 +290,10 @@ func (m model) handleKey(msg tea.KeyMsg) (model, tea.Cmd) {
 		return m, cmd
 	}
 	if (m.view == viewList && !m.list.filtering) || m.view == viewDetail {
+		if m.view == viewList && isKey(msg, "X") && m.source.Connected() {
+			cmd := m.openPluginMenu(true, "")
+			return m, cmd
+		}
 		if isKey(msg, "x") && (m.view != viewDetail || !m.detail.choosingEntry) {
 			cmd := m.openPlugins()
 			return m, cmd

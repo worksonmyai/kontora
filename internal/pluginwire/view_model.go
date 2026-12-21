@@ -68,6 +68,12 @@ const (
 
 var displayMarkup = regexp.MustCompile(DisplayMarkupPattern())
 
+// Only a component's own text can be a code block, never a preset, label or diff line.
+var componentTextPath = regexp.MustCompile(`^/components/[0-9]+(/children/[0-9]+)*/text$`)
+
+// Reject explicit filesystem references, not division operators or HTTPS URLs.
+var richFilePath = regexp.MustCompile(`(?i)\bfile:|[/\\]\.\.[/\\]|(?:^|[\s\p{Zs}"'\x60=(])(?:/[^\s/]|//[^\s/]+/|\\\\|[a-z]:[/\\]|~[/\\]|\.\.?[/\\])`)
+
 // JSON Schema patterns have no flags. Spell out case variants so the same
 // pattern works in the loader and in validators without inline flags.
 func DisplayMarkupPattern() string {
@@ -121,12 +127,16 @@ func checkDisplayJSON(data json.RawMessage, view bool, limit int) error {
 			if view && len(s) > maxViewTextBytes {
 				return fmt.Errorf("view text exceeds %d bytes", maxViewTextBytes)
 			}
+			if view && strings.ContainsAny(s, "\n\t") && componentTextPath.MatchString(string(dec.StackPointer())) {
+				// Check the component type after decoding; JSON member order is arbitrary.
+				s = strings.ReplaceAll(strings.ReplaceAll(s, "\n", " "), "\t", " ")
+			}
 			if !plainDisplayText(s) {
 				return errors.New("display JSON contains markup or non-printing characters")
 			}
 		case view && tok.Kind() == '{' && dec.StackDepth() > 1:
-			// Only arrays contain components. Presets and choices are objects inside controls.
-			if parent, _ := dec.StackIndex(dec.StackDepth() - 1); parent != '[' {
+			// Diff lines have their own row budget, like table rows.
+			if parent, _ := dec.StackIndex(dec.StackDepth() - 1); parent != '[' || dec.StackPointer().Parent().LastToken() == "lines" {
 				continue
 			}
 			components++
@@ -181,6 +191,7 @@ func decodeView(data json.RawMessage, desc ViewDescriptor, tickets map[string]bo
 	v := viewValidator{
 		commands: make(map[string]string), tickets: tickets, card: desc.Kind == "card_badge",
 		controls: slices.Contains(desc.Features, viewControls),
+		rich:     slices.Contains(desc.Features, "rich_views"),
 	}
 	for _, command := range desc.Commands {
 		owner, name, _ := strings.Cut(command, "/")
@@ -190,7 +201,7 @@ func decodeView(data json.RawMessage, desc ViewDescriptor, tickets map[string]bo
 		v.commands[name] = command
 		v.commands[command] = command
 	}
-	if err := v.components(model.Components, 1); err != nil {
+	if err := v.components(model.Components, 1, ""); err != nil {
 		return ViewModel{}, err
 	}
 	return model, nil
@@ -303,14 +314,21 @@ type viewValidator struct {
 	tickets  map[string]bool
 	card     bool
 	controls bool
+	rich     bool
 }
 
-func (v viewValidator) components(items []Component, depth int) error {
+func (v viewValidator) components(items []Component, depth int, parent string) error {
 	if depth > maxViewDepth && len(items) != 0 {
 		return fmt.Errorf("view exceeds %d component levels", maxViewDepth)
 	}
 	for i := range items {
 		c := &items[i]
+		if (parent == "tabs") != (c.Type == "tab") {
+			return fmt.Errorf("components[%d]: invalid tabs/tab nesting", i+1)
+		}
+		if (parent == "timeline") != (c.Type == "event") {
+			return fmt.Errorf("components[%d]: invalid timeline/event nesting", i+1)
+		}
 		if v.card && depth == 1 && c.Ticket == "" {
 			return fmt.Errorf("components[%d]: card badge requires a ticket", i+1)
 		}
@@ -325,7 +343,7 @@ func (v viewValidator) components(items []Component, depth int) error {
 				return fmt.Errorf("components[%d].actions[%d]: %w", i+1, j+1, err)
 			}
 		}
-		if err := v.components(c.Children, depth+1); err != nil {
+		if err := v.components(c.Children, depth+1, c.Type); err != nil {
 			return fmt.Errorf("components[%d].children: %w", i+1, err)
 		}
 	}
@@ -342,6 +360,10 @@ func (v viewValidator) component(c *Component) error {
 		return errors.New("unsupported tone")
 	}
 	switch {
+	case c.Type != "code" && strings.ContainsAny(c.Text, "\n\t"):
+		return errors.New("only code can contain newlines or tabs")
+	case c.Lines != nil && c.Type != "diff":
+		return errors.New("lines require a diff")
 	case c.Ticket != "" && !v.tickets[c.Ticket]:
 		return errors.New("ticket is outside the view snapshot")
 	case c.URL != "" && c.Type != "link":
@@ -361,6 +383,11 @@ func (v viewValidator) component(c *Component) error {
 
 func (v viewValidator) content(c *Component) error {
 	switch c.Type {
+	case "section", "tabs", "tab", "timeline", "event", "code", "diff":
+		if !v.rich {
+			return errors.New("rich components require rich_views")
+		}
+		return validateRichComponent(c)
 	case "text", "badge", "stat", "key_value":
 		if strings.TrimSpace(c.Label+c.Text+c.Value) == "" {
 			return errors.New("component requires display text")
@@ -399,6 +426,60 @@ func (v viewValidator) content(c *Component) error {
 		}
 	default:
 		return errors.New("unknown component type")
+	}
+	return nil
+}
+
+// UnmarshalJSONFrom distinguishes a blank diff line from missing text.
+func (line *DiffLine) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	var raw struct {
+		Kind string  `json:"kind"`
+		Text *string `json:"text"`
+	}
+	if err := jsonv2.UnmarshalDecode(dec, &raw); err != nil {
+		return err
+	}
+	if raw.Text == nil {
+		return errors.New("diff line requires text")
+	}
+	*line = DiffLine{Kind: raw.Kind, Text: *raw.Text}
+	return nil
+}
+
+func validateRichComponent(c *Component) error {
+	if c.Value != "" || c.Type != "code" && c.Text != "" {
+		return errors.New("unexpected rich component content")
+	}
+	if richFilePath.MatchString(c.Label) || richFilePath.MatchString(c.Text) {
+		return errors.New("rich content must not contain file paths")
+	}
+	switch c.Type {
+	case "code":
+		if c.Children != nil || strings.TrimSpace(c.Text) == "" {
+			return errors.New("code requires text and no children")
+		}
+	case "diff":
+		if c.Children != nil || len(c.Lines) == 0 || len(c.Lines) > maxViewRows {
+			return fmt.Errorf("diff requires 1 to %d lines and no children", maxViewRows)
+		}
+		for i, line := range c.Lines {
+			switch line.Kind {
+			case "context", "add", "remove":
+			default:
+				return fmt.Errorf("lines[%d]: invalid diff kind", i+1)
+			}
+			if richFilePath.MatchString(line.Text) {
+				return fmt.Errorf("lines[%d]: file paths are not allowed", i+1)
+			}
+		}
+	default:
+		if len(c.Children) == 0 {
+			return fmt.Errorf("%s requires children", c.Type)
+		}
+		optionalLabel := c.Type == "tabs" || c.Type == "timeline"
+		if (!optionalLabel || c.Label != "") && strings.TrimSpace(c.Label) == "" {
+			return fmt.Errorf("%s requires a non-blank label", c.Type)
+		}
 	}
 	return nil
 }

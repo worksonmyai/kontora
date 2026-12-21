@@ -15,6 +15,7 @@ type CommandDescriptor struct {
 	ID           string            `json:"id"`
 	Label        string            `json:"label"`
 	Scope        string            `json:"scope"`
+	Job          string            `json:"job,omitempty"`
 	Confirmation string            `json:"confirmation,omitempty"`
 	Timeout      string            `json:"timeout,omitempty"`
 	Effects      []string          `json:"effects,omitempty"`
@@ -24,11 +25,31 @@ type CommandDescriptor struct {
 }
 
 type ViewDescriptor struct {
-	ID       string   `json:"id"`
-	Label    string   `json:"label"`
-	Kind     string   `json:"kind"`
-	Commands []string `json:"commands,omitempty"`
-	Features []string `json:"features,omitempty"`
+	ID       string     `json:"id"`
+	Label    string     `json:"label"`
+	Kind     string     `json:"kind"`
+	Commands []string   `json:"commands,omitempty"`
+	Features []string   `json:"features,omitempty"`
+	Query    *ViewQuery `json:"query,omitempty"`
+	Toolbar  bool       `json:"toolbar,omitempty"`
+}
+
+type ViewQuery struct {
+	Filters  []string `json:"filters,omitempty"`
+	Sort     []string `json:"sort,omitempty"`
+	PageSize int      `json:"page_size"`
+}
+
+const MaxViewPageSize = 100
+
+func (q ViewQuery) Validate() error {
+	if q.PageSize < 1 || q.PageSize > MaxViewPageSize {
+		return fmt.Errorf("page_size must be between 1 and %d", MaxViewPageSize)
+	}
+	if err := CheckList("filters", q.Filters, func(s string) bool { return s == "text" || s == "project" || s == "status" }); err != nil {
+		return err
+	}
+	return CheckList("sort", q.Sort, func(s string) bool { return s == "title" || s == "created_at" })
 }
 
 var ErrHookDecision = errors.New("plugin hook must return nil or a boolean")
@@ -58,7 +79,7 @@ type SubscriptionDescriptor struct {
 const viewControls = "view_controls"
 
 func HostFeatures() []string {
-	return []string{"actions", "channels", "commands", "durable_events", "events", "hooks", "permissions", "plugin_events", "plugin_tools", "providers", "review_report", "schedules", "state_store", viewControls, "views", "waits", "workflow_bindings", "workflow_inputs"}
+	return []string{"actions", "channels", "commands", "durable_events", "events", "hooks", "jobs", "permissions", "plugin_events", "plugin_tools", "providers", "review_report", "rich_views", "schedules", "state_store", viewControls, "view_queries", "views", "waits", "workflow_bindings", "workflow_inputs"}
 }
 
 func (d Descriptor) ValidateRequirements() error {
@@ -69,12 +90,23 @@ func (d Descriptor) ValidateRequirements() error {
 	if len(d.Tools) != 0 && !slices.Contains(d.RequiredFeatures, "plugin_tools") {
 		return errors.New("tools require plugin_tools in required_features")
 	}
+	if err := d.validateJobs(); err != nil {
+		return err
+	}
 	for _, view := range d.Views {
-		if len(view.Features) != 0 && d.APIVersion != 2 {
+		if (len(view.Features) != 0 || view.Query != nil || view.Toolbar) && d.APIVersion != 2 {
 			return fmt.Errorf("view %q: features require API 2", view.ID)
 		}
 		if err := view.validateFeatures(); err != nil {
 			return fmt.Errorf("view %q: %w", view.ID, err)
+		}
+		if view.Query != nil {
+			if !slices.Contains(d.RequiredFeatures, "view_queries") {
+				return fmt.Errorf("view %q: query requires view_queries in required_features", view.ID)
+			}
+			if !slices.Contains(d.Permissions, "tickets.read") {
+				return fmt.Errorf("view %q: query requires tickets.read in permissions", view.ID)
+			}
 		}
 		for _, feature := range view.Features {
 			if !slices.Contains(d.RequiredFeatures, feature) {
@@ -188,6 +220,14 @@ func (c CommandDescriptor) Validate() error {
 	if c.Confirmation != "" && !validCallbackText(c.Confirmation) {
 		return fmt.Errorf("confirmation must be plain text of at most %d characters", MaxCommandTextRunes)
 	}
+	if c.Job != "" {
+		if !ValidLocalID(c.Job) {
+			return fmt.Errorf("invalid job name %q", c.Job)
+		}
+		if c.Scope != "board" || c.Confirmation == "" {
+			return errors.New("job commands require board scope and confirmation")
+		}
+	}
 	for id, message := range c.Refusals {
 		if !ValidLocalID(id) {
 			return fmt.Errorf("refusals: invalid id %q", id)
@@ -215,13 +255,31 @@ func (v ViewDescriptor) Validate(commands map[string]bool) error {
 }
 
 func (v ViewDescriptor) validateFeatures() error {
+	if (v.Query != nil || v.Toolbar) && v.Kind != "page" {
+		return errors.New("query and toolbar are only supported on page views")
+	}
+	if v.Query != nil {
+		if err := v.Query.Validate(); err != nil {
+			return fmt.Errorf("query: %w", err)
+		}
+	}
 	if len(v.Features) == 0 {
 		return nil
 	}
 	switch v.Kind {
 	case "page", "queue", "ticket_panel", "ticket_tab", "workflow_evidence":
 		return CheckList("features", v.Features, func(feature string) bool {
-			return feature == viewControls || feature == "review_report" && v.Kind == "workflow_evidence" && slices.Contains(v.Features, viewControls)
+			switch feature {
+			case viewControls:
+				return true
+			case "review_report":
+				return v.Kind == "workflow_evidence" && slices.Contains(v.Features, viewControls)
+			case "rich_views":
+				return v.Kind == "page" || v.Kind == "ticket_tab"
+			case "view_queries":
+				return v.Query != nil
+			}
+			return false
 		})
 	default:
 		return fmt.Errorf("view kind %q does not support view features", v.Kind)

@@ -35,7 +35,7 @@ func discoverPlugins(client *remote.Client, target string) (pluginwire.PluginCat
 	if target != "" && !validPluginTicketID(target) {
 		return pluginwire.PluginCatalog{}, errors.New("--ticket requires an exact primary ticket ID")
 	}
-	catalog, err := client.PluginCatalog(target)
+	catalog, err := client.PluginCatalogWithFeatures(target, []string{"jobs"})
 	if err != nil {
 		return catalog, err
 	}
@@ -75,6 +75,9 @@ func (o PluginRunOptions) request(catalog pluginwire.PluginCatalog, name string)
 		return req, fmt.Errorf("unknown plugin command %q; see kontora plugin catalog", name)
 	}
 	cmd := catalog.Commands[i]
+	if cmd.Job != "" {
+		req.Features = []string{"jobs"}
+	}
 	switch cmd.Scope {
 	case "board":
 		if o.Ticket != "" || o.TargetRevision != "" {
@@ -343,6 +346,26 @@ func (out *pluginExplanation) loadAttempts(client *remote.Client) error {
 		q.Cursor = page.NextCursor
 	}
 	return errors.New("daemon returned too many plugin history pages")
+}
+
+func PluginJobs(client *remote.Client, w io.Writer) error {
+	rows, err := client.PluginJobs()
+	if err != nil {
+		return err
+	}
+	return writePluginJSON(w, rows)
+}
+
+func PluginJob(client *remote.Client, id string, cancel bool, w io.Writer) error {
+	operation := client.PluginJob
+	if cancel {
+		operation = client.CancelPluginJob
+	}
+	job, err := operation(id)
+	if err != nil {
+		return err
+	}
+	return writePluginJSON(w, job)
 }
 
 func PluginDeliveries(client *remote.Client, w io.Writer) error {

@@ -2,6 +2,7 @@ package receipt
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -11,6 +12,42 @@ import (
 
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
+
+func TestJobAdmissionRace(t *testing.T) {
+	s := Store{Dir: filepath.Join(t.TempDir(), ".receipts")}
+	const namespace = "command:board"
+	input := json.RawMessage(`{"confirmed":true}`)
+	var wg sync.WaitGroup
+	var winners atomic.Int32
+	replies := make([]Record, 12)
+	for i := range replies {
+		wg.Go(func() {
+			candidate := json.RawMessage(fmt.Sprintf(`{"job_id":"job-%d"}`, i))
+			r, fresh, err := s.Admit(namespace, "request", "ci/check", input, candidate)
+			if err != nil {
+				t.Error(err)
+			}
+			if fresh {
+				winners.Add(1)
+			}
+			replies[i] = r
+		})
+	}
+	wg.Wait()
+	require.EqualValues(t, 1, winners.Load())
+	saved, err := s.Lookup(namespace, "request")
+	require.NoError(t, err)
+	require.False(t, saved.Finished.IsZero())
+	for _, r := range replies {
+		require.Equal(t, saved, r)
+	}
+	_, _, err = s.Admit(namespace, "request", "ci/check", json.RawMessage(`{}`), saved.Result)
+	require.ErrorContains(t, err, "different input")
+	r, fresh, err := s.Begin(namespace, "request", "ci/check", input)
+	require.NoError(t, err)
+	require.False(t, fresh)
+	require.Equal(t, saved, r)
+}
 
 func TestRequestRecovery(t *testing.T) {
 	s := Store{Dir: filepath.Join(t.TempDir(), ".receipts")}

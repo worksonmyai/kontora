@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
+	"unicode"
 
 	"github.com/worksonmyai/kontora/internal/plugin/fixture"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
@@ -63,6 +65,17 @@ func (r *pluginTestRunner) command(ctx context.Context, step fixture.Step) error
 			callback["review"] = r.inspected.review
 		}
 	}
+	if desc.Job != "" {
+		if !slices.Contains(r.plugin.Grants, "jobs.run") {
+			return errors.New("job launch requires jobs.run")
+		}
+		if len(args) > pluginwire.MaxResultDataBytes {
+			return errors.New("oversized job arguments")
+		}
+		// Simulate the receipt only. Each worker invocation needs its own
+		// explicit job step and provider transcript; never start a queue.
+		return r.seq.CheckStep(ctx, step, map[string]string{"job_id": "fixture-" + input.RequestID}, nil)
+	}
 	out, err := r.invoke(ctx, "command", id, callback)
 	if err != nil {
 		if refusal, ok := err.(*pluginwire.CommandRefusal); ok {
@@ -86,6 +99,58 @@ func (r *pluginTestRunner) command(ctx context.Context, step fixture.Step) error
 	return r.seq.CheckStep(ctx, step, public, nil)
 }
 
+func (r *pluginTestRunner) job(ctx context.Context, step fixture.Step) error {
+	id, job, err := selectFixtureType(r.plugin.Name, step.ID, "id", r.plugin.Descriptor.Jobs, func(d pluginwire.JobDescriptor) string { return d.Name })
+	if err != nil {
+		return err
+	}
+	var input pluginwire.JobInput
+	if err := decodeFixtureObject(r.seq.Input, "input", &input); err != nil {
+		return err
+	}
+	if len(input.Args) > pluginwire.MaxResultDataBytes {
+		return errors.New("oversized job arguments")
+	}
+	input.Args, err = fixtureJobArgs(job.Name, r.plugin.Descriptor.Commands, input.Args)
+	if err != nil {
+		return err
+	}
+	result, err := r.registry.JobStep(ctx, id, r.plugin.Generation, input)
+	return r.seq.CheckStep(ctx, step, result, err)
+}
+
+// A job fixture names the job, not the command. Don't let declaration order
+// choose between launchers that would supply different defaults.
+func fixtureJobArgs(job string, commands []pluginwire.CommandDescriptor, raw json.RawMessage) (json.RawMessage, error) {
+	var args json.RawMessage
+	var invalid error
+	for _, c := range commands {
+		if c.Job != job {
+			continue
+		}
+		validated, err := pluginwire.ValidateFields(c.Fields, raw)
+		if err != nil {
+			invalid = fmt.Errorf("job args for launcher %q: %w", c.ID, err)
+			continue
+		}
+		if len(validated) > pluginwire.MaxResultDataBytes {
+			invalid = errors.New("oversized job arguments")
+			continue
+		}
+		if args != nil && !slices.Equal(args, validated) {
+			return nil, fmt.Errorf("job %q has conflicting launcher defaults; supply explicit arguments", job)
+		}
+		args = validated
+	}
+	if args != nil {
+		return args, nil
+	}
+	if invalid == nil {
+		invalid = fmt.Errorf("job %q has no launcher command", job)
+	}
+	return nil, invalid
+}
+
 func (r *pluginTestRunner) tool(ctx context.Context, step fixture.Step) error {
 	id, tool, err := selectFixtureType(r.plugin.Name, step.ID, "id", r.plugin.Descriptor.Tools, func(d pluginwire.ToolDescriptor) string { return d.ID })
 	if err != nil {
@@ -107,7 +172,13 @@ func (r *pluginTestRunner) tool(ctx context.Context, step fixture.Step) error {
 	return r.seq.CheckStep(ctx, step, result, err)
 }
 
+type fixtureViewInput struct {
+	Tickets []pluginwire.ViewTicket `json:"tickets"`
+	Page    *pluginwire.ViewPage    `json:"page,omitempty"`
+}
+
 type fixtureView struct {
+	fixtureViewInput
 	desc             pluginwire.ViewDescriptor
 	snapshot         json.RawMessage
 	allowed          map[string]bool
@@ -116,17 +187,46 @@ type fixtureView struct {
 	components       []pluginwire.Component
 }
 
+// Fixtures supply the selected rows, not a board. Check the host metadata
+// against the declaration without inventing cursor signatures or revisions.
+func checkFixturePage(desc *pluginwire.ViewQuery, page *pluginwire.ViewPage, rows int) error {
+	if desc == nil {
+		if page != nil {
+			return errors.New("unpaged view cannot receive a page")
+		}
+		return nil
+	}
+	if page == nil || rows > desc.PageSize {
+		return errors.New("paged view requires a page and at most page_size tickets")
+	}
+	q := &page.Query
+	q.Text = strings.ToLower(strings.TrimSpace(q.Text))
+	q.Project, q.Status = strings.TrimSpace(q.Project), strings.TrimSpace(q.Status)
+	for name, value := range map[string]string{"text": q.Text, "project": q.Project, "status": q.Status} {
+		if value != "" && (!slices.Contains(desc.Filters, name) || len(value) > 512 || strings.IndexFunc(value, unicode.IsControl) >= 0) {
+			return fmt.Errorf("unsupported or invalid view filter: %s", name)
+		}
+	}
+	if q.Sort == "" && len(desc.Sort) > 0 {
+		q.Sort = desc.Sort[0]
+	}
+	if q.Sort != "" && !slices.Contains(desc.Sort, q.Sort) {
+		return errors.New("unsupported view sort")
+	}
+	return nil
+}
+
 func (r *pluginTestRunner) view(ctx context.Context, step fixture.Step) error {
 	r.inspected = nil
 	id, desc, err := selectFixtureType(r.plugin.Name, step.ID, "id", r.plugin.Descriptor.Views, func(d pluginwire.ViewDescriptor) string { return d.ID })
 	if err != nil {
 		return err
 	}
-	var input struct {
-		Tickets []pluginwire.ViewTicket `json:"tickets"`
-	}
-	input.Tickets = []pluginwire.ViewTicket{}
+	input := fixtureViewInput{Tickets: []pluginwire.ViewTicket{}}
 	if err := decodeFixtureObject(r.seq.Input, "input", &input); err != nil {
+		return err
+	}
+	if err := checkFixturePage(desc.Query, input.Page, len(input.Tickets)); err != nil {
 		return err
 	}
 	allowed, err := r.viewTickets(input.Tickets, desc)
@@ -141,7 +241,7 @@ func (r *pluginTestRunner) view(ctx context.Context, step fixture.Step) error {
 	for i, command := range desc.Commands {
 		desc.Commands[i] = r.plugin.Name + "/" + command
 	}
-	view := &fixtureView{desc: desc, snapshot: snapshot, allowed: allowed}
+	view := &fixtureView{fixtureViewInput: input, desc: desc, snapshot: snapshot, allowed: allowed}
 	switch desc.Kind {
 	case "ticket_panel", "ticket_tab", "workflow_evidence":
 		row := input.Tickets[0]
@@ -153,6 +253,10 @@ func (r *pluginTestRunner) view(ctx context.Context, step fixture.Step) error {
 		r.inspected = view
 	}
 	return r.seq.CheckStep(ctx, step, model, err)
+}
+
+func (v *fixtureView) bindsControls() bool {
+	return v.Page != nil || slices.Contains(v.desc.Features, "view_controls") || slices.Contains(v.desc.Features, "rich_views")
 }
 
 func (r *pluginTestRunner) renderView(ctx context.Context, view *fixtureView, revisions map[string]string) (pluginwire.ViewResponse, error) {
@@ -172,17 +276,22 @@ func (r *pluginTestRunner) renderView(ctx context.Context, view *fixtureView, re
 	if err := pluginwire.ValidateViewControls(model, view.desc, commands); err != nil {
 		return pluginwire.ViewResponse{}, err
 	}
-	if !slices.Contains(view.desc.Features, "view_controls") {
+	if !view.bindsControls() {
 		// Existing fixtures expect the original model without inherited ticket IDs.
 		return pluginwire.ViewResponse{Components: model.Components}, nil
 	}
-	return pluginwire.BindView(model, view.desc, commands, view.detail, revisions), nil
+	response := pluginwire.BindView(model, view.desc, commands, view.detail, revisions)
+	response.Page = view.Page
+	return response, nil
 }
 
 func (r *pluginTestRunner) matchesControl(ctx context.Context, inspection *pluginwire.ControlInspection, id, ticketID, revision string, args json.RawMessage) bool {
 	view, control := r.inspected, inspection.Control
-	if view == nil || !slices.Contains(view.desc.Features, "view_controls") || inspection.View != view.desc.ID || control.Command != id ||
+	if view == nil || !view.bindsControls() || inspection.View != view.desc.ID || control.Command != id ||
 		pluginwire.ValidateControlArgs(control, args) != nil {
+		return false
+	}
+	if (view.Page == nil) != (inspection.Page == nil) || view.Page != nil && *view.Page != *inspection.Page {
 		return false
 	}
 	if view.review != nil {

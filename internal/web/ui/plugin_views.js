@@ -5,9 +5,11 @@ const tone = c => tones.get(c.tone) || 'text-tx-2';
 const caption = c => [c.label, c.text, c.value].filter(Boolean).join(' ');
 const controlClass = 'min-h-11 px-3 py-1 rounded-md border border-edge-input text-accent hover:bg-surface-800';
 const types = new Set(['text', 'badge', 'stat', 'table', 'chart', 'ticket_list', 'key_value', 'progress', 'link', 'button', 'form']);
+const richTypes = new Set(['section', 'tabs', 'tab', 'timeline', 'event', 'code', 'diff']);
 const controlKinds = ['page', 'queue', ...ticketKinds];
 const isControl = c => c.type === 'button' || c.type === 'form';
 const allowed = (view, id) => view.commands?.includes(id) && id.split('/')[0] === view.id.split('/')[0];
+const inspectedControls = view => view.query || view.features?.some(feature => feature === 'view_controls' || feature === 'rich_views');
 const implicitActions = view => !view.features?.length && ['queue', 'command_menu'].includes(view.kind);
 
 export function reviewView(view) {
@@ -28,9 +30,24 @@ export function currentReview(app, model) {
     model.requestTickets[0] === app.selectedTicket.id;
 }
 
-export function supportedView(view) {
+export function supportedView(view, owner = 'primary') {
   const features = view.features || [];
-  return !features.length || (features.length === 1 && features[0] === 'view_controls' && controlKinds.includes(view.kind)) || reviewView(view);
+  if (!Array.isArray(features) || new Set(features).size !== features.length) return false;
+  if (view.query || view.toolbar) {
+    if (owner !== 'primary' || view.kind !== 'page') return false;
+    if (view.query) {
+      const { filters = [], sort = [], page_size } = view.query;
+      if (!Number.isInteger(page_size) || page_size < 1 || page_size > 100 ||
+          !Array.isArray(filters) || !filters.every(key => ['text', 'project', 'status'].includes(key)) ||
+          !Array.isArray(sort) || !sort.every(key => ['title', 'created_at'].includes(key))) return false;
+    }
+  }
+  return (owner === 'primary' && reviewView(view)) || features.every(feature => {
+    if (feature === 'view_controls') return controlKinds.includes(view.kind);
+    if (owner !== 'primary') return false;
+    if (feature === 'view_queries') return !!view.query;
+    return feature === 'rich_views' && ['page', 'ticket_tab'].includes(view.kind);
+  });
 }
 
 function check(ok) {
@@ -39,6 +56,45 @@ function check(ok) {
 
 function checkText(text) {
   check(typeof text === 'string' && text.length <= 4096 && !/[\p{C}\p{Zl}\p{Zp}]|<[a-z!?/]|\b(?:javascript|vbscript)\s*:/iu.test(text));
+}
+
+// Mirror the rich component grammar at the DOM boundary. Only code permits tabs and line breaks.
+function richText(text, code = false) {
+  check(typeof text === 'string');
+  checkText(code ? text.replace(/[\n\t]/g, ' ') : text);
+  check(!/\bfile:|[/\\]\.\.[/\\]|(?:^|[\s"'`=(])(?:\/[^\s/]|\/\/[^\s/]+\/|\\\\|[a-z]:[/\\]|~[/\\]|\.{1,2}[/\\])/iu.test(text));
+}
+
+function checkRich(c) {
+  richText(c.label ?? '');
+  check(Object.keys(c).every(key => ['type', 'label', 'ticket', 'tone', 'text', 'lines', 'children'].includes(key)));
+  if (c.type === 'code') {
+    richText(c.text, true);
+    check(c.text.trim() && !c.children);
+    return;
+  }
+  check(!c.text);
+  if (c.type === 'diff') {
+    check(!c.children && Array.isArray(c.lines) && c.lines.length && c.lines.length <= 200);
+    for (const line of c.lines) {
+      check(Object.keys(line).length === 2 && ['context', 'add', 'remove'].includes(line.kind));
+      richText(line.text);
+    }
+    return;
+  }
+  check(c.children?.length && (c.label?.trim() || (['tabs', 'timeline'].includes(c.type) && !c.label)));
+}
+
+function checkPage(view, page) {
+  if (!view.query) return check(page === undefined);
+  check(page?.query && typeof page.query === 'object' && !Array.isArray(page.query));
+  check(Object.keys(page).every(key => ['query', 'total', 'next', 'snapshot'].includes(key)));
+  check(Number.isSafeInteger(page.total) && page.total >= 0 && validTargetRevision(page.snapshot));
+  if (page.next !== undefined) check(validTargetRevision(page.next));
+  for (const [key, value] of Object.entries(page.query)) {
+    check(typeof value === 'string' && (key === 'cursor' || view.query.filters?.includes(key) ||
+      (key === 'sort' && view.query.sort?.includes(value))));
+  }
 }
 
 function checkLink(raw) {
@@ -80,6 +136,7 @@ export function pluginProjection(view, data, tickets = [], reportID = '', review
   const controls = new Map();
   const actions = [];
   check(supportedView(view));
+  checkPage(view, data.page);
   if (reviewView(view)) check(typeof reportID === 'string' && reportID && tickets.length === 1);
   else check(!reportID);
   if (data.expires_at !== undefined) check(reportID && Number.isSafeInteger(data.expires_at) && data.expires_at > 0);
@@ -90,18 +147,26 @@ export function pluginProjection(view, data, tickets = [], reportID = '', review
     if (reportID) check(typeof c.report_binding === 'string' && c.report_binding.trim());
     if (!controls.has(c.command)) controls.set(c.command, new Set());
     controls.get(c.command).add(ticket);
-    if (!extended) return;
+    if (!inspectedControls(view)) return;
     checkControl(c);
     return actions.push({ control: c, ticket }) - 1;
   }
   let count = 0;
-  function visit(components, depth, parent) {
+  function visit(components, depth, parent, container, path = '') {
     check(Array.isArray(components) && (!components.length || depth <= 4));
+    const indices = [];
     for (const c of components) {
-      check(++count <= 256 && types.has(c?.type) && c.row === undefined);
+      check(++count <= 256 && c && c.row === undefined);
+      check((container === 'tabs') === (c.type === 'tab') && (container === 'timeline') === (c.type === 'event'));
+      if (c.lines !== undefined) check(c.type === 'diff');
+      if (richTypes.has(c.type)) {
+        check(view.features?.includes('rich_views'));
+        checkRich(c);
+      } else check(types.has(c.type));
       if (c.preset !== undefined || c.choices !== undefined || c.disabled_reason !== undefined) check(extended && isControl(c));
       if (c.actions !== undefined || c.searchable !== undefined || c.sortable !== undefined || c.page_size !== undefined) check(extended && c.type === 'table');
-      for (const text of [c.label, c.text, c.value, c.ticket]) if (text != null) checkText(text);
+      for (const text of [c.label, c.value, c.ticket]) if (text != null) checkText(text);
+      if (c.type !== 'code' && c.text != null) checkText(c.text);
       const ticket = c.ticket || parent;
       if (ticket && tickets.length) check(tickets.includes(ticket));
       if (view.kind === 'card_badge') check(ticket);
@@ -139,14 +204,16 @@ export function pluginProjection(view, data, tickets = [], reportID = '', review
           ids.add(id);
         }
       }
-      rows.push(item);
-      if (c.children) visit(c.children, depth + 1, ticket);
+      item.path = path + '/' + indices.length;
+      indices.push(rows.push(item) - 1);
+      item.childRows = c.children ? visit(c.children, depth + 1, ticket, c.type, item.path) : [];
     }
+    return indices;
   }
-  visit(data.components, 1, tickets.length === 1 && ticketKinds.includes(view.kind) ? tickets[0] : '');
+  const roots = visit(data.components, 1, tickets.length === 1 && ticketKinds.includes(view.kind) ? tickets[0] : '');
   const revisions = data.target_revisions;
   const targetRevisions = new Map(revisions && typeof revisions === 'object' && !Array.isArray(revisions) ? Object.entries(revisions) : []);
-  return { rows, controls, actions, reportID, reviewScope, expiresAt, requestTickets: [...tickets], targetRevisions, tickets: [...ids], refs: Object.create(null) };
+  return { rows, roots, page: data.page, controls, actions, reportID, reviewScope, expiresAt, requestTickets: [...tickets], targetRevisions, tickets: [...ids], refs: Object.create(null) };
 }
 
 export function badgeMarkup(app, c) {
@@ -189,7 +256,7 @@ export function viewCommand(app, view, model, id, ticket, index) {
   if (reviewView(view) && (remote || !currentReview(app, model) || command?.scope !== 'ticket')) return null;
   if (remote && command?.scope !== 'ticket') return null;
   const binding = { command, view };
-  if (index !== undefined || (targets && view.features?.includes('view_controls'))) {
+  if (index !== undefined || (targets && inspectedControls(view))) {
     const action = model.actions[index];
     if (action?.control?.command !== id || action.control.disabled_reason) return null;
     if (remote && action.ticket !== ticket) return null;
@@ -200,6 +267,7 @@ export function viewCommand(app, view, model, id, ticket, index) {
       delete control.ticket;
     } else if (ticket) control.ticket = ticket;
     binding.inspection = { view: view.id, ...(model.requestTickets.length && { tickets: model.requestTickets }), control };
+    if (model.page) binding.inspection.page = model.page;
     if (model.reportID) binding.inspection.report_id = model.reportID;
   }
   if (command?.scope === 'board') return binding;
@@ -268,6 +336,15 @@ function tableMarkup(c, index, title, rowAction, esc) {
   return `<div class="space-y-2">${search}<div class="overflow-x-auto"><table class="text-left w-full"><caption>${title}</caption><thead><tr>${headers}</tr></thead><tbody>${body}</tbody></table></div>${footer}</div>`;
 }
 
+function pageNavigation(app, view, model) {
+  const { total, next } = model.page;
+  if (!total) return '<p role="status" class="text-tx-3">No matching tickets.</p>';
+  const previous = app.pluginState(model.owner).pluginPaging[view.id]?.previous.length || 0;
+  const step = (key, label, enabled) => `<button type="button" class="btn-outline min-h-11 disabled:opacity-50" data-plugin-step="${key}"${enabled ? '' : ' disabled'}>${label}</button>`;
+  return `<nav aria-label="Ticket pages" class="flex flex-wrap gap-2 items-center justify-between">${step('previous', 'Previous page', previous)}
+    <span role="status" class="text-tx-3">Page ${previous + 1} · ${total} ${total === 1 ? 'ticket' : 'tickets'}</span>${step('next', 'Next page', next)}</nav>`;
+}
+
 export function projectionMarkup(app, view, model) {
   const esc = text => app._escapeHtml(text);
   const button = (id, ticket, label, index) => {
@@ -301,10 +378,35 @@ export function projectionMarkup(app, view, model) {
     const controls = model.rows.filter(isControl).map(render).join('');
     return '<p role="status" class="text-warn">This snapshot is stale.</p>' + controls;
   }
-  const content = model.rows.map((c, i) => {
-    const html = render(c, i);
-    return html ? `<div class="min-w-0 ${tone(c)} ${c.depth > 1 ? 'pl-3' : ''}">${html}</div>` : '';
-  }).join('');
+  function node(index) {
+    const c = model.rows[index];
+    const heading = c.label ? `<h3 class="font-semibold text-tx-hi">${esc(c.label)}</h3>` : '';
+    if (c.type === 'tabs') {
+      const chosen = app.pluginState(model.owner).pluginTabChoices[view.id]?.[c.path];
+      const active = c.childRows[chosen] ?? c.childRows[0];
+      const buttons = c.childRows.map((row, i) => `<button type="button" class="${controlClass} ${active === row ? 'bg-accent/10' : ''}" data-plugin-tabs="${index}" data-plugin-tab="${i}" aria-pressed="${active === row}">${esc(model.rows[row].label)}</button>`).join('');
+      return `${heading}<div role="group" aria-label="${esc(c.label || view.label)}" class="flex flex-wrap gap-2">${buttons}</div>${node(active)}`;
+    }
+    const children = c.childRows.map(node).join('');
+    switch (c.type) {
+      case 'tab': return `<section aria-label="${esc(c.label)}" class="space-y-2">${children}</section>`;
+      case 'section': return `<section class="space-y-2">${heading}${children}</section>`;
+      case 'timeline': return `${heading}<ol class="space-y-2">${children}</ol>`;
+      case 'event': return `<li class="border-l border-edge-card pl-3 space-y-2 ${tone(c)}">${heading}${children}</li>`;
+      case 'code': return `${heading}<pre class="overflow-x-auto bg-surface-950 rounded-md p-3 font-mono text-xs"><code>${esc(c.text)}</code></pre>`;
+      case 'diff': {
+        const lines = c.lines.map(line => {
+          const [mark, style] = line.kind === 'add' ? ['+', 'text-ok'] : line.kind === 'remove' ? ['-', 'text-err'] : [' ', 'text-tx-2'];
+          return `<span class="${style}">${mark} ${esc(line.text)}</span>`;
+        });
+        return `${heading}<pre class="overflow-x-auto bg-surface-950 rounded-md p-3 font-mono text-xs">${lines.join('\n')}</pre>`;
+      }
+    }
+    const html = render(c, index);
+    return (html ? `<div class="min-w-0 ${tone(c)} ${c.depth > 1 ? 'pl-3' : ''}">${html}</div>` : '') + children;
+  }
+  const content = model.roots.map(node).join('');
+  if (model.page) return content + pageNavigation(app, view, model);
   const actions = implicitActions(view) ? (view.commands || []).filter(id => !model.controls.has(id))
     .map(id => button(id)).join('') : '';
   const selected = view.kind === 'queue' && app.pluginQueueID ? `<p class="font-mono text-xs text-tx-3">Selected: ${esc(app.pluginQueueID)}</p>` : '';

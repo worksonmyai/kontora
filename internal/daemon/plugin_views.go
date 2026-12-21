@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/config"
@@ -33,11 +34,11 @@ func reportBinding(req pluginwire.ViewRequest, revision string, review *pluginwi
 }
 
 func (d *Daemon) PluginView(ctx context.Context, req pluginwire.ViewRequest) (pluginwire.ViewResponse, error) {
-	model, _, err := d.pluginView(ctx, req, false)
+	model, _, err := d.pluginView(ctx, req, nil)
 	return model, err
 }
 
-func (d *Daemon) pluginView(ctx context.Context, req pluginwire.ViewRequest, inspect bool) (pluginwire.ViewResponse, *pluginwire.ReviewReport, error) {
+func (d *Daemon) pluginView(ctx context.Context, req pluginwire.ViewRequest, inspection *pluginwire.ControlInspection) (pluginwire.ViewResponse, *pluginwire.ReviewReport, error) {
 	var empty pluginwire.ViewResponse
 	if err := ctx.Err(); err != nil {
 		return empty, nil, err
@@ -45,30 +46,48 @@ func (d *Daemon) pluginView(ctx context.Context, req pluginwire.ViewRequest, ins
 	if req.Source != "primary" {
 		return empty, nil, &pluginwire.ResourceError{Code: "denied", Message: "views require the primary source"}
 	}
-	catalog, err := d.PluginCatalog(ctx, "")
+	catalog, err := d.pluginCatalog(ctx, "", req.Features)
 	if err != nil {
 		return empty, nil, err
 	}
+	desc, err := requestedView(req, catalog)
+	if err != nil {
+		return empty, nil, err
+	}
+	return d.renderPluginView(ctx, req, inspection, catalog, desc)
+}
+
+func requestedView(req pluginwire.ViewRequest, catalog pluginwire.PluginCatalog) (pluginwire.ViewDescriptor, error) {
+	var empty pluginwire.ViewDescriptor
 	if req.Board != catalog.Board || req.Revision != catalog.Revision {
-		return empty, nil, commandConflict()
+		return empty, commandConflict()
 	}
 	i := slices.IndexFunc(catalog.Views, func(v pluginwire.ViewDescriptor) bool { return v.ID == req.View })
 	if i < 0 {
-		return empty, nil, &pluginwire.ResourceError{Code: "not_found", Message: "unknown plugin view"}
+		return empty, &pluginwire.ResourceError{Code: "not_found", Message: "unknown plugin view"}
 	}
 	desc := catalog.Views[i]
+	if desc.Query == nil && req.Query != nil {
+		return empty, invalidPluginRead("view does not accept a query")
+	}
 	if err := validateViewTargets(desc.Kind, req.Tickets); err != nil {
-		return empty, nil, err
+		return empty, err
 	}
 	if slices.Contains(desc.Features, "review_report") != (req.ReportID != "") {
-		return empty, nil, invalidPluginRead("report_id is required for review report views and forbidden for other views")
+		return empty, invalidPluginRead("report_id is required for review report views and forbidden for other views")
 	}
+	return desc, nil
+}
+
+func (d *Daemon) renderPluginView(ctx context.Context, req pluginwire.ViewRequest, inspection *pluginwire.ControlInspection, catalog pluginwire.PluginCatalog, desc pluginwire.ViewDescriptor) (pluginwire.ViewResponse, *pluginwire.ReviewReport, error) {
+	var empty pluginwire.ViewResponse
+	var err error
 	plugins := d.pluginRuntime.Load().Interactive()
 	if pluginCatalogRevision(req.Board, plugins) != req.Revision {
 		return empty, nil, commandConflict()
 	}
 	name, _, _ := strings.CutLast(desc.ID, "/")
-	i = slices.IndexFunc(plugins, func(p registry.InteractivePlugin) bool { return p.Name == name })
+	i := slices.IndexFunc(plugins, func(p registry.InteractivePlugin) bool { return p.Name == name })
 	if i < 0 {
 		return empty, nil, commandConflict()
 	}
@@ -82,6 +101,19 @@ func (d *Daemon) pluginView(ctx context.Context, req pluginwire.ViewRequest, ins
 		reportID:   req.ReportID,
 		tickets:    strings.Join(req.Tickets, "\x00"),
 		readsBoard: len(req.Tickets) == 0 && slices.Contains(p.Grants, "tickets.read"),
+	}
+	var page *pluginViewPage
+	var boardVersion uint64
+	if desc.Query != nil {
+		boardVersion = d.pluginViews.boardVersion.Load()
+		page, err = d.selectViewPage(ctx, req, desc.Query)
+		if err != nil {
+			return empty, nil, err
+		}
+		if inspection != nil && (inspection.Page == nil || *inspection.Page != page.page) {
+			return empty, nil, staleViewPage()
+		}
+		key.snapshot, key.cursor = page.page.Snapshot, page.page.Query.Cursor
 	}
 	var review *pluginwire.ReviewReport
 	if req.ReportID != "" {
@@ -100,7 +132,7 @@ func (d *Daemon) pluginView(ctx context.Context, req pluginwire.ViewRequest, ins
 		// The durable package identity includes the applied provider policy.
 		review.ProviderRevision = p.Identity
 	}
-	if inspect {
+	if inspection != nil {
 		// Expiry can change the available choices without a state write.
 		d.pluginViews.invalidateMatching(func(k pluginViewKey) bool { return k == key })
 	}
@@ -110,7 +142,7 @@ func (d *Daemon) pluginView(ctx context.Context, req pluginwire.ViewRequest, ins
 	// can still discard a validated model before it reaches the caller.
 	var c *observe.Collector
 	model, err := d.pluginViews.load(ctx, key, func() (view pluginwire.ViewResponse, err error) {
-		view, c, err = d.projectView(ctx, desc, req.Tickets, p, catalog.Commands, review)
+		view, c, err = d.projectView(ctx, desc, req.Tickets, p, catalog.Commands, review, page)
 		return view, err
 	})
 	if err != nil {
@@ -126,6 +158,16 @@ func (d *Daemon) pluginView(ctx context.Context, req pluginwire.ViewRequest, ins
 		c.Finish(pluginwire.Resolution{Decision: decision})
 		return empty, nil, err
 	}
+	if page != nil && d.pluginViews.boardVersion.Load() != boardVersion {
+		current, err := d.selectViewPage(ctx, req, desc.Query)
+		if err != nil || current.page != page.page {
+			c.Finish(pluginwire.Resolution{Decision: pluginwire.Discarded})
+			if err != nil {
+				return empty, nil, err
+			}
+			return empty, nil, staleViewPage()
+		}
+	}
 	if d.configRevision(d.config()) != key.config || pluginCatalogRevision(req.Board, d.pluginRuntime.Load().Interactive()) != req.Revision {
 		c.Finish(pluginwire.Resolution{Decision: pluginwire.Discarded})
 		return empty, nil, commandConflict()
@@ -134,7 +176,7 @@ func (d *Daemon) pluginView(ctx context.Context, req pluginwire.ViewRequest, ins
 		model.BindReportControls(reportBinding(req, model.TargetRevisions[req.Tickets[0]], review))
 		// Views never get filesystem paths. A command with config.read can
 		// compare this snapshot with each live projects.list response.
-		if inspect && slices.Contains(p.Grants, "config.read") {
+		if inspection != nil && slices.Contains(p.Grants, "config.read") {
 			review.ProjectPath = config.NormalizeRepoPath(cfg.Projects[review.Project].Path)
 		}
 	}
@@ -162,7 +204,7 @@ func validateViewTargets(kind string, ids []string) error {
 	return nil
 }
 
-func (d *Daemon) projectView(ctx context.Context, desc pluginwire.ViewDescriptor, ids []string, p registry.InteractivePlugin, commands []pluginwire.CommandDescriptor, review *pluginwire.ReviewReport) (pluginwire.ViewResponse, *observe.Collector, error) {
+func (d *Daemon) projectView(ctx context.Context, desc pluginwire.ViewDescriptor, ids []string, p registry.InteractivePlugin, commands []pluginwire.CommandDescriptor, review *pluginwire.ReviewReport, page *pluginViewPage) (pluginwire.ViewResponse, *observe.Collector, error) {
 	var empty pluginwire.ViewResponse
 	r := d.pluginRuntime.Load()
 	var revisions map[string]string
@@ -171,7 +213,15 @@ func (d *Daemon) projectView(ctx context.Context, desc pluginwire.ViewDescriptor
 	}) {
 		revisions = make(map[string]string)
 	}
-	rows, err := d.viewTickets(ctx, desc.Kind, ids, p.Grants, revisions)
+	var rows []pluginwire.ViewTicket
+	var metadata *pluginwire.ViewPage
+	var err error
+	if page != nil {
+		rows, err = d.pageTickets(ctx, page.entries, revisions)
+		metadata = &page.page
+	} else {
+		rows, err = d.viewTickets(ctx, desc.Kind, ids, p.Grants, revisions)
+	}
 	if err != nil {
 		return empty, nil, err
 	}
@@ -180,7 +230,8 @@ func (d *Daemon) projectView(ctx context.Context, desc pluginwire.ViewDescriptor
 	}
 	input, err := json.Marshal(struct {
 		Tickets []pluginwire.ViewTicket `json:"tickets"`
-	}{rows})
+		Page    *pluginwire.ViewPage    `json:"page,omitempty"`
+	}{rows, metadata})
 	if err != nil || len(input) > 2<<20 {
 		return empty, nil, &pluginwire.ResourceError{Code: "unavailable", Message: "ticket snapshot exceeds the view input limit"}
 	}
@@ -216,7 +267,9 @@ func (d *Daemon) projectView(ctx context.Context, desc pluginwire.ViewDescriptor
 	if len(ids) == 1 && desc.Kind != "card_badge" {
 		detail = ids[0]
 	}
-	return pluginwire.BindView(model, desc, commands, detail, revisions), c, nil
+	response := pluginwire.BindView(model, desc, commands, detail, revisions)
+	response.Page = metadata
+	return response, c, nil
 }
 
 func (d *Daemon) viewTickets(ctx context.Context, kind string, ids, grants []string, revisions map[string]string) ([]pluginwire.ViewTicket, error) {
@@ -289,11 +342,12 @@ type pluginViewKey struct {
 	config                            int64
 	revision, view, tickets, reportID string
 	readsBoard                        bool
+	snapshot, cursor                  string
 }
 
 func (k pluginViewKey) includes(id string) bool {
 	if k.tickets == "" {
-		return k.readsBoard
+		return k.readsBoard && k.snapshot == ""
 	}
 	for target := range strings.SplitSeq(k.tickets, "\x00") {
 		if target == id {
@@ -312,8 +366,18 @@ type pluginViewEntry struct {
 }
 
 type pluginViewCache struct {
-	mu      sync.Mutex
-	entries map[pluginViewKey]*pluginViewEntry
+	publication  sync.Mutex
+	boardVersion atomic.Uint64
+	mu           sync.Mutex
+	entries      map[pluginViewKey]*pluginViewEntry
+}
+
+// Writers hold d.mu until the new index is visible. A job that inspected the
+// previous version must publish its receipt before this point or inspect again.
+func (c *pluginViewCache) changingBoard() {
+	c.publication.Lock()
+	c.boardVersion.Add(1)
+	c.publication.Unlock()
 }
 
 func (c *pluginViewCache) invalidateTicket(id string) {

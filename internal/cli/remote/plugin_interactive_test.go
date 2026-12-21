@@ -31,6 +31,7 @@ func TestInteractivePluginClient(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "Bearer secret", r.Header.Get("Authorization"))
 		assert.Equal(t, "operator", r.Header.Get(web.OperatorTokenHeader))
+		assert.Empty(t, r.Header.Get("X-Kontora-Plugin-Features"), "ordinary CLI requests must not opt in")
 		if r.Method == http.MethodPost {
 			assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
 		}
@@ -306,6 +307,37 @@ func testDeliveryNoReplay(t *testing.T, path string, send func(*Client) error) {
 	}
 }
 
+func TestInteractivePluginJobFailures(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		switch r.URL.Path {
+		case "/api/plugins/jobs/expired/cancel":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"error":"job expired"}`)
+		case "/api/plugins/jobs/mismatch", "/api/plugins/jobs/mismatch/cancel":
+			_, _ = io.WriteString(w, `{"id":"other","status":"cancelled"}`)
+		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	client := New(srv.URL, "")
+	for _, id := range []string{"", "..", "a/b", "a?query"} {
+		_, err := client.PluginJob(id)
+		require.ErrorContains(t, err, "invalid plugin job ID")
+		_, err = client.CancelPluginJob(id)
+		require.ErrorContains(t, err, "invalid plugin job ID")
+	}
+	_, err := client.PluginJob("mismatch")
+	require.ErrorContains(t, err, "requested plugin job")
+	_, err = client.CancelPluginJob("mismatch")
+	require.ErrorContains(t, err, "outcome unknown; inspect kontora plugin job -- mismatch")
+	_, err = client.CancelPluginJob("expired")
+	require.EqualError(t, err, "job expired")
+	require.EqualValues(t, 3, calls.Load())
+}
+
 func TestInteractivePluginRedirectPolicy(t *testing.T) {
 	var redirected atomic.Bool
 	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { redirected.Store(true) }))
@@ -321,6 +353,12 @@ func TestInteractivePluginRedirectPolicy(t *testing.T) {
 	for _, client := range []*Client{assistant, local, New(srv.URL, "secret")} {
 		_, err := client.PluginDiagnostics()
 		require.Error(t, err)
+		_, err = client.PluginJobs()
+		require.Error(t, err)
+		_, err = client.PluginJob("job-1")
+		require.Error(t, err)
+		_, err = client.CancelPluginJob("job-1")
+		require.ErrorContains(t, err, "outcome unknown")
 		_, err = client.PluginDeliveries()
 		require.Error(t, err)
 		_, err = client.PluginHistory(pluginwire.HistoryQuery{})
@@ -377,4 +415,6 @@ func TestInteractivePluginMutationGuard(t *testing.T) {
 	require.ErrorContains(t, client.ResolvePluginDelivery(req), "confirmed")
 	req.Confirmed = true
 	require.ErrorIs(t, client.ResolvePluginDelivery(req), refused)
+	_, err = client.CancelPluginJob("job-1")
+	require.ErrorIs(t, err, refused)
 }

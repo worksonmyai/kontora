@@ -125,6 +125,7 @@ func (v *vm) describePackage(d *declaration, desc *pluginwire.Descriptor, names 
 	v.callbacks = make(map[callbackKey]callback)
 	commands := make(map[string]bool)
 	for _, group := range []struct{ field, kind, handler string }{
+		{"jobs", "job", "step"},
 		{"commands", "command", "run"},
 		{"tools", "tool", "run"},
 		{"views", "view", "render"},
@@ -138,8 +139,13 @@ func (v *vm) describePackage(d *declaration, desc *pluginwire.Descriptor, names 
 		}
 		for i, t := range tables {
 			item := declaration{ctx: d.ctx, table: t}
-			id := item.text("id")
+			key := "id"
+			if group.kind == "job" {
+				key = "name"
+			}
+			id := item.text(key)
 			fn := field[*glua.LFunction](&item, group.handler)
+			launch := group.kind == "command" && t.RawGetString("job") != glua.LNil
 			path := fmt.Sprintf("%s[%d]", group.field, i+1)
 			switch {
 			case item.err != nil:
@@ -148,7 +154,9 @@ func (v *vm) describePackage(d *declaration, desc *pluginwire.Descriptor, names 
 				return fmt.Errorf("%s: invalid id %q", path, id)
 			case names[id]:
 				return fmt.Errorf("%s: duplicate id %q", path, id)
-			case fn == nil:
+			case launch && fn != nil:
+				return fmt.Errorf("%s: cannot declare both run and job", path)
+			case !launch && fn == nil:
 				return fmt.Errorf("%s: requires a %s function", path, group.handler)
 			}
 			names[id] = true
@@ -162,6 +170,9 @@ func (v *vm) describePackage(d *declaration, desc *pluginwire.Descriptor, names 
 			}
 			if err := item.describeCallback(desc, group.kind, id, timeout, commands); err != nil {
 				return fmt.Errorf("%s (%s): %w", path, id, err)
+			}
+			if launch {
+				continue // The host admits jobs; launchers have no Lua command callback.
 			}
 			handler := callback{fn: fn, timeout: limit}
 			switch group.kind {
@@ -200,16 +211,55 @@ func stringMap(d *declaration, key string) map[string]string {
 	return out
 }
 
+func (d *declaration) describeView(desc *pluginwire.Descriptor, id string, commands map[string]bool) error {
+	d.checkKeys("id", "label", "kind", "commands", "features", "query", "toolbar", "render")
+	view := pluginwire.ViewDescriptor{ID: id, Label: d.text("label"), Kind: d.text("kind"), Commands: stringList(d, "commands"), Toolbar: d.flag("toolbar")}
+	if table := field[*glua.LTable](d, "query"); table != nil {
+		query := declaration{ctx: d.ctx, table: table}
+		query.checkKeys("filters", "sort", "page_size")
+		view.Query = &pluginwire.ViewQuery{Filters: stringList(&query, "filters"), Sort: stringList(&query, "sort")}
+		if size := query.bound("page_size"); size != nil {
+			view.Query.PageSize = *size
+		}
+		if query.err != nil {
+			return fmt.Errorf("query: %w", query.err)
+		}
+	}
+	if d.table.RawGetString("features") != glua.LNil {
+		view.Features = stringList(d, "features")
+	}
+	if d.err != nil {
+		return d.err
+	}
+	if err := view.Validate(commands); err != nil {
+		return err
+	}
+	desc.Views = append(desc.Views, view)
+	return nil
+}
+
 func (d *declaration) describeCallback(desc *pluginwire.Descriptor, kind, id, timeout string, commands map[string]bool) error {
 	switch kind {
+	case "job":
+		d.checkKeys("name", "step")
+		if d.err != nil {
+			return d.err
+		}
+		desc.Jobs = append(desc.Jobs, pluginwire.JobDescriptor{Name: id})
 	case "command":
-		d.checkKeys("id", "label", "scope", "confirmation", "timeout", "effects", "fields", "result", "refusals", "run")
+		d.checkKeys("id", "label", "scope", "confirmation", "timeout", "effects", "fields", "result", "refusals", "run", "job")
 		c := pluginwire.CommandDescriptor{
 			ID: id, Label: d.text("label"), Scope: d.text("scope"), Confirmation: d.text("confirmation"),
-			Timeout: timeout, Effects: stringList(d, "effects"), Refusals: stringMap(d, "refusals"),
+			Timeout: timeout, Effects: stringList(d, "effects"), Refusals: stringMap(d, "refusals"), Job: d.text("job"),
 		}
 		if d.err != nil {
 			return d.err
+		}
+		if d.table.RawGetString("job") != glua.LNil && c.Job == "" {
+			return errors.New("job must not be empty")
+		}
+		if c.Job != "" && d.table.RawGetString("result") != glua.LNil {
+			return errors.New("job command result is reserved for the host")
 		}
 		if err := c.Validate(); err != nil {
 			return err
@@ -232,21 +282,7 @@ func (d *declaration) describeCallback(desc *pluginwire.Descriptor, kind, id, ti
 		}
 		desc.Tools = append(desc.Tools, tool)
 	case "view":
-		d.checkKeys("id", "label", "kind", "commands", "features", "render")
-		view := pluginwire.ViewDescriptor{
-			ID: id, Label: d.text("label"), Kind: d.text("kind"),
-			Commands: stringList(d, "commands"),
-		}
-		if d.table.RawGetString("features") != glua.LNil {
-			view.Features = stringList(d, "features")
-		}
-		if d.err != nil {
-			return d.err
-		}
-		if err := view.Validate(commands); err != nil {
-			return err
-		}
-		desc.Views = append(desc.Views, view)
+		return d.describeView(desc, id, commands)
 	case "hook":
 		d.checkKeys("id", "event", "on_failure", "timeout", "run")
 		h := pluginwire.HookDescriptor{ID: id, Event: d.text("event"), OnFailure: d.text("on_failure"), Timeout: timeout}

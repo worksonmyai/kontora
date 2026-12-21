@@ -15,6 +15,7 @@ type PluginCatalog struct {
 	Commands       []CommandDescriptor `json:"commands"`
 	Views          []ViewDescriptor    `json:"views"`
 	Forms          []SettingsForm      `json:"forms"`
+	ReportCommands []string            `json:"-"`
 	Packages       []PeerPackage       `json:"-"` // Only peer catalogs expose package versions.
 }
 
@@ -25,6 +26,7 @@ type SettingsForm struct {
 }
 
 type CommandRequest struct {
+	Features       []string           `json:"features,omitempty"`
 	Board          string             `json:"board"`
 	Revision       string             `json:"revision"`
 	Source         string             `json:"source"`
@@ -39,6 +41,7 @@ type CommandRequest struct {
 
 // ControlInspection keeps the tickets from the original view request separate from the control's bound target.
 type ControlInspection struct {
+	Page     *ViewPage `json:"page,omitempty"`
 	ReportID string    `json:"report_id,omitempty"`
 	View     string    `json:"view"`
 	Tickets  []string  `json:"tickets,omitempty"`
@@ -63,13 +66,30 @@ type CommandResponse struct {
 	Error     *ResourceError  `json:"error,omitempty"`
 }
 
+type PageQuery struct {
+	Text    string `json:"text,omitempty"`
+	Project string `json:"project,omitempty"`
+	Status  string `json:"status,omitempty"`
+	Sort    string `json:"sort,omitempty"`
+	Cursor  string `json:"cursor,omitempty"`
+}
+
+type ViewPage struct {
+	Query    PageQuery `json:"query"`
+	Next     string    `json:"next,omitempty"`
+	Snapshot string    `json:"snapshot"`
+	Total    int       `json:"total"`
+}
+
 type ViewRequest struct {
-	ReportID string   `json:"report_id,omitempty"`
-	Board    string   `json:"board"`
-	Revision string   `json:"revision"`
-	Source   string   `json:"source"`
-	View     string   `json:"view"`
-	Tickets  []string `json:"tickets,omitempty"`
+	Features []string   `json:"features,omitempty"`
+	Query    *PageQuery `json:"query,omitempty"`
+	ReportID string     `json:"report_id,omitempty"`
+	Board    string     `json:"board"`
+	Revision string     `json:"revision"`
+	Source   string     `json:"source"`
+	View     string     `json:"view"`
+	Tickets  []string   `json:"tickets,omitempty"`
 }
 
 type ViewModel struct {
@@ -79,9 +99,15 @@ type ViewModel struct {
 
 // ViewResponse keeps host revisions out of the model Lua can return.
 type ViewResponse struct {
+	Page            *ViewPage         `json:"page,omitempty"`
 	ExpiresAt       int64             `json:"expires_at,omitempty"`
 	Components      []Component       `json:"components"`
 	TargetRevisions map[string]string `json:"target_revisions,omitempty"`
+}
+
+type DiffLine struct {
+	Kind string `json:"kind"`
+	Text string `json:"text"`
 }
 
 type Component struct {
@@ -95,6 +121,7 @@ type Component struct {
 	Command        string              `json:"command,omitempty"`
 	URL            string              `json:"url,omitempty"`
 	Columns        []string            `json:"columns,omitempty"`
+	Lines          []DiffLine          `json:"lines,omitempty"`
 	Rows           [][]string          `json:"rows,omitempty"`
 	Actions        []Component         `json:"actions,omitempty"`
 	Searchable     bool                `json:"searchable,omitempty"`

@@ -35,7 +35,7 @@ See [Shell completions](configuration.md#shell-completions) for ticket ID sugges
 | `TICKETS_DIR` | the same commands | Compatibility alias for the standalone `ticket` CLI. Read only when `KONTORA_TICKETS_DIR` is unset or blank. |
 | `KONTORA_AGENT` | `kontora note` | The configured name of the agent the run belongs to. The daemon exports it to the agents it spawns, so an agent's own note is signed with the name it runs as. `--author` outranks it. |
 | `KONTORA_STAGE` | agents and hooks | The stage the run belongs to. |
-| `KONTORA_TICKET_ID` | stage agents and lifecycle commands | Current ticket; blocks `done`, `cancel`, `move`, `pause`, `retry`, `skip`, `set-stage`, `schedule`, `workflow-restart`, and `release` on that ticket. Stage agents also cannot run `archive`, `plugin run`, `plugin redeliver`, `plugin resolve-delivery` or the [restricted plugin store commands](#kontora-plugin). They cannot publish deployment receipts with `release`. |
+| `KONTORA_TICKET_ID` | stage agents and lifecycle commands | Current ticket; blocks `done`, `cancel`, `move`, `pause`, `retry`, `skip`, `set-stage`, `schedule`, `workflow-restart`, and `release` on that ticket. Stage agents also cannot run `archive`, `plugin run`, `plugin cancel-job`, `plugin redeliver`, `plugin resolve-delivery` or the [restricted plugin store commands](#kontora-plugin). They cannot publish deployment receipts with `release`. |
 | `KONTORA_RESULT_VERSION` | `result`, `wait` | Bound protocol: `1` for legacy supervised runs, `2` for graph agents, `3` for wake-enabled graph agents. |
 | `KONTORA_WAKE_MAX` | `result`, `wait` | Captured positive wake allowance for version 3. |
 | `KONTORA_CHECK_TIMEOUT` | `result`, `wait` | Captured positive probe timeout as a Go duration for version 3. |
@@ -1678,7 +1678,7 @@ Pass `--run-plugin-doctor` only if you trust the config and its scripts. The fla
 
 Start with the [Lua plugin guide](plugin-guide.md). Run `kontora plugin -h` to browse commands by task. For one command, try `kontora help plugin new` or `kontora skills show cli 'kontora plugin new'`.
 
-With `KONTORA_URL` set, the CLI rejects `plugin state` and the local store commands: `install`, `installed`, `dependencies`, `disable`, `uninstall`, `export`, `import` and `rollback`. Run them on the store host with `KONTORA_URL` unset. Stage agents cannot use `install`, `disable`, `uninstall`, `export` or `import`, even locally.
+With `KONTORA_URL` set, the CLI rejects `plugin state` and the local store commands: `app`, `install`, `installed`, `dependencies`, `disable`, `uninstall`, `export`, `import` and `rollback`. Run them on the store host with `KONTORA_URL` unset. Stage agents cannot use `app`, `install`, `disable`, `uninstall`, `export` or `import`, even locally.
 Use `plugin test` to execute Lua offline and `workflow-simulate` to check graph routing separately.
 
 | Command | What it does |
@@ -1702,6 +1702,7 @@ Use `plugin test` to execute Lua offline and `workflow-simulate` to check graph 
 | `kontora plugin verify FILE [--sha256 DIGEST]` | Check an archive and print its digest. |
 | `kontora plugin install FILE --sha256 DIGEST` | Install with an independently obtained digest. Set `--plugins-dir` to the daemon's absolute plugin directory if it differs from the default. |
 | `kontora plugin installed [--plugins-dir DIR] [--config FILE] [--json]` | Supply a store or config. Repeat `--config` to check saved references across a shared store. |
+| `kontora plugin app INSTANCE --config FILE --prefix PREFIX --project PROJECT --agent AGENT [--automations] [--apply DIGEST]` | Stop the daemon. [Preview additions](plugins.md#review-the-proposed-workflow) from an installed, digest-pinned instance. Repeat with the preview digest to back up and update the config. |
 | `kontora plugin dependencies NAME --config FILE [--json]` | List packaged libraries, configured providers, siblings and consumers without running Lua. |
 | `kontora plugin disable NAME --config FILE [--apply]` | Preview removal from the first config. Apply saves a private backup. Repeat `--config` for shared stores. |
 | `kontora plugin uninstall DIGEST --plugins-dir DIR --config FILE [--apply --exclusive --backup FILE]` | Stop every consumer and supply every config. Preview or remove one archive after backup. See [restore instructions](plugins.md#maintain-a-local-package-store). |
@@ -1709,9 +1710,11 @@ Use `plugin test` to execute Lua offline and `workflow-simulate` to check graph 
 | `kontora plugin import FILE --archives-dir DIR --plugins-dir DIR --sha256 DIGEST` | Verify a trusted manifest and digest-named archives. Use a fresh unwatched store. Configure local credentials, grants and settings separately. |
 | `kontora plugin rollback DIGEST` | Verify a previously installed archive under `--plugins-dir`. Like `install`, this prints the `package` setting without changing config. |
 
+`plugin app` requires one saved config. It copies templates, stages and graph pipelines into operator-owned YAML. `--automations` also copies automations with automatic starts disabled. Manual and plugin starts remain possible. Review the prompts, executable steps and activation warnings. Assistant requires human approval even for a preview. Neither preview nor apply starts or reloads the daemon.
+
 ### Test a package offline
 
-Choose `action`, `channel`, `command`, `hook`, `schedule`, `subscription`, `view` or `wait` for `--template`. For example:
+Choose `action`, [`application`](plugin-development.md#build-an-application), `channel`, `command`, `hook`, `schedule`, `subscription`, `view` or `wait` for `--template`. For example:
 
 ```sh
 kontora plugin new --package ./report --template action
@@ -1730,9 +1733,12 @@ Use `--url` and `--token` or a local daemon connection for `list`, `reload` and 
 
 | Command | What it does |
 |---------|--------------|
-| `kontora plugin catalog [--ticket ID]` | Show the applied command, view and settings catalog. Include the exact primary ticket ID to get its revision. |
+| `kontora plugin catalog [--ticket ID]` | Show the applied catalog for this client. Includes job launchers. Use the web board or connected TUI for paged and rich views. Include the exact primary ticket ID to get its revision. |
 | `kontora plugin run PLUGIN/COMMAND [--ticket ID] [--args JSON]` | Submit a command with an argument object. Check the effects before using `--confirm`. |
 | `kontora plugin request REQUEST_ID` | Read a saved outcome without dispatching the command again. |
+| `kontora plugin jobs` | List retained jobs on the owning daemon, newest first. |
+| `kontora plugin job JOB_ID` | Show status, attempt count and any progress or result. |
+| `kontora plugin cancel-job JOB_ID` | Cancel an unfinished job and print its status. A finished job keeps its result. |
 | `kontora plugin inspect [NAME]` | Show applied versions, permissions, grants, subscriptions, drops by queue, durable backlog and [runtime counters](api.md#plugin-diagnostics). |
 | `kontora plugin history NAME [--limit N] [--cursor CURSOR]` | List recent attempts for one configured plugin, newest first. |
 | `kontora plugin failures [--limit N] [--cursor CURSOR]` | List attempts with `failed: true` across all plugins, including refusals, retries and discarded results. |
@@ -1748,7 +1754,9 @@ Use `--url` and `--token` or a local daemon connection for `list`, `reload` and 
 
 `explain` puts the saved ticket state in `saved`. `current_wait_history` is `matched`, `missing` or `no_plugin_wait`. Only probes matching both the execution ID and wait ID appear in `current_wait_attempts`. All other attempts go in `historical_attempts`. If `history_expired` is true, the CLI could not finish paging through history.
 
-Stage agents cannot invoke `plugin run`, `plugin redeliver` or `plugin resolve-delivery`, even for another ticket. Assistant requires human approval for resolution even in auto mode.
+For a [job launch](plugins.md#recover-a-job), `complete` on the command receipt means the daemon accepted the job. Pass `result.job_id` to `kontora plugin job`. After a lost reply or restart, look up the original request on the same daemon. After a lost cancellation reply, check the job before retrying.
+
+Stage agents cannot invoke `plugin run`, `plugin cancel-job`, `plugin redeliver` or `plugin resolve-delivery`, even for another ticket. Assistant requires human approval for resolution even in auto mode.
 
 Use `--revision` and `--target-revision` to require the catalog and ticket revisions you inspected. Omit `--target-revision` for board commands. To supply your own request ID, pass `--request-id ID`. Before dispatch, `run` prints the request ID and any revisions you omitted to stderr.
 

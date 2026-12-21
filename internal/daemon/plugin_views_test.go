@@ -33,7 +33,7 @@ func newViewDaemon(t *testing.T, grants string) (*Daemon, pluginwire.ViewRequest
 local k=require('kontora')
 local function one(c) return {components={c}} end
 return k.plugin{
- name='provider',api_version=2,permissions={'tickets.read','runs.read','workflows.read','state.read','state.write'},
+ name='provider',api_version=2,required_features={'rich_views'},permissions={'tickets.read','runs.read','workflows.read','state.read','state.write'},
  settings={{name='key',type='string',sensitive=true,default='not-public'}},
  commands={{id='refresh',label='Refresh',scope='ticket',run=function() end}},
  views={
@@ -70,6 +70,9 @@ return k.plugin{
   end},
   {id='page',kind='page',label='Page',render=function(i)
     return one{type='text',text=tostring(#i.tickets)}
+  end},
+  {id='rich',kind='ticket_tab',label='Details',features={'rich_views'},render=function()
+    return one{type='code',text='details'}
   end},
   {id='outside',kind='ticket_tab',label='Other ticket',render=function() return one{type='text',ticket='b',text='wrong'} end},
   {id='control',kind='page',label='Undeclared',render=function() return one{type='button',command='refresh'} end},
@@ -131,6 +134,19 @@ func newPeerViewClient(t *testing.T, d *Daemon, board string) func(string, plugi
 		}
 		return result
 	}
+}
+
+func TestPluginViewApplicationAccess(t *testing.T) {
+	d, req := newViewDaemon(t, "tickets.read")
+	req.View, req.Tickets = "ci/rich", []string{"a"}
+	_, err := d.PluginView(t.Context(), req)
+	require.ErrorContains(t, err, "unknown plugin view")
+	req.Features = []string{"rich_views"}
+	model, err := d.PluginView(t.Context(), req)
+	require.NoError(t, err)
+	require.Equal(t, "details", model.Components[0].Text)
+	peer := newPeerViewClient(t, d, "owner")
+	peer("commands", req, http.StatusForbidden)
 }
 
 func TestPluginViewPeerOwnersAndLocalCache(t *testing.T) {

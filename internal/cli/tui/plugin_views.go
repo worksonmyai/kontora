@@ -17,6 +17,8 @@ import (
 
 const primaryOwner = "primary"
 
+var pluginFeatures = []string{"view_queries", "rich_views", "jobs"}
+
 type pluginState struct {
 	started     bool
 	streamLive  bool
@@ -26,6 +28,7 @@ type pluginState struct {
 	lastID      string
 	lastCommand pluginwire.CommandDescriptor
 	lastTarget  string
+	navigation  map[pluginViewKey]pluginNavigation
 
 	projection *projectionKey
 	parts      map[string]projectionPart // by qualified view ID, composed in catalog order
@@ -159,6 +162,11 @@ func (m *model) pluginEvent(ev taskUpdatedMsg) {
 	s := m.plugins.screen
 	switch ev.Type {
 	case remote.SSEConnected, remote.SSEDisconnected:
+		// Cursors belong to the previous daemon snapshot, even for closed pages.
+		for key, nav := range m.plugins.navigation {
+			nav.previous, nav.query.Cursor = nil, ""
+			m.plugins.navigation[key] = nav
+		}
 		m.plugins.streamLive = ev.Type == remote.SSEConnected
 		m.refreshPlugins(primaryOwner, pluginwire.PluginChange{})
 	case "config_reloaded":
@@ -205,6 +213,9 @@ func (m *model) syncPlugins(msg tea.Msg) tea.Cmd {
 	}
 	if s := p.screen; s != nil {
 		if s.reload && !s.loading {
+			if s.view.Query != nil {
+				return m.readPluginPage(source.client, s, s.nav)
+			}
 			p.screen = s.prev
 			return m.openPluginView(source.client, s.view)
 		}
@@ -236,6 +247,7 @@ func (m *model) syncPlugins(msg tea.Msg) tea.Cmd {
 	}
 	p.dirty = nil
 	if catalog.Revision != "" && !slices.ContainsFunc(catalog.Views, key.includes) {
+		m.renderProjection(nil)
 		return nil
 	}
 	p.inFlight = true
@@ -368,6 +380,13 @@ func (m *model) renderProjection(err error) {
 	m.list.badges = make(map[string]string)
 	var panels []string
 	for _, view := range p.catalog.Views {
+		if m.view == viewList && view.Toolbar && view.Kind == "page" {
+			if m.list.pluginStatus == "" {
+				m.list.pluginStatus = "X " + pluginText(view.Label)
+			} else {
+				m.list.pluginStatus = "X plugin pages"
+			}
+		}
 		part := p.parts[view.ID]
 		for ticket, text := range part.badges {
 			m.list.badges[ticket] = joinPluginText(m.list.badges[ticket], text)
@@ -396,7 +415,7 @@ func (m *model) renderProjection(err error) {
 }
 
 func discoverPlugins(client *remote.Client, id, board string) (pluginwire.PluginCatalog, error) {
-	catalog, err := client.PluginCatalog(id)
+	catalog, err := client.PluginCatalogWithFeatures(id, pluginFeatures)
 	if err != nil {
 		return pluginwire.PluginCatalog{}, err
 	}
@@ -404,7 +423,12 @@ func discoverPlugins(client *remote.Client, id, board string) (pluginwire.Plugin
 		return pluginwire.PluginCatalog{}, errors.New("cannot verify the plugin catalog for this board; restart the TUI")
 	}
 	catalog.Views = slices.DeleteFunc(catalog.Views, func(v pluginwire.ViewDescriptor) bool {
-		return slices.ContainsFunc(v.Features, func(feature string) bool { return feature != "view_controls" })
+		if v.Query != nil && (v.Kind != "page" || v.Query.Validate() != nil) {
+			return true
+		}
+		return slices.ContainsFunc(v.Features, func(feature string) bool {
+			return feature != "view_controls" && feature != "rich_views" && feature != "view_queries"
+		})
 	})
 	return catalog, nil
 }
@@ -417,10 +441,37 @@ func ticketView(kind string) bool {
 	return false
 }
 
+// Older daemons reject unknown JSON fields. Opt in only when the view
+// needs an extension, including any job launcher required to expose it.
+func pluginViewFeatures(catalog pluginwire.PluginCatalog, view pluginwire.ViewDescriptor) []string {
+	var features []string
+	if view.Query != nil {
+		features = append(features, "view_queries")
+	}
+	if slices.Contains(view.Features, "rich_views") {
+		features = append(features, "rich_views")
+	}
+	for _, command := range catalog.Commands {
+		if command.Job != "" && slices.Contains(view.Commands, command.ID) {
+			features = append(features, "jobs")
+			break
+		}
+	}
+	return features
+}
+
 func fetchPluginView(client *remote.Client, catalog pluginwire.PluginCatalog, view pluginwire.ViewDescriptor, ids, snapshot []string) (pluginwire.ViewResponse, error) {
-	response, err := client.PluginView(pluginwire.ViewRequest{Board: catalog.Board, Revision: catalog.Revision, Source: primaryOwner, View: view.ID, Tickets: ids})
+	return fetchPluginQuery(client, catalog, view, ids, snapshot, nil)
+}
+
+func fetchPluginQuery(client *remote.Client, catalog pluginwire.PluginCatalog, view pluginwire.ViewDescriptor, ids, snapshot []string, query *pluginwire.PageQuery) (pluginwire.ViewResponse, error) {
+	response, err := client.PluginView(pluginwire.ViewRequest{Features: pluginViewFeatures(catalog, view), Query: query, Board: catalog.Board, Revision: catalog.Revision, Source: primaryOwner, View: view.ID, Tickets: ids})
 	if err != nil {
 		return pluginwire.ViewResponse{}, err
+	}
+	page := response.Page
+	if (query == nil) != (page == nil) || page != nil && (page.Snapshot == "" || page.Total < 0 || page.Query.Cursor != query.Cursor) {
+		return pluginwire.ViewResponse{}, errors.New("invalid plugin page")
 	}
 	allowed := make(map[string]bool, len(snapshot))
 	for _, id := range snapshot {
@@ -436,6 +487,7 @@ func fetchPluginView(client *remote.Client, catalog pluginwire.PluginCatalog, vi
 	if err != nil {
 		return pluginwire.ViewResponse{}, errors.New("unsafe or invalid plugin view")
 	}
+	validated.Page = page
 	return validated, nil
 }
 
@@ -476,14 +528,57 @@ func componentRow(c *pluginwire.Component) pluginRow {
 }
 
 func componentRows(components []pluginwire.Component) []pluginRow {
+	return pluginRows(components, nil, "")
+}
+
+func pluginRows(components []pluginwire.Component, tabs map[string]int, parent string) []pluginRow {
 	var rows []pluginRow
 	for i := range components {
 		c := &components[i]
-		if c.Type == "table" || c.Type == "chart" {
+		path := fmt.Sprintf("%s/%d", parent, i)
+		switch c.Type {
+		case "table", "chart":
 			table := &pluginTable{component: c}
 			rows = append(rows, table.rows()...)
-		} else if row := componentRow(c); row.text != "" {
-			rows = append(rows, row)
+		case "tabs":
+			if c.Label != "" {
+				rows = append(rows, componentRow(c))
+			}
+			selected := min(tabs[path], len(c.Children)-1)
+			for j, tab := range c.Children {
+				marker := "[ ] "
+				if j == selected {
+					marker = "[x] "
+				}
+				rows = append(rows, pluginRow{text: marker + tab.Label, tabGroup: path, tabIndex: j})
+			}
+			rows = append(rows, pluginRows(c.Children[selected].Children, tabs, fmt.Sprintf("%s/%d", path, selected))...)
+			continue
+		case "section", "timeline", "event":
+			prefix := "## "
+			if c.Type == "event" {
+				prefix = "  • "
+			}
+			if c.Label != "" {
+				rows = append(rows, pluginRow{text: prefix + componentRow(c).text})
+			}
+		case "code", "diff":
+			if c.Label != "" {
+				rows = append(rows, pluginRow{text: c.Label})
+			}
+			if c.Type == "code" {
+				for line := range strings.SplitSeq(c.Text, "\n") {
+					rows = append(rows, pluginRow{text: "│ " + strings.ReplaceAll(line, "\t", "    ")})
+				}
+			}
+			for _, line := range c.Lines {
+				prefix := map[string]string{"add": "+ ", "remove": "- ", "context": "  "}[line.Kind]
+				rows = append(rows, pluginRow{text: prefix + line.Text})
+			}
+		default:
+			if row := componentRow(c); row.text != "" {
+				rows = append(rows, row)
+			}
 		}
 		if c.Type == "ticket_list" {
 			for _, id := range c.Tickets {
@@ -493,7 +588,7 @@ func componentRows(components []pluginwire.Component) []pluginRow {
 				rows = append(rows, pluginRow{text: "No tickets"})
 			}
 		}
-		rows = append(rows, componentRows(c.Children)...)
+		rows = append(rows, pluginRows(c.Children, tabs, path)...)
 	}
 	return rows
 }

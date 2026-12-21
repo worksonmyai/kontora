@@ -158,6 +158,8 @@ func (r *pluginTestRunner) run(ctx context.Context, step fixture.Step) error {
 	switch step.Method {
 	case "command":
 		return r.command(ctx, step)
+	case "job":
+		return r.job(ctx, step)
 	case "tool":
 		return r.tool(ctx, step)
 	case "view":

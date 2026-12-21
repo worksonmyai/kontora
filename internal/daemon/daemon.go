@@ -540,6 +540,7 @@ type Daemon struct {
 
 	pluginRuntime  atomic.Pointer[registry.Registry]
 	pluginViews    pluginViewCache
+	pluginJobs     pluginJobQueue
 	pluginOverride registry.Caller
 
 	// reloadMu serializes reloads from SIGHUP, the watcher, config saves, and
@@ -1020,6 +1021,11 @@ func (d *Daemon) run(ctx context.Context, ready chan<- struct{}) error {
 	d.mu.Unlock()
 	d.log.Info("daemon started", "dir", tasksDir, "tasks", taskCount, "queued", queuedCount, "tmux_session", d.tmuxSession)
 
+	if err := d.openPluginJobs(); err != nil {
+		return fmt.Errorf("reconcile plugin jobs: %w", err)
+	}
+	defer d.closePluginJobs()
+
 	stopWeb, err := d.startWebServer(cfg.Web, pocketID)
 	if err != nil {
 		return err
@@ -1052,6 +1058,7 @@ func (d *Daemon) run(ctx context.Context, ready chan<- struct{}) error {
 
 	wg.Go(func() { d.runPluginDeliveries(ctx) })
 	wg.Go(func() { d.runPluginSchedules(ctx) })
+	wg.Go(func() { d.runPluginJobs(ctx) })
 	wg.Go(func() { d.automationLoop(ctx) })
 	wg.Go(func() { d.activityLoop(ctx) })
 	wg.Go(func() { d.workflowWaitLoop(ctx) })
@@ -3735,6 +3742,7 @@ func (d *Daemon) refreshTicketModTimeLocked(ticketID string, modTime time.Time) 
 		ts.modTime = modTime
 	}
 	if entry, ok := d.ticketIndexes.nonarchived[ticketID]; ok {
+		d.pluginViews.changingBoard()
 		entry.updatedAt = new(modTime)
 		d.ticketIndexes.nonarchived[ticketID] = entry
 	}

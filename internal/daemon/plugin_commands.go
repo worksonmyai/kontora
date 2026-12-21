@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/worksonmyai/kontora/internal/plugin/jobs"
 	"github.com/worksonmyai/kontora/internal/plugin/receipt"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
@@ -40,6 +42,13 @@ func pluginCatalogRevision(board string, plugins []registry.InteractivePlugin) s
 }
 
 func (d *Daemon) PluginCatalog(ctx context.Context, id string) (pluginwire.PluginCatalog, error) {
+	return d.pluginCatalog(ctx, id, web.PluginFeatures(ctx))
+}
+
+func (d *Daemon) pluginCatalog(ctx context.Context, id string, features []string) (pluginwire.PluginCatalog, error) {
+	if web.PluginPeer(ctx).Client != "" {
+		features = nil
+	}
 	catalog := pluginwire.PluginCatalog{Board: d.pluginBoard(), Commands: []pluginwire.CommandDescriptor{}, Views: []pluginwire.ViewDescriptor{}, Forms: []pluginwire.SettingsForm{}}
 	r := d.pluginRuntime.Load()
 	if r == nil {
@@ -49,7 +58,7 @@ func (d *Daemon) PluginCatalog(ctx context.Context, id string) (pluginwire.Plugi
 	catalog.Packages = packages
 	catalog.Revision = pluginCatalogRevision(catalog.Board, plugins)
 	for _, p := range plugins {
-		appendPluginCatalog(&catalog, p)
+		appendPluginCatalog(&catalog, p, features)
 	}
 	if id != "" {
 		rev, err := d.commandTicketRevision(ctx, id)
@@ -61,15 +70,30 @@ func (d *Daemon) PluginCatalog(ctx context.Context, id string) (pluginwire.Plugi
 	return catalog, nil
 }
 
-func appendPluginCatalog(catalog *pluginwire.PluginCatalog, p registry.InteractivePlugin) {
+func appendPluginCatalog(catalog *pluginwire.PluginCatalog, p registry.InteractivePlugin, features []string) {
 	prefix := p.Name + "/"
+	var hidden []string
 	for _, c := range p.Descriptor.Commands {
+		if c.Job != "" && (!slices.Contains(features, "jobs") || !slices.Contains(p.Grants, "jobs.run")) {
+			hidden = append(hidden, c.ID)
+			continue
+		}
 		c.ID = prefix + c.ID
 		c.Fields = pluginwire.PublicFields(c.Fields)
 		c.Result = pluginwire.PublicFields(c.Result)
 		catalog.Commands = append(catalog.Commands, c)
 	}
 	for _, v := range p.Descriptor.Views {
+		if slices.Contains(v.Features, "review_report") {
+			for _, id := range v.Commands {
+				catalog.ReportCommands = append(catalog.ReportCommands, prefix+id)
+			}
+		}
+		if v.Query != nil && (!slices.Contains(features, "view_queries") || !slices.Contains(p.Grants, "tickets.read")) ||
+			slices.Contains(v.Features, "rich_views") && !slices.Contains(features, "rich_views") ||
+			slices.ContainsFunc(v.Commands, func(id string) bool { return slices.Contains(hidden, id) }) {
+			continue
+		}
 		v.ID = prefix + v.ID
 		v.Commands = slices.Clone(v.Commands)
 		for i, id := range v.Commands {
@@ -167,7 +191,9 @@ func (d *Daemon) RunPlugin(ctx context.Context, req pluginwire.CommandRequest) (
 	if len(req.Args) > 32<<10 || !req.Args.IsValid() {
 		return empty, invalidPluginRead("invalid or oversized arguments")
 	}
-	input, err := json.Marshal(req)
+	identity := req
+	identity.Features = nil
+	input, err := json.Marshal(identity)
 	if err != nil {
 		return empty, invalidPluginRead("invalid command request")
 	}
@@ -181,6 +207,22 @@ func (d *Daemon) RunPlugin(ctx context.Context, req pluginwire.CommandRequest) (
 	if _, err = store.Lookup(namespace, req.RequestID); errors.Is(err, fs.ErrNotExist) {
 		if command, err = d.checkCommand(ctx, req); err != nil {
 			return empty, err
+		}
+		if command.Job != "" {
+			for retries := 0; ; retries++ {
+				out, err := d.admitPluginJob(req, command, input)
+				if !errors.Is(err, errJobPageChanged) {
+					return out, err
+				}
+				if retries == 2 {
+					return empty, staleViewPage()
+				}
+				// Recheck outside the queue lock. An unrelated edit may leave the page intact.
+				command, err = d.checkCommand(ctx, req)
+				if err != nil {
+					return empty, err
+				}
+			}
 		}
 	} else if err != nil {
 		return empty, &pluginwire.ResourceError{Code: "unavailable", Message: "could not read command receipt"}
@@ -223,11 +265,106 @@ func (d *Daemon) RunPlugin(ctx context.Context, req pluginwire.CommandRequest) (
 	return outcome, nil
 }
 
+var errJobPageChanged = errors.New("board changed during job admission")
+
+// The private snapshot must precede publication on the shared board. A losing
+// candidate can never run: its ID is not in the winning receipt.
+func (d *Daemon) admitPluginJob(req pluginwire.CommandRequest, c checkedPluginCommand, input json.RawMessage) (pluginwire.CommandResponse, error) {
+	var empty pluginwire.CommandResponse
+	if len(c.args) > pluginwire.MaxResultDataBytes {
+		return empty, invalidPluginRead("oversized job arguments")
+	}
+	fingerprint, err := receipt.Fingerprint(input)
+	if err != nil {
+		return empty, invalidPluginRead("invalid job request")
+	}
+	q := &d.pluginJobs
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.rows == nil || q.failure != nil {
+		return empty, jobUnavailable()
+	}
+	store, namespace := d.pluginReceipts(), "command:"+req.Board
+	// Another local launcher may have won while we inspected the control.
+	if record, err := store.Lookup(namespace, req.RequestID); err == nil {
+		if record.Operation != req.Command || record.Fingerprint != fingerprint {
+			return empty, &pluginwire.ResourceError{Code: "conflict", Message: "request_id already used with different input"}
+		}
+		return commandOutcome(record), nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return empty, jobUnavailable()
+	}
+	plugins := d.pluginRuntime.Load().Interactive()
+	if req.Board != q.store.Board || req.Revision != pluginCatalogRevision(req.Board, plugins) {
+		return empty, commandConflict()
+	}
+	name, _, _ := strings.CutLast(req.Command, "/")
+	idx := slices.IndexFunc(plugins, func(p registry.InteractivePlugin) bool {
+		return p.Name == name && p.Generation == c.generation && slices.Contains(p.Grants, "jobs.run")
+	})
+	if idx < 0 {
+		return empty, commandConflict()
+	}
+	if req.Inspection != nil && req.Inspection.Page != nil {
+		changed := func() bool {
+			return c.boardVersion != d.pluginViews.boardVersion.Load() || c.config != d.configRevision(d.config())
+		}
+		if changed() {
+			return empty, errJobPageChanged
+		}
+		store.BeforePublish = func() (func(), error) {
+			d.pluginViews.publication.Lock()
+			if changed() {
+				d.pluginViews.publication.Unlock()
+				return nil, errJobPageChanged
+			}
+			return d.pluginViews.publication.Unlock, nil
+		}
+	}
+	if q.full() {
+		return empty, &pluginwire.ResourceError{Code: "unavailable", Message: "plugin job queue is full"}
+	}
+	now := time.Now().UTC()
+	job := jobs.Record{
+		RequestID: req.RequestID, Plugin: name, Job: c.Job, Status: "prepared",
+		Board: req.Board, Command: req.Command, Nonce: rand.Text(),
+		Identity: plugins[idx].Identity, Digest: plugins[idx].Digest, Args: c.args, Created: now, Updated: now, Next: now,
+	}
+	job.ID = q.admissionID(job, fingerprint)
+	if err := q.save(job); err != nil {
+		return empty, jobUnavailable()
+	}
+	result, _ := json.Marshal(map[string]string{"job_id": job.ID})
+	record, fresh, err := store.Admit(namespace, req.RequestID, req.Command, input, result)
+	if err != nil {
+		if errors.Is(err, errJobPageChanged) {
+			q.remove(job.ID)
+			return empty, errJobPageChanged
+		}
+		// Publication may have succeeded before a directory sync failed. Keep
+		// that candidate for startup reconciliation rather than deleting it.
+		if failure, ok := errors.AsType[*pluginwire.ResourceError](err); ok {
+			q.remove(job.ID)
+			return empty, failure
+		}
+		q.stop(err)
+		return empty, jobUnavailable()
+	}
+	if !fresh {
+		q.remove(job.ID)
+	} else {
+		q.signal()
+	}
+	return commandOutcome(record), nil
+}
+
 type checkedPluginCommand struct {
 	pluginwire.CommandDescriptor
-	generation string
-	args       json.RawMessage
-	review     *pluginwire.ReviewReport
+	generation   string
+	boardVersion uint64
+	config       int64
+	args         json.RawMessage
+	review       *pluginwire.ReviewReport
 }
 
 func (d *Daemon) checkCommand(ctx context.Context, req pluginwire.CommandRequest) (checkedPluginCommand, error) {
@@ -249,8 +386,13 @@ func (d *Daemon) checkCommand(ctx context.Context, req pluginwire.CommandRequest
 			if c.ID != local {
 				continue
 			}
-			if web.PluginPeer(ctx).Client != "" && c.Scope != "ticket" {
-				return empty, &pluginwire.ResourceError{Code: "denied", Message: "peers can only run ticket commands"}
+			if web.PluginPeer(ctx).Client != "" && (c.Scope != "ticket" || c.Job != "" || slices.ContainsFunc(p.Descriptor.Views, func(v pluginwire.ViewDescriptor) bool {
+				return slices.Contains(v.Features, "review_report") && slices.Contains(v.Commands, local)
+			})) {
+				return empty, &pluginwire.ResourceError{Code: "denied", Message: "peers can only run ordinary ticket commands"}
+			}
+			if c.Job != "" && (!slices.Contains(req.Features, "jobs") || !slices.Contains(p.Grants, "jobs.run")) {
+				return empty, &pluginwire.ResourceError{Code: "denied", Message: "job launch requires jobs support and jobs.run"}
 			}
 			if c.Confirmation != "" && !req.Confirmed {
 				return empty, &pluginwire.ResourceError{Code: "denied", Message: "confirmation required"}
@@ -269,6 +411,8 @@ func (d *Daemon) checkCommand(ctx context.Context, req pluginwire.CommandRequest
 			}
 			checked := checkedPluginCommand{CommandDescriptor: c, generation: p.Generation, args: args}
 			if req.Inspection != nil {
+				checked.boardVersion = d.pluginViews.boardVersion.Load()
+				checked.config = d.configRevision(d.config())
 				var ok bool
 				checked.review, ok = d.inspectPluginControl(ctx, &p, req, args)
 				if !ok {
@@ -292,10 +436,17 @@ func (d *Daemon) inspectPluginControl(ctx context.Context, p *registry.Interacti
 	if inspection.ReportID != "" && (len(inspection.Tickets) != 1 || inspection.Tickets[0] != req.Ticket) {
 		return nil, false
 	}
+	if (views[i].Query != nil) != (inspection.Page != nil) {
+		return nil, false
+	}
+	var query *pluginwire.PageQuery
+	if inspection.Page != nil {
+		query = &inspection.Page.Query
+	}
 	model, review, err := d.pluginView(ctx, pluginwire.ViewRequest{
 		Board: req.Board, Revision: req.Revision, Source: req.Source,
-		View: inspection.View, Tickets: inspection.Tickets, ReportID: inspection.ReportID,
-	}, true)
+		View: inspection.View, Tickets: inspection.Tickets, ReportID: inspection.ReportID, Features: req.Features, Query: query,
+	}, inspection)
 	return review, err == nil && model.TargetRevisions[req.Ticket] == req.TargetRevision && inspection.Matches(model.Components, views[i].Kind, req.Ticket)
 }
 

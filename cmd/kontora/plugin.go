@@ -51,6 +51,9 @@ func cmdPlugin() {
 	case "new":
 		cmdPluginNew(fs)
 		return
+	case "app":
+		cmdPluginApp(fs)
+		return
 	case "installed", "dependencies", "disable", "uninstall", "export", "import":
 		if err := cmdPluginStore(fs, sub); err != nil {
 			log.Fatal(err)
@@ -105,6 +108,42 @@ func cmdPlugin() {
 	}
 }
 
+func cmdPluginApp(fs *flag.FlagSet) {
+	m, opts, err := parsePluginApp(fs, os.Args[3:])
+	if err != nil {
+		log.Fatal(err)
+	}
+	result, err := m.App(opts)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(strings.TrimSuffix(result, "\n"))
+}
+
+func parsePluginApp(fs *flag.FlagSet, args []string) (cli.PluginMaintenance, cli.PluginAppOptions, error) {
+	var m cli.PluginMaintenance
+	var opts cli.PluginAppOptions
+	var path string
+	pluginStringFlag(fs, &path, "config", "one saved config `file` (required)")
+	pluginStringFlag(fs, &opts.Prefix, "prefix", "local name prefix (required)")
+	pluginStringFlag(fs, &opts.Project, "project", "configured project (required)")
+	pluginStringFlag(fs, &opts.Agent, "agent", "configured agent (required)")
+	pluginStringFlag(fs, &opts.Digest, "apply", "apply the reviewed preview `digest` after backing up the config")
+	fs.BoolVar(&opts.Automations, "automations", false, "include automations, disabled for automatic starts")
+	pos := parseArgs(fs, args, 1)
+	checkPluginStoreMode(fs, "app")
+	if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
+		return m, opts, fmt.Errorf("plugin app requires INSTANCE")
+	}
+	if strings.TrimSpace(path) == "" || strings.TrimSpace(opts.Prefix) == "" || strings.TrimSpace(opts.Project) == "" || strings.TrimSpace(opts.Agent) == "" {
+		return m, opts, fmt.Errorf("plugin app requires --config FILE --prefix PREFIX --project PROJECT --agent AGENT")
+	}
+	opts.Instance = pos[0]
+	m.Configs = []string{config.ExpandTilde(path)}
+	m.Apply = opts.Digest != ""
+	return m, opts, nil
+}
+
 func cmdPluginNew(fs *flag.FlagSet) {
 	dir := nonEmptyStringFlag(fs, "package", "create an API 2 package in a new `directory`")
 	template := nonEmptyStringFlag(fs, "template", "API 2 template `kind`: "+strings.Join(cli.PluginTemplates, ", "))
@@ -145,29 +184,30 @@ type daemonPluginFlags struct {
 	history    pluginwire.HistoryQuery
 }
 
+func pluginStringFlag(fs *flag.FlagSet, dest *string, name, usage string) {
+	fs.Func(name, usage, func(s string) error {
+		if s == "" || *dest != "" {
+			return fmt.Errorf("--%s requires a single nonempty value", name)
+		}
+		*dest = s
+		return nil
+	})
+}
+
 func (f *daemonPluginFlags) parse(fs *flag.FlagSet, sub string) []string {
 	arity := 1
 	switch sub {
-	case "list", "catalog", "deliveries", "failures", "explain":
+	case "list", "catalog", "jobs", "deliveries", "failures", "explain":
 		arity = 0
 	case "redeliver", "resolve-delivery":
 		arity = 2
 	}
-	value := func(dest *string, name, usage string) {
-		fs.Func(name, usage, func(s string) error {
-			if s == "" || *dest != "" {
-				return fmt.Errorf("--%s requires a single nonempty value", name)
-			}
-			*dest = s
-			return nil
-		})
-	}
 	if sub == "resolve-delivery" {
-		value(&f.resolution.Identity, "identity", "stored subscription identity from plugin deliveries")
+		pluginStringFlag(fs, &f.resolution.Identity, "identity", "stored subscription identity from plugin deliveries")
 		fs.BoolVar(&f.resolution.Confirmed, "confirm", false, "confirm you reconciled the ticket and any external effects")
 	}
 	if sub == "history" || sub == "failures" {
-		value(&f.history.Cursor, "cursor", "continue from the previous page's next_cursor")
+		pluginStringFlag(fs, &f.history.Cursor, "cursor", "continue from the previous page's next_cursor")
 		fs.Func("limit", "page size from 1 through 100 (default 50)", func(s string) error {
 			n, err := strconv.ParseUint(s, 10, 8)
 			if f.history.Limit != 0 || err != nil || n < 1 || n > 100 {
@@ -179,14 +219,14 @@ func (f *daemonPluginFlags) parse(fs *flag.FlagSet, sub string) []string {
 	}
 	opts := &f.run
 	if sub == "run" || sub == "catalog" || sub == "explain" {
-		value(&opts.Ticket, "ticket", "exact primary ticket ID")
+		pluginStringFlag(fs, &opts.Ticket, "ticket", "exact primary ticket ID")
 	}
 	if sub == "run" {
-		value(&opts.Args, "args", "command arguments as a JSON object (default: {})")
+		pluginStringFlag(fs, &opts.Args, "args", "command arguments as a JSON object (default: {})")
 		fs.BoolVar(&opts.Confirmed, "confirm", false, "accept the command's confirmation prompt")
-		value(&opts.RequestID, "request-id", "request ID (generated if omitted). Reuse only for the same request.")
-		value(&opts.Revision, "revision", "require this inspected catalog revision")
-		value(&opts.TargetRevision, "target-revision", "require this inspected ticket revision")
+		pluginStringFlag(fs, &opts.RequestID, "request-id", "request ID (generated if omitted). Reuse only for the same request.")
+		pluginStringFlag(fs, &opts.Revision, "revision", "require this inspected catalog revision")
+		pluginStringFlag(fs, &opts.TargetRevision, "target-revision", "require this inspected ticket revision")
 	}
 	args := parseArgs(fs, os.Args[3:], arity)
 	if sub != "inspect" && len(args) != arity {
@@ -199,14 +239,18 @@ func (f *daemonPluginFlags) parse(fs *flag.FlagSet, sub string) []string {
 func (f *daemonPluginFlags) validate(sub string, args []string) error {
 	if running := os.Getenv(config.TicketEnvVar); running != "" {
 		switch sub {
-		case "run", "redeliver", "resolve-delivery":
-			return fmt.Errorf("plugin %s is refused: a stage agent cannot run plugin commands or manage deliveries while working on %q", sub, running)
+		case "run", "redeliver", "resolve-delivery", "cancel-job":
+			return fmt.Errorf("plugin %s is refused: a stage agent cannot run plugin commands, cancel jobs or manage deliveries while working on %q", sub, running)
 		}
 	}
 	if f.history.Cursor != "" && !web.ValidPluginTraceID(f.history.Cursor) {
 		return fmt.Errorf("invalid plugin history --cursor")
 	}
 	switch sub {
+	case "job", "cancel-job":
+		if !web.ValidPluginRequestID(args[0]) {
+			return fmt.Errorf("invalid plugin job ID")
+		}
 	case "history":
 		name := args[0]
 		if !web.ValidPluginName(name) {
@@ -269,6 +313,10 @@ func cmdDaemonPlugin(fs *flag.FlagSet, sub string) error {
 		return cli.RunPlugin(client, args[0], flags.run, os.Stdout, os.Stderr)
 	case "request":
 		return cli.PluginRequest(client, args[0], os.Stdout)
+	case "jobs":
+		return cli.PluginJobs(client, os.Stdout)
+	case "job", "cancel-job":
+		return cli.PluginJob(client, args[0], sub == "cancel-job", os.Stdout)
 	case "deliveries":
 		return cli.PluginDeliveries(client, os.Stdout)
 	case "redeliver":

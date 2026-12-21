@@ -511,6 +511,7 @@ server {
     proxy_set_header Sec-Fetch-Dest $http_sec_fetch_dest;
     proxy_set_header Content-Type $http_content_type;
     proxy_set_header X-Kontora-Confirm $http_x_kontora_confirm;
+    proxy_set_header X-Kontora-Plugin-Features $http_x_kontora_plugin_features;
     proxy_set_header Accept-Encoding $http_accept_encoding;
     proxy_set_header If-Match $http_if_match;
     proxy_set_header If-None-Match $http_if_none_match;

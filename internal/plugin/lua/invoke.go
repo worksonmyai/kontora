@@ -31,6 +31,9 @@ type commandCall struct {
 type refusalID string
 
 func (p *Plugin) Invoke(ctx context.Context, kind, id string, input json.RawMessage) (json.RawMessage, error) {
+	if kind == "job" {
+		return nil, errors.New("job callbacks require JobStep")
+	}
 	if kind == "tool" {
 		return p.invokeTool(ctx, id, input)
 	}
@@ -94,4 +97,89 @@ func (p *Plugin) Invoke(ctx context.Context, kind, id string, input json.RawMess
 		return nil, refusal
 	}
 	return result, nil
+}
+
+// JobStep runs one declared step without sharing the command VM or host grants.
+// Job admission and persistence belong to the caller, not generic Invoke.
+func (p *Plugin) JobStep(ctx context.Context, name string, input pluginwire.JobInput) (pluginwire.JobStep, error) {
+	if input.Attempt < 1 || input.Args.Kind() != '{' || !input.Args.IsValid() {
+		return pluginwire.JobStep{}, errors.New("job input requires a positive attempt and an args object")
+	}
+	if input.Checkpoint != nil {
+		if err := (pluginwire.JobStep{Checkpoint: input.Checkpoint}).Validate(); err != nil {
+			return pluginwire.JobStep{}, err
+		}
+	}
+	var step pluginwire.JobStep
+	err := p.callIsolated(ctx, callbackKey{"job", p.localType(name)}, time.Minute, func(v *vm, handler callback) error {
+		return v.invoke(handler.fn, []any{input}, glua.MultRet, func(value glua.LValue) error {
+			table, ok := value.(*glua.LTable)
+			if !ok {
+				return errors.New("job step must return a table")
+			}
+			d := declaration{ctx: v.L.Context(), table: table}
+			d.checkKeys("checkpoint", "progress", "result")
+			step.Progress, step.Result = d.text("progress"), d.text("result")
+			if d.err != nil {
+				return d.err
+			}
+			if checkpoint := table.RawGetString("checkpoint"); checkpoint != glua.LNil {
+				if table.RawGetString("result") != glua.LNil {
+					return errors.New("job step cannot return both checkpoint and result")
+				}
+				var err error
+				step.Checkpoint, err = v.json.encode(d.ctx, checkpoint)
+				if err != nil {
+					return err
+				}
+			}
+			if err := step.Validate(); err != nil {
+				return err
+			}
+			// Lua can generate numbers outside the range accepted on resume.
+			if step.Checkpoint != nil {
+				if _, err := unmarshalLuaJSON(step.Checkpoint); err != nil {
+					return fmt.Errorf("invalid job checkpoint: %w", err)
+				}
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		return pluginwire.JobStep{}, err
+	}
+	return step, nil
+}
+
+func (p *Plugin) callIsolated(ctx context.Context, key callbackKey, timeout time.Duration, invoke func(*vm, callback) error) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if err := p.acquire(ctx); err != nil {
+		return err
+	}
+	defer func() { <-p.lock }()
+	if p.opts.PackageFiles == nil {
+		return fmt.Errorf("%s callbacks require API 2", key.kind)
+	}
+	// A previous callback can leave settings or credentials in a Lua closure.
+	// Share only compiled code and the descriptor, never the running VM or host.
+	isolated := &Plugin{
+		path: p.path, chunk: p.chunk, modules: p.modules, descriptor: p.descriptor,
+		isolatedKind: key.kind, lock: make(chan struct{}, 1),
+		opts: Options{
+			Name: p.opts.Name, PackageFiles: p.opts.PackageFiles,
+			CallStackSize: p.opts.CallStackSize, RegistryMaxSize: p.opts.RegistryMaxSize,
+		},
+	}
+	if key.kind == "job" {
+		isolated.opts.ProviderHTTP = p.opts.JobHTTP
+	}
+	defer isolated.discard()
+	return isolated.call(ctx, key.kind+" "+key.id, timeout, func(v *vm) error {
+		handler, ok := v.callbacks[key]
+		if !ok {
+			return fmt.Errorf("unknown %s callback %q", key.kind, key.id)
+		}
+		return invoke(v, handler)
+	})
 }

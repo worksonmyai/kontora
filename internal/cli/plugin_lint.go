@@ -155,7 +155,7 @@ func (c *pluginChanges) compare(prefix string, old, next map[string]any) {
 		case "commands", "tools", "views", "hooks", "schedules", "subscriptions", "web_views":
 			c.declarations(path, "id", a, b)
 			continue
-		case "actions":
+		case "actions", "jobs":
 			c.declarations(path, "name", a, b)
 			continue
 		case "wait_modes":
@@ -166,9 +166,17 @@ func (c *pluginChanges) compare(prefix string, old, next map[string]any) {
 			continue
 		}
 		switch key {
+		case "query":
+			before, _ := a.(map[string]any)
+			after, _ := b.(map[string]any)
+			if before == nil || after == nil {
+				c.report("changed", path, true)
+			} else {
+				c.compare(path+".", before, after)
+			}
 		case "settings", "fields", "result":
 			c.declarations(path, "name", a, b)
-		case "permissions", "required_features", "features", "capabilities", "events", "inputs", "ports", "commands":
+		case "permissions", "required_features", "features", "capabilities", "events", "inputs", "ports", "commands", "filters":
 			c.members(path, key, a, b)
 		case "doc", "label", "description":
 			c.report("changed", path, false)

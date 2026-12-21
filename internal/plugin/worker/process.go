@@ -143,7 +143,7 @@ func (p *Plugin) serve(ctx context.Context, req request, m message, in io.Writer
 		kind = req.Kind
 	}
 	// A tool has no host operations. Reject the frame before dispatch, including logs.
-	if kind == "tool" {
+	if kind == "tool" || kind == "job" && (req.Method != "job" || !p.allowed["jobs.run"] || m.Op != "provider.http") {
 		return errDenied
 	}
 	allowed := p.allowed
@@ -165,6 +165,12 @@ func (p *Plugin) serve(ctx context.Context, req request, m message, in io.Writer
 			done <- r
 		}()
 		if r.err = p.life.Err(); r.err != nil {
+			return
+		}
+		// Job frames never reach the general dispatcher, even when another
+		// callback in this package has broader permissions.
+		if kind == "job" {
+			r.value, r.err = providerHTTP(ctx, p.opts, allowed, m.Data, true)
 			return
 		}
 		if def, known := pluginwire.LookupResource(m.Op); known && !def.AllowsCallback(kind) {

@@ -574,7 +574,7 @@ in `config.yaml`, then restart the daemon.
 
 In legacy shared-token mode, most `/api/*` and `/ws/*` routes need no credentials
 if no token is set. [Plugin commands](api.md#plugin-commands), request lookup,
-diagnostics, [attempt history and traces](api.md#plugin-attempts) and
+[jobs](api.md#plugin-jobs), diagnostics, [attempt history and traces](api.md#plugin-attempts) and
 [delivery operations](api.md#plugin-deliveries) require operator authentication
 even on loopback. Catalog and view requests follow normal board
 access rules. Host and origin checks still apply. With a token, those routes
@@ -1186,7 +1186,7 @@ Kontora appends a short brief to the system prompt of Claude and Pi stage agents
 
 Kontora decides the ticket's next status. Exit zero alone cannot replace a required result. Graph agents require a result by default. Supervised runs also require a result and final validation. If an agent changes its own status, the daemon treats the change as a human override. It stops the run and discards the exit. The step's `on_success` never applies and no final summary is written. An owned supervised run may still record a failed cancellation history entry.
 
-With `KONTORA_TICKET_ID` set, the CLI refuses `done`, `cancel`, `move`, `pause`, `retry`, `skip`, `set-stage`, `schedule`, `workflow-restart` and `release` on that ticket. A matching prefix also counts. The CLI refuses `archive`, deployment receipts, `plugin run`, `plugin redeliver` and `plugin resolve-delivery` from stage agents regardless of target. Agents can still use `note` and `summary`.
+With `KONTORA_TICKET_ID` set, the CLI refuses `done`, `cancel`, `move`, `pause`, `retry`, `skip`, `set-stage`, `schedule`, `workflow-restart` and `release` on that ticket. A matching prefix also counts. The CLI refuses `archive`, deployment receipts, `plugin app`, `plugin run`, `plugin cancel-job`, `plugin redeliver` and `plugin resolve-delivery` from stage agents regardless of target. Agents can still use `note` and `summary`.
 
 Set `system_prompt:` to replace the whole built-in brief. Kontora uses the replacement as literal text, not a template. A replacement that needs the ticket ID must state the rule without naming it. Only `claude` and `pi` agents take the flag; every other agent receives no brief either way. An empty or whitespace-only value keeps the built-in brief.
 
@@ -2887,7 +2887,7 @@ failures; they do not make untrusted code safe.
 
 Relative paths use `plugins_dir`, which must then resolve to an absolute path
 after `~/` expansion. A development directory contains `plugin.lua`, optional
-Lua modules under `lib/` and optional fixtures under `tests/`. Keep package
+Lua modules under `lib/` and optional fixtures under `tests/`. An application can also include `app.yaml` and `prompts/*.md`. Keep package
 sources separate from per-key state under `plugins_dir`. Do not use `..` in a
 package path or symlinks inside a package.
 
@@ -2916,6 +2916,14 @@ plugins:
 
 Use `kontora plugin installed --config FILE` to compare saved references with the local store. Repeat `--config` for other configs sharing `plugins_dir`. A saved entry does not prove that the daemon applied it. Check `plugin inspect` for live status. To disable one instance, remove the entire entry. An empty mapping can select a bundled script. See [offline maintenance and restore](plugins.md#maintain-a-local-package-store).
 
+### Application configuration
+
+`app.yaml` is a package file, not a daemon config key. Neither `plugin install` nor `plugin import` copies its definitions. To [review the additions](plugins.md#review-the-proposed-workflow), stop the daemon and use `plugin app` with an explicitly configured `package: packages/<sha256>` instance.
+
+`--prefix rel` maps local names such as `ship` to `rel-ship`. `--project` selects an existing project with a path. `--agent` selects an existing agent for graph nodes and any selected automations. Templates use the selected project. The CLI copies prompt text into the YAML. It adds no grants, bindings, hooks or defaults.
+
+Only `--automations` includes automations. The CLI sets `enabled: false` to prevent automatic starts. Operators and plugins can still start them. Check for existing tickets that name a new pipeline before restarting. You own the copied YAML, including any later edits. Package upgrades and removal leave those definitions alone.
+
 ### Plugin providers
 
 Forge CI requests `provider.http:ci`. The `providers.http.ci` binding above
@@ -2931,6 +2939,8 @@ explicit port. Omit the path and trailing slash. List at least one method:
 `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` or `OPTIONS`. The package
 chooses a path on that origin. Kontora rejects redirects and destination
 overrides.
+
+For [job steps](plugin-development.md#write-a-job-step), dedicate a binding to repeatable reads. Allow only `GET`, `HEAD` or both. A mixed binding blocks even reads from a job. Grant `jobs.run` separately. For example, [Release Center](plugins.md#try-release-center) uses `providers.http.readiness` with `methods: [GET]`.
 
 For an authenticated service, use HTTPS and add `credential: FORGE_CI_TOKEN`
 beside `methods`. Set `FORGE_CI_TOKEN` in the daemon environment. Kontora
@@ -2980,7 +2990,8 @@ checks. Secondary sources remain read-only.
 
 | Grant | Allows |
 |-------|--------|
-| `tickets.read` | Read and query tickets. Required for ticket views, badges, queues and board filters. |
+| `tickets.read` | Read and query tickets. Required for ticket views, badges, queues, board filters and paged queries. |
+| `jobs.run` | Launch a declared read-only job through a confirmed board command. Does not grant provider access. |
 | `tickets.note` | Add notes. |
 | `tickets.edit` | Edit ticket fields. |
 | `tickets.relations` | Change dependencies, links and parents. |
@@ -3073,6 +3084,8 @@ new work that would exceed either limit. This can block matching ticket writes.
 The journal prunes only completed records. If journal storage fails,
 repair storage and restart the daemon. Keep the journal and the board's
 `.plugin-requests` and `.plugin-schedules` directories private and intact.
+
+Keep the owner's `<daemon-lock-path>.plugin-jobs` directory private too. Job records include arguments and checkpoints. Only the original owner can resume a job with its matching receipt and package identity. Finish or [cancel jobs](plugins.md#recover-a-job) before replacing the package, settings, grants or bindings. A mismatch pauses unfinished work.
 
 Unlike the journal, [attempt history](plugins.md#inspect-plugin-attempts) stays
 in memory. Its limits are fixed. A restart clears traces without deleting

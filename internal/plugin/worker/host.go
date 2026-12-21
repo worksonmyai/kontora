@@ -41,6 +41,7 @@ func childOptions(opts *lua.Options, call func(op string, input, output any) err
 	opts.Env = []string{}
 	opts.HTTPRequest = op.httpRequest
 	opts.ProviderHTTP = op.providerHTTP
+	opts.JobHTTP = op.providerHTTP
 	opts.ProviderExec = op.providerExec
 	opts.LookupEnv = func(key string) string {
 		var value string
@@ -183,7 +184,7 @@ func parentCall(ctx context.Context, opts lua.Options, allowed map[string]bool, 
 		}
 		return lookup(name), nil
 	case "provider.http":
-		return providerHTTP(ctx, opts, allowed, input)
+		return providerHTTP(ctx, opts, allowed, input, false)
 	case "provider.exec":
 		return providerExec(ctx, opts, allowed, input)
 	case "http":

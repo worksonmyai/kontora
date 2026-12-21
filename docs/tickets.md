@@ -316,9 +316,10 @@ it verifies. A draft pull request is a verification handoff, not acceptance.
 Missing checks remain unverified until matching results exist.
 
 Supervisor turns submit a version 4 result (`yield`, `complete` or `blocked`).
-Children of activated epics must submit an invocation-bound
-`complete` or `blocked` result for each stage, including resumed and rework
-execution. The requirement is independent of a custom `system_prompt`. Missing
+Children of activated epics must submit a result allowed by the current
+invocation, including on resume and rework. Supervised list steps and graph
+agents can report `failed` to apply the stage’s failure policy. Use `blocked`
+when you need intervention. A custom `system_prompt` does not change the rules. Missing
 or invalid results after a clean run pause the same stage; notes or exit zero do
 not substitute for a report. Non-graph unrelated tickets and passive-epic
 children, annotations, and assistant-only runs retain their existing

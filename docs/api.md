@@ -1666,13 +1666,22 @@ Do not run mixed versions against activated epics.
 
 Activated epic supervisor turns require an invocation-bound version 4 result
 (`yield`, `complete` or `blocked`). Their actual children, including child rework,
-require invocation-bound `complete` or `blocked` results. This is not an additional
+require invocation-bound results. This is not an additional
 HTTP lifecycle endpoint: agents use Pi's `kontora_result` or `kontora result`
 with daemon-bound execution context. See [schema, environment, and CLI transport](cli.md#supervised-results).
 Non-graph unrelated tickets and passive-epic children, annotations, and
 assistant-only runs retain their existing result requirements. Graph agent nodes
-independently require version 2 results, or version 3 with `wake`. Completing a stage is not whole-ticket
+use version 2 results, or version 3 with `wake`. A report is optional with
+`completion: exit_code`. Completing a stage is not whole-ticket
 completion or human acceptance.
+
+Only supervised list steps and graph agents can submit a failure such as
+`{"outcome":"failed","summary":"The migration still fails on an empty database."}`.
+After runner checks pass, Kontora applies `on_failure` or follows the `failed`
+edge. Without that edge, the graph pauses at the same visit. History records
+`run_outcome: failed`, the summary in `outcome_reason` and the actual `exit_code`,
+even `0`. The report counts as a stage failure, not a provider error.
+A report alone does not prove that the runner stopped after a restart.
 
 After runner checks pass, a graph agent's `blocked` result follows its
 configured `blocked` edge or pauses the same visit if there is no edge. A

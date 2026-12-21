@@ -21,6 +21,7 @@ export default function (pi) {
     KONTORA_RESULT_AUTOMATION: process.env.KONTORA_RESULT_AUTOMATION,
     KONTORA_RESULT_RUN_NUMBER: process.env.KONTORA_RESULT_RUN_NUMBER,
     KONTORA_RESULT_VERDICTS: process.env.KONTORA_RESULT_VERDICTS,
+    KONTORA_ALLOW_STAGE_FAILURE: process.env.KONTORA_ALLOW_STAGE_FAILURE,
     KONTORA_RESULT_ALLOW_OUTPUTS: process.env.KONTORA_RESULT_ALLOW_OUTPUTS,
     KONTORA_EXIT_CODE_COMPLETION: process.env.KONTORA_EXIT_CODE_COMPLETION,
     KONTORA_WORKFLOW_EXECUTION_ID: process.env.KONTORA_WORKFLOW_EXECUTION_ID,
@@ -35,6 +36,7 @@ export default function (pi) {
   const GRAPH_AGENT = GRAPH_RESULT && !RESULT_CONTEXT.KONTORA_RESULT_AUTOMATION &&
     RESULT_CONTEXT.KONTORA_RESULT_ALLOW_OUTPUTS === "1";
   const SUPERVISOR_RESULT = RESULT_CONTEXT.KONTORA_RESULT_VERSION === "4";
+  const ALLOW_STAGE_FAILURE = RESULT_CONTEXT.KONTORA_ALLOW_STAGE_FAILURE === "1";
   const EXIT_CODE_COMPLETION = RESULT_CONTEXT.KONTORA_EXIT_CODE_COMPLETION === "1";
   let declaredVerdicts = [];
   if (RESULT_ENABLED) {
@@ -80,6 +82,9 @@ export default function (pi) {
           new Set(declaredVerdicts).size !== declaredVerdicts.length) {
         throw new Error("KONTORA_RESULT_VERDICTS must contain distinct nonblank verdict strings without NUL.");
       }
+    }
+    if (RESULT_CONTEXT.KONTORA_ALLOW_STAGE_FAILURE && (!ALLOW_STAGE_FAILURE || automationContext || SUPERVISOR_RESULT)) {
+      throw new Error("KONTORA_ALLOW_STAGE_FAILURE requires 1 and a pipeline ticket invocation.");
     }
     if (RESULT_CONTEXT.KONTORA_EXIT_CODE_COMPLETION &&
         (!EXIT_CODE_COMPLETION || !GRAPH_RESULT || WAIT_RESULT || automationContext || declaredVerdicts.length)) {
@@ -538,13 +543,23 @@ export default function (pi) {
   }
 
   if (RESULT_ENABLED) {
+    const outcomes = SUPERVISOR_RESULT ? ["yield", "complete", "blocked"] : ["complete", "blocked"];
+    if (ALLOW_STAGE_FAILURE) outcomes.push("failed");
+    const failureInstructions = ALLOW_STAGE_FAILURE
+      ? "Use failed to apply the stage's failure policy even on exit 0. Include only outcome and a nonblank summary explaining the failure. "
+      : "";
+    function checkFailureFields(args) {
+      if (args?.outcome === "failed" && Object.keys(args).some(key => key !== "outcome" && key !== "summary")) {
+        throw new Error("Failed results accept only outcome and summary.");
+      }
+    }
     const blockedInstructions = UNATTENDED ? unattendedInstructions :
       "If a live reply could unblock required work, ask one concrete question before reporting blocked. " +
       "Say what decision, access, or evidence you need. " +
       "Wait for the reply in the same invocation, within the stage deadline. Continue if the reply resolves the obstacle. " +
       "If no live reply is possible or the obstacle remains, report blocked with next_step set to what would let you resume.";
     const resultProperties = {
-      outcome: { type: "string", enum: SUPERVISOR_RESULT ? ["yield", "complete", "blocked"] : ["complete", "blocked"] },
+      outcome: { type: "string", enum: outcomes },
       summary: { type: "string", minLength: 1 },
       next_step: { type: "string" },
     };
@@ -629,7 +644,7 @@ export default function (pi) {
         } else {
           contract += "This node declares no verdicts; omit verdict. ";
         }
-        contract += blockedInstructions;
+        contract += failureInstructions + blockedInstructions;
         if (WAIT_RESULT) contract += " Use kontora_wait to request a timer or condition wait with continuation instructions. Publication does not confirm daemon suspension.";
         return { systemPrompt: event.systemPrompt + "\n\n" + contract };
       });
@@ -663,7 +678,7 @@ export default function (pi) {
           "complete requires evidence {head, verification, children: [{id, commit} or {id, disposition}]}; head is the full commit ID of the epic branch. " +
           "blocked requires next_step and is a last resort. Summary must be nonblank. Submits literal JSON without a shell. " +
           "Reporting does not kill the agent. Do not retry automatically on uncertain submission."
-        : "Report the current Kontora " + RESULT_KIND + " as complete or blocked. Use blocked only as a last resort. " +
+        : "Report the current Kontora " + RESULT_KIND + ". " + failureInstructions + "Use blocked only as a last resort. " +
         "Try permitted fixes. " + blockedInstructions + " " +
         "Summary must be nonblank. A blocked result requires a nonblank next_step. " +
         "Submits literal JSON without a shell. " +
@@ -681,6 +696,7 @@ export default function (pi) {
       },
       executionMode: "sequential",
       prepareArguments: function (args) {
+        checkFailureFields(args);
         if (args && Object.hasOwn(args, "outputs")) {
           if (!GRAPH_AGENT || args.outcome !== "complete") throw new Error("Outputs require a complete graph agent result.");
           checkOutputTypes(args.outputs, resultProperties.outputs, "outputs");
@@ -689,9 +705,10 @@ export default function (pi) {
       },
       execute: async function (_toolCallId, params, signal, _onUpdate, ctx) {
         var outcome = params && params.outcome;
-        if (outcome !== "complete" && outcome !== "blocked" && !(SUPERVISOR_RESULT && outcome === "yield")) {
-          throw new Error(SUPERVISOR_RESULT ? "Outcome must be yield, complete or blocked." : "Outcome must be complete or blocked.");
+        if (!outcomes.includes(outcome)) {
+          throw new Error("Outcome must be " + outcomes.slice(0, -1).join(", ") + " or " + outcomes.at(-1) + ".");
         }
+        checkFailureFields(params);
         var payload = { outcome: outcome, summary: params.summary };
         if (params.outputs !== undefined) {
           if (!GRAPH_AGENT || outcome !== "complete") throw new Error("Outputs require a complete graph agent result.");

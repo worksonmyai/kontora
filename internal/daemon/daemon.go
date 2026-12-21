@@ -2871,6 +2871,7 @@ type agentRun struct {
 	Outputs         *runoutput.Outputs
 	Captures        []runoutput.Capture
 	Reported        bool
+	ReportedFailure bool
 	ForcePause      bool
 	Verdict         string
 	ActionPort      string
@@ -3064,6 +3065,9 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 		return agentAttempt{pauseReason: promptErr.Error()}
 	}
 	if p.supervisorTurn == nil {
+		if p.boundExecution == nil && p.isPipeline && epicID != "" {
+			rendered += stageFailureInstructions
+		}
 		rendered += resultRecoveryPrompt(p.boundExecution != nil, epicID)
 	}
 

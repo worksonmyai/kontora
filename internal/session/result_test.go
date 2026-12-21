@@ -79,7 +79,7 @@ func TestInvocationEnv(t *testing.T) {
 	env := inv.Env()
 	assert.Equal(t, map[string]string{
 		"KONTORA_RESULT_AUTOMATION": "", "KONTORA_RESULT_RUN_NUMBER": "",
-		"KONTORA_WAKE_MAX": "", "KONTORA_CHECK_TIMEOUT": "", "KONTORA_EXIT_CODE_COMPLETION": "",
+		"KONTORA_ALLOW_STAGE_FAILURE": "", "KONTORA_WAKE_MAX": "", "KONTORA_CHECK_TIMEOUT": "", "KONTORA_EXIT_CODE_COMPLETION": "",
 		"KONTORA_RESULT_VERDICTS": "", "KONTORA_RESULT_ALLOW_OUTPUTS": "", "KONTORA_RESULT_WORKTREE": "", "KONTORA_WORKFLOW_EXECUTION_ID": "", "KONTORA_NODE_VISIT_ID": "", "KONTORA_DEFINITION_FINGERPRINT": "",
 		"KONTORA_RESULT_VERSION": "1", "KONTORA_INVOCATION_ID": "inv-123", "KONTORA_RESULT_TICKET": "kon-test", "KONTORA_RESULT_STAGE": "implement", "KONTORA_RESULT_FILE": inv.ResultPath,
 	}, env)
@@ -89,6 +89,7 @@ func TestInvocationEnv(t *testing.T) {
 	for _, stage := range []string{"implement", "code review", "проверка кода", "code\u00a0review", " code review ", "review [security]*?"} {
 		t.Run("stage "+stage, func(t *testing.T) {
 			stageInv := inv
+			stageInv.AllowStageFailure = true
 			stageInv.Stage = stage
 			stageEnv := stageInv.Env()
 			got, err := InvocationFromEnv(func(k string) string { return stageEnv[k] })
@@ -111,7 +112,7 @@ func TestInvocationEnv(t *testing.T) {
 		})
 	}
 	for _, tt := range []struct{ key, value string }{
-		{ResultVersionEnvVar, "3"}, {ResultVersionEnvVar, "01"}, {ResultVersionEnvVar, "garbage"}, {ExitCodeCompletionEnvVar, "1"},
+		{AllowStageFailureEnvVar, "true"}, {ResultVersionEnvVar, "3"}, {ResultVersionEnvVar, "01"}, {ResultVersionEnvVar, "garbage"}, {ExitCodeCompletionEnvVar, "1"},
 		{InvocationIDEnvVar, "../old"}, {InvocationIDEnvVar, `a\b`}, {InvocationIDEnvVar, "."}, {InvocationIDEnvVar, ".."},
 		{InvocationIDEnvVar, "bad\x00id"}, {InvocationIDEnvVar, "bad\xffid"}, {InvocationIDEnvVar, "bad id"}, {InvocationIDEnvVar, "bad\u00a0id"}, {InvocationIDEnvVar, "bad\nid"},
 		{InvocationIDEnvVar, "inv*"}, {InvocationIDEnvVar, "inv?"}, {InvocationIDEnvVar, "inv[1]"},
@@ -148,7 +149,7 @@ func TestAutomationInvocationEnv(t *testing.T) {
 	assert.Empty(t, env[ResultStageEnvVar])
 	assert.Equal(t, "42", env[ResultRunNumberEnvVar])
 	for _, tt := range []struct{ key, value string }{
-		{ResultAutomationEnvVar, ""}, {ResultAutomationEnvVar, "../auto"}, {ResultAutomationEnvVar, "bad id"},
+		{AllowStageFailureEnvVar, "1"}, {ResultAutomationEnvVar, ""}, {ResultAutomationEnvVar, "../auto"}, {ResultAutomationEnvVar, "bad id"},
 		{ResultRunNumberEnvVar, ""}, {ResultRunNumberEnvVar, "0"}, {ResultRunNumberEnvVar, "01"},
 		{ResultRunNumberEnvVar, "-1"}, {ResultRunNumberEnvVar, "+1"}, {ResultRunNumberEnvVar, "18446744073709551616"},
 		{ResultTicketEnvVar, "fake-ticket"}, {ResultStageEnvVar, "fake-stage"},
@@ -164,6 +165,35 @@ func TestAutomationInvocationEnv(t *testing.T) {
 		})
 	}
 	assert.Equal(t, "ticket", (Invocation{TicketID: "ticket"}).SubjectID())
+}
+
+func TestResultFailurePermission(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		version int
+		allowed bool
+	}{
+		{"automation", 1, false}, {"ticket action", 2, false}, {"older wait", 3, false}, {"supervisor", 4, false},
+		{"list", 1, true}, {"graph", 2, true}, {"wake", 3, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inv := Invocation{Version: tc.version, TicketID: "kon-test", ResultPath: filepath.Join(t.TempDir(), "result.json"), AllowStageFailure: tc.allowed}
+			if tc.name == "automation" {
+				inv.TicketID, inv.AutomationID, inv.RunNumber = "", "auto-1", 1
+			}
+			require.NoError(t, os.WriteFile(inv.ResultPath, []byte(`{"outcome":"failed","summary":"migration failed"}`), 0o600))
+			_, err := ReadResult(inv.ResultPath, inv.Version)
+			require.Error(t, err)
+			report, absent, err := inv.InspectResult()
+			assert.False(t, absent)
+			if tc.allowed {
+				require.NoError(t, err)
+				assert.Equal(t, "failed", report.Outcome)
+			} else {
+				require.Error(t, err)
+			}
+		})
+	}
 }
 
 func TestPublishResult(t *testing.T) {
@@ -272,7 +302,7 @@ func TestInspectResultAbsence(t *testing.T) {
 			if tc.create {
 				require.NoError(t, os.WriteFile(path, []byte(`{"outcome":"complete","summary":"finished"}`), 0o600))
 			}
-			_, absent, err := inspectResult(path, func(path string) (*os.File, error) {
+			_, absent, err := (Invocation{Version: ResultVersion, ResultPath: path}).inspectResult(func(path string) (*os.File, error) {
 				require.NoError(t, os.Remove(path))
 				return os.Open(path)
 			})

@@ -1062,8 +1062,11 @@ does not spend another retry or loop repeat.
 
 ## Supervised results and recovery
 
-Activated epic supervisors and actual children, including child rework, must
-submit `complete` or `blocked` for each invocation. Scope comes from actual
+Activated epic supervisors and their children must submit a result allowed by
+the current invocation, including on child rework. Supervisors use `yield`,
+`complete` or `blocked`. Supervised list steps and graph agents can report
+`failed` to apply the stage’s failure policy even on exit 0. Use `blocked`
+when you need intervention. Scope comes from actual
 membership, not display order or whether the supervisor is running, and is
 snapshotted for recovery. Non-graph unrelated tickets and passive-epic children,
 annotations, and assistant-only runs retain their existing result requirements.

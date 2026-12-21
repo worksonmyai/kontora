@@ -436,9 +436,11 @@ missing check, where it will run, and the exact commit or tree it verifies. A dr
 pull request is a verification handoff, not acceptance. Missing checks remain
 unverified until matching results exist.
 
-Supervisor turns submit the version 4 result above. Their actual children must
-submit an invocation-bound `complete` or `blocked` result for the current stage, including resumed and rework execution,
-independently of a custom `system_prompt`. Stage completion is not whole-ticket
+Supervisor turns submit the version 4 result above. Children must submit a
+result allowed by the current invocation, including on resume and rework,
+regardless of a custom `system_prompt`. Supervised list steps and graph agents
+can report `failed` to apply the stage’s failure policy. Use `blocked` when
+you need intervention. Stage completion is not whole-ticket
 acceptance. Missing/invalid reports after clean execution pause the same stage;
 notes and exit zero are not substitutes. Unrelated tickets, passive-epic children,
 annotations, and assistant-only runs retain their existing requirements. See

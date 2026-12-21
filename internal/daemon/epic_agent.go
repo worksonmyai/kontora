@@ -23,7 +23,7 @@ func supervisedInstructions(epicID string, supervisor bool) string {
 	if epicID == "" {
 		return ""
 	}
-	result, retry := supervisedChildResult, "Retry requires explicit operator action. Saving an answer or dismissing attention does not restart work. Before you resume, inspect saved decisions and any interrupted work."
+	result, retry := supervisedChildResult, "After a pause, Retry requires explicit operator action. Saving an answer or dismissing attention does not restart work. Before you resume, inspect saved decisions and any interrupted work."
 	if supervisor {
 		result = ""
 		retry = "Retrying a child needs explicit operator action, except the one automatic retry described above. Kontora queues your next turn when the operator answers your question."
@@ -76,7 +76,7 @@ const supervisedChildResult = `
 Before ending, submit one terminal result using Pi's kontora_result({outcome, summary, next_step?}) tool, or the CLI:
   kontora result --input-file /absolute/path/result.json TICKET_ID
 Use the actual current ticket ID. Create the JSON payload with a file-writing tool in a unique scratch file outside the repository; stdin is also supported when --input-file is absent.
-The payload has outcome "complete" or "blocked"; summary is required and blocked also requires next_step. Do not supply or override invocation identity.
+Use outcome "complete" for finished work or "blocked" for required intervention. A nonblank summary is required and blocked also requires next_step. Do not supply or override invocation identity.
 Complete means the current stage's assigned work, not the whole ticket. A review stage can be complete while the ticket still needs fixes.
 Fixture work alone is not complete if the assigned stage still requires production foundations or other acceptance evidence.
 Missing or invalid results pause the same stage; a clean runner exit alone cannot advance it. Notes, final prose, questions, and checkpoints are not terminal results.

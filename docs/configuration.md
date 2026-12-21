@@ -1217,6 +1217,7 @@ only succeeds or fails, so a legacy review stage cannot send work back on a
 | Order | List order. `on_success: next` runs the next step. | Starts at `entry` and follows configured edges. Agents require `complete`. The `failed` and `blocked` edges are optional. |
 | A stage succeeds when | The agent exits 0 within the stage timeout. Activated epic children must also submit a `complete` result. | By default, the agent exits 0 and submits a valid `complete` result. An eligible agent can opt into `completion: exit_code`. |
 | Nonzero exit without a provider error | The step's `on_failure`. | After runner checks pass, a valid `complete` result or an allowed exit-code fallback takes `failed` if configured. Otherwise, the visit pauses. A valid `blocked` result takes precedence. |
+| Valid `failed` result | Supervised steps apply `on_failure` even on exit 0. Ordinary steps need a nonzero exit. | After runner checks pass, takes `failed` even on exit 0 or pauses the same visit if the edge is absent. |
 | Valid `blocked` result | Pauses a supervised run. | After runner checks pass, takes `blocked` if configured. Otherwise, pauses the same visit. |
 | Timeout | The step's `on_failure`. | The ticket pauses. |
 | Exit 0 without a result or provider error | Success, except for activated epic children. | The visit pauses by default. `completion: exit_code` can take `complete` after a confirmed normal stop and successful safety checks. |
@@ -1491,7 +1492,7 @@ per nesting level, and ordinary retry does not reset them.
 By default, graph agents require invocation-bound version 2 results, or version 3
 when `wake` is configured, even outside an epic. A valid `complete` result takes
 `complete` on exit zero and uses the `failed` behavior on nonzero exit. If the
-node declares `verdicts`, the result must include one. A completed review can
+node declares `verdicts`, a `complete` result must include one. A completed review can
 report `changes_requested` without counting as a runner failure.
 
 An agent node can opt into `completion: exit_code` if it does not declare
@@ -1505,7 +1506,12 @@ statuses `126` and higher are also inconclusive because they can indicate launch
 failure or a signal. Exit zero alone does not show that the agent finished the
 assigned work.
 
-A submitted report takes precedence over exit-code fallback. After runner
+A submitted report takes precedence over exit-code fallback. For example,
+`{"outcome":"failed","summary":"The migration still fails on an empty database."}`
+requests the `failed` edge. Only graph agents and supervised list steps can
+[report a stage failure](cli.md#report-a-stage-failure). No other fields are allowed.
+
+After runner
 checks pass, a valid `blocked` result follows the `blocked` edge regardless of
 exit code. Without that edge, it pauses the same visit. A `blocked` result
 requires `next_step`. Invalid, unreadable, or previously observed reports

@@ -311,6 +311,24 @@ func TestArchivingAnEpicSticks(t *testing.T) {
 	require.NoError(t, <-errCh)
 }
 
+func TestUploadingAChildReopensPassiveEpicAndBlocksDependent(t *testing.T) {
+	h := newHarness(t)
+	h.writeTicket("epc-a.md", h.epicMD("epc-a", "done", "epc-c1"))
+	h.writeTicket("epc-c1.md", h.epicChildMD("epc-c1", "done", "epc-a", "2026-01-02T00:00:00Z"))
+	h.writeTicket("dep-a.md", h.depTaskMD("dep-a", "todo", "2026-01-03T00:00:00Z", "epc-a"))
+	d := h.newDaemon(h.cfg)
+	require.NoError(t, d.initialScan(h.tasksDir))
+	require.Equal(t, ticket.StatusDone, h.readTask("epc-a.md").Status)
+	require.Equal(t, []string{"dep-a"}, d.queuedIDs())
+
+	child := h.epicChildMD("epc-c2", "open", "epc-a", "2026-01-04T00:00:00Z")
+	info, err := d.UploadTicket([]byte(child))
+	require.NoError(t, err)
+	assert.Equal(t, "open", info.Status)
+	assert.Equal(t, ticket.StatusOpen, h.readTask("epc-a.md").Status)
+	assert.Empty(t, d.queuedIDs())
+}
+
 // An epic's status is a summary of the children it has now, so losing one is a
 // reason to derive it again: the last unfinished child leaving finishes it.
 func TestDeletingAChildDerivesTheEpic(t *testing.T) {

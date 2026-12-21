@@ -12,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
@@ -92,6 +94,46 @@ func TestBoardContinuationAfterWindowChange(t *testing.T) {
 	assert.Equal(t, "b", unicodePage.Tickets[0].ID)
 	q.Windows[0].Continue = unicodePage.Continue
 	assert.Equal(t, "a", query(a, b).Windows[0].Tickets[0].ID)
+}
+
+func TestBoardQueryGraphSelection(t *testing.T) {
+	h := newHarness(t)
+	h.cfg.Pipelines["graph"] = config.PipelineDefinition{Graph: cardProgressGraph()}
+	d := h.newDaemon(h.cfg)
+	for _, tc := range []struct {
+		status ticket.Status
+		want   []string
+	}{
+		{ticket.StatusOpen, []string{"write"}},
+		{ticket.StatusHumanReview, []string{"done", "stop", "write"}},
+	} {
+		t.Run(string(tc.status), func(t *testing.T) {
+			ids := []string{"done", "stop", "write"}
+			for _, id := range ids {
+				d.installTicketLocked(id, &ticketState{ticket: &ticket.Ticket{ID: id, Kontora: true, Status: tc.status,
+					Pipeline: "graph", Stage: id, GraphState: &ticket.GraphState{ExecutionID: "saved"}}})
+			}
+			q := web.BoardQueryRequest{View: "phone-column", Column: string(tc.status), GroupBy: "project", Excluded: ids,
+				Windows: []web.BoardWindow{{Column: ":eligible", Limit: 1}}}
+			var got []string
+			for {
+				require.NoError(t, q.Validate())
+				res := d.QueryBoard(t.Context(), q)
+				require.Equal(t, len(ids), res.Total)
+				assert.Equal(t, len(tc.want), res.Eligible)
+				assert.ElementsMatch(t, tc.want, res.EligibleExcluded)
+				require.Len(t, res.Windows, 1)
+				page := res.Windows[0]
+				require.Len(t, page.Tickets, 1)
+				got = append(got, page.Tickets[0].ID)
+				if page.Continue == "" {
+					break
+				}
+				q.Windows[0].Continue = page.Continue
+			}
+			assert.ElementsMatch(t, tc.want, got)
+		})
+	}
 }
 
 func TestBoardQueryMixedSourcePagingAndInvalidation(t *testing.T) {

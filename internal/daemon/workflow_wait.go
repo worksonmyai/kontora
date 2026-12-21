@@ -89,6 +89,19 @@ func workflowReservation(t *ticket.Ticket) *ticket.WorkflowWait {
 	}
 	return nil
 }
+func (d *Daemon) ownsWorkflowReservation(t *ticket.Ticket) bool {
+	w := workflowReservation(t)
+	return w != nil && d.ownsControlSource(t, w)
+}
+func (d *Daemon) foreignWorkflowContinuation(t *ticket.Ticket) bool {
+	if t.GraphState == nil || !t.GraphState.Continuation {
+		return false
+	}
+	if w := workflowReservation(t); w != nil {
+		return !d.ownsControlSource(t, w)
+	}
+	return d.claimedElsewhere(t)
+}
 func workflowWaitArmed(t *ticket.Ticket, w *ticket.WorkflowWait) bool {
 	return !w.Disarmed && w.Phase != "recovery_required" && (t.GraphState.Wait != nil || t.Status == ticket.StatusTodo)
 }
@@ -321,6 +334,7 @@ func (d *Daemon) patchWorkflowWaitGraphContext(ctx context.Context, snapshot *ti
 		if err := t.SetField("graph_state", t.GraphState); err != nil {
 			return err
 		}
+		st.GuardFile = true
 		if err := repo.Save(st); err != nil {
 			return err
 		}
@@ -333,17 +347,29 @@ func (d *Daemon) patchWorkflowWaitGraphContext(ctx context.Context, snapshot *ti
 	return saved, err
 }
 
+// A sync can replace the ticket during Git inspection despite the board lock.
+func checkWaitFile(repo app.MutationRepository, st *app.StoredTicket) error {
+	current, err := repo.Get(st.Ticket.ID)
+	if err != nil {
+		return err
+	}
+	if current.FilePath != st.FilePath || current.FileDigest != st.FileDigest {
+		return errExecutionChanged
+	}
+	return nil
+}
+
 func (d *Daemon) checkWorkflowWaitSnapshot(cfg *config.Config, snapshot *ticket.Ticket, path string, st *app.StoredTicket) (*config.WorkflowGraph, error) {
 	t := st.Ticket
 	w, before := workflowWait(t), workflowWait(snapshot)
-	if w == nil || before == nil || st.FilePath != path || t.Path != snapshot.Path || t.Branch != snapshot.Branch || t.Pipeline != snapshot.Pipeline || t.HasOwnershipMetadata() || d.claimedElsewhere(t) || t.IsRunning() || t.InvocationID != "" ||
+	if w == nil || before == nil || st.FilePath != path || t.Path != snapshot.Path || t.Branch != snapshot.Branch || t.Pipeline != snapshot.Pipeline || !d.ownsControlSource(t, w) || t.IsRunning() || t.InvocationID != "" ||
 		t.GraphState.ExecutionID != snapshot.GraphState.ExecutionID || t.GraphState.Revision != snapshot.GraphState.Revision || w.ID != before.ID || w.ExecutionID != t.GraphState.ExecutionID || w.NodeID != t.Stage || t.GraphState.Revision == math.MaxUint64 {
 		return nil, errExecutionChanged
 	}
 	if t.GraphState.DefinitionFingerprint != snapshot.GraphState.DefinitionFingerprint {
 		return nil, errExecutionChanged
 	}
-	if workflowControlPending(cfg, t.ID) || (ticket.IsPluginWaitKind(w.Kind) && (t.ClaimedBy != d.instanceName || ticketBase(t) != ticketBase(snapshot))) {
+	if workflowControlPending(cfg, t.ID) || (ticket.IsPluginWaitKind(w.Kind) && ticketBase(t) != ticketBase(snapshot)) {
 		return nil, errExecutionChanged
 	}
 	graph, err := validatedWaitGraph(cfg, t)
@@ -357,12 +383,12 @@ func (d *Daemon) checkWorkflowWaitSnapshot(cfg *config.Config, snapshot *ticket.
 }
 
 func (d *Daemon) enqueueWorkflowContinuation(t *ticket.Ticket) {
-	if t == nil || t.Status != ticket.StatusTodo {
+	if t == nil || t.Status != ticket.StatusTodo || !d.ownsWorkflowReservation(t) {
 		return
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if ts, ok := d.tickets[t.ID]; ok && ts.ticket.GraphState != nil && ts.ticket.GraphState.Continuation {
+	if ts, ok := d.tickets[t.ID]; ok && d.ownsWorkflowReservation(ts.ticket) && ts.ticket.GraphState.Continuation {
 		d.enqueue(ts.ticket)
 	}
 }
@@ -468,19 +494,24 @@ func (d *Daemon) workflowWaitRecoveryPendingLocked(id string) bool {
 }
 
 func (d *Daemon) nextWorkflowWaitLocked(now time.Time, releases workflowReleaseIndex) time.Duration {
-	delay := time.Minute
-	for key, at := range d.workflowWaitRetries {
-		if at.After(now) {
-			delay = min(delay, max(at.Sub(now), 10*time.Millisecond))
-		} else {
-			delete(d.workflowWaitRetries, key)
-		}
-	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	delay := time.Minute
+	for key, at := range d.workflowWaitRetries {
+		if !at.After(now) {
+			delete(d.workflowWaitRetries, key)
+			continue
+		}
+		if ts := d.tickets[key.ticketID]; ts != nil {
+			if w := workflowReservation(ts.ticket); w != nil && !d.ownsControlSource(ts.ticket, w) {
+				continue
+			}
+		}
+		delay = min(delay, max(at.Sub(now), 10*time.Millisecond))
+	}
 	for id, ts := range d.tickets {
 		w := workflowWait(ts.ticket)
-		if w == nil || w.Disarmed || ts.ticket.IsRunning() || w.Phase == "ready" || w.Phase == "recovery_required" || d.workflowWaitRecoveryPendingLocked(id) {
+		if w == nil || !d.ownsControlSource(ts.ticket, w) || w.Disarmed || ts.ticket.IsRunning() || w.Phase == "ready" || w.Phase == "recovery_required" || d.workflowWaitRecoveryPendingLocked(id) {
 			continue
 		}
 		if d.waitDecisionSaved(ts.ticket, ts.filePath, releases) || d.workflowWaitRetries[currentWorkflowWaitKey(ts.ticket)].After(now) {
@@ -488,9 +519,6 @@ func (d *Daemon) nextWorkflowWaitLocked(now time.Time, releases workflowReleaseI
 		}
 		deadline := w.Deadline
 		if ticket.IsPluginWaitKind(w.Kind) {
-			if ts.ticket.HasOwnershipMetadata() || ts.ticket.ClaimedBy != d.instanceName {
-				continue
-			}
 			if p := d.workflowPluginPolls[id]; p != nil && p.callCtx.Err() != nil {
 				deadline = time.Time{}
 			}
@@ -516,7 +544,12 @@ func (d *Daemon) reconcileWorkflowWaits(ctx context.Context) time.Time {
 }
 
 func (d *Daemon) reconcileWorkflowWaitsLocked(ctx context.Context) workflowReleaseIndex {
-	snapshots := d.snapshotWorkflowWaits()
+	snapshots, recoveries := d.snapshotWorkflowWaits()
+	for _, key := range recoveries {
+		if ctx.Err() == nil && !d.workflowWaitRetries[key].After(d.waitNow()) {
+			d.retryWorkflowProbe(ctx, key)
+		}
+	}
 	var releases workflowReleaseIndex
 	for _, ts := range snapshots {
 		if w := workflowWait(ts.ticket); w != nil && (w.Kind == "human" || w.Kind == "deployment") && workflowWaitArmed(ts.ticket, w) {
@@ -539,10 +572,6 @@ func (d *Daemon) reconcileWorkflowWaitsLocked(ctx context.Context) workflowRelea
 		}
 		t, w := ts.ticket, workflowReservation(ts.ticket)
 		if !workflowWaitArmed(t, w) || d.waitDecisionSaved(t, ts.filePath, releases) {
-			continue
-		}
-		plugin := ticket.IsPluginWaitKind(w.Kind)
-		if plugin && (t.HasOwnershipMetadata() || t.ClaimedBy != d.instanceName) {
 			continue
 		}
 		now := d.waitNow()
@@ -633,36 +662,43 @@ func (d *Daemon) workflowPollInFlight(id string, expiring bool) bool {
 	return active != nil || pluginPoll != nil
 }
 
-// snapshotWorkflowWaits cancels probes whose waits are gone or disarmed before
-// collecting the waits eligible for reconciliation.
-func (d *Daemon) snapshotWorkflowWaits() []*ticketState {
+func (d *Daemon) snapshotWorkflowWaits() ([]*ticketState, []workflowWaitKey) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	for id, p := range d.workflowProbes {
+	canPoll := func(id, waitID string) bool {
 		ts := d.tickets[id]
-		if ts == nil || workflowWait(ts.ticket) == nil || workflowWait(ts.ticket).Disarmed {
-			if p.cancel != nil {
-				p.cancel()
-			}
+		if ts == nil {
+			return false
+		}
+		w := workflowWait(ts.ticket)
+		return w != nil && w.ID == waitID && !w.Disarmed && d.ownsControlSource(ts.ticket, w)
+	}
+	for id, p := range d.workflowProbes {
+		if p.cancel != nil && !canPoll(id, p.waitID) {
+			p.cancel()
 		}
 	}
 	for id, p := range d.workflowPluginPolls {
-		ts := d.tickets[id]
-		if ts == nil || ts.ticket.ClaimedBy != d.instanceName {
-			p.cancel()
-			continue
-		}
-		if w := workflowWait(ts.ticket); w == nil || w.Disarmed || w.ID != p.waitID {
+		if !canPoll(id, p.waitID) {
 			p.cancel()
 		}
 	}
 	var snapshots []*ticketState
+	var recoveries []workflowWaitKey
 	for id, ts := range d.tickets {
-		if w := workflowReservation(ts.ticket); w != nil && !ts.ticket.IsRunning() && ts.ticket.InvocationID == "" && !d.workflowWaitRecoveryPendingLocked(id) {
-			snapshots = append(snapshots, &ticketState{ticket: ts.ticket.Clone(), filePath: ts.filePath})
+		t := ts.ticket
+		if !d.ownsWorkflowReservation(t) || t.IsRunning() || t.InvocationID != "" {
+			continue
 		}
+		if d.workflowWaitRecoveryPendingLocked(id) {
+			if w := workflowWait(t); w != nil && w.Kind == "check" && w.Phase != "recovery_required" {
+				recoveries = append(recoveries, currentWorkflowWaitKey(t))
+			}
+			continue
+		}
+		snapshots = append(snapshots, &ticketState{ticket: t.Clone(), filePath: ts.filePath})
 	}
-	return snapshots
+	return snapshots, recoveries
 }
 
 func (d *Daemon) waitDecisionSaved(t *ticket.Ticket, path string, releases workflowReleaseIndex) bool {
@@ -736,8 +772,7 @@ func (d *Daemon) pauseInvalidWorkflowWait(snapshot *ticket.Ticket, path, reason 
 			w.ID != before.ID || t.GraphState.ExecutionID != snapshot.GraphState.ExecutionID || t.GraphState.Revision != snapshot.GraphState.Revision || t.IsRunning() {
 			return errExecutionChanged
 		}
-		if workflowControlPending(d.config(), t.ID) || (ticket.IsPluginWaitKind(w.Kind) &&
-			(t.HasOwnershipMetadata() || t.ClaimedBy != d.instanceName || d.pluginReleasePending(t))) {
+		if !d.ownsControlSource(t, w) || workflowControlPending(d.config(), t.ID) || (ticket.IsPluginWaitKind(w.Kind) && d.pluginReleasePending(t)) {
 			return errExecutionChanged
 		}
 		if err := d.checkWaitHasNoBoardReceipt(t, st.FilePath); err != nil {
@@ -752,6 +787,7 @@ func (d *Daemon) pauseInvalidWorkflowWait(snapshot *ticket.Ticket, path, reason 
 		_ = t.SetField("last_error", reason)
 		_ = t.SetField("status", string(ticket.StatusPaused))
 		d.cancelWorkflowProbeLocked(t.ID)
+		st.GuardFile = true
 		return repo.Save(st)
 	})
 	if err == nil {

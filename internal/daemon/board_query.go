@@ -80,6 +80,7 @@ type boardCandidate struct {
 	info                             web.TicketInfo
 	source, machine, column, project string
 	primary                          *boardRecord
+	graph                            *config.WorkflowGraph
 	board                            map[string]web.TicketInfo // the secondary generation the card came from
 	basename                         string
 	reserved                         bool
@@ -357,36 +358,44 @@ func boardColumnOrder(a, b *boardRow, desktop bool) int {
 		strings.Compare(a.id, b.id), boardIdentityOrder(a, b))
 }
 
-func boardGroup(c *boardCandidate, mode string, today time.Time, loc *time.Location) web.BoardGroup {
-	if mode == "project" {
+func (p *boardPartitions) boardGroup(c *boardCandidate) web.BoardGroup {
+	if p.groupBy == "project" {
 		return web.BoardGroup{Key: "project:" + c.project}
 	}
 	at := boardColumnTime(&c.info)
 	if at == nil || at.UnixMilli() == 0 {
 		return web.BoardGroup{Key: "undated", Order: -1}
 	}
-	for _, edge := range []struct {
-		days int
-		key  string
-	}{{0, "today"}, {-1, "yesterday"}, {-6, "week"}} {
-		start := today.AddDate(0, 0, edge.days)
-		if !at.Before(start) {
-			return web.BoardGroup{Key: edge.key, Order: start.UnixMilli()}
+	for i, key := range [...]string{"today", "yesterday", "week"} {
+		if start := p.dayStarts[i]; !at.Before(start) {
+			return web.BoardGroup{Key: key, Order: start.UnixMilli()}
 		}
 	}
 	if c.column == "done" {
-		local := at.In(loc)
-		start := time.Date(local.Year(), local.Month(), 1, 0, 0, 0, 0, loc).UnixMilli()
+		local := at.In(p.loc)
+		month := time.Date(local.Year(), local.Month(), 1, 0, 0, 0, 0, time.UTC)
+		start := web.LocalDayStart(month, p.loc).UnixMilli()
 		return web.BoardGroup{Key: "month:" + strconv.FormatInt(start, 10), Order: start}
 	}
 	return web.BoardGroup{Key: "older"}
 }
 
-func boardEligible(t *web.TicketInfo) bool {
+func boardEligible(c *boardCandidate) bool {
+	t := &c.info
 	if t.Source != "" || !t.Kontora || !t.CanControl || t.ExecutionActive {
 		return false
 	}
-	return t.Status == "human_review" || t.Status == "open" && t.Kind != string(ticket.KindEpic) && t.ScheduledAt == ""
+	if t.Status == "human_review" {
+		return true
+	}
+	if t.Status != "open" || t.Kind == string(ticket.KindEpic) || t.ScheduledAt != "" {
+		return false
+	}
+	if c.graph != nil {
+		node, _ := c.graph.Node(t.Stage)
+		return node.Type != "end"
+	}
+	return true
 }
 
 func newBoardActivity(running int) web.BoardActivity {
@@ -750,7 +759,8 @@ type boardPartitions struct {
 	columns       map[string][]*boardRow
 	groups        map[string]web.BoardGroup
 	view, groupBy string
-	day, now      time.Time
+	now           time.Time
+	dayStarts     [3]time.Time
 	loc           *time.Location
 	excluded      map[string]bool
 	keepRows      bool
@@ -762,7 +772,11 @@ func newBoardPartitions(q *web.BoardQueryRequest, now time.Time) boardPartitions
 		view: q.View, groupBy: q.GroupBy, now: now, excluded: make(map[string]bool, len(q.Excluded)), keepRows: len(q.Windows) != 0,
 	}
 	if q.GroupBy == "day" {
-		p.day, p.loc, _ = q.LocalDay()
+		p.dayStarts[0], p.loc, _ = q.LocalDay()
+		y, m, d := p.dayStarts[0].Date()
+		date := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+		p.dayStarts[1] = web.LocalDayStart(date.AddDate(0, 0, -1), p.loc)
+		p.dayStarts[2] = web.LocalDayStart(date.AddDate(0, 0, -6), p.loc)
 	}
 	for _, id := range q.Excluded {
 		p.excluded[id] = true
@@ -836,7 +850,7 @@ func (p *boardPartitions) addPhoneProgress(res *web.BoardQueryResponse, c *board
 }
 
 func (p *boardPartitions) assignGroup(c *boardCandidate, row *boardRow) {
-	group := boardGroup(c, p.groupBy, p.day, p.loc)
+	group := p.boardGroup(c)
 	if existing, ok := p.groups[group.Key]; ok {
 		group = existing
 	}
@@ -847,7 +861,7 @@ func (p *boardPartitions) assignGroup(c *boardCandidate, row *boardRow) {
 
 func (p *boardPartitions) addPhoneGroup(res *web.BoardQueryResponse, c *boardCandidate, row *boardRow) {
 	p.assignGroup(c, row)
-	if boardEligible(&c.info) {
+	if boardEligible(c) {
 		if p.keepRows {
 			p.columns[":eligible"] = append(p.columns[":eligible"], row)
 		}

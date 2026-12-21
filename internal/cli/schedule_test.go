@@ -45,6 +45,12 @@ func TestResolveSchedule(t *testing.T) {
 		{name: "a negative duration", after: "-1h", wantErr: "positive duration"},
 		{name: "days", after: "3d", want: "2026-09-04T12:00:00Z"},
 		{name: "weeks", after: "2w", want: "2026-09-15T12:00:00Z"},
+		{name: "half day", after: ".5d", want: "2026-09-02T00:00:00Z"},
+		{name: "half day with leading zero", after: "0.5d", want: "2026-09-02T00:00:00Z"},
+		{name: "half week", after: ".5w", want: "2026-09-05T00:00:00Z"},
+		{name: "half week with leading zero", after: "0.5w", want: "2026-09-05T00:00:00Z"},
+		{name: "composite fractions", after: ".5w.5d30m", want: "2026-09-05T12:30:00Z"},
+		{name: "malformed fraction", after: "1..5d", wantErr: "--after takes a duration"},
 		{name: "a local wall time is read in the local zone", at: localAt(2026, 9, 2, 9, 0), want: localWant(2026, 9, 2, 9, 0)},
 		{name: "a date with no time is refused", at: "2026-09-02", wantErr: "local time"},
 	}

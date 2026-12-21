@@ -279,11 +279,45 @@ func (q BoardQueryRequest) LocalDay() (time.Time, *time.Location, error) {
 	if err != nil {
 		return time.Time{}, nil, fmt.Errorf("invalid time_zone")
 	}
-	day, err := time.ParseInLocation(time.DateOnly, q.Day, location)
-	if err != nil || day.Format(time.DateOnly) != q.Day {
+	date, err := time.Parse(time.DateOnly, q.Day)
+	if err != nil {
+		return time.Time{}, nil, fmt.Errorf("invalid local day")
+	}
+	day := LocalDayStart(date, location)
+	if day.Format(time.DateOnly) != q.Day {
 		return time.Time{}, nil, fmt.Errorf("invalid local day")
 	}
 	return day, location, nil
+}
+
+// LocalDayStart takes a calendar date at midnight UTC and finds the first
+// instant in loc on or after that date. Local midnight can repeat or not exist.
+func LocalDayStart(midnight time.Time, loc *time.Location) time.Time {
+	// All IANA UTC offsets are smaller than one day. Within each zone
+	// interval, local time is just the instant plus its offset.
+	for at := midnight.Add(-24 * time.Hour).In(loc); ; {
+		_, offset := at.Zone()
+		candidate := midnight.Add(-time.Duration(offset) * time.Second).In(loc)
+		if candidate.Before(at) {
+			candidate = at
+		}
+		next := ZoneEnd(at)
+		if next.IsZero() || candidate.Before(next) {
+			return candidate
+		}
+		at = next
+	}
+}
+
+// Go's POSIX timezone rules may return a synthetic year end from ZoneBounds.
+// On the last day of a leap year it can be at or before at, so advance to the
+// actual UTC year boundary rather than getting stuck on that synthetic bound.
+func ZoneEnd(at time.Time) time.Time {
+	_, end := at.ZoneBounds()
+	if !end.IsZero() && !end.After(at) {
+		return time.Date(at.UTC().Year()+1, time.January, 1, 0, 0, 0, 0, time.UTC).In(at.Location())
+	}
+	return end
 }
 
 func (q BoardQueryRequest) pageKey(w BoardWindow) [sha256.Size]byte {

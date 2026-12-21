@@ -193,6 +193,12 @@ func TestWorkflowDeliveryOutputsLifecycle(t *testing.T) {
 }
 
 func TestWorkflowDeliveryOutputsLifecycleDeploymentWait(t *testing.T) {
+	for _, mode := range []string{"attached", "detached", "replay detached"} {
+		t.Run(mode, func(t *testing.T) { testDeploymentOutput(t, mode) })
+	}
+}
+
+func testDeploymentOutput(t *testing.T, mode string) {
 	const id = "tst-deployment-output"
 	const environment = "production"
 	h := newHarness(t)
@@ -206,6 +212,17 @@ func TestWorkflowDeliveryOutputsLifecycleDeploymentWait(t *testing.T) {
 			{From: config.WorkflowPort{Node: "await-deployment", Port: "released"}, To: "end"},
 		},
 	}}
+	if mode == "detached" {
+		// Both outcomes and both loop ports reach the same destination. Retry
+		// must check which route this invocation actually took.
+		graph := h.cfg.Pipelines["deployment"].Graph
+		graph.Nodes = append(graph.Nodes, config.WorkflowNode{ID: "budget", Type: "loop", Max: 1})
+		graph.Edges[0].To = "budget"
+		graph.Edges = append(graph.Edges,
+			conditionTestEdge("report", "failed", "budget"),
+			conditionTestEdge("budget", "repeat", "await-deployment"),
+			conditionTestEdge("budget", "exhausted", "await-deployment"))
+	}
 	deployment := runoutput.Deployment{
 		Environment: environment,
 		SHA:         eventTestGit(t, h.repoDir, "rev-parse", "HEAD"),
@@ -214,15 +231,37 @@ func TestWorkflowDeliveryOutputsLifecycleDeploymentWait(t *testing.T) {
 	outputs := &runoutput.Outputs{Deployments: []runoutput.Deployment{deployment}}
 	clock := newWorkflowWaitTestClock()
 	cfg := loadWorkflowTestConfig(t, h.cfg)
-	d := h.newDaemon(cfg, WithWorkflowWaitClock(clock), WithRunner(func(_ context.Context, p RunnerParams) (process.Result, error) {
+	path := h.writeTicket(id+".md", h.taskMD(id, "todo", "deployment"))
+	var checkout string
+	runner := WithRunner(func(_ context.Context, p RunnerParams) (process.Result, error) {
+		require.Empty(t, checkout, "Retry must not repeat the completed stage")
+		checkout = p.Dir
+		if mode != "attached" {
+			eventTestGit(t, checkout, "checkout", "--detach")
+		}
+		if mode == "replay detached" {
+			require.NoError(t, os.Chmod(path, 0o444))
+			t.Cleanup(func() { require.NoError(t, os.Chmod(path, 0o644)) })
+		}
 		return workflowWaitTestResult(clock, 0), publishWorkflowWaitTestResult(p, session.Result{
 			Outcome: "complete", Summary: "Reported a deployment", Outputs: outputs,
 		})
-	}))
-	h.writeTicket(id+".md", h.taskMD(id, "todo", "deployment"))
+	})
+	d := h.newDaemon(cfg, WithWorkflowWaitClock(clock), runner)
 	require.NoError(t, d.initialScan(h.tasksDir))
 	d.runTicket(t.Context(), id)
 
+	if mode == "replay detached" {
+		journal, err := loadExecution(cfg, id)
+		require.NoError(t, err)
+		require.Equal(t, "transition", journal.Phase)
+		require.Nil(t, journal.Transition.GraphState.Wait)
+		require.NotNil(t, journal.Transition.GraphState.PendingDeployment)
+		require.Equal(t, outputs, journal.Transition.History.Outputs)
+		require.NoError(t, os.Chmod(path, 0o644))
+		d = h.newDaemon(cfg, WithWorkflowWaitClock(clock), runner)
+		require.NoError(t, d.initialScan(h.tasksDir))
+	}
 	parked := h.readTask(id + ".md")
 	require.Len(t, parked.History, 1)
 	require.Equal(t, "report", parked.History[0].Stage)
@@ -231,6 +270,44 @@ func TestWorkflowDeliveryOutputsLifecycleDeploymentWait(t *testing.T) {
 	require.Equal(t, ticket.StatusPaused, parked.Status)
 	require.Equal(t, "await-deployment", parked.Stage)
 	require.NotNil(t, parked.GraphState)
+	if mode != "attached" {
+		require.Empty(t, parked.InvocationID)
+		require.Contains(t, parked.LastError, "deployment wait requires an existing worktree")
+		require.Nil(t, parked.GraphState.Wait)
+		require.NotNil(t, parked.GraphState.PendingDeployment)
+		require.Equal(t, parked.History[0].InvocationID, parked.GraphState.PendingDeployment.InvocationID)
+		require.NoFileExists(t, executionPath(cfg, id))
+		d = h.newDaemon(cfg, WithWorkflowWaitClock(clock), runner)
+		require.NoError(t, d.initialScan(h.tasksDir))
+		d.reconcileWorkflowWaits(t.Context())
+		require.ErrorIs(t, d.RetryTicket(id), web.ErrInvalidState)
+		if mode == "detached" {
+			t.Run("same branch in another worktree", func(t *testing.T) {
+				other := filepath.Join(t.TempDir(), "other")
+				eventTestGit(t, h.repoDir, "worktree", "add", other, parked.Branch)
+				t.Cleanup(func() { eventTestGit(t, h.repoDir, "worktree", "remove", other) })
+				require.ErrorIs(t, d.RetryTicket(id), web.ErrInvalidState)
+				require.Equal(t, parked, h.readTask(id+".md"))
+			})
+		}
+		eventTestGit(t, checkout, "checkout", parked.Branch)
+		if mode == "detached" {
+			checkDeploymentRetryRefusals(t, d, path, parked)
+			checkDeploymentReentry(t, h, cfg, path, parked)
+		}
+		require.ErrorIs(t, d.MoveTicket(id, "todo"), web.ErrInvalidState)
+		require.Equal(t, parked, h.readTask(id+".md"))
+		require.NoError(t, d.RetryTicket(id))
+		retried := h.readTask(id + ".md")
+		require.Empty(t, retried.LastError)
+		require.Equal(t, ticket.StatusPaused, retried.Status)
+		require.Equal(t, parked.History, retried.History)
+		require.Equal(t, parked.GraphState.Transitions, retried.GraphState.Transitions)
+		require.Equal(t, parked.GraphState.Revision+1, retried.GraphState.Revision)
+		require.Empty(t, d.queuedIDs())
+		parked = retried
+	}
+	require.Nil(t, parked.GraphState.PendingDeployment)
 	wait := parked.GraphState.Wait
 	require.NotNil(t, wait)
 	require.Equal(t, "deployment", wait.Kind)
@@ -239,7 +316,13 @@ func TestWorkflowDeliveryOutputsLifecycleDeploymentWait(t *testing.T) {
 	require.Equal(t, deployment.SHA, wait.RequiredCommit)
 	require.Nil(t, wait.Receipt)
 	require.Empty(t, parked.GraphState.WaitHistory)
-	require.Len(t, parked.GraphState.Transitions, 1, "the report took only its normal complete edge")
+	if mode == "detached" {
+		require.Len(t, parked.GraphState.Transitions, 2)
+		require.Equal(t, "repeat", parked.GraphState.Transitions[1].Port)
+		require.Equal(t, 1, parked.GraphState.LoopCounts["budget"])
+	} else {
+		require.Len(t, parked.GraphState.Transitions, 1)
+	}
 	require.Equal(t, "complete", parked.GraphState.Transitions[0].Port)
 
 	d.reconcileWorkflowEvents()

@@ -568,6 +568,7 @@ func (d *Daemon) createTicketFile(t *ticket.Ticket, path string) (web.TicketInfo
 		if err != nil {
 			return err
 		}
+		d.rederiveParentEpicLocked(t, epicPluginChange{})
 		info = d.buildTicketInfo(d.config(), ts, false)
 		d.broadcastTicketUpdate(t.ID)
 		d.signalSchedule()

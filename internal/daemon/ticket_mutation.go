@@ -386,7 +386,10 @@ func (r *daemonMutationRepository) attribution(before, after *ticket.Ticket) tic
 	if exit, ok := r.ctx.Value(simpleStageExitKey{}).(simpleStageExit); ok {
 		write.simpleExit = &exit
 	}
-	if len(write.triggerChain) == 0 && (r.origin == notify.OriginDaemon || r.origin == notify.OriginObserved) {
+	if r.ctx.Value(schedulePromotionKey{}) != nil {
+		// Even an empty schedule chain supersedes the cached run's ancestry.
+		write.triggerChain = before.ScheduleTriggerChain()
+	} else if len(write.triggerChain) == 0 && (r.origin == notify.OriginDaemon || r.origin == notify.OriginObserved) {
 		if prior := r.d.tickets[after.ID]; prior != nil {
 			write.triggerChain = prior.triggerChain
 		} else if continuesTicketRun(before) {

@@ -45,19 +45,11 @@ type scheduleBackoff struct {
 }
 
 // ScheduleTicket sets or clears a ticket's pickup time.
-//
-// The whole read-modify-write holds d.mu, for the reason SetStage does: a
-// scheduler pickup takes the same lock to claim a ticket, and a write built on
-// a ticket parsed before the claim would put back the status, started_at and
-// claimed_by the claim wrote.
 func (d *Daemon) ScheduleTicket(id string, req web.ScheduleTicketRequest) error {
 	return d.scheduleTicket(context.Background(), id, req)
 }
 
 func (d *Daemon) scheduleTicket(ctx context.Context, id string, req web.ScheduleTicketRequest) error {
-	if err := d.ordinaryMutationAllowedContext(ctx, id); err != nil {
-		return err
-	}
 	var at time.Time
 	if !req.Clear {
 		parsed, err := ticket.ParseSchedule(req.ScheduledAt)
@@ -69,61 +61,34 @@ func (d *Daemon) scheduleTicket(ctx context.Context, id string, req web.Schedule
 		}
 		at = parsed
 	}
-	if ctx.Value(pluginTicketWriteKey{}) != nil {
-		return d.schedulePluginTicket(ctx, id, req.Clear, at)
-	}
-
-	if err := lockWithContext(ctx, &d.mu); err != nil {
-		return err
-	}
-	defer d.mu.Unlock()
-
-	ts, ok := d.tickets[id]
-	if !ok {
-		return web.ErrTicketNotFound
-	}
-	// Only setting a schedule is refused by status. Clearing one has to work
-	// wherever a stale timestamp can end up, or the only way out of it is the
-	// hand edit the docs tell people not to make.
-	refuse := d.scheduleSetRefusalLocked
-	if req.Clear {
-		refuse = d.scheduleWriteRefusalLocked
-	}
-	if err := refuse(id, ts.ticket); err != nil {
-		return err
-	}
-	filePath := ts.filePath
-
-	// Read from disk rather than from the cache: the file is the state a pickup
-	// would act on, and the watcher is debounced, so the cache can lag an edit.
-	t2, err := ticket.ParseFile(filePath)
-	if err != nil {
-		return err
-	}
-	if err := refuse(id, t2); err != nil {
-		return err
-	}
-
-	chain := botTriggerChain(ctx)
-	if err := applyTicketSchedule(t2, req.Clear, at, chain); err != nil {
-		return err
-	}
-
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := d.writeAttributedTicketLocked(t2, filePath, notify.OriginRequest, ticketWrite{triggerChain: chain}); err != nil {
-		return err
-	}
-	// After the write, not before: a failed write would otherwise leave a todo
-	// ticket out of the queue with nothing left to put it back.
-	if !req.Clear {
-		d.removeQueuedLocked(id)
-	}
-	delete(d.scheduleRetry, id)
-	d.reconcileScheduleWriteLocked(id, t2, filePath, chain)
-	d.signalSchedule()
-	return nil
+	err := d.withTicketMutationContext(ctx, func(repo app.MutationRepository) error {
+		st, err := repo.Get(id)
+		if err != nil {
+			return err
+		}
+		refuse := d.scheduleSetRefusalLocked
+		if req.Clear {
+			refuse = d.scheduleWriteRefusalLocked
+		}
+		if err := refuse(id, st.Ticket); err != nil {
+			return err
+		}
+		if err := applyTicketSchedule(st.Ticket, req.Clear, at, botTriggerChain(ctx)); err != nil {
+			return err
+		}
+		st.GuardFile = true
+		if err := repo.Save(st); err != nil {
+			return err
+		}
+		if !req.Clear {
+			d.removeQueuedLocked(id)
+		}
+		delete(d.scheduleRetry, id)
+		d.signalSchedule()
+		d.broadcastTicketUpdate(id)
+		return nil
+	})
+	return mapAppError(err)
 }
 
 func applyTicketSchedule(t *ticket.Ticket, cancelSchedule bool, at time.Time, chain []string) error {
@@ -143,20 +108,6 @@ func applyTicketSchedule(t *ticket.Ticket, cancelSchedule bool, at time.Time, ch
 		}
 	}
 	return nil
-}
-
-// reconcileScheduleWriteLocked adopts the committed ticket and attributes its
-// parent's derived status to the same action before dropping the chain.
-func (d *Daemon) reconcileScheduleWriteLocked(id string, t *ticket.Ticket, path string, chain []string) {
-	next := &ticketState{ticket: t, filePath: path, modTime: d.tickets[id].modTime}
-	if t.Status == ticket.StatusTodo {
-		next.triggerChain = chain
-	}
-	d.replaceTicketStateLocked(id, next)
-	d.reconcileDependenciesLocked(id)
-	d.rederiveParentEpicLocked(t, epicPluginChange{triggerChain: chain})
-	d.signalWorkflowWait()
-	d.broadcastTicketUpdate(id)
 }
 
 // scheduleWriteRefusalLocked reports why the daemon cannot write a ticket's
@@ -256,7 +207,7 @@ func (d *Daemon) scheduleLoop(ctx context.Context) {
 	defer timer.Stop()
 
 	for {
-		d.promoteDueSchedules(time.Now())
+		d.promoteDueSchedulesContext(ctx, time.Now())
 		timer.Reset(d.nextScheduleWait(time.Now()))
 		select {
 		case <-ctx.Done():
@@ -327,8 +278,13 @@ func (d *Daemon) pendingScheduleLocked(id string, t *ticket.Ticket) (time.Time, 
 
 // promoteDueSchedules moves every ticket whose deadline has passed to todo.
 func (d *Daemon) promoteDueSchedules(now time.Time) {
+	d.promoteDueSchedulesContext(context.Background(), now)
+}
+
+type schedulePromotionKey struct{}
+
+func (d *Daemon) promoteDueSchedulesContext(ctx context.Context, now time.Time) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 
 	var due []string
 	for id, ts := range d.tickets {
@@ -343,11 +299,34 @@ func (d *Daemon) promoteDueSchedules(now time.Time) {
 			delete(d.scheduleRetry, id)
 		}
 	}
+	d.mu.Unlock()
+	if len(due) == 0 {
+		return
+	}
 	// Map order is random; promoting in id order gives two tickets due in the
 	// same pass a stable queue order.
 	slices.Sort(due)
-	for _, id := range due {
-		d.promoteScheduledLocked(id, now)
+	ctx = context.WithValue(ctx, schedulePromotionKey{}, true)
+	err := d.withTicketMutationScope(ctx, notify.OriginDaemon, func(repo app.MutationRepository) error {
+		for _, id := range due {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			d.promoteScheduledLocked(repo, id, now)
+		}
+		return nil
+	})
+	if err != nil && ctx.Err() == nil {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		for _, id := range due {
+			if ts := d.tickets[id]; ts != nil {
+				if at, ok := d.pendingScheduleLocked(id, ts.ticket); ok && !at.After(now) {
+					d.ticketLog(id).Error("scheduled pickup: board admission failed", "err", err)
+					d.backOffScheduleLocked(id, now)
+				}
+			}
+		}
 	}
 }
 
@@ -355,7 +334,7 @@ func (d *Daemon) promoteDueSchedules(now time.Time) {
 // save, then hands the ticket to the ordinary reconciliation. It does not
 // enqueue: auto_pick_up and the dependency graph decide that, exactly as they
 // do for a ticket a person moved to todo. Must be called with d.mu held.
-func (d *Daemon) promoteScheduledLocked(id string, now time.Time) {
+func (d *Daemon) promoteScheduledLocked(repo app.MutationRepository, id string, now time.Time) {
 	ts, ok := d.tickets[id]
 	if !ok {
 		return
@@ -365,12 +344,13 @@ func (d *Daemon) promoteScheduledLocked(id string, now time.Time) {
 	// The cached ticket said it was due; the file is what a pickup would act on,
 	// and the watcher is debounced, so every condition is asked again of a fresh
 	// read.
-	t2, err := ticket.ParseFile(ts.filePath)
+	st, err := repo.Get(id)
 	if err != nil {
 		log.Error("scheduled pickup: re-reading ticket failed", "err", err)
 		d.backOffScheduleLocked(id, now)
 		return
 	}
+	t2 := st.Ticket
 	at, ok := d.pendingScheduleLocked(id, t2)
 	if !ok || at.After(now) {
 		// The cache said due and the file disagrees. Adopt the file, so the next
@@ -386,14 +366,15 @@ func (d *Daemon) promoteScheduledLocked(id string, now time.Time) {
 		d.backOffScheduleLocked(id, now)
 		return
 	}
-	chain := t2.ScheduleTriggerChain()
 	if err := t2.ClearSchedule(); err != nil {
 		log.Error("scheduled pickup: clearing the schedule failed", "err", err)
 		d.backOffScheduleLocked(id, now)
 		return
 	}
-	if err := d.writeAttributedTicketLocked(t2, ts.filePath, notify.OriginDaemon, ticketWrite{triggerChain: chain}); err != nil {
-		// The schedule is still on disk, so a later pass tries again.
+	// A sync can replace the ticket despite the board lock. Retry from disk
+	// rather than promote a new schedule using the old deadline.
+	st.GuardFile = true
+	if err := repo.Save(st); err != nil {
 		log.Error("scheduled pickup: write failed", "err", err)
 		d.backOffScheduleLocked(id, now)
 		return
@@ -401,8 +382,7 @@ func (d *Daemon) promoteScheduledLocked(id string, now time.Time) {
 	delete(d.scheduleRetry, id)
 
 	log.Info("scheduled pickup", "due", ticket.FormatSchedule(at), "pipeline", t2.Pipeline, "stage", t2.Stage)
-	// Reconciliation queues the ticket when auto_pick_up is on and nothing blocks it.
-	d.reconcileScheduleWriteLocked(id, t2, ts.filePath, chain)
+	d.broadcastTicketUpdate(id)
 }
 
 // backOffScheduleLocked pushes a ticket whose promotion failed out to a later

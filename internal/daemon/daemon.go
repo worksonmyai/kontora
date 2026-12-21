@@ -1745,6 +1745,10 @@ func (d *Daemon) reconcileTicketReadinessLocked(id string) {
 		return
 	}
 	t := ts.ticket
+	if d.foreignWorkflowContinuation(t) {
+		d.removeQueuedLocked(id)
+		return
+	}
 	if len(d.blockersLocked(t)) == 0 {
 		if t.GraphState != nil && t.GraphState.Continuation {
 			d.enqueue(t)
@@ -1793,7 +1797,7 @@ func (d *Daemon) enqueueLocked(t *ticket.Ticket, explicit bool) {
 }
 
 func (d *Daemon) enqueueReadyLocked(t *ticket.Ticket, explicit bool) {
-	if t == nil || !t.Kontora || d.checkTransferAdmissionLocked(t.ID) != nil || t.HasOwnershipMetadata() || ticket.CheckBoardControl(expandTilde(d.config().TicketsDir)) != nil {
+	if t == nil || !t.Kontora || d.checkTransferAdmissionLocked(t.ID) != nil || t.HasOwnershipMetadata() || d.foreignWorkflowContinuation(t) || ticket.CheckBoardControl(expandTilde(d.config().TicketsDir)) != nil {
 		return
 	}
 	// Passive epic statuses summarize children, not an execution request.
@@ -1842,6 +1846,10 @@ func (d *Daemon) claimableLocked(ticketID string, log *slog.Logger) (*ticketStat
 	return d.claimablePickupLocked(ticketID, log, true)
 }
 
+func (d *Daemon) pickupEligible(t *ticket.Ticket) bool {
+	return t.Kontora && t.Status == ticket.StatusTodo && !t.IsPassiveEpic() && !t.HasOwnershipMetadata() && !d.foreignWorkflowContinuation(t)
+}
+
 func (d *Daemon) claimablePickupLocked(ticketID string, log *slog.Logger, explicit bool) (*ticketState, bool) {
 	if d.launchBlocksPickup(ticketID) {
 		return nil, false
@@ -1854,14 +1862,7 @@ func (d *Daemon) claimablePickupLocked(ticketID string, log *slog.Logger, explic
 		return nil, false
 	}
 
-	if d.checkTransferAdmissionLocked(ticketID) != nil || ts.ticket.HasOwnershipMetadata() || ticket.CheckBoardControl(expandTilde(d.config().TicketsDir)) != nil {
-		return nil, false
-	}
-	// The ticket must still be managed by Kontora and in a state to process.
-	if !ts.ticket.Kontora || ts.ticket.Status != ticket.StatusTodo {
-		return nil, false
-	}
-	if ts.ticket.IsPassiveEpic() {
+	if d.checkTransferAdmissionLocked(ticketID) != nil || !d.pickupEligible(ts.ticket) || ticket.CheckBoardControl(expandTilde(d.config().TicketsDir)) != nil {
 		return nil, false
 	}
 

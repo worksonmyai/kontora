@@ -175,6 +175,9 @@ func ValidateWorkflowReentry(cfg *config.Config, t *ticket.Ticket) error {
 		return nil
 	}
 	state := t.GraphState
+	if state.PendingDeployment != nil {
+		return fmt.Errorf("%w: deployment wait registration requires Retry with the daemon running", ErrInvalidState)
+	}
 	if (state.Version != 1 && state.Version != 2) || state.ExecutionID == "" || state.DefinitionFingerprint == "" {
 		return fmt.Errorf("%w: invalid graph execution identity", ErrInvalidState)
 	}
@@ -242,6 +245,13 @@ func PauseWorkflowWait(t *ticket.Ticket) (bool, error) {
 		return false, nil
 	}
 	state := t.GraphState.Clone()
+	if state.PendingDeployment != nil {
+		// No wait has been armed. Keep the revision of the completed run.
+		if t.Status == ticket.StatusPaused {
+			return true, fmt.Errorf("%w: deployment wait registration is already paused", ErrInvalidState)
+		}
+		return true, nil
+	}
 	if state.Revision == math.MaxUint64 {
 		return true, fmt.Errorf("%w: graph revision overflow", ErrInvalidState)
 	}

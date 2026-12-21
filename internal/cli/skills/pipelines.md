@@ -723,7 +723,18 @@ Omitted or zero timeout has no deadline or timeout edge. Negative values are inv
 Human waits cannot set `environment`; deployment waits require it.
 Use Go durations (`168h`, not `7d`). Declared waits create no executable visit or agent history row.
 Release or timeout preserves the preceding executable result for conditions.
-Registration uses no execution slot. Deployment entry requires an existing worktree and freezes its HEAD commit and repository identity.
+Registration uses no execution slot. A deployment wait requires an existing
+worktree. The daemon records its repository identity and `HEAD` commit at registration.
+
+A detached `HEAD` can prevent Kontora from registering a deployment wait after
+an agent stage completes. If registration fails, the ticket pauses at the deployment
+node. Kontora saves the cause in `last_error` and keeps the completed run and its
+outputs in `history`. It records no wait or required commit.
+
+Restore the expected branch in the ticket's worktree, then send `kontora retry ID`
+to the running daemon. The daemon verifies the checkout and registers the wait for
+its `HEAD` commit without rerunning the agent. Neither offline retry nor
+`kontora move ID todo` can register the wait.
 
 Idle waits consume no slot. Agent-requested shell probes run `/bin/sh -c` in the retained worktree,
 sharing ordinary worker capacity without an LLM call:

@@ -438,6 +438,50 @@ func TestBoardQueryTodayFlagsMatchTicketLookup(t *testing.T) {
 	assert.NotContains(t, d.QueryBoard(t.Context(), web.BoardQueryRequest{View: "desktop"}).Facets["is"], "failed-today")
 }
 
+func TestBoardQueryLocalDayGroups(t *testing.T) {
+	for _, tc := range []struct {
+		zone, date, start, next string
+	}{
+		{"America/Santiago", "2026-09-06", "2026-09-06T01:00:00-03:00", "2026-09-07T00:00:00-03:00"},
+		{"America/Havana", "2025-11-02", "2025-11-02T00:00:00-04:00", "2025-11-03T00:00:00-05:00"},
+	} {
+		t.Run(tc.zone, func(t *testing.T) {
+			start, err := time.Parse(time.RFC3339, tc.start)
+			require.NoError(t, err)
+			next, err := time.Parse(time.RFC3339, tc.next)
+			require.NoError(t, err)
+			d := &Daemon{tickets: map[string]*ticketState{}}
+			d.cfg.Store(&config.Config{})
+			for id, at := range map[string]time.Time{
+				"before": start.Add(-time.Millisecond), "start": start, "last": next.Add(-time.Millisecond), "next": next,
+			} {
+				d.installTicketLocked(id, &ticketState{ticket: &ticket.Ticket{ID: id, Kontora: true, Status: ticket.StatusDone, Created: &at}})
+			}
+			q := web.BoardQueryRequest{View: "phone-column", Column: "done", GroupBy: "day", TimeZone: tc.zone, Day: tc.date,
+				Windows: []web.BoardWindow{{Column: "done", Limit: 10}}}
+			for _, offset := range []int{0, 1, 6} {
+				q.Day = start.AddDate(0, 0, offset).Format(time.DateOnly)
+				require.NoError(t, q.Validate())
+				res := d.QueryBoard(t.Context(), q)
+				require.Len(t, res.Windows, 1)
+				page := res.Windows[0]
+				require.Len(t, page.TicketGroups, 4)
+				groups := make(map[string]string)
+				for i, row := range page.Tickets {
+					groups[row.ID] = page.TicketGroups[i]
+				}
+				key := map[int]string{0: "today", 1: "yesterday", 6: "week"}[offset]
+				assert.Equal(t, key, groups["start"])
+				assert.Equal(t, key, groups["last"])
+				assert.NotEqual(t, key, groups["before"])
+				if offset == 1 {
+					assert.Equal(t, "today", groups["next"])
+				}
+			}
+		})
+	}
+}
+
 func TestBoardQueryTodayDayEdges(t *testing.T) {
 	loc, err := time.LoadLocation("America/New_York")
 	require.NoError(t, err)

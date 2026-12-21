@@ -53,7 +53,7 @@ func (d *Daemon) reconcileWorkflowDeployment(ctx context.Context, path string, c
 		}
 		for _, st := range stored {
 			w := workflowWait(st.Ticket)
-			if w == nil || w.Kind != "deployment" || w.Phase != "pending" || w.Disarmed ||
+			if w == nil || w.Kind != "deployment" || w.Phase != "pending" || w.Disarmed || !d.ownsControlSource(st.Ticket, w) ||
 				w.Repository != event.Receipt.Repository || w.Environment != event.Receipt.Environment || workflowEventHasApplication(event, st.Ticket, st.FilePath) {
 				continue
 			}
@@ -108,13 +108,17 @@ func (d *Daemon) acceptDeploymentApplication(path string, receipt *ticket.Workfl
 			return err
 		}
 		t, before := st.Ticket, snapshot.Ticket
-		if st.FilePath != snapshot.FilePath || t.Path != before.Path || t.Branch != before.Branch ||
+		w := workflowWait(t)
+		if w == nil || !d.ownsControlSource(t, w) || st.FilePath != snapshot.FilePath || t.Path != before.Path || t.Branch != before.Branch ||
 			t.Pipeline != before.Pipeline || t.Stage != before.Stage || !reflect.DeepEqual(t.GraphState, before.GraphState) ||
 			workflowEventHasApplication(event, t, st.FilePath) {
 			return errExecutionChanged
 		}
 		application, err = d.releaseApplication(t, st.FilePath, receipt, "")
 		if err != nil {
+			return err
+		}
+		if err := checkWaitFile(repo, st); err != nil {
 			return err
 		}
 		event.Applications = append(event.Applications, application)

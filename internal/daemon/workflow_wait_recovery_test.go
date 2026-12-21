@@ -13,9 +13,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/ticket/app"
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
@@ -165,8 +167,8 @@ func TestWorkflowWaitFrozenSuspensionRecovery(t *testing.T) {
 
 func TestWorkflowWaitProbeResultJournalRecovery(t *testing.T) {
 	for _, exit := range []int{0, 1} {
-		for _, alreadyCommitted := range []bool{false, true} {
-			t.Run(fmt.Sprintf("exit-%d/ticket-committed-%t", exit, alreadyCommitted), func(t *testing.T) {
+		for _, recovery := range []string{"restart", "already committed", "live"} {
+			t.Run(fmt.Sprintf("exit-%d/%s", exit, recovery), func(t *testing.T) {
 				h, first, clock, path := newWorkflowWaitTestFixture(t, "check")
 				t.Cleanup(func() { require.NoError(t, os.Chmod(path, 0o644)) })
 				before := h.readTask("tst-wait.md")
@@ -179,6 +181,7 @@ func TestWorkflowWaitProbeResultJournalRecovery(t *testing.T) {
 					}
 					return workflowWaitTestResult(clock, exit), os.Chmod(path, 0o444)
 				}
+				first.sem.used++ // The dispatcher normally reserves this slot.
 				require.False(t, first.runWorkflowProbe(context.Background(), &workflowProbeJob{snapshot: before, path: path}), "ticket-write failure retains the completed probe until journal replay")
 				journal := readWorkflowWaitTestProbeJournal(t, h)
 				require.Equal(t, "result", journal.Phase)
@@ -189,7 +192,7 @@ func TestWorkflowWaitProbeResultJournalRecovery(t *testing.T) {
 				require.Equal(t, 1, frozen.Wait.PollCount)
 				require.Equal(t, "saved probe evidence ✓", frozen.Wait.Output)
 				require.NoError(t, os.Chmod(path, 0o644))
-				if alreadyCommitted {
+				if recovery == "already committed" {
 					committed := h.readTask("tst-wait.md")
 					require.NoError(t, committed.SetField("graph_state", frozen.Clone()))
 					require.NoError(t, committed.SetField("status", string(journal.Status)))
@@ -197,12 +200,17 @@ func TestWorkflowWaitProbeResultJournalRecovery(t *testing.T) {
 					saveWorkflowWaitTestTicket(t, path, committed)
 				}
 				clock.Advance(time.Minute)
-				second := h.newDaemon(h.cfg, WithWorkflowWaitClock(clock), WithRunner(func(context.Context, RunnerParams) (process.Result, error) {
-					calls.Add(1)
-					return workflowWaitTestResult(clock, 0), fmt.Errorf("journal recovery repeated a completed probe")
-				}))
-				require.NoError(t, second.initialScan(h.tasksDir))
-				second.recoverWorkflowProbes()
+				second := first
+				if recovery == "live" {
+					second.reconcileWorkflowWaits(t.Context())
+				} else {
+					second = h.newDaemon(h.cfg, WithWorkflowWaitClock(clock), WithRunner(func(context.Context, RunnerParams) (process.Result, error) {
+						calls.Add(1)
+						return workflowWaitTestResult(clock, 0), fmt.Errorf("journal recovery repeated a completed probe")
+					}))
+					require.NoError(t, second.initialScan(h.tasksDir))
+					second.recoverWorkflowProbes()
+				}
 				got := h.readTask("tst-wait.md")
 				require.Equal(t, frozen, got.GraphState)
 				require.Equal(t, journal.Status, got.Status)
@@ -226,6 +234,132 @@ func TestWorkflowWaitProbeResultJournalRecovery(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestWorkflowWaitProbeInitialSaveFailure(t *testing.T) {
+	h, d, clock, path := newWorkflowWaitTestFixture(t, "check")
+	before := h.readTask("tst-wait.md")
+	d.runner = func(context.Context, RunnerParams) (process.Result, error) {
+		t.Fatal("probe launched before saving its poll")
+		return process.Result{}, nil
+	}
+	require.NoError(t, os.Chmod(path, 0o444))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(path, 0o644)) })
+	require.True(t, d.runWorkflowProbe(t.Context(), &workflowProbeJob{snapshot: before, path: path}))
+	require.NoFileExists(t, workflowProbePath(h.cfg, before.ID))
+	require.Equal(t, before.GraphState, h.readTask("tst-wait.md").GraphState)
+	require.NoError(t, os.Chmod(path, 0o644))
+	next := d.reconcileWorkflowWaits(t.Context())
+	require.Empty(t, d.workflowProbeJobs)
+	clock.Advance(next.Sub(clock.Now()))
+	d.reconcileWorkflowWaits(t.Context())
+	require.Len(t, d.workflowProbeJobs, 1)
+
+	restarted := h.newDaemon(h.cfg, WithWorkflowWaitClock(clock), WithRunner(func(context.Context, RunnerParams) (process.Result, error) {
+		return workflowWaitTestResult(clock, 1), nil
+	}))
+	require.NoError(t, restarted.initialScan(h.tasksDir))
+	restarted.recoverWorkflowProbes()
+	require.Zero(t, restarted.sem.used)
+	restarted.reconcileWorkflowWaits(t.Context())
+	require.Len(t, restarted.workflowProbeJobs, 1)
+	require.True(t, restarted.runWorkflowProbe(t.Context(), restarted.workflowProbeJobs[0]))
+	require.Equal(t, 1, h.readTask("tst-wait.md").GraphState.Wait.PollCount)
+}
+
+func TestWorkflowWaitProbeReloadBeforeAdmission(t *testing.T) {
+	h, d, _, path := newWorkflowWaitTestFixture(t, "check")
+	before := h.readTask("tst-wait.md")
+	d.runner = func(context.Context, RunnerParams) (process.Result, error) {
+		t.Error("ran a check for an obsolete workflow definition")
+		return process.Result{}, nil
+	}
+	done := make(chan bool, 1)
+	require.NoError(t, ticket.WithOfflineWrite(h.tasksDir, func() error {
+		go func() { done <- d.runWorkflowProbe(t.Context(), &workflowProbeJob{snapshot: before, path: path}) }()
+		require.Eventually(t, func() bool {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			return d.workflowProbeActiveLocked(before.ID)
+		}, 5*time.Second, time.Millisecond)
+		next := *d.config()
+		next.SystemPrompt += "changed"
+		d.cfg.Store(&next)
+		return nil
+	}))
+	require.True(t, <-done)
+	require.NoFileExists(t, workflowProbePath(h.cfg, before.ID))
+	require.Equal(t, before.GraphState, h.readTask("tst-wait.md").GraphState)
+}
+
+func TestWorkflowWaitProbeRollbackAfterPluginSyncFailure(t *testing.T) {
+	h, d, clock, path := newWorkflowWaitTestFixture(t, "check")
+	before := h.readTask("tst-wait.md")
+	failTicketJournal(t, d, "after-replace", event.TicketUpdated)
+	d.runner = func(context.Context, RunnerParams) (process.Result, error) {
+		t.Fatal("ran a check after a failed save")
+		return process.Result{}, nil
+	}
+	require.True(t, d.runWorkflowProbe(t.Context(), &workflowProbeJob{snapshot: before, path: path}))
+	require.Equal(t, "probing", h.readTask("tst-wait.md").GraphState.Wait.Phase)
+	restarted := h.newDaemon(h.cfg, WithWorkflowWaitClock(clock))
+	require.NoError(t, restarted.initialScan(h.tasksDir))
+	require.NoError(t, os.Chmod(path, 0o444))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(path, 0o644)) })
+	restarted.recoverWorkflowProbes()
+	require.Zero(t, restarted.sem.used)
+	require.FileExists(t, workflowProbePath(h.cfg, before.ID))
+	require.NoError(t, os.Chmod(path, 0o644))
+	restarted.reconcileWorkflowWaits(t.Context())
+	require.NoFileExists(t, workflowProbePath(h.cfg, before.ID))
+	require.Equal(t, before.GraphState.Wait, h.readTask("tst-wait.md").GraphState.Wait)
+	clock.Advance(time.Second)
+	restarted.reconcileWorkflowWaits(t.Context())
+	require.Len(t, restarted.workflowProbeJobs, 1)
+}
+
+func TestWorkflowWaitProbeFailedSaveAfterPublication(t *testing.T) {
+	for _, changed := range []string{"none", "journal", "ticket"} {
+		t.Run(changed, func(t *testing.T) {
+			h, d, _, path := newWorkflowWaitTestFixture(t, "check")
+			before := h.readTask("tst-wait.md")
+			active := before.GraphState.Clone()
+			active.Revision++
+			active.Wait.Phase, active.Wait.PollID = "probing", "not-started"
+			w := active.Wait
+			j := workflowProbeJournal{TicketID: before.ID, ExecutionID: active.ExecutionID, WaitID: w.ID, PollID: w.PollID,
+				Revision: active.Revision, Path: path, Repository: w.Repository, Branch: w.Branch, RepoPath: before.Path,
+				Fingerprint: active.DefinitionFingerprint, Phase: "launched", Active: active}
+			onDisk := j
+			published := active.Clone()
+			switch changed {
+			case "journal":
+				onDisk.PollID = "other"
+			case "ticket":
+				published.Wait.PollID = "other"
+			}
+			require.NoError(t, saveWorkflowProbe(h.cfg, &onDisk))
+			tk := before.Clone()
+			require.NoError(t, tk.SetField("graph_state", published))
+			saveWorkflowWaitTestTicket(t, path, tk)
+			retry := currentWorkflowWaitKey(before)
+			err := d.withTicketMutation(func(repo app.MutationRepository) error {
+				return d.undoUnstartedProbeLocked(h.cfg, repo, &j, before.GraphState, &retry)
+			})
+			got := h.readTask("tst-wait.md")
+			if changed != "none" {
+				require.ErrorIs(t, err, errExecutionChanged)
+				require.Equal(t, published, got.GraphState)
+				require.FileExists(t, workflowProbePath(h.cfg, before.ID))
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, before.GraphState.Wait, got.GraphState.Wait)
+			require.Greater(t, got.GraphState.Revision, active.Revision)
+			require.Equal(t, currentWorkflowWaitKey(got), retry)
+			require.NoFileExists(t, workflowProbePath(h.cfg, before.ID))
+		})
 	}
 }
 

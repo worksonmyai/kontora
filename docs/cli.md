@@ -465,7 +465,7 @@ On an agent epic, pause stops only the supervisor. Running children continue.
 ### `kontora retry TICKET_ID`
 
 For legacy execution, resets an initialized ticket to `todo` with the attempt counter cleared.
-For a graph, repeats the same executable visit with a fresh invocation, preserving
+At an executable graph node, repeats the same visit with a fresh invocation, preserving
 execution identity, visit identity, incoming handoff, and loop counts. For example,
 an ordinary failure with no agent `failed` or check `fail` edge pauses at that visit.
 Retry is refused at an `end` node, even if its status is `paused`. Use [`set-stage`](#kontora-set-stage-ticket_id-stage_or_node) to select a
@@ -478,8 +478,18 @@ its deadline or bypassing release conditions. For a paused command condition,
 retry reruns only the command with the same producer evidence. Check the pause
 reason and the log at `<logs_dir>/<id>/conditions/<node>.<evaluation_id>.log`.
 
-Use the dashboard's **Retry** or **Run again**, or send `kontora retry` to the
-running daemon with [`--url` or `KONTORA_URL`](remote.md#connect-from-the-cli).
+A detached `HEAD` can prevent Kontora from registering a deployment wait after
+an agent stage completes. If registration fails, the ticket pauses at the deployment
+node. Kontora saves the cause in `last_error` and keeps the completed run and its
+outputs in `history`. It records no wait or required commit.
+
+Restore the expected branch in the ticket's worktree, then send `kontora retry TICKET_ID`
+to the running daemon. The daemon verifies the checkout and registers the wait for
+its `HEAD` commit without rerunning the agent. Neither offline retry nor
+`kontora move TICKET_ID todo` can register the wait.
+
+For interrupted runs, use the dashboard's **Retry** or **Run again**, or send
+`kontora retry` to the running daemon with [`--url` or `KONTORA_URL`](remote.md#connect-from-the-cli).
 The daemon handles cleanup as part of the request. If the previous work is
 still active or the daemon cannot confirm it stopped, the request reports the
 blocker and does not start replacement work. A missing tmux window alone does

@@ -39,14 +39,13 @@ func automationNeedsRecovery(run automation.Run) bool {
 	return run.Phase != "queued" && run.Phase != "terminal"
 }
 
-// The prefix cannot collide with a ticket ID. Reuse the dispatcher's recovery
-// accounting so executions beyond channel capacity also block new admissions.
+// Ticket IDs can contain colons but not NUL, so these keys cannot overlap.
 func automationRecoveryKey(run automation.Run) string {
-	return fmt.Sprintf("automation-recovery:%s:%d:%s", run.AutomationID, run.N, run.InvocationID)
+	return fmt.Sprintf("automation-recovery\x00%s\x00%d\x00%s", run.AutomationID, run.N, run.InvocationID)
 }
 
-// Caller holds automationMu. Each physical invocation owns its reservation;
-// a stale recovery must not consume the token of its successor.
+// Caller holds automationMu. Recovery takes over the slot that dispatch kept
+// for this invocation. After a restart, recovery must reserve a new slot.
 func (d *Daemon) reserveAutomationRecoveryLocked(run automation.Run) *automationExecution {
 	e := d.automationExecutions[run.AutomationID]
 	if e == nil {
@@ -67,7 +66,7 @@ func (d *Daemon) reserveAutomationRecoveryLocked(run automation.Run) *automation
 	}
 	reservation := recoveredReservation{pool: d.sem, token: e == nil || !e.reserved}
 	if reservation.token {
-		d.sem.used++
+		reservation.pool.used++
 	}
 	if e != nil {
 		e.reserved = true
@@ -219,11 +218,9 @@ func (d *Daemon) recoverAutomationRun(snapshot automation.Run) {
 		key := automationRecoveryKey(run)
 		if reservation, exists := d.recoveredReservations[key]; exists {
 			delete(d.recoveredReservations, key)
-			if reservation.token {
-				reservation.pool.used--
-			}
+			reservation.pool.used--
+			d.queueCond.Broadcast()
 		}
-		d.queueCond.Broadcast()
 		d.mu.Unlock()
 		if execution != nil && d.automationExecutions[run.AutomationID] == execution && sameAutomationExecution(execution.run, run) {
 			execution.cancel()

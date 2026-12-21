@@ -41,7 +41,7 @@ When the web server is enabled, the following endpoints are exposed:
 | `DELETE /api/tickets/{id}` | Delete the ticket markdown file without worktree cleanup. Requires `X-Kontora-Confirm: delete-ticket-file`. Only deletes files inside `tickets_dir`. |
 | `POST /api/tickets/{id}/run` | Queue a ticket. For an `open` graph ticket moved during a run, confirm the prior invocation stopped and clear it before queueing. Refuse if the stop is unconfirmed. On a passive epic, explicitly activate a supervisor. See [Epics](#epics). |
 | `POST /api/tickets/{id}/pause` | Pause a running ticket. On an agent epic, stop only its supervisor; running children continue. |
-| `POST /api/tickets/{id}/retry` | Retry eligible stopped work. The daemon handles cleanup and refuses replacement if it cannot confirm termination. Graph retry keeps the executable visit and loop counts, repeats a paused command condition, or re-arms an eligible wait. Refused at an `end` node. |
+| `POST /api/tickets/{id}/retry` | Retry eligible stopped work. The daemon handles cleanup and refuses replacement if it cannot confirm termination. Graph retry keeps the executable visit and loop counts, repeats a paused command condition, retries deployment wait registration, or re-arms an eligible wait. Refused at an `end` node. |
 | `POST /api/tickets/{id}/workflow-restart` | Start a new graph execution at entry (`{}` body), retaining history and worktree. The daemon checks the prior execution before starting a replacement. |
 | `GET /api/tickets/{id}/workflow-restart-preview?node=NODE` | Preview a new execution at `NODE`. Returns the node's exits and a `preview_token`. |
 | `POST /api/tickets/{id}/workflow-restart-from` | Apply a preview (`{"node":"NODE","preview_token":"TOKEN"}` body). Returns the saved ticket. |
@@ -1061,6 +1061,17 @@ In ticket detail, `graph_execution.transitions[].evaluation_id` matches
 `<evaluation_id>` in the log filename. A paused evaluation that takes no edge
 has no transition entry.
 
+A detached `HEAD` can prevent the daemon from registering a deployment wait after
+an agent stage completes. If registration fails, ticket detail shows `status: paused`,
+the deployment node in `stage` and the cause in `last_error`. The completed run
+and its outputs stay in `history`. The response omits `graph_execution.wait`, so
+there is no required commit yet.
+
+Restore the expected branch in the ticket's worktree, then send `POST /api/tickets/{id}/retry`.
+The daemon verifies the checkout and registers the wait for its `HEAD` commit
+without rerunning the agent. Neither offline retry nor `POST /api/tickets/{id}/move`
+with `{"status":"todo"}` can register the wait.
+
 On a pending wait, pause disarms automatic progress and retry re-arms the same wait.
 Neither resets its absolute deadline. If a plugin wait's deadline expired without
 a successful last probe, retry is refused; use `workflow-restart` after inspection.
@@ -1296,9 +1307,9 @@ final stage without recording a successful run. `set-stage` leaves status and
 attempt unchanged and does not retry. An existing `todo` ticket remains eligible
 for pickup.
 
-A successful `retry` response does not mean work has started. The daemon queues
-eligible runs or re-arms an eligible wait. It checks for previous work before
-preparing a replacement workspace. If termination is uncertain, the daemon
+A successful `retry` response does not mean work has started. The daemon can
+queue a run, register a deployment wait or re-arm an eligible wait. It checks
+for previous work before preparing a replacement workspace. If termination is uncertain, the daemon
 reports the blocker and keeps its execution reservations.
 
 ### Epics

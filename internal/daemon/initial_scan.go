@@ -122,7 +122,7 @@ func (d *Daemon) tryRegisterInitialTicket(cfg *config.Config, f ticket.ParsedFil
 		return nil, false, nil
 	}
 	t.FilePath = f.Path
-	d.tickets[t.ID] = ticketStateFromFile(t, f.Path, current)
+	d.installTicketLocked(t.ID, ticketStateFromFile(t, f.Path, current))
 	// Seed from the file's current status before crash recovery.
 	// Successful recovery writes update the remembered status.
 	d.observe(t, notify.OriginObserved)

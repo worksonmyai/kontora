@@ -54,7 +54,7 @@ func newResultFixture(t *testing.T) *resultFixture {
 		Branch: tkt.Branch, RepoPath: tkt.Path, Phase: "running",
 	}
 	require.NoError(t, saveExecution(h.cfg, rec))
-	d.tickets[tkt.ID] = newTicketState(tkt, path)
+	d.installTicketLocked(tkt.ID, newTicketState(tkt, path))
 	return &resultFixture{h: h, d: d, path: path, tkt: tkt, rec: rec}
 }
 
@@ -68,8 +68,9 @@ func (f *resultFixture) write(t *testing.T) {
 func (f *resultFixture) reconcile(t *testing.T) *ticket.Ticket {
 	t.Helper()
 	f.d.mu.Lock()
-	handled := f.d.reconcileExecutionLocked(f.tkt, f.path)
+	handled, err := f.d.reconcileExecutionLocked(f.tkt, f.path)
 	f.d.mu.Unlock()
+	require.NoError(t, err)
 	require.True(t, handled)
 	return f.h.readTask(resultTicketID + ".md")
 }
@@ -445,8 +446,9 @@ func TestResultRecoveryLegacyScope(t *testing.T) {
 			}
 			f.write(t)
 			f.d.mu.Lock()
-			handled := f.d.reconcileExecutionLocked(f.tkt, f.path)
+			handled, err := f.d.reconcileExecutionLocked(f.tkt, f.path)
 			f.d.mu.Unlock()
+			require.NoError(t, err)
 			assert.Equal(t, supervised, handled, "standalone legacy tickets stay with the existing recovery path")
 			got := f.h.readTask(resultTicketID + ".md")
 			if supervised {
@@ -580,7 +582,7 @@ func TestResultSupervisedPipelineOutcomes(t *testing.T) {
 				return process.Result{ExitCode: tc.exit, StartedAt: now, ExitedAt: now}, runnerErr
 			}
 			d, collect := h.newMetricsDaemon(cfg, WithRunner(runner))
-			d.tickets[resultTicketID] = newTicketState(h.readTask(resultTicketID+".md"), path)
+			d.installTicketLocked(resultTicketID, newTicketState(h.readTask(resultTicketID+".md"), path))
 			d.runTicket(context.Background(), resultTicketID)
 			d.background.Wait()
 			metricOutcome := tc.wantOutcome
@@ -631,7 +633,7 @@ func TestResultStandaloneKeepsDirtyFilesWithoutReport(t *testing.T) {
 		now := time.Now()
 		return process.Result{StartedAt: now, ExitedAt: now}, nil
 	}))
-	d.tickets[resultTicketID] = newTicketState(h.readTask(resultTicketID+".md"), path)
+	d.installTicketLocked(resultTicketID, newTicketState(h.readTask(resultTicketID+".md"), path))
 	d.runTicket(context.Background(), resultTicketID)
 	assert.Equal(t, 1, calls)
 	got := h.readTask(resultTicketID + ".md")
@@ -766,7 +768,7 @@ func TestResultUncertainRunnerRetainsExecutionAndWork(t *testing.T) {
 		now := time.Now()
 		return process.Result{StartedAt: now, ExitedAt: now, ExitCode: -1}, process.ErrTerminationUncertain
 	}))
-	d.tickets[resultTicketID] = newTicketState(h.readTask(resultTicketID+".md"), path)
+	d.installTicketLocked(resultTicketID, newTicketState(h.readTask(resultTicketID+".md"), path))
 	d.runTicket(context.Background(), resultTicketID)
 	assert.Equal(t, 1, calls)
 	got := h.readTask(resultTicketID + ".md")

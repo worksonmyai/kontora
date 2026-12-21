@@ -33,7 +33,7 @@ func TestBoardContinuationAfterWindowChange(t *testing.T) {
 				}
 			}
 		}
-		filterBoardRows(q, &res, len(rows), candidates, map[string]bool{"open": true, "human_review": true}, nil,
+		filterBoardRows(t.Context(), q, &res, time.Now(), len(rows), candidates, map[string]bool{"open": true, "human_review": true}, nil,
 			func(r *boardRow) web.TicketInfo { return web.TicketInfo{ID: r.id} })
 		return res
 	}
@@ -84,6 +84,14 @@ func TestBoardContinuationAfterWindowChange(t *testing.T) {
 	home := query(row("a"), runner)
 	assert.Equal(t, 1, home.Columns[":progress"].Total)
 	assert.Zero(t, home.Columns["in_progress"].Total)
+
+	q = web.BoardQueryRequest{View: "desktop", Windows: []web.BoardWindow{{Column: "open", Limit: 1}}}
+	a, b = row("a"), row("b")
+	a.info.Title, b.info.Title = "σ", "ς"
+	unicodePage := query(a, b).Windows[0]
+	assert.Equal(t, "b", unicodePage.Tickets[0].ID)
+	q.Windows[0].Continue = unicodePage.Continue
+	assert.Equal(t, "a", query(a, b).Windows[0].Tickets[0].ID)
 }
 
 func TestBoardQueryMixedSourcePagingAndInvalidation(t *testing.T) {
@@ -143,7 +151,9 @@ func TestBoardQueryMixedSourcePagingAndInvalidation(t *testing.T) {
 	}
 	// A change that keeps every identity and position keeps the cursor valid.
 	d.mu.Lock()
-	d.tickets["kon-000000"].ticket.Agent = "claude"
+	ts := d.tickets["kon-000000"]
+	ts.ticket.Agent = "claude"
+	d.installTicketLocked("kon-000000", ts)
 	d.mu.Unlock()
 	assert.False(t, stale(cursors[0]))
 
@@ -161,7 +171,7 @@ func TestBoardQueryMixedSourcePagingAndInvalidation(t *testing.T) {
 	d.secondaryMu.Unlock()
 	assert.False(t, stale(cursors[0]))
 	d.mu.Lock()
-	delete(d.tickets, "kon-000000")
+	d.removeTicketLocked("kon-000000")
 	d.mu.Unlock()
 	assert.True(t, stale(cursors[0]), "a removed primary ticket reorders identities")
 }
@@ -169,6 +179,8 @@ func TestBoardQueryMixedSourcePagingAndInvalidation(t *testing.T) {
 func TestBoardRowStorageIgnoresArchive(t *testing.T) {
 	for _, archived := range []int{0, 400} {
 		d := boardQueryFixture(100, archived)
-		assert.Equal(t, 100, primaryBoardInventory(d.config(), d.tickets))
+		snapshot := d.captureBoard(t.Context(), &web.BoardQueryRequest{}, false)
+		assert.Len(t, snapshot.primary, 100)
+		assert.Equal(t, 110, snapshot.visible)
 	}
 }

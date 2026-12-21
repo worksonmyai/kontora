@@ -181,7 +181,7 @@ func TestWorkflowUncertainAgentBlocksRetryAndRestart(t *testing.T) {
 		return process.Result{StartedAt: now, ExitedAt: now, Termination: process.TerminationUnknown}, process.ErrTerminationUncertain
 	}))
 	path := h.writeTicket("tst-uncertain.md", h.taskMD("tst-uncertain", "todo", "graph"))
-	d.tickets["tst-uncertain"] = newTicketState(h.readTask("tst-uncertain.md"), path)
+	d.installTicketLocked("tst-uncertain", newTicketState(h.readTask("tst-uncertain.md"), path))
 	d.runTicket(context.Background(), "tst-uncertain")
 	before := h.readTask("tst-uncertain.md")
 	require.Equal(t, ticket.StatusPaused, before.Status)

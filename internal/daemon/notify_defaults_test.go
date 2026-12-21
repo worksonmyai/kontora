@@ -50,7 +50,7 @@ func TestDaemonExecutionNotifyDefaults(t *testing.T) {
 				id := "tst-default"
 				path := filepath.Join(h.tasksDir, id+".md")
 				h.writeTicket(id+".md", fmt.Sprintf("---\nid: %s\nkontora: true\npath: %q\nstatus: %s\npipeline: two-stage\nstage: %s\nlast_error: retained\n%s---\n# Test\n", id, h.repoDir, boundary.status, boundary.stage, choice.field))
-				d.tickets[id] = newTicketState(h.readTask(id+".md"), path)
+				d.installTicketLocked(id, newTicketState(h.readTask(id+".md"), path))
 				require.NoError(t, boundary.run(d, id))
 				want := choice.want
 				if !boundary.apply && (choice.name == "unset" || choice.name == "anchored null") {
@@ -155,7 +155,7 @@ func TestReloadDoesNotApplyNotifyDefaults(t *testing.T) {
 	d := h.newDaemonWithConfig(t, h.yaml(configOpts{}))
 	id := "tst-reload"
 	h.writeTicket(id+".md", h.taskMD(id, "open", "one-stage"))
-	d.tickets[id] = newTicketState(h.readTask(id+".md"), filepath.Join(h.tasksDir, id+".md"))
+	d.installTicketLocked(id, newTicketState(h.readTask(id+".md"), filepath.Join(h.tasksDir, id+".md")))
 	before, err := os.ReadFile(filepath.Join(h.tasksDir, id+".md"))
 	require.NoError(t, err)
 	h.writeConfig(t, h.yaml(configOpts{extra: "notifications:\n  default_statuses: [paused, waiting]\n"}))
@@ -173,7 +173,7 @@ func TestExecutionNotifyProjectOff(t *testing.T) {
 	h.cfg.Projects = map[string]config.Project{"repo": {Path: h.repoDir, Notify: []string{}}}
 	d := h.newDaemon(h.cfg)
 	h.writeTicket("tst-off.md", h.taskMD("tst-off", "todo", "one-stage"))
-	d.tickets["tst-off"] = newTicketState(h.readTask("tst-off.md"), filepath.Join(h.tasksDir, "tst-off.md"))
+	d.installTicketLocked("tst-off", newTicketState(h.readTask("tst-off.md"), filepath.Join(h.tasksDir, "tst-off.md")))
 	require.NoError(t, d.RunTicket("tst-off"))
 	assert.Equal(t, []string{}, h.readTask("tst-off.md").Notify.Statuses)
 }

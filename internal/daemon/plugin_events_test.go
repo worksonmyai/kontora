@@ -250,7 +250,7 @@ func TestPluginEventAttributionCreateChild(t *testing.T) {
 func seedPluginEventTicket(h *testHarness, d *Daemon, id, content string) {
 	path := h.writeTicket(id+".md", content)
 	tk := h.readTask(id + ".md")
-	d.tickets[id] = newTicketState(tk, path)
+	d.installTicketLocked(id, newTicketState(tk, path))
 	d.events.Seed(id, string(tk.Status))
 }
 

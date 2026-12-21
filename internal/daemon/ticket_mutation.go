@@ -395,7 +395,7 @@ func (r *daemonMutationRepository) updateSavedTicket(current *ticket.Ticket, nex
 	var cached *ticketState
 	if archiveTransition {
 		cached = r.d.tickets[t.ID]
-		r.d.tickets[t.ID] = next
+		r.d.installTicketLocked(t.ID, next)
 		if cached != nil && cached.ticket.Status == ticket.StatusArchived && t.Status != ticket.StatusArchived {
 			r.restoredAfterMutation = t.ID
 		}

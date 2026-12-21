@@ -207,7 +207,7 @@ func TestDequeueAutoPickup(t *testing.T) {
 			task := &ticket.Ticket{ID: "pickup-toggle", Kontora: true, Status: ticket.StatusTodo}
 			d.mu.Lock()
 			defer d.mu.Unlock()
-			d.tickets[task.ID] = &ticketState{ticket: task}
+			d.installTicketLocked(task.ID, &ticketState{ticket: task})
 			d.enqueueAutomatic(task)
 			if explicit {
 				d.enqueue(task)

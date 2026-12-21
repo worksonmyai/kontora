@@ -368,7 +368,7 @@ func TestDispatchPoolSelection(t *testing.T) {
 				if i%2 == 1 {
 					task.Kind, task.EpicExecution = ticket.KindEpic, "agent"
 				}
-				d.tickets[id] = &ticketState{ticket: task}
+				d.installTicketLocked(id, &ticketState{ticket: task})
 				d.queued[id] = true
 				heap.Push(&d.queue, &queueItem{ticketID: id, created: time.Unix(int64(4-i), 0)})
 			}
@@ -402,7 +402,7 @@ func TestDispatchRechecksQueueEligibilityAndMode(t *testing.T) {
 			task.Status = ticket.StatusPaused
 		}
 		if id != "missing" {
-			d.tickets[id] = &ticketState{ticket: task}
+			d.installTicketLocked(id, &ticketState{ticket: task})
 		}
 		d.queued[id] = true
 		heap.Push(&d.queue, &queueItem{ticketID: id})
@@ -415,6 +415,7 @@ func TestDispatchRechecksQueueEligibilityAndMode(t *testing.T) {
 
 	changed := d.tickets["changed"].ticket
 	changed.Kind, changed.EpicExecution = ticket.KindEpic, "agent"
+	d.installTicketLocked(changed.ID, d.tickets[changed.ID])
 	require.Equal(t, 0, d.readyOrdinaryJobLocked())
 	require.Equal(t, d.epicSem, d.ticketPool(changed))
 	workerCtx := context.WithValue(context.Background(), dispatchPoolKey{}, false)
@@ -422,6 +423,7 @@ func TestDispatchRechecksQueueEligibilityAndMode(t *testing.T) {
 	require.False(t, dispatchPoolMatches(workerCtx, changed))
 	require.True(t, dispatchPoolMatches(epicCtx, changed))
 	changed.Kind, changed.EpicExecution = "", ""
+	d.installTicketLocked(changed.ID, d.tickets[changed.ID])
 	require.Equal(t, -1, d.readyOrdinaryJobLocked())
 	require.False(t, dispatchPoolMatches(epicCtx, changed))
 	require.True(t, dispatchPoolMatches(workerCtx, changed))
@@ -442,7 +444,7 @@ func TestDispatchPickupRequeuesChangedPool(t *testing.T) {
 			data, err := task.Marshal()
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(path, data, 0o644))
-			d.tickets[task.ID] = newTicketState(task, path)
+			d.installTicketLocked(task.ID, newTicketState(task, path))
 			ctx := context.WithValue(context.Background(), dispatchPoolKey{}, !epic)
 			d.runTicket(ctx, task.ID)
 			require.True(t, d.queued[task.ID], "pickup must retry admission in the current pool")

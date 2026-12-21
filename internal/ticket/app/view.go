@@ -332,11 +332,15 @@ func buildGraphExecution(t *ticket.Ticket, detail bool, node config.WorkflowNode
 	if s == nil {
 		return nil
 	}
+	wait, wake, lastResult := s.Wait, s.Wake, s.LastResult
+	if !detail {
+		wait, wake, lastResult = wait.Clone(), wake.Clone(), lastResult.Clone()
+	}
 	v := &GraphExecutionView{Version: s.Version, ExecutionID: s.ExecutionID, Revision: s.Revision,
 		DefinitionFingerprint: s.DefinitionFingerprint, StartNode: s.StartNode, CurrentNode: t.Stage, CurrentTemplate: s.NodeTemplates[t.Stage], VisitID: s.VisitID,
-		Visit: s.Visit, LastResult: s.LastResult, omitAttempt: node.CommandCondition(),
+		Visit: s.Visit, LastResult: lastResult, omitAttempt: node.CommandCondition(),
 		WaitAuthority: t.HasWorkflowWaitAuthority(), AtEnd: node.Type == "end",
-		Wait: projectWait(s.Wait, t.Status == ticket.StatusPaused), Wake: s.Wake, WakeCount: s.WakeCount, Continuation: graphVisitContinuation(t)}
+		Wait: projectWait(wait, t.Status == ticket.StatusPaused), Wake: wake, WakeCount: s.WakeCount, Continuation: graphVisitContinuation(t)}
 	if v.HasAttempt() {
 		v.Attempt = graphVisitAttempt(t)
 	}
@@ -372,6 +376,11 @@ func buildGraphExecution(t *ticket.Ticket, detail bool, node config.WorkflowNode
 		}
 	}
 	slices.SortFunc(v.Loops, func(a, b GraphLoopView) int { return strings.Compare(a.NodeID, b.NodeID) })
+	if !detail {
+		for i := range v.SelectedEdges {
+			v.SelectedEdges[i].Outputs = v.SelectedEdges[i].Outputs.Clone()
+		}
+	}
 	if detail {
 		for i := range s.WaitHistory {
 			projectWait(&s.WaitHistory[i], false)
@@ -424,32 +433,45 @@ func graphVisitContinuation(t *ticket.Ticket) bool {
 
 // ResolveViewAgent shares BuildView's agent rules without cloning preserved ticket YAML.
 func ResolveViewAgent(cfg *config.Config, t *ticket.Ticket) string {
-	if definition, ok := cfg.Pipelines[t.Pipeline]; ok && definition.IsGraph() {
-		resolved, err := definition.Resolve(t.Stage, t.Agent)
+	return resolveViewAgent(cfg, t.Pipeline, t.Stage, t.Agent, t.Kontora && !t.IsPassiveEpic(), func() string {
+		return lastViewAgent(t)
+	})
+}
+
+func lastViewAgent(t *ticket.Ticket) string {
+	for _, h := range slices.Backward(t.History) {
+		if h.Agent != "" {
+			return h.Agent
+		}
+	}
+	return ""
+}
+
+func resolveViewAgent(cfg *config.Config, pipeline, stage, agent string, standalone bool, lastAgent func() string) string {
+	if definition, ok := cfg.Pipelines[pipeline]; ok && definition.IsGraph() {
+		resolved, err := definition.Resolve(stage, agent)
 		if err != nil {
 			return ""
 		}
 		return resolved.Agent
 	}
-	if t.Agent != "" {
-		return t.Agent
+	if agent != "" {
+		return agent
 	}
-	if pipelineCfg, ok := cfg.Pipelines[t.Pipeline]; ok {
+	if pipelineCfg, ok := cfg.Pipelines[pipeline]; ok {
 		for _, step := range pipelineCfg.Legacy {
-			if step.Stage == t.Stage {
+			if step.Stage == stage {
 				return step.Agent
 			}
 		}
 		// Keep the built-in stage's fallback in sync with the daemon's reworkAgent.
-		if cfg.ReworkIsBuiltin && t.Stage == config.ReworkStageName {
-			for _, h := range slices.Backward(t.History) {
-				if h.Agent != "" {
-					return h.Agent
-				}
+		if cfg.ReworkIsBuiltin && stage == config.ReworkStageName {
+			if last := lastAgent(); last != "" {
+				return last
 			}
 			return cfg.DefaultAgent
 		}
-	} else if t.Kontora && t.Pipeline == "" && !t.IsPassiveEpic() {
+	} else if standalone && pipeline == "" {
 		return cfg.DefaultAgent
 	}
 	return ""
@@ -468,55 +490,70 @@ func BuildOverview(cfg *config.Config, t *ticket.Ticket) View {
 	return buildView(cfg, t, true, false)
 }
 
-func buildView(cfg *config.Config, t *ticket.Ticket, detail, document bool) View {
-	t = t.Clone()
-	v := View{
-		Managed:                 t.Managed,
-		OwnershipAllowsMutation: !t.HasOwnershipMetadata(),
+// BoardRecord retains only list inputs. Its nested values are read-only after publication.
+type BoardRecord struct {
+	ID, Title, Status, Kind, EpicExecution string
+	Path, Pipeline, Stage, ScheduledAt     string
+	Branch, Parent                         string
+	CreatedAt, StartedAt, FinishedAt       *time.Time
+	Attempt                                int
+	Kontora, ExecutionActive, PassiveEpic  bool
+	OwnershipAllowsMutation                bool
+	agent, lastAgent                       string
+	extra                                  *boardViewExtras
+}
 
-		ID:              t.ID,
-		Title:           t.Title(),
-		Status:          string(t.Status),
-		ExecutionActive: t.IsRunning() && !t.IsPassiveEpic(),
-		Kontora:         t.Kontora,
-		Stage:           t.Stage,
-		Pipeline:        t.Pipeline,
-		Template:        t.Template,
-		Inputs:          t.Inputs,
-		FollowUp:        t.FollowUp.Clone(),
-		ActionRun:       t.ActionRun.Clone(),
-		Path:            t.Path,
-		Attempt:         t.Attempt,
-		InvocationID:    t.InvocationID,
-		CreatedAt:       t.Created,
-		StartedAt:       t.StartedAt,
-		CompletedAt:     t.CompletedAt,
-		FinishedAt:      FinishedAt(t),
-		Branch:          t.Branch,
-		BaseBranch:      t.BaseBranch,
-		ClaimedBy:       t.ClaimedBy,
-		ScheduledAt:     t.ScheduledAt,
-		Deps:            t.Deps,
-		Links:           t.Links,
-		Parent:          t.Parent,
-		Kind:            string(t.Kind),
-		EpicExecution:   t.EpicExecution,
-		Children:        t.Children,
+type boardViewExtras struct {
+	template, invocationID, baseBranch, claimedBy string
+	archivedFrom, archivedBy, archiveNote         string
+	archivedAt                                    *time.Time
+	inputs                                        ticket.InputValues
+	followUp                                      *ticket.FollowUp
+	actionRun                                     *ticket.ActionRun
+	graph                                         *GraphExecutionView
+	deps, links, children, notify, channels       []string
+}
 
-		Notify:         t.Notify.Statuses,
-		NotifyChannels: t.NotifyChannels,
+func boardFields(t *ticket.Ticket) BoardRecord {
+	passive := t.IsPassiveEpic()
+	return BoardRecord{ID: t.ID, Title: t.Title(), Status: string(t.Status), Kind: string(t.Kind), EpicExecution: t.EpicExecution,
+		Path: t.Path, Pipeline: t.Pipeline, Stage: t.Stage, ScheduledAt: t.ScheduledAt, Branch: t.Branch, Parent: t.Parent,
+		CreatedAt: t.Created, StartedAt: t.StartedAt, FinishedAt: FinishedAt(t), Attempt: t.Attempt,
+		Kontora: t.Kontora, ExecutionActive: t.IsRunning() && !passive, PassiveEpic: passive,
+		OwnershipAllowsMutation: !t.HasOwnershipMetadata(), agent: t.Agent}
+}
 
-		ArchivedFrom: string(t.ArchivedFrom),
-		ArchivedAt:   t.ArchivedAt,
-		ArchivedBy:   t.ArchivedBy,
-		ArchiveNote:  t.ArchiveNote,
+func boardExtras(t *ticket.Ticket) boardViewExtras {
+	return boardViewExtras{template: t.Template, invocationID: t.InvocationID, baseBranch: t.BaseBranch, claimedBy: t.ClaimedBy,
+		archivedFrom: string(t.ArchivedFrom), archivedBy: t.ArchivedBy, archiveNote: t.ArchiveNote, archivedAt: t.ArchivedAt,
+		inputs: t.Inputs, followUp: t.FollowUp, actionRun: t.ActionRun,
+		deps: t.Deps, links: t.Links, children: t.Children, notify: t.Notify.Statuses, channels: t.NotifyChannels}
+}
+
+func (e *boardViewExtras) empty() bool {
+	return e.template == "" && e.invocationID == "" && e.baseBranch == "" && e.claimedBy == "" &&
+		e.archivedFrom == "" && e.archivedBy == "" && e.archiveNote == "" && e.archivedAt == nil &&
+		e.inputs == nil && e.followUp == nil && e.actionRun == nil && e.graph == nil &&
+		e.deps == nil && e.links == nil && e.children == nil && e.notify == nil && e.channels == nil
+}
+
+func (r *BoardRecord) baseView() View {
+	v := View{ID: r.ID, Title: r.Title, Status: r.Status, Kind: r.Kind, EpicExecution: r.EpicExecution,
+		Path: r.Path, Pipeline: r.Pipeline, Stage: r.Stage, ScheduledAt: r.ScheduledAt, Branch: r.Branch, Parent: r.Parent,
+		CreatedAt: r.CreatedAt, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt, Attempt: r.Attempt,
+		Kontora: r.Kontora, ExecutionActive: r.ExecutionActive, OwnershipAllowsMutation: r.OwnershipAllowsMutation, AgentOverride: r.agent != ""}
+	if e := r.extra; e != nil {
+		v.Template, v.InvocationID, v.BaseBranch, v.ClaimedBy = e.template, e.invocationID, e.baseBranch, e.claimedBy
+		v.ArchivedFrom, v.ArchivedBy, v.ArchiveNote, v.ArchivedAt = e.archivedFrom, e.archivedBy, e.archiveNote, e.archivedAt
+		v.Inputs, v.FollowUp, v.ActionRun, v.GraphExecution = e.inputs, e.followUp, e.actionRun, e.graph
+		v.Deps, v.Links, v.Children, v.Notify, v.NotifyChannels = e.deps, e.links, e.children, e.notify, e.channels
 	}
+	return v
+}
 
-	v.Agent = ResolveViewAgent(cfg, t)
-	v.AgentOverride = t.Agent != ""
-
+func configureView(cfg *config.Config, v *View, passiveEpic bool) config.WorkflowNode {
 	var node config.WorkflowNode
-	if pipelineCfg, ok := cfg.Pipelines[t.Pipeline]; ok {
+	if pipelineCfg, ok := cfg.Pipelines[v.Pipeline]; ok {
 		stages := make([]string, len(pipelineCfg.Legacy))
 		for i, step := range pipelineCfg.Legacy {
 			stages[i] = step.Stage
@@ -525,18 +562,77 @@ func buildView(cfg *config.Config, t *ticket.Ticket, detail, document bool) View
 		if pipelineCfg.Graph != nil {
 			v.Stages = nil
 			v.GraphDefinition = BuildGraphDefinitionWithCatalog(pipelineCfg.Graph, cfg.PluginCatalog())
-			node, _ = pipelineCfg.Graph.Node(t.Stage)
+			node, _ = pipelineCfg.Graph.Node(v.Stage)
 		}
 	}
-	// A passive epic gets neither the default agent nor a stage ribbon: it has no
-	// pipeline because it is not work, not because its pipeline is implied.
-	if t.Kontora && t.Pipeline == "" && len(v.Stages) == 0 && !t.IsPassiveEpic() {
+	// A passive epic has no pipeline and gets no stage ribbon.
+	if v.Kontora && v.Pipeline == "" && len(v.Stages) == 0 && !passiveEpic {
 		v.Stages = []string{"default"}
-		if t.IsAgentEpic() {
+		if v.Kind == string(ticket.KindEpic) && v.EpicExecution == ticket.EpicExecutionAgent {
 			v.Stage = "default"
 		}
 	}
+	return node
+}
 
+func NewBoardRecord(t *ticket.Ticket) BoardRecord {
+	r := boardFields(t)
+	r.Title = strings.Clone(r.Title)
+	r.CreatedAt, r.StartedAt, r.FinishedAt = copyViewTime(r.CreatedAt), copyViewTime(r.StartedAt), copyViewTime(r.FinishedAt)
+	if t.Agent == "" && t.Stage == config.ReworkStageName {
+		r.lastAgent = lastViewAgent(t)
+	}
+	extra := boardExtras(t)
+	extra.graph = buildGraphExecution(t, false, config.WorkflowNode{})
+	if !extra.empty() {
+		extra.archivedAt = copyViewTime(extra.archivedAt)
+		extra.deps, extra.links, extra.children = slices.Clone(extra.deps), slices.Clone(extra.links), slices.Clone(extra.children)
+		extra.notify, extra.channels = slices.Clone(extra.notify), slices.Clone(extra.channels)
+		extra.inputs, extra.followUp, extra.actionRun = extra.inputs.Clone(), extra.followUp.Clone(), extra.actionRun.Clone()
+		r.extra = &extra
+	}
+	return r
+}
+
+func (r *BoardRecord) NeedsCardState() bool {
+	return r.ExecutionActive || r.Parent != "" || r.extra != nil && len(r.extra.deps) != 0
+}
+
+func copyViewTime(at *time.Time) *time.Time {
+	if at == nil {
+		return nil
+	}
+	return new(*at)
+}
+
+func (r *BoardRecord) Agent(cfg *config.Config) string {
+	return resolveViewAgent(cfg, r.Pipeline, r.Stage, r.agent, r.Kontora && !r.PassiveEpic, func() string { return r.lastAgent })
+}
+
+func (r *BoardRecord) View(cfg *config.Config) View {
+	v := r.baseView()
+	v.Agent = r.Agent(cfg)
+	node := configureView(cfg, &v, r.PassiveEpic)
+	if graph := v.GraphExecution; graph != nil {
+		projected := *graph
+		projected.AtEnd, projected.omitAttempt = node.Type == "end", node.CommandCondition()
+		if projected.omitAttempt {
+			projected.Attempt = 0
+		}
+		v.GraphExecution = &projected
+	}
+	return v
+}
+
+func buildView(cfg *config.Config, t *ticket.Ticket, detail, document bool) View {
+	t = t.Clone()
+	r := boardFields(t)
+	extra := boardExtras(t)
+	r.extra = &extra
+	v := r.baseView()
+	v.Managed, v.CompletedAt = t.Managed, t.CompletedAt
+	v.Agent = ResolveViewAgent(cfg, t)
+	node := configureView(cfg, &v, t.IsPassiveEpic())
 	v.GraphExecution = buildGraphExecution(t, detail, node)
 
 	if detail {

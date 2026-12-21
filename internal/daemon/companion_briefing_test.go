@@ -24,7 +24,7 @@ func TestCompanionEvidence(t *testing.T) {
 	d := h.newDaemon(cfg)
 	now := time.Now().UTC()
 	task := &ticket.Ticket{ID: "kon-test", Status: ticket.StatusPaused, Created: &now, Body: "# Task\n" + strings.Repeat("details ", 2000), Summary: "recorded summary"}
-	d.tickets[task.ID] = &ticketState{ticket: task}
+	d.installTicketLocked(task.ID, &ticketState{ticket: task})
 	stop := d.startCompanion()
 	defer stop()
 	packet, err := d.collectCompanionEvidence(web.CompanionMessageRequest{Kind: "investigation", Text: "Explain", TicketIDs: []string{task.ID}})
@@ -147,7 +147,7 @@ func TestCompanionPlaintextEvidenceOutdated(t *testing.T) {
 			d := h.newDaemon(cfg)
 			task := &ticket.Ticket{ID: "kon-plain", Status: ticket.StatusDone, Stage: "work"}
 			h.writeTicket(task.ID+".md", h.taskMD(task.ID, "done", ""))
-			d.tickets[task.ID] = &ticketState{ticket: task}
+			d.installTicketLocked(task.ID, &ticketState{ticket: task})
 			path := stageLogPath(cfg, task.ID, task.Stage)
 			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 			require.NoError(t, os.WriteFile(path, []byte(tc.before), 0o600))
@@ -192,7 +192,7 @@ func TestCompanionPipelineLessLiveEvidence(t *testing.T) {
 	d := h.newDaemon(cfg)
 	task := &ticket.Ticket{ID: "kon-live", Status: ticket.StatusInProgress}
 	h.writeTicket(task.ID+".md", h.taskMD(task.ID, "in_progress", ""))
-	d.tickets[task.ID] = &ticketState{ticket: task}
+	d.installTicketLocked(task.ID, &ticketState{ticket: task})
 	sessionDir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(sessionDir, "s.jsonl"), []byte(piSessionJSONL), 0o600))
 	d.setLiveRun(task.ID, liveRun{stage: "default", run: 0, params: RunnerParams{SessionDir: sessionDir}})

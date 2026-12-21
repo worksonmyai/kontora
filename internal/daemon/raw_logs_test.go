@@ -93,7 +93,7 @@ func TestDaemon_RawCaptureAcrossLegacyRetry(t *testing.T) {
 	require.Len(t, result.History, 2)
 	// Read from a fresh ticket index to exercise the persisted run binding.
 	reloaded := h.newDaemon(cfg)
-	reloaded.tickets[id] = newTicketState(result, filepath.Join(h.tasksDir, id+".md"))
+	reloaded.installTicketLocked(id, newTicketState(result, filepath.Join(h.tasksDir, id+".md")))
 	exact(reloaded, 0, "attempt 1 output\n")
 	exact(reloaded, 1, "attempt 2 output\n")
 	latest, err := reloaded.GetLogs(web.LogQuery{ID: id, Stage: stage, StageOnly: true})
@@ -108,7 +108,7 @@ func TestDaemon_GetLogsNamedStageDoesNotFallBack(t *testing.T) {
 	path := h.writeTicket(id+".md", h.taskMD(id, "done", "one-stage"))
 	tk, err := ticket.ParseFile(path)
 	require.NoError(t, err)
-	d.tickets[id] = newTicketState(tk, path)
+	d.installTicketLocked(id, newTicketState(tk, path))
 	q := web.LogQuery{ID: id, Stage: "missing", StageOnly: true}
 	_, err = d.GetLogs(q)
 	assert.ErrorIs(t, err, web.ErrLogNotFound)

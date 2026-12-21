@@ -33,7 +33,7 @@ func TestRefusedExecutionDoesNotApplyNotifyDefaults(t *testing.T) {
 			path := filepath.Join(h.tasksDir, id+".md")
 			md := fmt.Sprintf("---\nid: %s\nkontora: true\npath: %q\nstatus: %s\npipeline: two-stage\nstage: step1\n---\n# Test\n", id, h.repoDir, tc.status)
 			h.writeTicket(id+".md", md)
-			d.tickets[id] = newTicketState(h.readTask(id+".md"), path)
+			d.installTicketLocked(id, newTicketState(h.readTask(id+".md"), path))
 			if tc.running {
 				d.running[id] = func() {}
 			}

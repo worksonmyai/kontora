@@ -117,7 +117,7 @@ func TestPlannotatorFeedbackMatchesReviewedTarget(t *testing.T) {
 			h.cfg.AutoPickUp = new(false)
 			d := h.newDaemonWithSpawner()
 			path := h.seedReviewTicket(id)
-			d.tickets[id] = newTicketState(h.readTask(id+".md"), path)
+			d.installTicketLocked(id, newTicketState(h.readTask(id+".md"), path))
 			// Normalize any fields a move would clear before taking the snapshot.
 			moveAwayAndBack := func() {
 				require.NoError(t, d.MoveTicket(id, "open"))

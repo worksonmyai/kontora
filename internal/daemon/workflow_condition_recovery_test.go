@@ -51,7 +51,7 @@ func newConditionRecoveryFixture(t *testing.T) (*resultFixture, *workflowConditi
 	require.NoError(t, f.tkt.SetField("stage", "decide"))
 	require.NoError(t, f.tkt.SetField("invocation_id", ""))
 	f.write(t)
-	f.d.tickets[f.tkt.ID] = newTicketState(f.tkt, f.path)
+	f.d.installTicketLocked(f.tkt.ID, newTicketState(f.tkt, f.path))
 	f.d.runner = rejectConditionRecoveryRunner(t)
 	f.d.windows.list = func(string) ([]string, error) {
 		t.Fatal("condition recovery must not use a session's window names")

@@ -276,15 +276,16 @@ func (j *workflowConditionJournal) matches(t *ticket.Ticket, path string) bool {
 		t.InvocationID == "" && sameJournalTicketPath(j.Path, path) && t.Path == j.RepoPath && t.Branch == j.Branch
 }
 
-func (d *Daemon) requireConditionRecoveryLocked(cfg *config.Config, t *ticket.Ticket, path string, j *workflowConditionJournal) {
+func (d *Daemon) requireConditionRecoveryLocked(cfg *config.Config, t *ticket.Ticket, path string, j *workflowConditionJournal) error {
 	j.Phase = "recovery_required"
 	if err := saveWorkflowCondition(cfg, j); err != nil {
 		d.ticketLog(t.ID).Error("persist condition recovery", "err", err)
 	}
 	d.reserveRecoveredExecutionLocked(t)
 	if j.matches(t, path) {
-		d.pauseConditionRecoveryLocked(t, path, conditionRecoveryReason(j))
+		return d.pauseConditionRecoveryLocked(t, path, conditionRecoveryReason(j))
 	}
+	return nil
 }
 
 func (d *Daemon) persistPendingConditionLocked(cfg *config.Config, id string) error {
@@ -302,10 +303,10 @@ func (d *Daemon) persistPendingConditionLocked(cfg *config.Config, id string) er
 	return nil
 }
 
-func (d *Daemon) reconcileWorkflowConditionLocked(cfg *config.Config, t *ticket.Ticket, path string) bool {
+func (d *Daemon) reconcileWorkflowConditionLocked(cfg *config.Config, t *ticket.Ticket, path string) (bool, error) {
 	if err := d.persistPendingConditionLocked(cfg, t.ID); err != nil {
 		d.ticketLog(t.ID).Error("persist condition result", "err", err)
-		return true
+		return true, nil
 	}
 	graph := cfg.Pipelines[t.Pipeline].Graph
 	var commandCursor bool
@@ -316,93 +317,85 @@ func (d *Daemon) reconcileWorkflowConditionLocked(cfg *config.Config, t *ticket.
 	j, err := loadWorkflowCondition(cfg, t.ID)
 	if errors.Is(err, os.ErrNotExist) && !workflowConditionJournalExists(cfg, t.ID) {
 		if t.GraphState == nil || !t.IsRunning() || !commandCursor || t.InvocationID != "" {
-			return false
+			return false, nil
 		}
 		d.resumeRecoveredConditionLocked(cfg, t, path)
-		return true
+		return true, nil
 	}
 	if err != nil {
-		d.pauseConditionRecoveryLocked(t, path, fmt.Sprintf("Cannot read condition journal %s: %v. The slot stays reserved.", workflowConditionPath(cfg, t.ID), err))
-		return true
+		return true, d.pauseConditionRecoveryLocked(t, path, fmt.Sprintf("Cannot read condition journal %s: %v. The slot stays reserved.", workflowConditionPath(cfg, t.ID), err))
 	}
 	if j.Instance != d.instanceName {
 		d.reserveRecoveredExecutionLocked(t)
-		return true
+		return true, nil
 	}
-	matches := j.matches(t, path)
 	switch j.Phase {
 	case "acknowledged":
 		if err := d.finishConditionAcknowledgementLocked(cfg, t, path, j); err != nil {
 			d.ticketLog(t.ID).Error("finish condition acknowledgement", "err", err)
 		}
-		return true
 	case "recovery_required":
 		d.reserveRecoveredExecutionLocked(t)
-		if matches {
-			d.pauseConditionRecoveryLocked(t, path, conditionRecoveryReason(j))
-		} else {
-			d.ticketLog(t.ID).Warn("older condition journal still holds a reservation", "node", j.NodeID, "evaluation", j.EvaluationID)
+		if j.matches(t, path) {
+			return true, d.pauseConditionRecoveryLocked(t, path, conditionRecoveryReason(j))
 		}
-		return true
+		d.ticketLog(t.ID).Warn("older condition journal still holds a reservation", "node", j.NodeID, "evaluation", j.EvaluationID)
 	case "launched":
-		d.recoverLaunchedConditionLocked(cfg, t, path, j, graph, commandCursor)
+		return true, d.recoverLaunchedConditionLocked(cfg, t, path, j, graph, commandCursor)
 	case "stopped":
-		d.recoverStoppedConditionLocked(cfg, t, path, j, graph, commandCursor)
+		return true, d.recoverStoppedConditionLocked(cfg, t, path, j, graph, commandCursor)
 	}
-	return true
+	return true, nil
 }
 
-func (d *Daemon) recoverStoppedConditionLocked(cfg *config.Config, t *ticket.Ticket, path string, j *workflowConditionJournal, graph *config.WorkflowGraph, commandCursor bool) {
+func (d *Daemon) recoverStoppedConditionLocked(cfg *config.Config, t *ticket.Ticket, path string, j *workflowConditionJournal, graph *config.WorkflowGraph, commandCursor bool) error {
 	s := t.GraphState
 	committed := s != nil && s.ExecutionID == j.ExecutionID && (s.Revision > j.Revision ||
 		slices.ContainsFunc(s.Transitions, func(e ticket.GraphTransition) bool { return e.EvaluationID == j.EvaluationID }))
 	if j.matches(t, path) && t.IsRunning() && !committed {
 		if !commandCursor {
-			d.requireConditionRecoveryLocked(cfg, t, path, j)
-			return
+			return d.requireConditionRecoveryLocked(cfg, t, path, j)
 		}
 		fingerprint, err := workflowFingerprint(cfg, t, graph)
 		if err != nil || fingerprint != j.Fingerprint || fingerprint != s.DefinitionFingerprint {
-			d.requireConditionRecoveryLocked(cfg, t, path, j)
-			return
+			return d.requireConditionRecoveryLocked(cfg, t, path, j)
 		}
 		next := t.Clone()
 		if err := d.commitWorkflowCondition(next, graph, j); err != nil {
 			d.ticketLog(t.ID).Error("recover condition result", "err", err)
 			d.retryConditionFinalizationLocked(t)
-			return
+			return nil
 		}
-		if err := d.writeRecoveredConditionLocked(t, next, path); err != nil {
-			d.retryConditionFinalizationLocked(t)
-			return
+		if !d.saveConditionRecoveryLocked(t, next, path) {
+			return nil
 		}
 		committed = true
 	}
 	if d.finishRecoveredConditionLocked(cfg, t) == nil && committed && t.Status == ticket.StatusTodo {
 		d.enqueue(t)
 	}
+	return nil
 }
 
-func (d *Daemon) recoverLaunchedConditionLocked(cfg *config.Config, t *ticket.Ticket, path string, j *workflowConditionJournal, graph *config.WorkflowGraph, commandCursor bool) {
+func (d *Daemon) recoverLaunchedConditionLocked(cfg *config.Config, t *ticket.Ticket, path string, j *workflowConditionJournal, graph *config.WorkflowGraph, commandCursor bool) error {
 	if err := d.confirmConditionWindow(cfg, j, true); err != nil {
 		d.ticketLog(t.ID).Error("confirm workflow condition termination", "node", j.NodeID, "err", err)
 		if errors.Is(err, errExecutionChanged) {
 			d.reserveRecoveredExecutionLocked(t)
-		} else {
-			d.requireConditionRecoveryLocked(cfg, t, path, j)
+			return err
 		}
-		return
+		return d.requireConditionRecoveryLocked(cfg, t, path, j)
 	}
 	// Tmux does not start the command until the journal has its physical window ID.
 	// Disk edits can arrive while tmux confirms termination.
-	current, err := ticket.ParseFile(path)
+	current, err := readTicketWithID(path, t.ID)
 	if err != nil {
 		d.retryConditionFinalizationLocked(t)
-		return
+		return err
 	}
 	*t = *current
 	if d.claimedElsewhere(t) || t.HasOwnershipMetadata() {
-		return
+		return nil
 	}
 	matches := j.matches(t, path)
 	if matches && t.IsRunning() {
@@ -410,20 +403,20 @@ func (d *Daemon) recoverLaunchedConditionLocked(cfg *config.Config, t *ticket.Ti
 			fingerprint, err := workflowFingerprint(cfg, t, graph)
 			if err == nil && fingerprint == j.Fingerprint && fingerprint == t.GraphState.DefinitionFingerprint {
 				d.resumeRecoveredConditionLocked(cfg, t, path)
-				return
+				return nil
 			}
 		}
 		next := t.Clone()
 		_ = next.SetField("status", string(ticket.StatusPaused))
 		_ = next.SetField("last_error", fmt.Sprintf("condition %s stopped after the workflow definition changed; restore the definition before retrying or use workflow-restart", j.NodeID))
-		if err := d.writeRecoveredConditionLocked(t, next, path); err != nil {
-			d.retryConditionFinalizationLocked(t)
-			return
+		if !d.saveConditionRecoveryLocked(t, next, path) {
+			return nil
 		}
 	}
 	if d.finishRecoveredConditionLocked(cfg, t) == nil && matches && t.Status == ticket.StatusTodo {
 		d.enqueue(t)
 	}
+	return nil
 }
 
 // Pre-upgrade command conditions already persisted the exact window. Keep that
@@ -476,13 +469,20 @@ func (d *Daemon) resumeRecoveredConditionLocked(cfg *config.Config, t *ticket.Ti
 	next := t.Clone()
 	_ = next.SetField("status", string(ticket.StatusTodo))
 	_ = next.SetField("last_error", "")
-	if err := d.writeRecoveredConditionLocked(t, next, path); err != nil {
-		d.retryConditionFinalizationLocked(t)
+	if !d.saveConditionRecoveryLocked(t, next, path) {
 		return
 	}
 	if d.finishRecoveredConditionLocked(cfg, t) == nil {
 		d.enqueue(t)
 	}
+}
+
+func (d *Daemon) saveConditionRecoveryLocked(t, next *ticket.Ticket, path string) bool {
+	if d.writeRecoveredConditionLocked(t, next, path) != nil {
+		d.retryConditionFinalizationLocked(t)
+		return false
+	}
+	return true
 }
 
 func (d *Daemon) writeRecoveredConditionLocked(t, next *ticket.Ticket, path string) error {
@@ -551,13 +551,16 @@ func (d *Daemon) reconcileConditionFinalizations() {
 			continue
 		}
 		if ts := d.tickets[id]; ts != nil {
-			current, err := ticket.ParseFile(ts.filePath)
+			current, err := readTicketWithID(ts.filePath, id)
 			if err != nil {
 				continue
 			}
 			reservation.conditionFinalization = false
 			d.recoveredReservations[id] = reservation
-			d.reconcileRetainedExecutionLocked(current, ts.filePath)
+			if _, err := d.reconcileRetainedExecutionLocked(current, ts.filePath); err != nil {
+				d.retryConditionFinalizationLocked(ts.ticket)
+				continue
+			}
 			if executionOf(current) != executionOf(ts.ticket) {
 				d.broadcastTicketUpdate(id)
 			}
@@ -565,14 +568,16 @@ func (d *Daemon) reconcileConditionFinalizations() {
 	}
 }
 
-func (d *Daemon) pauseConditionRecoveryLocked(t *ticket.Ticket, path, reason string) {
+func (d *Daemon) pauseConditionRecoveryLocked(t *ticket.Ticket, path, reason string) error {
 	d.reserveRecoveredExecutionLocked(t)
 	if t.IsRunning() {
-		d.pauseRecoveryLocked(t, path, reason, true)
-	} else if t.Status == ticket.StatusTodo || t.Status == ticket.StatusPaused && t.LastError != reason {
+		return d.pauseRecoveryLocked(t, path, reason, true)
+	}
+	if t.Status == ticket.StatusTodo || t.Status == ticket.StatusPaused && t.LastError != reason {
 		next := t.Clone()
 		_ = next.SetField("status", string(ticket.StatusPaused))
 		_ = next.SetField("last_error", reason)
 		_ = d.writeRecoveredConditionLocked(t, next, path)
 	}
+	return nil
 }

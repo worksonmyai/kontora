@@ -782,7 +782,7 @@ func TestRunFinalSummaryOutcomes(t *testing.T) {
 					return tc.reply, nil
 				}),
 			)
-			d.tickets["fs-001"] = newTicketState(tkt, path)
+			d.installTicketLocked("fs-001", newTicketState(tkt, path))
 
 			agent := tc.agent
 			if agent == "" {
@@ -1495,7 +1495,7 @@ func TestFinalSummaryConcurrentEdits(t *testing.T) {
 					return "the whole ticket", nil
 				}),
 			)
-			d.tickets["fs-002"] = newTicketState(tkt, path)
+			d.installTicketLocked("fs-002", newTicketState(tkt, path))
 
 			d.runFinalSummary(context.Background(), finalSummaryParams{
 				log:       testLogger(t),

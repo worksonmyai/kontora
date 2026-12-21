@@ -22,7 +22,7 @@ func costTestDaemon(t *testing.T, logs string, tk *ticket.Ticket) *Daemon {
 	cfg := *h.cfg
 	cfg.LogsDir = logs
 	d := h.newDaemon(&cfg)
-	d.tickets = map[string]*ticketState{tk.ID: {ticket: tk}}
+	d.installTicketLocked(tk.ID, &ticketState{ticket: tk})
 	return d
 }
 

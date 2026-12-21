@@ -33,7 +33,7 @@ func newTicketLookupDaemon(t *testing.T) *Daemon {
 		doc := "---\nid: " + id + "\n" + fields + "\n---\n# " + title + "\n\nFull body is not a lookup field."
 		parsed, err := ticket.ParseBytes([]byte(doc))
 		require.NoError(t, err)
-		d.tickets[id] = &ticketState{ticket: parsed, modTime: time.UnixMilli(12345)}
+		d.installTicketLocked(id, &ticketState{ticket: parsed, modTime: time.UnixMilli(12345)})
 	}
 	add("same", "Primary match", "status: open\npath: /repos/api\nkontora: true\nagent: builder")
 	add("old", "Archived match", "status: archived\npath: /repos/api\nkontora: true\nparent: epic-a")
@@ -92,8 +92,8 @@ func TestTicketLookupSearchAndRefs(t *testing.T) {
 
 func TestTicketLookupExactIDUsesBrowserFolding(t *testing.T) {
 	d := newTicketLookupDaemon(t)
-	d.tickets["ς"] = &ticketState{ticket: &ticket.Ticket{ID: "ς", Body: "# σ", Status: ticket.StatusPaused}}
-	d.tickets["σ"] = &ticketState{ticket: &ticket.Ticket{ID: "σ", Status: ticket.StatusDone}}
+	d.installTicketLocked("ς", &ticketState{ticket: &ticket.Ticket{ID: "ς", Body: "# σ", Status: ticket.StatusPaused}})
+	d.installTicketLocked("σ", &ticketState{ticket: &ticket.Ticket{ID: "σ", Status: ticket.StatusDone}})
 	out, err := d.LookupTickets(t.Context(), web.TicketLookupRequest{Mode: "search", Scope: "primary", Query: "Σ", Limit: 2})
 	require.NoError(t, err)
 	require.Len(t, out.Tickets, 2)
@@ -105,7 +105,7 @@ func TestTicketLookupAggregatesAndEpics(t *testing.T) {
 	d := newTicketLookupDaemon(t)
 	for i := range 15 {
 		id := fmt.Sprintf("extra-%02d", i)
-		d.tickets[id] = &ticketState{ticket: &ticket.Ticket{ID: id, Parent: "epic-b", Status: ticket.StatusOpen}}
+		d.installTicketLocked(id, &ticketState{ticket: &ticket.Ticket{ID: id, Parent: "epic-b", Status: ticket.StatusOpen}})
 	}
 	read := func(mode, id string) web.TicketLookupResponse {
 		out, err := d.LookupTickets(t.Context(), web.TicketLookupRequest{Mode: mode, EpicID: id})
@@ -162,7 +162,9 @@ func TestTicketLookupEpicChildLifecycleState(t *testing.T) {
 		WaitHistory:        []ticket.WorkflowWait{{ID: "old-wait"}},
 		PreviousExecutions: []ticket.GraphEvidence{{ExecutionID: "old-execution"}},
 	}
+	d.installTicketLocked("paused", d.tickets["paused"])
 	d.tickets["same"].ticket.Parent = "epic-a"
+	d.installTicketLocked("same", d.tickets["same"])
 
 	out, err := d.LookupTickets(t.Context(), web.TicketLookupRequest{Mode: "epic", EpicID: "epic-a"})
 	require.NoError(t, err)

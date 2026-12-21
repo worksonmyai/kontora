@@ -291,7 +291,7 @@ func TestOrdinaryMutationExcludesAuthorityAcquisition(t *testing.T) {
 			d := h.newDaemon(h.cfg)
 			tk, err := ticket.ParseFile(path)
 			require.NoError(t, err)
-			d.tickets[tk.ID] = newTicketState(tk, path)
+			d.installTicketLocked(tk.ID, newTicketState(tk, path))
 			release, err := ticket.LockOrdinaryRouting(h.tasksDir)
 			require.NoError(t, err)
 			release()

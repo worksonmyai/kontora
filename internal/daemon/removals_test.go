@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/watcher"
 )
 
@@ -67,7 +68,7 @@ func TestRegisteredRemovalsMixedDirectories(t *testing.T) {
 			id := fmt.Sprintf("%s-%03d", tc.name, i)
 			path := filepath.Join(dir, id+".md")
 			if i < tc.registered {
-				d.tickets[id] = &ticketState{filePath: path}
+				d.installTicketLocked(id, &ticketState{ticket: &ticket.Ticket{ID: id}, filePath: path})
 			}
 			if i != 0 {
 				require.NoError(t, os.WriteFile(path, nil, 0o600))
@@ -114,7 +115,7 @@ func BenchmarkRegisteredRemovals(b *testing.B) {
 				id := fmt.Sprintf("tst-%05d", i)
 				path := filepath.Join(dir, id+".md")
 				require.NoError(b, os.WriteFile(path, nil, 0o600))
-				d.tickets[id] = &ticketState{filePath: path}
+				d.installTicketLocked(id, &ticketState{ticket: &ticket.Ticket{ID: id}, filePath: path})
 			}
 			b.Run("stat", func(b *testing.B) {
 				for b.Loop() {

@@ -44,7 +44,7 @@ func TestPlannotatorReworkPreservesCompletedConcurrentUpdate(t *testing.T) {
 			id := "tst-rework-edit"
 			path := h.writeTicket(id+".md", h.taskMD(id, "human_review", "two-stage"))
 			for _, daemon := range []*Daemon{d, writer} {
-				daemon.tickets[id] = newTicketState(h.readTask(id+".md"), path)
+				daemon.installTicketLocked(id, newTicketState(h.readTask(id+".md"), path))
 			}
 			require.Nil(t, h.readTask(id+".md").Notify.Statuses)
 

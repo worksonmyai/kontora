@@ -517,7 +517,7 @@ func TestWorkflowCheckHandoffRetryWakeAndLoop(t *testing.T) {
 	const id = "tst-handoff"
 	name := id + ".md"
 	path := h.writeTicket(name, h.taskMD(id, "todo", "graph"))
-	d.tickets[id] = newTicketState(h.readTask(name), path)
+	d.installTicketLocked(id, newTicketState(h.readTask(name), path))
 	ctx := context.Background()
 	d.runTicket(ctx, id)
 	queued := h.readTask(name)
@@ -611,7 +611,7 @@ func TestWorkflowCheckHandoffAfterStageEnd(t *testing.T) {
 			}))
 			name := id + ".md"
 			path := h.writeTicket(name, h.taskMD(id, "todo", "graph"))
-			d.tickets[id] = newTicketState(h.readTask(name), path)
+			d.installTicketLocked(id, newTicketState(h.readTask(name), path))
 			d.runTicket(t.Context(), id)
 			saved := h.readTask(name)
 			require.Equal(t, ticket.StatusTodo, saved.Status)
@@ -739,7 +739,7 @@ func TestWorkflowHookPairing(t *testing.T) {
 			if tc.failure == "lookup" {
 				d.agentLookup = func(string) (string, error) { return "", fmt.Errorf("agent unavailable") }
 			}
-			d.tickets["tst-hooks"] = newTicketState(h.readTask("tst-hooks.md"), path)
+			d.installTicketLocked("tst-hooks", newTicketState(h.readTask("tst-hooks.md"), path))
 			d.runTicket(context.Background(), "tst-hooks")
 			require.Zero(t, calls)
 			for _, marker := range []struct {
@@ -821,7 +821,7 @@ func TestWorkflowRunAfterOperatorMove(t *testing.T) {
 				return result, publishWorkflowWaitTestResult(p, session.Result{Outcome: "complete", Summary: "continued"})
 			}))
 			d.journalRunner = true
-			d.tickets[id] = newTicketState(h.readTask(file), path)
+			d.installTicketLocked(id, newTicketState(h.readTask(file), path))
 			d.runTicket(t.Context(), id)
 
 			got := h.readTask(file)
@@ -881,7 +881,7 @@ func TestWorkflowRunAfterPreparationPause(t *testing.T) {
 					calls++
 					return process.Result{}, nil
 				}))
-				d.tickets[branchLaunchID] = newTicketState(h.readTask(branchLaunchID+".md"), filepath.Join(h.tasksDir, branchLaunchID+".md"))
+				d.installTicketLocked(branchLaunchID, newTicketState(h.readTask(branchLaunchID+".md"), filepath.Join(h.tasksDir, branchLaunchID+".md")))
 				d.runTicket(context.Background(), branchLaunchID)
 				paused := h.readTask(branchLaunchID + ".md")
 				require.Equal(t, ticket.StatusPaused, paused.Status)
@@ -950,7 +950,7 @@ func TestWorkflowFinalizationMetrics(t *testing.T) {
 					return process.Result{StartedAt: started, ExitedAt: started.Add(2 * time.Second), Termination: process.TerminationProcessGroupGone}, nil
 				}), WithFinalSummarySpawner(func(context.Context, FinalSummaryParams) (string, error) { return "summary", nil }))
 				d.windows.list = func(string) ([]string, error) { return nil, nil }
-				d.tickets["tst-metrics"] = newTicketState(h.readTask("tst-metrics.md"), path)
+				d.installTicketLocked("tst-metrics", newTicketState(h.readTask("tst-metrics.md"), path))
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				d.runTicket(ctx, "tst-metrics")
@@ -1089,7 +1089,7 @@ func TestWorkflowExitCodeCompletion(t *testing.T) {
 			}))
 			const id = "tst-exit-code"
 			path := h.writeTicket(id+".md", h.taskMD(id, "todo", "graph"))
-			d.tickets[id] = newTicketState(h.readTask(id+".md"), path)
+			d.installTicketLocked(id, newTicketState(h.readTask(id+".md"), path))
 			d.runTicket(context.Background(), id)
 			got := h.readTask(id + ".md")
 			require.Equal(t, tc.status, got.Status)
@@ -1159,7 +1159,7 @@ func TestWorkflowFailureWithoutEdgeRetry(t *testing.T) {
 				return "workflow summary", nil
 			}))
 			path := h.writeTicket(id+".md", h.taskMD(id, "todo", "graph"))
-			d.tickets[id] = newTicketState(h.readTask(id+".md"), path)
+			d.installTicketLocked(id, newTicketState(h.readTask(id+".md"), path))
 			d.runTicket(context.Background(), id)
 			paused := h.readTask(id + ".md")
 			require.Equal(t, ticket.StatusPaused, paused.Status)

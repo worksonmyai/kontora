@@ -40,7 +40,7 @@ func TestStageActionsHTTPPauseFirst(t *testing.T) {
 				path := h.writeTicket("tst-stage.md", strings.Replace(h.taskMD("tst-stage", tc.status, "two-stage"), "pipeline:", "stage: step1\npipeline:", 1))
 				cached := h.readTask("tst-stage.md")
 				require.NoError(t, cached.SetField("status", "paused"))
-				d.tickets["tst-stage"] = newTicketState(cached, path)
+				d.installTicketLocked("tst-stage", newTicketState(cached, path))
 				cancelled := false
 				if tc.running {
 					d.running["tst-stage"] = func() { cancelled = true }
@@ -160,7 +160,7 @@ func TestWorkflowGraphStageHTTP(t *testing.T) {
 				depPath := h.writeTicket("tst-blocker.md", h.taskMD("tst-blocker", tc.depDisk, "one-stage"))
 				cachedDep := h.readTask("tst-blocker.md")
 				require.NoError(t, cachedDep.SetField("status", tc.depCache))
-				d.tickets["tst-blocker"] = newTicketState(cachedDep, depPath)
+				d.installTicketLocked("tst-blocker", newTicketState(cachedDep, depPath))
 				require.NoError(t, tkt.SetField("deps", []string{"tst-blocker"}))
 			}
 			if tc.source != "" {
@@ -181,7 +181,7 @@ func TestWorkflowGraphStageHTTP(t *testing.T) {
 				require.NoError(t, cached.SetField("graph_state", nil))
 				require.NoError(t, cached.SetField("pipeline", "two-stage"))
 				cachedBefore = newTicketState(cached, path)
-				d.tickets[id] = cachedBefore
+				d.installTicketLocked(id, cachedBefore)
 			}
 			srv, err := web.New(d, d.broker, "127.0.0.1", 0, "", nil, d.tmuxSession, testLogger(t))
 			require.NoError(t, err)
@@ -303,7 +303,7 @@ func TestWorkflowGraphStageRetry(t *testing.T) {
 		}
 		return process.Result{Termination: process.TerminationProcessGroupGone}, nil
 	}))
-	d.tickets[id] = newTicketState(tkt, path)
+	d.installTicketLocked(id, newTicketState(tkt, path))
 	require.NoError(t, d.SetStage(id, "review"))
 	selected := h.readTask(id + ".md")
 	require.Equal(t, "execution.4", selected.GraphState.VisitID)
@@ -377,7 +377,7 @@ func TestStoppedStageActionsHTTP(t *testing.T) {
 			cfg.AutoPickUp = new(false)
 			d := h.newDaemon(cfg)
 			path := h.writeTicket("tst-stage.md", fmt.Sprintf("---\nid: tst-stage\nkontora: true\nstatus: paused\npipeline: two-stage\nstage: %s\nattempt: 3\nlast_error: old error\npath: %s\n---\n# Stage test\n", tc.stage, h.repoDir))
-			d.tickets["tst-stage"] = newTicketState(h.readTask("tst-stage.md"), path)
+			d.installTicketLocked("tst-stage", newTicketState(h.readTask("tst-stage.md"), path))
 			srv, err := web.New(d, d.broker, "127.0.0.1", 0, "", nil, d.tmuxSession, testLogger(t))
 			require.NoError(t, err)
 			require.NoError(t, srv.Start())

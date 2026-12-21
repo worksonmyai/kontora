@@ -201,7 +201,7 @@ func TestWorkflowCardProgressProjection(t *testing.T) {
 			d := h.newDaemon(h.cfg)
 			draft := h.taskMD(id, "todo", "graph")
 			path := h.writeTicket(id+".md", draft)
-			d.tickets[id] = newTicketState(h.readTask(id+".md"), path)
+			d.installTicketLocked(id, newTicketState(h.readTask(id+".md"), path))
 			require.NoError(t, d.mutateTicket(id, func(current *ticket.Ticket) error {
 				require.NoError(t, current.SetField("stage", "verify"))
 				return current.SetField("graph_state", &ticket.GraphState{

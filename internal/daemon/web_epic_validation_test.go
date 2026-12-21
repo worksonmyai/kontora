@@ -52,7 +52,7 @@ func TestDaemon_UpdateEpicExecutionSettings(t *testing.T) {
 				data, err := tkt.Marshal()
 				require.NoError(t, err)
 				require.NoError(t, os.WriteFile(path, data, 0o644))
-				d.tickets[id] = newTicketState(tkt, path)
+				d.installTicketLocked(id, newTicketState(tkt, path))
 			}
 			file := filepath.Join(h.tasksDir, tc.id+".md")
 			before, err := os.ReadFile(file)
@@ -135,7 +135,7 @@ func TestDaemon_EpicActivationReadsCurrentFiles(t *testing.T) {
 					path := h.writeTicket(id+".md", md)
 					tkt, err := ticket.ParseFile(path)
 					require.NoError(t, err)
-					d.tickets[id] = newTicketState(tkt, path)
+					d.installTicketLocked(id, newTicketState(tkt, path))
 				}
 				if tc.unrelatedMarkdown != "" {
 					h.writeTicket("unrelated-notes.md", tc.unrelatedMarkdown)
@@ -240,7 +240,7 @@ func TestDaemon_RunActiveEpicRejectsChangedSnapshot(t *testing.T) {
 		file := h.writeTicket(id+".md", md)
 		tkt, err := ticket.ParseFile(file)
 		require.NoError(t, err)
-		d.tickets[id] = newTicketState(tkt, file)
+		d.installTicketLocked(id, newTicketState(tkt, file))
 	}
 	other := initRepo(t)
 	edited := strings.Replace(child, "path: "+h.repoDir, "path: "+other, 1)
@@ -349,7 +349,7 @@ func TestDaemon_InitGroupingChildDefaults(t *testing.T) {
 				if tc.cached {
 					parent, err := ticket.ParseFile(path)
 					require.NoError(t, err)
-					d.tickets[parent.ID] = newTicketState(parent, path)
+					d.installTicketLocked(parent.ID, newTicketState(parent, path))
 				}
 				switch tc.parent {
 				case "deleted":
@@ -367,7 +367,7 @@ func TestDaemon_InitGroupingChildDefaults(t *testing.T) {
 			require.NoError(t, err)
 			tkt, err := ticket.ParseFile(path)
 			require.NoError(t, err)
-			d.tickets["child"] = newTicketState(tkt, path)
+			d.installTicketLocked("child", newTicketState(tkt, path))
 			err = d.InitTicket("child", web.InitTicketRequest{Status: "todo", Pipeline: tc.pipeline, Path: reqPath})
 			if tc.wantErr {
 				require.Error(t, err)

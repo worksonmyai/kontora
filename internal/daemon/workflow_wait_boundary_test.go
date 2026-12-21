@@ -284,7 +284,7 @@ func TestWorkflowControlTimeoutFrozenRecovery(t *testing.T) {
 	clock := newWorkflowWaitTestClock()
 	first := h.newDaemon(h.cfg, WithWorkflowWaitClock(clock))
 	path := h.writeTicket("tst-control.md", h.taskMD("tst-control", "todo", "control"))
-	first.tickets["tst-control"] = newTicketState(h.readTask("tst-control.md"), path)
+	first.installTicketLocked("tst-control", newTicketState(h.readTask("tst-control.md"), path))
 	first.runTicket(context.Background(), "tst-control")
 	require.Equal(t, ticket.StatusPaused, h.readTask("tst-control.md").Status)
 	require.NoError(t, os.Chmod(path, 0444))
@@ -377,7 +377,7 @@ func TestWorkflowWaitBranchAndCleanupReservation(t *testing.T) {
 				require.NoError(t, other.SetField("path", repoAlias))
 			}
 			saveWorkflowWaitTestTicket(t, path, other)
-			d.tickets[other.ID] = newTicketState(other, path)
+			d.installTicketLocked(other.ID, newTicketState(other, path))
 			d.runner = func(context.Context, RunnerParams) (process.Result, error) {
 				t.Error("reserved branch launched another runner")
 				return process.Result{}, nil

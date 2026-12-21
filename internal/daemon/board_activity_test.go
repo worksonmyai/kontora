@@ -48,7 +48,7 @@ func TestBoardQueryActivityParity(t *testing.T) {
 		{ID: "hidden", Kontora: true, Status: "unknown"},
 		{ID: "external", Status: ticket.StatusInProgress},
 	} {
-		d.tickets[tk.ID] = &ticketState{ticket: &tk}
+		d.installTicketLocked(tk.ID, &ticketState{ticket: &tk})
 	}
 
 	activity := d.BoardActivity()

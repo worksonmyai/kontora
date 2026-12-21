@@ -74,7 +74,7 @@ func enterPluginWait(t *testing.T, h *testHarness, d *Daemon, checkout bool) *ti
 		branch := effectiveClaimBranch(h.cfg, tkt)
 		eventTestGit(t, h.repoDir, "worktree", "add", "-b", branch, filepath.Join(h.wtDir, "plugin"), "HEAD")
 	}
-	d.tickets[tkt.ID] = newTicketState(tkt, path)
+	d.installTicketLocked(tkt.ID, newTicketState(tkt, path))
 	d.runTicket(t.Context(), tkt.ID)
 	return h.readTask(pluginWaitTestID + ".md")
 }
@@ -396,7 +396,7 @@ func TestPluginWaitRestartDuringProbe(t *testing.T) {
 		return pluginwire.ProbeResult{Summary: "polled after restart"}, nil
 	}
 	restarted := h.newDaemon(h.cfg, WithWorkflowWaitClock(clock), WithPluginRegistry(fake))
-	restarted.tickets[parked.ID] = newTicketState(persisted, filepath.Join(h.tasksDir, parked.ID+".md"))
+	restarted.installTicketLocked(parked.ID, newTicketState(persisted, filepath.Join(h.tasksDir, parked.ID+".md")))
 	restarted.reconcileWorkflowWaits(t.Context())
 	restarted.background.Wait()
 	w := h.readTask(parked.ID + ".md").GraphState.Wait
@@ -1096,7 +1096,7 @@ func TestPluginWaitEntryClaimsTicket(t *testing.T) {
 		return pluginwire.ProbeResult{}, nil
 	}}))
 	path := filepath.Join(h.tasksDir, parked.ID+".md")
-	peer.tickets[parked.ID] = newTicketState(parked.Clone(), path)
+	peer.installTicketLocked(parked.ID, newTicketState(parked.Clone(), path))
 	require.NoError(t, os.Rename(parked.GraphState.Wait.Worktree, parked.GraphState.Wait.Worktree+"-missing"))
 	peer.reconcileWorkflowWaits(t.Context())
 	peer.background.Wait()

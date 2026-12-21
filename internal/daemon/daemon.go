@@ -543,6 +543,7 @@ type Daemon struct {
 
 	mu                     sync.Mutex
 	tickets                map[string]*ticketState
+	ticketIndexes          ticketIndexes
 	externalDependencies   map[string]externalDependency
 	executions             map[string]*executionClaim
 	running                map[string]context.CancelFunc
@@ -1212,11 +1213,12 @@ func (d *Daemon) initialScan(dir string) error {
 }
 
 func (d *Daemon) recoverInitialTicketLocked(cfg *config.Config, t *ticket.Ticket) {
-	if d.launchBlocksRecovery(t.ID) || d.reconcileClaimedExecutionLocked(cfg, t) {
+	id := t.ID
+	if d.launchBlocksRecovery(id) || d.reconcileClaimedExecutionLocked(cfg, t) {
 		return
 	}
-	_, journalErr := os.Stat(executionPath(cfg, t.ID))
-	if errors.Is(journalErr, os.ErrNotExist) && !workflowConditionJournalExists(cfg, t.ID) {
+	_, journalErr := os.Stat(executionPath(cfg, id))
+	if errors.Is(journalErr, os.ErrNotExist) && !workflowConditionJournalExists(cfg, id) {
 		started := t.StartedAt != nil && !t.StartedAt.IsZero()
 		if t.IsPassiveEpic() || (!t.IsRunning() && t.InvocationID == "" && (!started || t.GraphState != nil)) {
 			return
@@ -1236,17 +1238,19 @@ func (d *Daemon) recoverInitialTicketLocked(cfg *config.Config, t *ticket.Ticket
 			}
 		}
 	}
-	path := d.tickets[t.ID].filePath
-	if !d.reconcileExecutionLocked(t, path) {
+	path := d.tickets[id].filePath
+	if handled, err := d.reconcileExecutionLocked(t, path); err != nil {
+		return
+	} else if !handled {
 		before := t.Clone()
 		_ = t.SetField("status", string(ticket.StatusTodo))
 		if err := d.writeTicketLocked(t, path, notify.OriginObserved); err != nil {
-			d.ticketLog(t.ID).Error("crash recovery: write failed", "err", err)
+			d.ticketLog(id).Error("crash recovery: write failed", "err", err)
 			*t = *before
 			d.reserveRecoveredExecutionLocked(t)
 		}
 	}
-	d.tickets[t.ID] = newTicketState(t, path)
+	d.installTicketLocked(id, newTicketState(t, path))
 }
 
 // An inactive legacy ticket may be the committed result of its last run. Use
@@ -1331,9 +1335,10 @@ func (d *Daemon) adoptObservedTicket(path string, observed os.FileInfo, data []b
 }
 
 func (d *Daemon) applyObservedTicketLocked(t *ticket.Ticket, path string) {
-	log := d.ticketLog(t.ID)
+	id := t.ID
+	log := d.ticketLog(id)
 	cfg := d.config()
-	prev := d.replaceTicketStateLocked(t.ID, newTicketState(t, path))
+	prev := d.replaceTicketStateLocked(id, newTicketState(t, path))
 	known := prev != nil
 	var prevT *ticket.Ticket
 	if known {
@@ -1365,7 +1370,7 @@ func (d *Daemon) applyObservedTicketLocked(t *ticket.Ticket, path string) {
 		defer d.rederiveEpicMoveLocked(prevT, t, epicPluginChange{})
 	}
 
-	if d.reconcileRetainedExecutionLocked(t, path) {
+	if retained, _ := d.reconcileRetainedExecutionLocked(t, path); retained {
 		return
 	}
 
@@ -1406,9 +1411,11 @@ func (d *Daemon) applyObservedTicketLocked(t *ticket.Ticket, path string) {
 		// Claimed by us but no local agent is running it: a stale self-claim that
 		// came back through sync, or the both-sides-yielded state. Reset it to
 		// todo and re-enqueue, matching live crash recovery.
-		if _, running := d.running[t.ID]; !running && !d.launchBlocksRecovery(t.ID) && t.ClaimedBy == d.instanceName && !t.IsPassiveEpic() {
+		if _, running := d.running[id]; !running && !d.launchBlocksRecovery(id) && t.ClaimedBy == d.instanceName && !t.IsPassiveEpic() {
 			log.Info("recovering stale self-claim", "claimed_by", t.ClaimedBy)
-			if !d.reconcileExecutionLocked(t, path) {
+			if handled, err := d.reconcileExecutionLocked(t, path); err != nil {
+				return
+			} else if !handled {
 				before := t.Clone()
 				_ = t.SetField("status", string(ticket.StatusTodo))
 				if err := d.writeTicketLocked(t, path, notify.OriginObserved); err != nil {
@@ -1417,9 +1424,9 @@ func (d *Daemon) applyObservedTicketLocked(t *ticket.Ticket, path string) {
 					d.reserveRecoveredExecutionLocked(t)
 				}
 			}
-			d.tickets[t.ID] = newTicketState(t, path)
+			d.installTicketLocked(id, newTicketState(t, path))
 			d.enqueueAutomatic(t)
-			d.broadcastTicketUpdate(t.ID)
+			d.broadcastTicketUpdate(id)
 		}
 	case t.Status == ticket.StatusPaused, t.Status == ticket.StatusHumanReview, t.Status == ticket.StatusCancelled, t.Status == ticket.StatusOpen:
 		if cancel, ok := d.running[t.ID]; ok {
@@ -1464,7 +1471,7 @@ func (d *Daemon) handleFileRemovedLocked(ts *ticketState) {
 	d.cancelWorkflowProbeLocked(id)
 	d.removeQueuedLocked(id)
 	d.broadcastTicketDeleted(ts)
-	delete(d.tickets, id)
+	d.removeTicketLocked(id)
 	d.forgetNotifyLocked(id)
 	d.signalSchedule()
 	d.reconcileDependenciesLocked(id)
@@ -1490,20 +1497,34 @@ func ticketBranch(cfg *config.Config, t *ticket.Ticket) string {
 // names, one through the claim transaction and one through ticketBranch,
 // so the web UI can show this before a run starts.
 func autoTicketBranch(cfg *config.Config, t *ticket.Ticket) string {
-	if cfg.BranchNamingFor(t.Path).Mode == config.BranchNamingModeSlug {
-		if branch, ok := generatedTicketBranch(cfg, t); ok {
-			return branch
+	_, project, _ := cfg.ProjectFor(t.Path)
+	prefix, naming := cfg.BranchSettings(project)
+	return autoBranchName(prefix, naming, t.ID, t.Title)
+}
+
+func autoBranchName(prefix string, naming config.BranchNaming, id string, title func() string) string {
+	if naming.Mode == config.BranchNamingModeSlug {
+		if slugID, ok := ticketSlugID(id, title()); ok {
+			id = slugID
 		}
 	}
-	return worktree.BranchName(cfg.BranchPrefixFor(t.Path), t.ID)
+	return worktree.BranchName(prefix, id)
 }
 
 func generatedTicketBranch(cfg *config.Config, t *ticket.Ticket) (string, bool) {
-	slug := worktree.Slug(t.Title())
+	id, ok := ticketSlugID(t.ID, t.Title())
+	if !ok {
+		return "", false
+	}
+	return worktree.BranchName(cfg.BranchPrefixFor(t.Path), id), true
+}
+
+func ticketSlugID(id, title string) (string, bool) {
+	slug := worktree.Slug(title)
 	if slug == "" {
 		return "", false
 	}
-	return worktree.BranchName(cfg.BranchPrefixFor(t.Path), slug+"-"+t.ID), true
+	return slug + "-" + id, true
 }
 
 // ticketBase returns the branch a ticket's worktree is cut from. Empty means
@@ -1687,16 +1708,10 @@ func (d *Daemon) blockersLocked(t *ticket.Ticket) []string {
 	return blockers
 }
 
-// dependentsLocked returns the ids of the tracked tickets whose deps name id.
-// Must be called with d.mu held.
+// dependentsLocked returns the ids of the tracked tickets whose deps name id,
+// including a hand-edited self-dependency. Must be called with d.mu held.
 func (d *Daemon) dependentsLocked(id string) []string {
-	var ids []string
-	for other, ts := range d.tickets {
-		if slices.Contains(ts.ticket.Deps, id) {
-			ids = append(ids, other)
-		}
-	}
-	return ids
+	return slices.Collect(maps.Keys(d.ticketIndexes.dependents[id]))
 }
 
 // reconcileDependenciesLocked re-checks a ticket and every ticket that depends
@@ -1704,35 +1719,43 @@ func (d *Daemon) dependentsLocked(id string) []string {
 // became blocked is dropped from the queue. A running ticket is left alone, so
 // an edge added mid-run does not interrupt it. Must be called with d.mu held.
 func (d *Daemon) reconcileDependenciesLocked(id string) {
-	autoPickUp := *d.config().AutoPickUp
+	d.reconcileTicketReadinessLocked(id)
+	d.reconcileDependentsLocked(id)
+}
 
-	for _, candidate := range append([]string{id}, d.dependentsLocked(id)...) {
-		ts, ok := d.tickets[candidate]
-		if !ok {
-			continue
+// Creation, claim and deletion handle their own ticket separately, but also
+// change whether a primary dependency can resolve under this ID.
+func (d *Daemon) reconcileDependentsLocked(id string) {
+	for dependent := range d.ticketIndexes.dependents[id] {
+		if dependent != id {
+			d.reconcileTicketReadinessLocked(dependent)
 		}
-		t := ts.ticket
-		if !t.Kontora || t.Status != ticket.StatusTodo {
-			continue
-		}
-		if _, running := d.running[candidate]; running {
-			continue
-		}
-		if len(d.blockersLocked(t)) == 0 {
-			if t.GraphState != nil && t.GraphState.Continuation {
-				d.enqueue(t)
-			} else if autoPickUp {
-				d.enqueueAutomatic(t)
-			}
-			continue
-		}
-		if d.queued[candidate] && slices.ContainsFunc(d.queue, func(item *queueItem) bool {
-			return item.ticketID == candidate && item.explicit
-		}) && d.pickupDependenciesResolvedLocked(t) {
-			continue
-		}
-		d.removeQueuedLocked(candidate)
 	}
+}
+
+func (d *Daemon) reconcileTicketReadinessLocked(id string) {
+	ts := d.tickets[id]
+	if ts == nil || !ts.ticket.Kontora || ts.ticket.Status != ticket.StatusTodo {
+		return
+	}
+	if _, running := d.running[id]; running {
+		return
+	}
+	t := ts.ticket
+	if len(d.blockersLocked(t)) == 0 {
+		if t.GraphState != nil && t.GraphState.Continuation {
+			d.enqueue(t)
+		} else {
+			d.enqueueAutomatic(t)
+		}
+		return
+	}
+	if d.queued[id] && slices.ContainsFunc(d.queue, func(item *queueItem) bool {
+		return item.ticketID == id && item.explicit
+	}) && d.pickupDependenciesResolvedLocked(t) {
+		return
+	}
+	d.removeQueuedLocked(id)
 }
 
 func (d *Daemon) pickupDependenciesResolvedLocked(t *ticket.Ticket) bool {
@@ -2332,7 +2355,7 @@ type exitGuardParams struct {
 // a user or another instance can move in that window, and a hook holding
 // KONTORA_TICKET_FILE can rewrite the file the daemon is about to write back.
 func (d *Daemon) readTicketForExit(p exitGuardParams) (*ticket.Ticket, bool) {
-	t2, err := ticket.ParseFile(p.filePath)
+	t2, err := readTicketWithID(p.filePath, p.ticketID)
 	if err != nil {
 		p.log.Error("re-read failed after agent exit", "err", err)
 		return nil, false
@@ -2356,7 +2379,7 @@ func (d *Daemon) readTicketForExit(p exitGuardParams) (*ticket.Ticket, bool) {
 	if d.claimedElsewhere(t2) {
 		p.log.Info("discarding exit result: claimed by another instance", "claimed_by", t2.ClaimedBy)
 		d.mu.Lock()
-		d.tickets[p.ticketID] = newTicketState(t2, p.filePath)
+		d.installTicketLocked(p.ticketID, newTicketState(t2, p.filePath))
 		d.mu.Unlock()
 		return nil, false
 	}
@@ -2562,7 +2585,7 @@ func (d *Daemon) finishAgentExit(ctx context.Context, t *ticket.Ticket, p handle
 	}
 
 	d.mu.Lock()
-	current, err := ticket.ParseFile(p.filePath)
+	current, err := readTicketWithID(p.filePath, p.ticketID)
 	if err != nil {
 		d.mu.Unlock()
 		return
@@ -3524,6 +3547,9 @@ func (d *Daemon) writeTicket(t *ticket.Ticket, path string, origin notify.Origin
 	// stat. Caller must not hold d.mu.
 	d.mu.Lock()
 	d.refreshTicketModTimeLocked(t.ID, modTime)
+	if ts := d.tickets[t.ID]; ts != nil {
+		d.installTicketLocked(t.ID, ts)
+	}
 	d.mu.Unlock()
 	return nil
 }
@@ -3621,6 +3647,10 @@ func (d *Daemon) refreshTicketModTimeLocked(ticketID string, modTime time.Time) 
 	if ts, ok := d.tickets[ticketID]; ok {
 		ts.modTime = modTime
 	}
+	if entry, ok := d.ticketIndexes.nonarchived[ticketID]; ok {
+		entry.updatedAt = new(modTime)
+		d.ticketIndexes.nonarchived[ticketID] = entry
+	}
 }
 
 // setTicketState replaces the cached state for id after a writeTicket call,
@@ -3652,7 +3682,7 @@ func (d *Daemon) replaceTicketStateLocked(id string, next *ticketState) *ticketS
 	if prev != nil && len(next.triggerChain) == 0 && prev.ticket.Status == next.ticket.Status && continuesTicketRun(next.ticket) {
 		next.triggerChain = prev.triggerChain
 	}
-	d.tickets[id] = next
+	d.installTicketLocked(id, next)
 	if prev != nil && prev.ticket.Status == ticket.StatusArchived && next.ticket.Status != ticket.StatusArchived {
 		d.broadcastTicketRestored(id)
 	}

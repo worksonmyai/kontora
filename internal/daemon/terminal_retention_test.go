@@ -56,7 +56,7 @@ func TestGraphSkipKeepsWorktreeThroughLaterEdits(t *testing.T) {
 				f.d.handleFileChanged(f.path)
 				f.d.background.Wait()
 			case "first observation":
-				delete(observer.tickets, id)
+				observer.removeTicketLocked(id)
 				fallthrough
 			case "synced skip", "synced skip then selection":
 				if source == "synced skip then selection" {
@@ -90,7 +90,7 @@ func TestTerminalTransitionCleansUpAfterRunStops(t *testing.T) {
 			running := h.readTask(id + ".md")
 			require.NoError(t, running.SetField("invocation_id", "old-run"))
 			saveWorkflowWaitTestTicket(t, path, running)
-			d.tickets[id] = newTicketState(running, path)
+			d.installTicketLocked(id, newTicketState(running, path))
 			wt, common := createRetentionCheckout(t, h, d, running)
 			claim := &executionClaim{snapshot: running, expected: executionOf(running)}
 			ctx, cancel := context.WithCancel(context.WithValue(context.Background(), executionContextKey{}, claim))
@@ -165,7 +165,7 @@ func TestWorkflowControlCleanupRechecksSavedCompletion(t *testing.T) {
 
 			// Reconciliation found the completed ticket before the edit. The
 			// removal step must validate the file again under the mutation lock.
-			f.d.tickets[id] = completed
+			f.d.installTicketLocked(id, completed)
 			f.d.reconcileControlCleanup()
 			if change == "unchanged" {
 				require.NoDirExists(t, wt)

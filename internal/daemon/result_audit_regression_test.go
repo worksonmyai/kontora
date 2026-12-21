@@ -72,7 +72,7 @@ func TestResultMalformedStartupProtectsJournalResources(t *testing.T) {
 			data, err := other.Marshal()
 			require.NoError(t, err)
 			otherPath := f.h.writeTicket(other.ID+".md", string(data))
-			d.tickets[other.ID] = newTicketState(other, otherPath)
+			d.installTicketLocked(other.ID, newTicketState(other, otherPath))
 			d.runTicket(context.Background(), other.ID)
 			assert.False(t, started, "the contender must not reuse the original worktree")
 			assert.Contains(t, f.h.readTask(other.ID+".md").LastError, "in use by ticket")
@@ -156,7 +156,7 @@ func TestResultLiveUncertainReservationCanRecover(t *testing.T) {
 					},
 					kill: func(string, string) error { return errors.New("termination unconfirmed") },
 				}
-				d.tickets[f.tkt.ID] = newTicketState(f.tkt, f.path)
+				d.installTicketLocked(f.tkt.ID, newTicketState(f.tkt, f.path))
 				if dispatched {
 					d.enqueue(f.tkt)
 					ctx, cancel := context.WithCancel(context.Background())
@@ -217,7 +217,7 @@ func TestResultLiveUncertainInspectionReleasesReservation(t *testing.T) {
 				publishDaemonResult(t, p.Env["KONTORA_RESULT_FILE"], "complete")
 				return process.Result{}, process.ErrTerminationUncertain
 			}))
-			d.tickets[f.tkt.ID] = newTicketState(f.tkt, f.path)
+			d.installTicketLocked(f.tkt.ID, newTicketState(f.tkt, f.path))
 			d.runTicket(context.Background(), f.tkt.ID)
 			rec, err := loadExecution(f.h.cfg, f.tkt.ID)
 			require.NoError(t, err)

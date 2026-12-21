@@ -82,7 +82,7 @@ func workflowEventFixture(t *testing.T, kind string, terminal bool) *resultFixtu
 	}
 	f := &resultFixture{h: h, d: d, path: path, tkt: tkt}
 	f.write(t)
-	d.tickets[tkt.ID] = newTicketState(tkt, path)
+	d.installTicketLocked(tkt.ID, newTicketState(tkt, path))
 	return f
 }
 
@@ -252,7 +252,7 @@ func TestWorkflowHandoffAcrossDeclaredWait(t *testing.T) {
 			const id = "tst-gated-handoff"
 			name := id + ".md"
 			path := h.writeTicket(name, h.taskMD(id, "todo", "graph"))
-			d.tickets[id] = newTicketState(h.readTask(name), path)
+			d.installTicketLocked(id, newTicketState(h.readTask(name), path))
 			ctx := context.Background()
 			d.runTicket(ctx, id)
 			parked := h.readTask(name)
@@ -601,7 +601,7 @@ func TestDeploymentReceiptHistoricalAndLive(t *testing.T) {
 			req := web.DeploymentReleaseRequest{Repository: f.h.repoDir, Environment: "production", Commit: f.tkt.GraphState.Wait.RequiredCommit, EventID: "deploy-1"}
 			if order == "event first" {
 				require.NoError(t, os.Remove(f.path))
-				delete(f.d.tickets, f.tkt.ID)
+				f.d.removeTicketLocked(f.tkt.ID)
 			}
 			receipt, err := f.d.DeploymentRelease(req)
 			require.NoError(t, err)
@@ -609,7 +609,7 @@ func TestDeploymentReceiptHistoricalAndLive(t *testing.T) {
 			assert.Empty(t, receipt.Operator, "shared-token/open access is not a named person")
 			if order == "event first" {
 				f.write(t)
-				f.d.tickets[f.tkt.ID] = newTicketState(f.tkt, f.path)
+				f.d.installTicketLocked(f.tkt.ID, newTicketState(f.tkt, f.path))
 				f.d.reconcileWorkflowEvents()
 			}
 			got := f.h.readTask("tst-release.md")
@@ -730,7 +730,7 @@ func TestDeploymentReceiptMultiWaitRecovery(t *testing.T) {
 	data, err := second.Marshal()
 	require.NoError(t, err)
 	secondPath := f.h.writeTicket("tst-second.md", string(data))
-	f.d.tickets[second.ID] = newTicketState(second, secondPath)
+	f.d.installTicketLocked(second.ID, newTicketState(second, secondPath))
 	req := web.DeploymentReleaseRequest{Repository: f.h.repoDir, Environment: "production", Commit: s.Wait.RequiredCommit, EventID: "multi-deploy"}
 	receipt := &ticket.WorkflowReceipt{ID: workflowEventKey("deployment", req.EventID), RequestID: req.EventID, Repository: s.Wait.Repository, Environment: req.Environment, Commit: req.Commit, AcceptedAt: time.Now().UTC()}
 	application, err := f.d.releaseApplication(f.tkt, f.path, receipt, "released")

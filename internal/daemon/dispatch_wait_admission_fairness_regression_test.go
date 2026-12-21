@@ -45,7 +45,7 @@ func TestDispatchFindingsControlReservationRevalidatedAtClaim(t *testing.T) {
 			}))
 			path := h.writeTicket("tst-control.md", h.taskMD("tst-control", "todo", "control"))
 			task := h.readTask("tst-control.md")
-			d.tickets[task.ID] = newTicketState(task, path)
+			d.installTicketLocked(task.ID, newTicketState(task, path))
 			d.sem.used = 1
 			require.True(t, d.workflowControlOnlyLocked(task))
 			reservation := dispatchReservation{epic: false, controlConfig: d.config(), daemon: d}
@@ -163,7 +163,7 @@ func TestDispatchFindingsProbeAutomationFairness(t *testing.T) {
 		t.Run(primary, func(t *testing.T) {
 			h, d, clock, _ := newWorkflowWaitTestFixture(t, "check")
 			path := h.writeTicket("tst-second.md", h.taskMD("tst-second", "todo", "wait-graph"))
-			d.tickets["tst-second"] = newTicketState(h.readTask("tst-second.md"), path)
+			d.installTicketLocked("tst-second", newTicketState(h.readTask("tst-second.md"), path))
 			d.runTicket(context.Background(), "tst-second")
 			require.NotNil(t, h.readTask("tst-second.md").GraphState.Wait)
 			d.reconcileWorkflowWaits(context.Background())
@@ -212,7 +212,7 @@ func TestDispatchFindingsProbeAutomationFairness(t *testing.T) {
 				for i := range turns {
 					id := fmt.Sprintf("tst-ordinary-%d", i)
 					path := h.writeTicket(id+".md", h.taskMD(id, "todo", "one-stage"))
-					d.tickets[id] = newTicketState(h.readTask(id+".md"), path)
+					d.installTicketLocked(id, newTicketState(h.readTask(id+".md"), path))
 					d.enqueueLocked(d.tickets[id].ticket, true)
 				}
 				want["ordinary"] = true
@@ -257,7 +257,7 @@ func TestDispatchFindingsQueuedProbeAtCapacity(t *testing.T) {
 	state.Wait.Deadline = clock.Now().Add(3 * time.Minute)
 	require.NoError(t, before.SetField("graph_state", state))
 	saveWorkflowWaitTestTicket(t, path, before)
-	d.tickets[before.ID] = newTicketState(before, path)
+	d.installTicketLocked(before.ID, newTicketState(before, path))
 	// Represent an unrelated running worker, which must not block deadlines.
 	d.sem.used = d.sem.limit
 	var calls atomic.Int32

@@ -3,6 +3,8 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"runtime"
+	"slices"
 	"testing"
 	"time"
 
@@ -32,10 +34,10 @@ func boardQueryFixture(visible, archived int) *Daemon {
 	}
 	add := func(id string, i int, status ticket.Status) {
 		at := base.Add(time.Duration(i) * time.Minute)
-		d.tickets[id] = &ticketState{modTime: at, ticket: &ticket.Ticket{
+		d.installTicketLocked(id, &ticketState{modTime: at, ticket: &ticket.Ticket{
 			ID: id, Body: "# " + title(i) + "\n\nBody text that the board never returns.", Status: status, Kontora: true,
 			Created: &at, Path: fmt.Sprintf("/repos/project-%d", i%8), Agent: "pi",
-		}}
+		}})
 	}
 	for i := range visible {
 		add(fmt.Sprintf("kon-%06d", i), i, statuses[i%len(statuses)])
@@ -138,6 +140,136 @@ func BenchmarkBoardReviewOpen(b *testing.B) {
 			}
 		}
 	})
+}
+
+func BenchmarkBoardSelectiveCapture(b *testing.B) {
+	for _, name := range []string{"failed-today", "plugin-waits", "oversized-reviews"} {
+		b.Run(name, func(b *testing.B) {
+			d := boardQueryFixture(0, 0)
+			now := time.Now()
+			cfg := &config.Config{Pipelines: map[string]config.PipelineDefinition{
+				"wait": {Graph: &config.WorkflowGraph{Version: 2, Entry: "wait", Nodes: []config.WorkflowNode{{ID: "wait", Type: "wait", Mode: "example/check"}}}},
+			}}
+			d.cfg.Store(cfg)
+			history := make([]ticket.HistoryEntry, 256)
+			for i := range history {
+				history[i].CompletedAt = &now
+			}
+			wait := &ticket.Ticket{Pipeline: "wait", Status: ticket.StatusPaused}
+			fingerprint, err := workflowFingerprint(cfg, wait, cfg.Pipelines["wait"].Graph)
+			if err != nil {
+				b.Fatal(err)
+			}
+			for i := range boardReviewMaxIDs + 1 {
+				tk := &ticket.Ticket{ID: fmt.Sprintf("ticket-%05d", i), Status: ticket.StatusHumanReview}
+				switch name {
+				case "failed-today":
+					tk.History = history
+				case "plugin-waits":
+					tk.Status, tk.Pipeline, tk.Stage = ticket.StatusPaused, "wait", "wait"
+					tk.GraphState = &ticket.GraphState{DefinitionFingerprint: fingerprint, Wait: &ticket.WorkflowWait{
+						Kind: "example/check", Phase: "pending", Deadline: now.Add(time.Hour),
+					}}
+				}
+				d.installTicketLocked(tk.ID, &ticketState{ticket: tk, modTime: now})
+			}
+			q := web.BoardQueryRequest{View: "desktop", Text: "no such ticket", Windows: []web.BoardWindow{{Column: ":results", Limit: 1}}}
+			if name == "failed-today" {
+				q.Flags = []string{"failed-today"}
+			}
+			var holds []time.Duration
+			b.ReportAllocs()
+			for b.Loop() {
+				if name == "oversized-reviews" {
+					if !d.QueryBoardReviewIDs(b.Context(), web.BoardQueryRequest{View: "desktop"}).Paged {
+						b.Fatal("oversized reviews must use pages")
+					}
+					continue
+				}
+				res := d.queryBoard(b.Context(), q, func(lockedAt time.Time) {
+					holds = append(holds, time.Since(lockedAt))
+				})
+				if res.Total != 0 {
+					b.Fatalf("got %d matches", res.Total)
+				}
+			}
+			reportBoardBenchPercentiles(b, "lock", holds)
+		})
+	}
+}
+
+func BenchmarkBoardConcurrentWriter(b *testing.B) {
+	for _, size := range []int{2332, 10000, 100000} {
+		b.Run(fmt.Sprintf("tickets=%d", size), func(b *testing.B) {
+			before := boardBenchHeap()
+			archived := size / 5
+			d := boardQueryFixture(size-archived, archived)
+			retained := float64(boardBenchHeap()) - float64(before)
+			q := web.BoardQueryRequest{View: "desktop", Windows: []web.BoardWindow{{Column: "open", Limit: 50},
+				{Column: "in_progress", Limit: 50}, {Column: "human_review", Limit: 50}, {Column: "done", Limit: 50}}}
+			var holds, queries []time.Duration
+			stop := make(chan struct{})
+			writerSamples := make(chan []time.Duration, 1)
+			go func() {
+				ticker := time.NewTicker(time.Millisecond)
+				defer ticker.Stop()
+				const id = "kon-000000"
+				var waits []time.Duration
+				for {
+					select {
+					case <-stop:
+						writerSamples <- waits
+						return
+					case <-ticker.C:
+						start := time.Now()
+						d.mu.Lock()
+						waits = append(waits, time.Since(start))
+						state := *d.tickets[id]
+						changed := *state.ticket
+						changed.Attempt ^= 1
+						state.ticket = &changed
+						d.installTicketLocked(id, &state)
+						d.mu.Unlock()
+					}
+				}
+			}()
+			b.ReportAllocs()
+			for b.Loop() {
+				start := time.Now()
+				result := d.queryBoard(b.Context(), q, func(lockedAt time.Time) {
+					holds = append(holds, time.Since(lockedAt))
+				})
+				queries = append(queries, time.Since(start))
+				if result.Stale || len(result.Windows) != len(q.Windows) {
+					b.Error("incomplete board query")
+					break
+				}
+			}
+			close(stop)
+			b.ReportMetric(retained, "retained-B")
+			reportBoardBenchPercentiles(b, "lock", holds)
+			reportBoardBenchPercentiles(b, "query", queries)
+			reportBoardBenchPercentiles(b, "writer-wait", <-writerSamples)
+		})
+	}
+}
+
+func boardBenchHeap() uint64 {
+	runtime.GC()
+	var stats runtime.MemStats
+	runtime.ReadMemStats(&stats)
+	return stats.HeapAlloc
+}
+
+func reportBoardBenchPercentiles(b *testing.B, label string, samples []time.Duration) {
+	if len(samples) == 0 {
+		return
+	}
+	slices.Sort(samples)
+	for _, p := range []int{95, 99} {
+		index := (len(samples)*p+99)/100 - 1
+		b.ReportMetric(float64(samples[index].Nanoseconds()), fmt.Sprintf("%s-p%d-ns", label, p))
+	}
 }
 
 func BenchmarkQueryBoard(b *testing.B) {

@@ -91,7 +91,7 @@ func TestDaemon_GetOpeningChanges(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tk := &ticket.Ticket{ID: "tst-chg", Path: h.repoDir, Status: tc.status, Branch: "feature", BaseBranch: tc.base}
-			d.tickets[tk.ID] = &ticketState{ticket: tk}
+			d.installTicketLocked(tk.ID, &ticketState{ticket: tk})
 			ordinary, err := d.GetChanges(tk.ID)
 			require.NoError(t, err)
 			require.Len(t, ordinary.Files, 1)
@@ -123,7 +123,7 @@ func TestDaemon_GetChangesConcurrent(t *testing.T) {
 		{ID: "tst-two", Path: repo, BaseBranch: "release", Branch: "alias"},
 	}
 	for _, tk := range tickets {
-		d.tickets[tk.ID] = &ticketState{ticket: tk}
+		d.installTicketLocked(tk.ID, &ticketState{ticket: tk})
 	}
 
 	trace := filepath.Join(t.TempDir(), "git.trace")
@@ -158,7 +158,7 @@ func TestDaemon_GetChangesGitOverlays(t *testing.T) {
 	d := h.newDaemon(h.cfg)
 	repo := h.repoDir
 	tk := &ticket.Ticket{ID: "tst-chg", Path: repo, BaseBranch: "main", Branch: "feature"}
-	d.tickets[tk.ID] = &ticketState{ticket: tk}
+	d.installTicketLocked(tk.ID, &ticketState{ticket: tk})
 	mustGit(t, repo, "branch", "feature")
 	mustGit(t, repo, "branch", "alternate")
 	writeFileOnBranch(t, repo, "feature", "a.txt", "one\n")

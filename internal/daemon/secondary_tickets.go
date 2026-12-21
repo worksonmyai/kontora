@@ -1102,8 +1102,9 @@ func (d *Daemon) ClaimSecondaryTicket(source, id string, req web.SecondaryClaimR
 	}
 	d.mu.Lock()
 	delete(d.transferBlocked, id)
-	d.tickets[id] = newTicketState(t, path)
+	d.installTicketLocked(id, newTicketState(t, path))
 	d.events.Seed(id, string(t.Status))
+	d.reconcileDependentsLocked(id)
 	if t.IsPassiveEpic() {
 		d.rederiveEpicLocked(id, "", epicPluginChange{})
 	}

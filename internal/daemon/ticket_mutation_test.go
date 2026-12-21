@@ -28,7 +28,7 @@ func TestTicketMutationPublicNotes(t *testing.T) {
 			h := newHarness(t)
 			d := h.newDaemon(h.cfg)
 			path := h.writeTicket("tst-notes.md", h.taskMD("tst-notes", "open", "one-stage"))
-			d.tickets["tst-notes"] = newTicketState(h.readTask("tst-notes.md"), path)
+			d.installTicketLocked("tst-notes", newTicketState(h.readTask("tst-notes.md"), path))
 			if runtime.GOOS != "linux" {
 				if _, err := exec.LookPath("lsof"); err != nil {
 					t.Skip("lock descriptor observation requires /proc or lsof")
@@ -159,9 +159,9 @@ func TestRunTicketUsesFreshState(t *testing.T) {
 				h.cfg.AutoPickUp = new(autoPickUp)
 				d := h.newDaemon(h.cfg)
 				path := h.writeTicket("tst-run.md", h.taskMD("tst-run", tc.cachedStatus, "one-stage"))
-				d.tickets["tst-run"] = newTicketState(h.readTask("tst-run.md"), path)
+				d.installTicketLocked("tst-run", newTicketState(h.readTask("tst-run.md"), path))
 				depPath := h.writeTicket("tst-dep.md", h.taskMD("tst-dep", "open", "one-stage"))
-				d.tickets["tst-dep"] = newTicketState(h.readTask("tst-dep.md"), depPath)
+				d.installTicketLocked("tst-dep", newTicketState(h.readTask("tst-dep.md"), depPath))
 				if tc.wasQueued {
 					d.enqueue(d.tickets["tst-run"].ticket)
 				}
@@ -197,7 +197,7 @@ func TestTicketMutationScope(t *testing.T) {
 	h := newHarness(t)
 	d := h.newDaemon(h.cfg)
 	path := h.writeTicket("tst-scope.md", h.taskMD("tst-scope", "open", "one-stage"))
-	d.tickets["tst-scope"] = newTicketState(h.readTask("tst-scope.md"), path)
+	d.installTicketLocked("tst-scope", newTicketState(h.readTask("tst-scope.md"), path))
 	var saved *app.StoredTicket
 	require.NoError(t, d.withTicketMutation(func(repo app.MutationRepository) error {
 		st, err := repo.Get("tst-scope")
@@ -231,8 +231,10 @@ func TestTicketMutationFailureDoesNotPublish(t *testing.T) {
 		t.Run(failure, func(t *testing.T) {
 			h := newHarness(t)
 			d := h.newDaemon(h.cfg)
-			path := h.writeTicket("tst-fail.md", h.taskMD("tst-fail", "open", "one-stage"))
-			d.tickets["tst-fail"] = newTicketState(h.readTask("tst-fail.md"), path)
+			md := strings.Replace(h.taskMD("tst-fail", "open", "one-stage"), "status:", "deps: [old-dep]\nparent: old-parent\nstatus:", 1)
+			path := h.writeTicket("tst-fail.md", md)
+			d.installTicketLocked("tst-fail", newTicketState(h.readTask("tst-fail.md"), path))
+			assertTicketIndexesMatchScan(t, d)
 			events, unsubscribe := d.Subscribe()
 			defer unsubscribe()
 			before := d.tickets["tst-fail"]
@@ -240,6 +242,9 @@ func TestTicketMutationFailureDoesNotPublish(t *testing.T) {
 				st, err := repo.Get("tst-fail")
 				require.NoError(t, err)
 				require.NoError(t, st.Ticket.SetField("summary", "must not publish"))
+				require.NoError(t, st.Ticket.SetField("deps", []string{"new-dep"}))
+				require.NoError(t, st.Ticket.SetField("parent", "new-parent"))
+				require.NoError(t, st.Ticket.SetField("status", string(ticket.StatusArchived)))
 				switch failure {
 				case "callback":
 					return errors.New("rejected")
@@ -258,6 +263,10 @@ func TestTicketMutationFailureDoesNotPublish(t *testing.T) {
 			})
 			require.Error(t, err)
 			assert.Same(t, before, d.tickets["tst-fail"])
+			assert.Equal(t, []string{"old-dep"}, before.ticket.Deps)
+			assert.Equal(t, "old-parent", before.ticket.Parent)
+			assert.Equal(t, ticket.StatusOpen, before.ticket.Status)
+			assertTicketIndexesMatchScan(t, d)
 			assert.Empty(t, h.readTask("tst-fail.md").Summary)
 			select {
 			case event := <-events:
@@ -277,7 +286,7 @@ func TestPartialRelationMutationPublishesCommittedTickets(t *testing.T) {
 			d := h.newDaemon(h.cfg)
 			for _, id := range []string{"tst-a", "tst-b"} {
 				path := h.writeTicket(id+".md", h.taskMD(id, "open", "one-stage"))
-				d.tickets[id] = newTicketState(h.readTask(id+".md"), path)
+				d.installTicketLocked(id, newTicketState(h.readTask(id+".md"), path))
 			}
 			if unlink {
 				require.NoError(t, d.LinkTickets("tst-a", []string{"tst-b"}))
@@ -329,7 +338,7 @@ func TestTicketMutationCancelCanMutate(t *testing.T) {
 	h := newHarness(t)
 	d := h.newDaemon(h.cfg)
 	path := h.writeTicket("tst-pause.md", h.taskMD("tst-pause", "in_progress", "one-stage"))
-	d.tickets["tst-pause"] = newTicketState(h.readTask("tst-pause.md"), path)
+	d.installTicketLocked("tst-pause", newTicketState(h.readTask("tst-pause.md"), path))
 	callback := make(chan error, 1)
 	d.running["tst-pause"] = context.CancelFunc(func() {
 		callback <- d.AddNote("tst-pause", web.AddNoteRequest{Text: "cancel callback"})

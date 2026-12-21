@@ -610,8 +610,9 @@ func (d *Daemon) publishNewTicketLocked(ctx context.Context, t *ticket.Ticket, p
 		return nil, err
 	}
 	ts := newTicketState(t, path)
-	d.tickets[t.ID] = ts
+	d.installTicketLocked(t.ID, ts)
 	d.observeTicket(t, origin, attribution, deltas)
+	d.reconcileDependentsLocked(t.ID)
 	return ts, nil
 }
 
@@ -956,8 +957,9 @@ func (d *Daemon) deleteTicket(ctx context.Context, id string) error {
 			deleted.ticket = current
 		}
 		d.broadcastTicketDeleted(&deleted)
-		delete(d.tickets, id)
+		d.removeTicketLocked(id)
 		d.forgetNotifyLocked(id)
+		d.reconcileDependentsLocked(id)
 		if current.Parent != "" {
 			d.rederiveEpicLocked(current.Parent, "", epicPluginChange{triggerChain: botTriggerChain(ctx)})
 		}
@@ -1491,54 +1493,6 @@ func (d *Daemon) checkReviewExecutionLocked(t *ticket.Ticket) error {
 func (d *Daemon) ListArchivedTickets() []web.ArchivedTicketInfo {
 	rows, _ := d.listArchivedTickets(context.Background())
 	return rows
-}
-
-func (d *Daemon) listArchivedTickets(ctx context.Context) ([]web.ArchivedTicketInfo, error) {
-	if err := lockWithContext(ctx, &d.mu); err != nil {
-		return nil, err
-	}
-	defer d.mu.Unlock()
-
-	cfg := d.config()
-	projects := make(map[string]string)
-	rows := make([]web.ArchivedTicketInfo, 0, d.archiveCountLocked())
-	for _, ts := range d.tickets {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		t := ts.ticket
-		if t.ID == "" || t.Status != ticket.StatusArchived {
-			continue
-		}
-		project, ok := projects[t.Path]
-		if !ok {
-			project, _, _ = cfg.ProjectFor(t.Path)
-			projects[t.Path] = project
-		}
-		row := web.ArchivedTicketInfo{
-			ID:       t.ID,
-			Title:    t.Title(),
-			Project:  project,
-			Pipeline: t.Pipeline,
-			// The agent is resolved, not read: a ticket with no agent field
-			// takes its pipeline step's, or the configured default.
-			Agent:       app.ResolveViewAgent(cfg, t),
-			Branch:      t.Branch,
-			Path:        t.Path,
-			Status:      string(t.ArchivedFrom),
-			WallSeconds: historyWallSeconds(t.History),
-			ArchivedAt:  t.ArchivedAt,
-			ArchivedBy:  t.ArchivedBy,
-		}
-		// A ticket archived before the stamp existed still needs a date to sort
-		// and render by; the file mtime is what the sweep's own cutoff uses.
-		if row.ArchivedAt == nil && !ts.modTime.IsZero() {
-			mt := ts.modTime
-			row.ArchivedAt = &mt
-		}
-		rows = append(rows, row)
-	}
-	return rows, ctx.Err()
 }
 
 // historyWallSeconds is the interval from the first run that started to the
@@ -2914,13 +2868,17 @@ func (d *Daemon) workflowCardProgressLocked(ts *ticketState) *web.WorkflowCardPr
 		return nil
 	}
 	progress := claim.cardProgress
+	progress.Done = slices.Clone(progress.Done)
 	return &progress
 }
 
 func ticketModTime(ts *ticketState) *time.Time {
-	mt := ts.modTime
-	if mt.IsZero() && ts.filePath != "" {
-		if st, err := os.Stat(ts.filePath); err == nil {
+	return resolveTicketModTime(ts.modTime, ts.filePath)
+}
+
+func resolveTicketModTime(mt time.Time, path string) *time.Time {
+	if mt.IsZero() && path != "" {
+		if st, err := os.Stat(path); err == nil {
 			mt = st.ModTime()
 		}
 	}
@@ -2930,20 +2888,46 @@ func ticketModTime(ts *ticketState) *time.Time {
 	return &mt
 }
 
-func (d *Daemon) pluginReleaseInfo(cfg *config.Config, t *ticket.Ticket) *web.PluginReleaseInfo {
+type pluginReleaseFacts struct {
+	pipeline, path, agent, claimant, fingerprint string
+	deadline                                     time.Time
+}
+
+func newPluginReleaseFacts(t *ticket.Ticket) *pluginReleaseFacts {
+	if t.Status != ticket.StatusPaused || t.HasOwnershipMetadata() {
+		return nil
+	}
 	w := workflowWait(t)
-	if w == nil || !ticket.IsPluginWaitKind(w.Kind) || w.Disarmed || w.Phase != "pending" || w.Deadline.IsZero() ||
-		t.Status != ticket.StatusPaused || t.ClaimedBy != d.instanceName {
+	if w == nil || !ticket.IsPluginWaitKind(w.Kind) || w.Disarmed || w.Phase != "pending" || w.Deadline.IsZero() {
+		return nil
+	}
+	return &pluginReleaseFacts{pipeline: t.Pipeline, path: t.Path, agent: t.Agent, claimant: t.ClaimedBy,
+		fingerprint: t.GraphState.DefinitionFingerprint, deadline: w.Deadline}
+}
+
+func (f *pluginReleaseFacts) info(cfg *config.Config, owner string, revision int64, now time.Time) *web.PluginReleaseInfo {
+	if f == nil || f.claimant != owner {
+		return nil
+	}
+	ms := f.deadline.Sub(now).Milliseconds()
+	if ms <= 0 {
 		return nil
 	}
 	// Reload publishes the new graph before wait reconciliation can disarm the old wait.
-	if _, err := validatedWaitGraph(cfg, t); err != nil {
+	t := ticket.Ticket{Pipeline: f.pipeline, Path: f.path, Agent: f.agent,
+		GraphState: &ticket.GraphState{DefinitionFingerprint: f.fingerprint}}
+	if _, err := validatedWaitGraph(cfg, &t); err != nil {
 		return nil
 	}
-	if ms := w.Deadline.Sub(d.waitNow()).Milliseconds(); ms > 0 {
-		return &web.PluginReleaseInfo{ConfigRevision: d.configRevision(cfg), RemainingMS: ms}
+	return &web.PluginReleaseInfo{ConfigRevision: revision, RemainingMS: ms}
+}
+
+func (d *Daemon) pluginReleaseInfo(cfg *config.Config, t *ticket.Ticket) *web.PluginReleaseInfo {
+	f := newPluginReleaseFacts(t)
+	if f == nil || f.claimant != d.instanceName {
+		return nil
 	}
-	return nil
+	return f.info(cfg, d.instanceName, d.configRevision(cfg), d.waitNow())
 }
 
 // decorateNotes fills in what the body alone cannot say: the author's kind,
@@ -3000,28 +2984,30 @@ func (d *Daemon) resolveRefLocked(ref *web.TicketRef) {
 	ref.Status = string(ts.ticket.Status)
 }
 
-// relatedLocked reads the two reverse edges off the store in one pass: the
-// tickets whose deps name id (what this one holds up) and the tickets whose
-// parent names it (its sub-tickets). Neither edge is stored on this ticket, so
-// both have to be read off every other one, and this runs on every detail build
-// and every SSE broadcast — hence one loop rather than two. Both are sorted by
-// id, because a map is not.
+// relatedLocked projects reverse dependencies and children from all primary
+// tickets, including archived ones. Detail omits self-edges and sorts by ID.
 // Must be called with d.mu held.
 func (d *Daemon) relatedLocked(cfg *config.Config, id string) (blocks []web.TicketRef, children []web.TicketChild) {
-	for otherID, ts := range d.tickets {
+	dependents := d.ticketIndexes.dependents[id]
+	for otherID := range dependents {
 		if otherID == id {
 			continue
 		}
-		if slices.Contains(ts.ticket.Deps, id) {
-			blocks = append(blocks, web.TicketRef{
-				ID:     otherID,
-				Title:  ts.ticket.Title(),
-				Status: string(ts.ticket.Status),
-			})
+		if blocks == nil {
+			blocks = make([]web.TicketRef, 0, len(dependents))
 		}
-		if ts.ticket.Parent == id {
-			children = append(children, childInfo(cfg, ts.ticket))
+		t := d.tickets[otherID].ticket
+		blocks = append(blocks, web.TicketRef{ID: otherID, Title: t.Title(), Status: string(t.Status)})
+	}
+	parented := d.ticketIndexes.children[id]
+	for childID := range parented {
+		if childID == id {
+			continue
 		}
+		if children == nil {
+			children = make([]web.TicketChild, 0, len(parented))
+		}
+		children = append(children, childInfo(cfg, d.tickets[childID].ticket))
 	}
 	slices.SortFunc(blocks, func(a, b web.TicketRef) int { return strings.Compare(a.ID, b.ID) })
 	slices.SortFunc(children, func(a, b web.TicketChild) int { return strings.Compare(a.ID, b.ID) })

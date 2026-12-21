@@ -212,7 +212,8 @@ func TestStatsSnapshotStandaloneOutcomes(t *testing.T) {
 				}},
 			}
 			cfg := &config.Config{LogsDir: t.TempDir(), DefaultAgent: "claude"}
-			d := &Daemon{tickets: map[string]*ticketState{tk.ID: {ticket: tk}}}
+			d := &Daemon{}
+			d.installTicketLocked(tk.ID, &ticketState{ticket: tk})
 			snapshot, _ := d.statsSnapshot(cfg, now)
 			require.Len(t, snapshot, 1)
 			projected := snapshot[0]
@@ -261,7 +262,8 @@ func TestStatsSnapshotGraphVisitQuality(t *testing.T) {
 	}
 	tk := &ticket.Ticket{ID: "kon-graph-stats", Pipeline: "graph", History: history}
 	cfg := &config.Config{LogsDir: t.TempDir()}
-	d := &Daemon{tickets: map[string]*ticketState{tk.ID: {ticket: tk}}}
+	d := &Daemon{}
+	d.installTicketLocked(tk.ID, &ticketState{ticket: tk})
 	snapshot, _ := d.statsSnapshot(cfg, now)
 	require.Len(t, snapshot, 1)
 	projected := snapshot[0].ticket
@@ -301,7 +303,8 @@ func TestStatsSnapshotRetargetedStandaloneRun(t *testing.T) {
 			data, err := json.Marshal(logfmt.Tape{Version: logfmt.TapeVersion, Totals: logfmt.Usage{Input: 123, Output: 45}})
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(path, data, 0o644))
-			d := &Daemon{tickets: map[string]*ticketState{tk.ID: {ticket: tk}}}
+			d := &Daemon{}
+			d.installTicketLocked(tk.ID, &ticketState{ticket: tk})
 			snapshot, _ := d.statsSnapshot(cfg, now)
 			require.Len(t, snapshot, 1)
 			require.Len(t, snapshot[0].ticket.History, 2)
@@ -338,7 +341,8 @@ func TestStatsSnapshotImportedHistory(t *testing.T) {
 	}{{"code", 0, 1000}, {"plan", 0, 1000}, {"code", 1, 1000}, {"code", 2, 1}} {
 		writeCostSidecar(t, cfg.LogsDir, tk.ID, row.stage, row.run, completeCostSidecar("claude-haiku-4-5", row.input, 0, 0, 0))
 	}
-	d := &Daemon{tickets: map[string]*ticketState{tk.ID: {ticket: tk}}}
+	d := &Daemon{}
+	d.installTicketLocked(tk.ID, &ticketState{ticket: tk})
 	snapshot, _ := d.statsSnapshot(cfg, now)
 	require.Len(t, snapshot, 1)
 	require.Len(t, snapshot[0].ticket.History, 1)
@@ -353,6 +357,7 @@ func TestStatsSnapshotImportedHistory(t *testing.T) {
 	assert.Len(t, cache.sidecars, 1)
 
 	tk.ImportedHistoryCount = len(tk.History)
+	d.installTicketLocked(tk.ID, d.tickets[tk.ID])
 	snapshot, _ = d.statsSnapshot(cfg, now)
 	require.Len(t, snapshot, 1)
 	assert.Empty(t, snapshot[0].ticket.History)
@@ -363,7 +368,8 @@ func TestStatsSnapshotClaimedLegacyStandalone(t *testing.T) {
 	cfg := &config.Config{LogsDir: t.TempDir()}
 	tk := &ticket.Ticket{ID: "kon-claimed-legacy", Status: ticket.StatusOpen}
 	writeCostSidecar(t, cfg.LogsDir, tk.ID, simpleStageName, 0, completeCostSidecar("claude-haiku-4-5", 1000, 0, 0, 0))
-	d := &Daemon{tickets: map[string]*ticketState{tk.ID: {ticket: tk}}}
+	d := &Daemon{}
+	d.installTicketLocked(tk.ID, &ticketState{ticket: tk})
 	now := time.Now()
 	snapshot, _ := d.statsSnapshot(cfg, now)
 	require.Len(t, snapshot, 1)

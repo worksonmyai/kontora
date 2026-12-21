@@ -71,7 +71,7 @@ func TestTodayTicketData(t *testing.T) {
 	at := func(m int) *time.Time { return new(day.Add(time.Duration(m) * time.Minute)) }
 	alpha, beta := cfg.Projects["Alpha"].Path, cfg.Projects["Beta"].Path
 	add := func(tk ticket.Ticket) {
-		d.tickets[tk.ID] = &ticketState{ticket: &tk}
+		d.installTicketLocked(tk.ID, &ticketState{ticket: &tk})
 	}
 	add(ticket.Ticket{ID: "done", Kontora: true, Path: alpha, Status: ticket.StatusDone,
 		CompletedAt: at(950), Branch: "topic", Pipeline: "pipe", ImportedHistoryCount: 1,
@@ -253,7 +253,7 @@ func TestTodayCacheRefresh(t *testing.T) {
 	cfg := todayTestConfig(t)
 	d := New(cfg)
 	now := time.Date(2026, 12, 9, 23, 59, 57, 0, time.UTC)
-	d.tickets["done"] = &ticketState{ticket: &ticket.Ticket{ID: "done", Status: ticket.StatusDone, CompletedAt: &now}}
+	d.installTicketLocked("done", &ticketState{ticket: &ticket.Ticket{ID: "done", Status: ticket.StatusDone, CompletedAt: &now}})
 	first, err := d.todayData("", now)
 	require.NoError(t, err)
 	require.Equal(t, 1, first.Shipped)
@@ -271,6 +271,7 @@ func TestTodayCacheRefresh(t *testing.T) {
 	assert.Zero(t, next.Shipped)
 
 	d.tickets["done"].ticket.CompletedAt = new(next.Start)
+	d.installTicketLocked("done", d.tickets["done"])
 	refreshed, err := d.todayData("", next.Start.Add(statsTTL))
 	require.NoError(t, err)
 	assert.Equal(t, 1, refreshed.Shipped, "the next poll sees the new completion")

@@ -78,7 +78,7 @@ return k.plugin{
 	t.Cleanup(stop)
 	for _, id := range []string{"a", "b", "c", "hidden"} {
 		path := h.writeTicket(id+".md", h.taskMD(id, "open", "one-stage"))
-		d.tickets[id] = newTicketState(h.readTask(id+".md"), path)
+		d.installTicketLocked(id, newTicketState(h.readTask(id+".md"), path))
 	}
 	d.tickets["hidden"].ticket.Status = ticket.StatusArchived
 	a := d.tickets["a"].ticket
@@ -86,6 +86,8 @@ return k.plugin{
 	a.GraphState = &ticket.GraphState{ExecutionID: "execution", Wait: wait}
 	a.History = []ticket.HistoryEntry{{Stage: "build", Wait: wait, Captures: []runoutput.Capture{{Path: "private"}},
 		Outputs: &runoutput.Outputs{Commit: runoutput.Commit{SHA: "abc"}}}}
+	d.installTicketLocked("hidden", d.tickets["hidden"])
+	d.installTicketLocked("a", d.tickets["a"])
 	catalog, err := d.PluginCatalog(t.Context(), "")
 	require.NoError(t, err)
 	return d, pluginwire.ViewRequest{Board: catalog.Board, Source: "primary", Revision: catalog.Revision}
@@ -111,6 +113,7 @@ func TestPluginViewBatchesCardsAndInvalidatesCache(t *testing.T) {
 	require.Equal(t, "a", cards()[0].Ticket)
 	d.mu.Lock()
 	d.tickets["a"].ticket.Status = ticket.StatusPaused
+	d.installTicketLocked("a", d.tickets["a"])
 	d.publishTicketSnapshotLocked("a")
 	d.mu.Unlock()
 	require.Equal(t, "paused", cards()[0].Text)
@@ -145,6 +148,7 @@ func TestPluginViewTicketEventsKeepUnrelatedResults(t *testing.T) {
 	load("queue")
 	d.mu.Lock()
 	d.tickets["c"].ticket.Status = ticket.StatusPaused
+	d.installTicketLocked("c", d.tickets["c"])
 	d.publishTicketSnapshotLocked("c")
 	d.mu.Unlock()
 	require.Equal(t, panel, load("panel", "a"))
@@ -152,7 +156,7 @@ func TestPluginViewTicketEventsKeepUnrelatedResults(t *testing.T) {
 	require.EqualValues(t, 3, d.ListPlugins()[0].Calls)
 	d.mu.Lock()
 	deleted := d.tickets["b"]
-	delete(d.tickets, "b")
+	d.removeTicketLocked("b")
 	d.broadcastTicketDeleted(deleted)
 	d.mu.Unlock()
 	require.Equal(t, panel, load("panel", "a"))
@@ -169,7 +173,7 @@ func TestPluginViewCardBatchLimit(t *testing.T) {
 	req.View = "ci/cards"
 	for i := range 100 {
 		id := fmt.Sprintf("visible-%d", i)
-		d.tickets[id] = &ticketState{ticket: &ticket.Ticket{ID: id, Status: ticket.StatusOpen}}
+		d.installTicketLocked(id, &ticketState{ticket: &ticket.Ticket{ID: id, Status: ticket.StatusOpen}})
 		req.Tickets = append(req.Tickets, id)
 	}
 	model, err := d.PluginView(t.Context(), req)

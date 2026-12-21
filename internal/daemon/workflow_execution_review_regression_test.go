@@ -161,7 +161,7 @@ func TestWorkflowContinuationPauseInterruptedBinding(t *testing.T) {
 			require.NoError(t, d.initializeWorkflow(h.cfg, ready, h.cfg.Pipelines[ready.Pipeline].Graph))
 			require.NoError(t, ready.SetField("status", string(ticket.StatusInProgress)))
 			saveWorkflowWaitTestTicket(t, path, ready)
-			d.tickets[ready.ID] = newTicketState(ready.Clone(), path)
+			d.installTicketLocked(ready.ID, newTicketState(ready.Clone(), path))
 			beforeBinding := ready.Clone()
 			params := RunnerParams{}
 			rec, err := d.bindExecution(ready, spawnAgentParams{cfg: h.cfg, ticketID: ready.ID, filePath: path,
@@ -173,7 +173,7 @@ func TestWorkflowContinuationPauseInterruptedBinding(t *testing.T) {
 			rec.RunnerTermination = process.TerminationNotStarted
 			require.NoError(t, saveExecution(h.cfg, rec))
 			saveWorkflowWaitTestTicket(t, path, beforeBinding)
-			d.tickets[ready.ID] = newTicketState(beforeBinding.Clone(), path)
+			d.installTicketLocked(ready.ID, newTicketState(beforeBinding.Clone(), path))
 			require.NoError(t, d.PauseTicket(ready.ID))
 			paused := h.readTask("tst-wait.md")
 			require.Empty(t, paused.InvocationID)
@@ -205,7 +205,7 @@ func TestWorkflowParkedPauseWithRetiringInvocationJournal(t *testing.T) {
 		return workflowWaitTestResult(clock, 0), publishWorkflowWaitTestResult(p, session.Result{Outcome: "waiting", Summary: "parked", NextStep: "continue", Wait: &session.WaitRequest{Kind: "timer", Until: clock.Now().Add(time.Hour)}})
 	}))
 	path := h.writeTicket("tst-wait.md", h.taskMD("tst-wait", "todo", "wait-graph"))
-	d.tickets["tst-wait"] = newTicketState(h.readTask("tst-wait.md"), path)
+	d.installTicketLocked("tst-wait", newTicketState(h.readTask("tst-wait.md"), path))
 	d.runTicket(context.Background(), "tst-wait")
 	parked := h.readTask("tst-wait.md")
 	require.Empty(t, parked.InvocationID)

@@ -342,7 +342,7 @@ func supervisorInfo(t *ticket.Ticket) *web.SupervisorInfo {
 	if !t.IsAgentEpic() {
 		return nil
 	}
-	state := t.SupervisorState
+	state := t.SupervisorState.Clone()
 	if state == nil {
 		state = &ticket.SupervisorState{}
 	}

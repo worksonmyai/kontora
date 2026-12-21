@@ -206,7 +206,7 @@ func releaseReviewPluginDestination(t *testing.T, port, needs string) (*resultFi
 	require.NoError(t, err)
 	f.tkt.GraphState.Wait.Deadline = clock.Now().Add(time.Second)
 	releaseReviewRefreshFingerprint(t, f)
-	f.d.tickets[f.tkt.ID] = newTicketState(f.tkt, f.path)
+	f.d.installTicketLocked(f.tkt.ID, newTicketState(f.tkt, f.path))
 	return f, clock
 }
 
@@ -306,7 +306,7 @@ func TestReleaseReviewLegacyReceiptWithUnarmableDestination(t *testing.T) {
 			data, err := other.Marshal()
 			require.NoError(t, err)
 			otherPath := f.h.writeTicket(other.ID+".md", string(data))
-			d.tickets[other.ID] = newTicketState(other, otherPath)
+			d.installTicketLocked(other.ID, newTicketState(other, otherPath))
 			require.Equal(t, 100*time.Millisecond, d.nextWorkflowWait(clock.Now()))
 			clock.Advance(100 * time.Millisecond)
 			for range 3 {
@@ -636,7 +636,7 @@ func TestReleaseReviewTimeoutExhaustedLoopScheduler(t *testing.T) {
 				require.NoError(t, f.tkt.SetField("graph_state", s))
 				releaseReviewRefreshFingerprint(t, f)
 				d := f.h.newDaemon(f.h.cfg, WithWorkflowWaitClock(clock))
-				d.tickets[f.tkt.ID] = newTicketState(f.tkt, f.path)
+				d.installTicketLocked(f.tkt.ID, newTicketState(f.tkt, f.path))
 				clock.Advance(time.Hour)
 				d.reconcileWorkflowWaits(context.Background())
 				got := f.h.readTask("tst-release.md")
@@ -768,7 +768,7 @@ func TestReleaseReviewInvocationReceivesReceipt(t *testing.T) {
 				prompt = renderedPrompt(p)
 				return workflowWaitTestResult(clock, 0), publishWorkflowWaitTestResult(p, session.Result{Outcome: "complete", Summary: "Released work complete"})
 			}))
-			f.d.tickets[f.tkt.ID] = newTicketState(f.tkt, f.path)
+			f.d.installTicketLocked(f.tkt.ID, newTicketState(f.tkt, f.path))
 			var receipt *ticket.WorkflowReceipt
 			var err error
 			if kind == "human" {

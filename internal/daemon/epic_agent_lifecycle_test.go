@@ -130,7 +130,7 @@ func TestEpicAgentPauseDuringChildRefresh(t *testing.T) {
 	path := h.writeTicket("epc-a.md", h.agentEpicMD("epc-a", "todo", "epc-c1"))
 	tk, err := ticket.ParseFile(path)
 	require.NoError(t, err)
-	d.tickets[tk.ID] = newTicketState(tk, path)
+	d.installTicketLocked(tk.ID, newTicketState(tk, path))
 	entered, released := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	release := func() { once.Do(func() { close(released) }) }

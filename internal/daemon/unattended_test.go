@@ -63,7 +63,7 @@ func TestUnattendedGraphDecision(t *testing.T) {
 				return result, publishWorkflowWaitTestResult(p, session.Result{Outcome: "complete", Summary: "Verified."})
 			}), WithFinalSummarySpawner(func(context.Context, FinalSummaryParams) (string, error) { return "Verified.", nil }))
 			path := h.writeTicket(id+".md", h.taskMD(id, "todo", "graph"))
-			d.tickets[id] = newTicketState(h.readTask(id+".md"), path)
+			d.installTicketLocked(id, newTicketState(h.readTask(id+".md"), path))
 			d.runTicket(context.Background(), id)
 			parked := h.readTask(id + ".md")
 			require.Equal(t, ticket.StatusPaused, parked.Status)

@@ -2168,7 +2168,8 @@ export function kontoraDetail() {
         return false;
       }
       const current = this._editorSaves[id];
-      if (current && !current.pending && !current.failed && !current.blockReason && this._sameEditorDraft(submitted, current.ack)) {
+      if (this._claimKey !== id && current && !current.pending && !current.failed && !current.blockReason &&
+          this._sameEditorDraft(submitted, current.ack)) {
         current.draft = { ...submitted };
         return true;
       }

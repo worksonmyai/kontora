@@ -70,6 +70,7 @@ func startFollowUpFixture(t *testing.T) *followUpFixture {
 	time.Sleep(200 * time.Millisecond)
 	h.writeTicket("tst-src.md", h.taskMD("tst-src", "todo", "park-stage"))
 	h.waitForStatus("tst-src.md", ticket.StatusHumanReview, 15*time.Second)
+	waitForAgentsDone(t, f.d, 15*time.Second)
 	return f
 }
 
@@ -439,6 +440,7 @@ func TestInPlaceActionUncertainExitKeepsTheReservation(t *testing.T) {
 	}
 	preview, err := d.PreviewFollowUp(context.Background(), inPlaceRequest("lint"))
 	require.NoError(t, err)
+	require.Empty(t, preview.Blockers)
 	req := inPlaceRequest("lint")
 	req.PreviewToken = preview.PreviewToken
 	result, err := d.StartFollowUp(context.Background(), req)

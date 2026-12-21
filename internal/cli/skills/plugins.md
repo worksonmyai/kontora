@@ -500,10 +500,19 @@ context and settings with defaults in `e.plugin`. Unversioned scripts have no
 Return no value or `nil` as the first result. Kontora ignores later results.
 The daemon logs handler errors and does not retry them.
 
-Each plugin processes its events in order. The daemon drops incoming events
-when the plugin already has 64 pending. Events do not survive a restart.
-Check `events` and `events_dropped` in `kontora plugin list` for the running
-subscriptions and the count of events dropped because the queue was full.
+`kontora plugin list` shows the active `on` event names in `events`. It lists
+API 2 `subscriptions` separately with `id` (`PLUGIN/SUBSCRIPTION`), `event`
+and `durable` (`false` for best-effort delivery). A rejected reload keeps the
+previous declarations.
+
+The `on` handlers share one queue per plugin. Each best-effort subscription
+has its own queue. Each queue holds up to 64 pending events and processes them
+in order. A daemon restart discards pending best-effort events.
+
+`plugin list` and `plugin inspect` report the same `events_dropped` total per
+plugin name. Each full queue adds one drop per rejected delivery. Removing a
+subscription, restoring it or switching to durable delivery keeps earlier drops.
+Durable retries and failures do not count. Only a daemon restart resets the total.
 
 `via_plugin` is `true` for `ticket_created` when a plugin host call creates the
 ticket, or for `status_changed` when the call changes an observed ticket's
@@ -513,10 +522,10 @@ skips `via_plugin: true` events can still process that creation.
 An immediate passive epic change counts only if the write changes the derived
 status. Unrelated events, earlier edits, and later worktree removals stay unmarked.
 
-Previously, Lua handlers never received events with `via_plugin: true`.
-Now Kontora skips only the writing plugin for those events. Matching hooks,
-automations, and other plugins receive them. Prevent loops between plugins and
-across `k.exec`, hooks, and automation runs in your own code.
+Kontora skips the writing plugin and plugins already in the trigger chain.
+For example, if one plugin starts a run and another adds a note during a wait
+probe, neither receives the note event. This also applies after a daemon restart.
+Prevent loops across `k.exec`, hooks and automation runs in your own code.
 
 Use `plugin call ... event --fixture FILE` to test one legacy handler. For
 API 2, use `plugin test` with `method: event` for `on` or `method: subscription`

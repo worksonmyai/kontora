@@ -158,6 +158,11 @@ func claimRearmedPluginWait(instance string, before, after *ticket.Ticket) error
 	return after.SetField("claimed_by", instance)
 }
 
+func pluginWaitProbeContext(pollCtx context.Context, t *ticket.Ticket, remaining time.Duration) (context.Context, context.CancelFunc) {
+	ctx := context.WithValue(pollCtx, botTriggerChainKey{}, t.RunTriggerChain())
+	return context.WithTimeout(ctx, min(remaining, registry.ProbeBudget))
+}
+
 func (d *Daemon) startPluginWaitPoll(ctx context.Context, t *ticket.Ticket, path string) {
 	var paused bool
 	err := d.withTicketMutationOrigin(notify.OriginDaemon, func(repo app.MutationRepository) error {
@@ -193,7 +198,7 @@ func (d *Daemon) startPluginWaitPoll(ctx context.Context, t *ticket.Ticket, path
 		// Convert the wait clock deadline to a real context timeout.
 		remaining := w.Deadline.Sub(d.waitNow())
 		pollCtx, cancel := context.WithCancel(ctx)
-		callCtx, cancelCall := context.WithTimeout(pollCtx, min(remaining, registry.ProbeBudget))
+		callCtx, cancelCall := pluginWaitProbeContext(pollCtx, st.Ticket, remaining)
 		d.workflowPluginPolls[t.ID] = &pluginWaitPoll{waitID: w.ID, cancel: cancel, callCtx: callCtx, cancelCall: cancelCall}
 		input := pluginwire.ProbeInput{
 			Mode: w.Kind, Settings: node.With, WaitID: w.ID, TicketID: t.ID, NodeID: w.NodeID,

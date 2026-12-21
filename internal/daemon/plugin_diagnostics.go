@@ -19,18 +19,12 @@ func (d *Daemon) PluginDiagnostics(ctx context.Context) (pluginwire.Diagnostics,
 		return out, registry.ErrUnavailable
 	}
 	out.Plugins = r.Diagnostics()
+	stats := d.pluginEventStats()
 	byName := make(map[string]*pluginwire.PluginDiagnostics, len(out.Plugins))
 	for i := range out.Plugins {
 		p := &out.Plugins[i]
 		byName[p.Name] = p
-		p.EventsDropped = d.events.Dropped("plugin:" + p.Name)
-	}
-	if routes := d.pluginSubscriptions.Load(); routes != nil {
-		for id, route := range routes.byID {
-			if p := byName[route.name]; p != nil {
-				p.EventsDropped += d.events.Dropped("subscription:" + id)
-			}
-		}
+		p.EventsDropped = stats[p.Name].Dropped
 	}
 	if d.pluginJournal == nil {
 		return out, nil

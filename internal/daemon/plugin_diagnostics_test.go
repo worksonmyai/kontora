@@ -30,6 +30,7 @@ return k.plugin{name='provider',version='1.2',api_version=2,
    {id='bad',kind='page',label='Bad',render=function() error('not-public-failure') end},
    {id='unsafe',kind='page',label='Unsafe',render=function() return {components={{type='text',text='<script>'}}} end}
  },
+ on={status_changed=function() end},
  subscriptions={
    {id='watch',event='ticket_created',durable=true,handle=function(i)
       if i.attempt==1 then error(k.retry_after('1h','not-public-retry')) end
@@ -99,6 +100,8 @@ return k.plugin{name='provider',version='1.2',api_version=2,
 	require.Zero(t, p.Pending)
 	require.Zero(t, p.QueueAgeSeconds)
 	require.EqualValues(t, 1, p.Retries)
+	require.Zero(t, p.EventsDropped)
+	require.Zero(t, d.ListPlugins()[0].EventsDropped)
 
 	d.pluginRuntime.Load().ReloadFailed("ci", "not-public-path", errors.New("not-public-reload"))
 	p = inspect()
@@ -107,28 +110,12 @@ return k.plugin{name='provider',version='1.2',api_version=2,
 	require.Equal(t, initial.Grants, p.Grants)
 	require.Equal(t, "reload failed; previous runtime retained", p.Logs[len(p.Logs)-1].Message)
 
-	// Hold both kinds of best-effort consumer until their queues overflow.
-	started := make(chan struct{}, 2)
-	block := func(ctx context.Context, _ event.Event) error {
-		started <- struct{}{}
-		<-ctx.Done()
-		return ctx.Err()
-	}
-	d.events.SetConsumers([]event.Consumer{{Name: "plugin:ci", Handle: block}, {Name: "subscription:ci/observe", Handle: block}})
-	d.events.Start(ctx)
-	t.Cleanup(d.events.Stop)
-	d.events.Publish(e)
-	for range 2 {
-		select {
-		case <-started:
-		case <-time.After(5 * time.Second):
-			t.Fatal("event consumer did not start")
-		}
-	}
-	for range 65 {
-		d.events.Publish(e)
-	}
+	overflowPluginQueues(t, d, map[string]int{"plugin:ci": 1, "subscription:ci/observe": 1})
 	require.EqualValues(t, 2, inspect().EventsDropped)
+	status := d.ListPlugins()[0]
+	require.EqualValues(t, 2, status.EventsDropped)
+	require.Equal(t, []string{"status_changed"}, status.Events)
+	require.NotNil(t, status.LastEventQueueDelayMS)
 	d.events.Stop()
 	stop()
 	got := collect()
@@ -144,4 +131,32 @@ return k.plugin{name='provider',version='1.2',api_version=2,
 	require.EqualValues(t, 2, age[0].Count)
 	require.GreaterOrEqual(t, age[0].Sum, 120.0)
 	require.Equal(t, 1, age[0].Attributes.Len())
+}
+
+func overflowPluginQueues(t *testing.T, d *Daemon, drops map[string]int) {
+	t.Helper()
+	started := make(chan struct{}, len(drops))
+	var consumers []event.Consumer
+	for name := range drops {
+		consumers = append(consumers, event.Consumer{
+			Name:   name,
+			Accept: func(e event.Event) bool { return e.TicketID == name },
+			Handle: func(ctx context.Context, _ event.Event) error {
+				started <- struct{}{}
+				<-ctx.Done()
+				return ctx.Err()
+			},
+		})
+	}
+	d.events.SetConsumers(consumers)
+	d.events.Start(t.Context())
+	t.Cleanup(d.events.Stop)
+	for name, count := range drops {
+		e := event.Event{TicketID: name, Kind: event.NoteAdded}
+		d.events.Publish(e)
+		waitForPluginEventSignal(t, started, name)
+		for range 64 + count {
+			d.events.Publish(e)
+		}
+	}
 }

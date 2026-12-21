@@ -18,8 +18,12 @@ func (*pluginMockService) ListPlugins() []registry.Status {
 		{
 			Name: "my ci", Path: "/plugins/my-ci.lua", FailedPath: "/plugins/draft.lua", State: "error", LastError: "/plugins/draft.lua:12: syntax error",
 			Calls: 8, Errors: 2, Timeouts: 1, StateResets: 1, WaitModes: []string{"my ci/build"}, Actions: []string{"my ci/report"}, Events: []string{"status_changed"}, EventsDropped: 3,
+			Subscriptions: []registry.SubscriptionStatus{
+				{ID: "my ci/observe", Event: "note_added"},
+				{ID: "my ci/save", Event: "ticket_created", Durable: true},
+			},
 			ActiveRuntime: &registry.RuntimeIdentity{
-				InstallID: "runtime1", Name: "ci", Version: "1", APIVersion: 1,
+				InstallID: "runtime1", Name: "ci", Version: "1", APIVersion: 2,
 				SourceSHA256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
 			},
 			ReloadError:      &registry.ReloadError{Message: "/plugins/draft.lua:12: syntax error", Scope: "plugin"},
@@ -56,7 +60,8 @@ func TestPluginHandlers(t *testing.T) {
 		{"GET", "/api/plugins", 200, `[
 			{"name":"my ci","path":"/plugins/my-ci.lua","bundled":false,"status":"error","last_error":"/plugins/draft.lua:12: syntax error","failed_path":"/plugins/draft.lua",
 			 "calls":8,"errors":2,"timeouts":1,"state_resets":1,"wait_modes":["my ci/build"],"actions":["my ci/report"],"events":["status_changed"],"events_dropped":3,
-			 "active_runtime":{"install_id":"runtime1","name":"ci","version":"1","api_version":1,"source_sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+			 "subscriptions":[{"id":"my ci/observe","event":"note_added","durable":false},{"id":"my ci/save","event":"ticket_created","durable":true}],
+			 "active_runtime":{"install_id":"runtime1","name":"ci","version":"1","api_version":2,"source_sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
 			 "reload_error":{"message":"/plugins/draft.lua:12: syntax error","scope":"plugin"},
 			 "callback_failures":1,"last_registry_queue_delay_ms":1.25,"last_event_queue_delay_ms":0},
 			{"name":"slack","bundled":true,"status":"loaded","calls":0,"errors":0,"timeouts":0,"state_resets":0,"channel_types":["slack/post"],"events_dropped":0,

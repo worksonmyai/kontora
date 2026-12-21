@@ -219,10 +219,12 @@ still uses `web_views` from `GET /api/config`.
 
 `GET /api/plugins` returns an array of status objects. Each includes `name`
 (the config key), `bundled`, and `status` (`loaded` or `error`). An entry may
-include `path`, `channel_types`, `wait_modes`, `actions`, and `events`.
-`actions` lists qualified action modes. `events` lists the running plugin's
-[lifecycle event subscriptions](plugin-development.md#subscribe-to-lifecycle-events),
-without the plugin name as a prefix.
+include `path`, `channel_types`, `wait_modes` and `actions` (qualified action modes).
+Two optional arrays describe the active [lifecycle event handlers](plugin-development.md#subscribe-to-lifecycle-events).
+A rejected reload leaves both arrays unchanged.
+
+- `events` lists only the event names in the `on` table, such as `status_changed`.
+- `subscriptions` lists API 2 declarations. Each entry has a qualified `id` (`PLUGIN/SUBSCRIPTION`), an `event` name and a `durable` boolean. `false` means best-effort delivery.
 
 | Field | Meaning |
 |-------|---------|
@@ -232,15 +234,17 @@ without the plugin name as a prefix.
 | `callback_failures` | Calls that reached the Lua handler and returned an error. This includes invalid callback results and deadlines after entry, but excludes declared refusals, load errors and queue timeouts. |
 | `state_resets` | Lua VM resets. |
 | `last_registry_queue_delay_ms` | Time spent waiting for a busy registry slot, including waits that end in cancellation or timeout. If a notification switches plugins while waiting, each wait belongs to the plugin the notification waited for. |
-| `last_event_queue_delay_ms` | Time from accepted enqueue to worker dequeue, in milliseconds. This includes events rejected as stale after dequeue. Events dropped or discarded before handling do not produce samples. |
-| `events_dropped` | Events rejected by a full queue for that plugin name since the daemon started. |
+| `last_event_queue_delay_ms` | Time in the shared `on` queue, in milliseconds. This includes events rejected as stale after dequeue. Events dropped or discarded before dequeue do not produce samples. |
+| `events_dropped` | Deliveries rejected by the plugin's full `on` queue or full best-effort subscription queues since daemon startup. Each queue counts separately. Durable failures and retries do not count. |
 
 Each queue delay shows the last sample Kontora observed for that queue. The two
 samples can come from different calls. Kontora omits each delay until it has a
 sample.
 
 Registry counters survive runtime replacement for the same key. Removing the
-key and adding it again starts new registry counters.
+key and adding it again starts new registry counters. The event bus keeps
+`events_dropped` for the configured name until the daemon restarts, even if a
+reload removes a queue, restores it or switches a subscription to durable delivery.
 
 Path and settings validation can still set the legacy `status` and `last_error`
 fields on every active row. If validation rejects a named candidate, its row
@@ -302,8 +306,9 @@ keys and unexpected parameters return `400`. Commands and views require
 `install_id` with the release you expected. `permissions` lists what the
 package requested. `grants` lists what it can use, subject to callback scope.
 
-`calls`, `errors`, `timeouts`, `worker_resets`, `events_dropped`, `retries`,
-`uncertain_commands` and `view_failures` are runtime counters. They do not
+`events_dropped` uses the same total since daemon startup as `GET /api/plugins`.
+`calls`, `errors`, `timeouts`, `worker_resets`, `retries`, `uncertain_commands`
+and `view_failures` are runtime counters. They do not
 replace request lookup after a restart. `logs` contains up to 32 recent
 host summaries with UTC timestamps, without Lua output or raw callback errors.
 `pending`, `failed`, `quarantined` and `queue_age_seconds` come from the

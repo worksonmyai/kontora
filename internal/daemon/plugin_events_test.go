@@ -19,6 +19,7 @@ import (
 
 	"github.com/worksonmyai/kontora/internal/automation"
 	"github.com/worksonmyai/kontora/internal/event"
+	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/watcher"
 	"github.com/worksonmyai/kontora/internal/web"
@@ -303,6 +304,125 @@ func TestPluginEventsOverflowStatus(t *testing.T) {
 	require.NotNil(t, before[0].LastEventQueueDelayMS)
 	require.Equal(t, before[0].LastEventQueueDelayMS, after[0].LastEventQueueDelayMS)
 	require.Zero(t, after[0].CallbackFailures)
+}
+
+func TestPluginEventsSubscriptionReload(t *testing.T) {
+	h := newReloadHarness(t)
+	const source = `local k=require('kontora')
+return k.plugin{name='provider',api_version=2,subscriptions={%s}}`
+	const watch = `{id='watch',event='worktree_removed',durable=false,handle=function(i)
+  if i.attempt==1 then error(k.retry_after('1h','retry')) end
+  error(k.permanent('failed'))
+end}`
+	path := writePluginEventScript(t, fmt.Sprintf(source, watch))
+	other := writePluginEventScript(t, `return require('kontora').plugin{name='other',api_version=2,
+ on={status_changed=function() end},subscriptions={
+  {id='watch',event='note_added',handle=function() end},
+  {id='index',event='ticket_created',handle=function() end}
+ }}`)
+	d := h.newDaemonWithConfig(t, h.yaml(configOpts{extra: fmt.Sprintf(`plugins_dir: %q
+plugins:
+  ci: {package: %q}
+  ci-extra: {package: %q}
+`, t.TempDir(), path, other)}))
+	startScheduleRegistry(t, d)
+	require.NoError(t, d.openPluginJournal(h.tasksDir))
+	overflowPluginQueues(t, d, map[string]int{
+		"subscription:ci/watch": 2, "plugin:ci-extra": 1,
+		"subscription:ci-extra/watch": 2, "subscription:ci-extra/index": 1,
+	})
+	bestEffort := []registry.SubscriptionStatus{{ID: "ci/watch", Event: "worktree_removed"}}
+	durable := []registry.SubscriptionStatus{{ID: "ci/watch", Event: "worktree_removed", Durable: true}}
+	check := func(wantSubscriptions []registry.SubscriptionStatus) {
+		t.Helper()
+		listed := d.ListPlugins()
+		inspected, err := d.PluginDiagnostics(t.Context())
+		require.NoError(t, err)
+		require.Len(t, listed, 2)
+		require.Len(t, inspected.Plugins, 2)
+		for i, want := range []int64{2, 4} {
+			require.Equal(t, listed[i].Name, inspected.Plugins[i].Name)
+			assert.Equal(t, want, listed[i].EventsDropped, listed[i].Name)
+			assert.Equal(t, want, inspected.Plugins[i].EventsDropped, listed[i].Name)
+		}
+		require.Equal(t, wantSubscriptions, listed[0].Subscriptions)
+		require.EqualValues(t, 2, d.events.QueueStatsSnapshot()["subscription:ci/watch"].Dropped)
+		require.Empty(t, listed[0].Events)
+		require.Nil(t, listed[0].LastEventQueueDelayMS)
+		require.NotNil(t, listed[1].LastEventQueueDelayMS)
+	}
+	check(bestEffort)
+	reload := func(sub string) error {
+		t.Helper()
+		require.NoError(t, os.WriteFile(path, fmt.Appendf(nil, source, sub), 0o600))
+		return d.ReloadPlugin(t.Context(), "ci")
+	}
+	require.Error(t, reload("invalid syntax"))
+	require.NotNil(t, d.ListPlugins()[0].ReloadError)
+	check(bestEffort)
+	require.NoError(t, reload(""))
+	check(nil)
+	require.NoError(t, reload(watch))
+	check(bestEffort)
+	require.NoError(t, reload(strings.Replace(watch, "durable=false", "durable=true", 1)))
+	check(durable)
+	require.NoError(t, d.publishPluginObservation(event.Event{Kind: event.WorktreeRemoved, TicketID: "tst-retry"}))
+	for _, now := range []time.Time{time.Now(), time.Now().Add(2 * time.Hour)} {
+		item, ok, err := d.pluginJournal.Claim(now)
+		require.NoError(t, err)
+		require.True(t, ok)
+		d.deliverPluginEvent(t.Context(), item)
+		check(durable)
+	}
+	out, err := d.PluginDiagnostics(t.Context())
+	require.NoError(t, err)
+	require.EqualValues(t, 1, out.Plugins[0].Retries)
+	require.EqualValues(t, 1, out.Plugins[0].Failed)
+}
+
+func TestPluginEventsMixedDeclarations(t *testing.T) {
+	h := newReloadHarness(t)
+	path := writePluginEventScript(t, `return require('kontora').plugin{name='provider',api_version=2,
+ on={worktree_removed=function(e) assert(e.id=='one') end},
+ subscriptions={
+  {id='observe',event='worktree_removed',handle=function(i) assert(i.event.id=='one') end},
+  {id='save',event='worktree_removed',durable=true,handle=function(i) assert(i.event.id=='one') end}
+ }}`)
+	d := h.newDaemonWithConfig(t, h.yaml(configOpts{extra: fmt.Sprintf("plugins_dir: %q\nplugins: {ci: {package: %q}}\n", t.TempDir(), path)}))
+	startScheduleRegistry(t, d)
+	require.NoError(t, d.openPluginJournal(h.tasksDir))
+	results := make(chan string, 4)
+	d.events = event.New(event.Options{OnResult: func(name, result string, _ int64) { results <- name + ":" + result }})
+	d.applyEventConsumers(d.config())
+	d.events.Start(t.Context())
+	t.Cleanup(d.events.Stop)
+	require.NoError(t, d.publishPluginObservation(event.Event{ID: "one", Kind: event.WorktreeRemoved, TicketID: "tst-source"}))
+	item, ok, err := d.pluginJournal.Claim(time.Now())
+	require.NoError(t, err)
+	require.True(t, ok)
+	d.deliverPluginEvent(t.Context(), item)
+	rows, err := d.PluginDeliveries(t.Context())
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, "ci/save", rows[0].Subscription)
+	require.Equal(t, "acked", rows[0].State)
+	var got []string
+	for range 2 {
+		select {
+		case result := <-results:
+			got = append(got, result)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("waiting for event callbacks, got %v", got)
+		}
+	}
+	require.ElementsMatch(t, []string{"plugin:ci:ok", "subscription:ci/observe:ok"}, got)
+	status := d.ListPlugins()[0]
+	require.EqualValues(t, 3, status.Calls)
+	require.Equal(t, []string{"worktree_removed"}, status.Events)
+	require.ElementsMatch(t, []registry.SubscriptionStatus{
+		{ID: "ci/observe", Event: "worktree_removed"},
+		{ID: "ci/save", Event: "worktree_removed", Durable: true},
+	}, status.Subscriptions)
 }
 
 func TestPluginEventsReloadRemovesSubscription(t *testing.T) {

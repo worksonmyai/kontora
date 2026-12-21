@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -45,7 +46,7 @@ func (d *Daemon) startPlugins(ctx context.Context, cfg *config.Config, plugins c
 	}
 	r := registry.New(ctx, d.instanceName, d.version, expandTilde(cfg.LogsDir), d.log, d.metrics)
 	r.SetHostFactory(d.pluginHost)
-	r.SetEventStats(func(name string) event.QueueStats { return d.events.QueueStats("plugin:" + name) })
+	r.SetEventStats(d.pluginEventStats)
 	d.scriptPaths = scriptPaths(plugins)
 	r.Replace(pluginSpecs(cfg, plugins))
 	d.pluginRuntime.Store(r)
@@ -61,6 +62,31 @@ func (d *Daemon) startPlugins(ctx context.Context, cfg *config.Config, plugins c
 		stop()
 		closeRegistry()
 	}, nil
+}
+
+func (d *Daemon) pluginEventStats() map[string]event.QueueStats {
+	byPlugin := make(map[string]event.QueueStats)
+	for consumer, queue := range d.events.QueueStatsSnapshot() {
+		kind, name, ok := strings.Cut(consumer, ":")
+		if !ok {
+			continue
+		}
+		switch kind {
+		case "plugin":
+			// Only the shared on queue supplies last_event_queue_delay_ms.
+			queue.Dropped += byPlugin[name].Dropped
+			byPlugin[name] = queue
+		case "subscription":
+			plugin, _, ok := strings.CutLast(name, "/")
+			if !ok {
+				continue
+			}
+			stats := byPlugin[plugin]
+			stats.Dropped += queue.Dropped
+			byPlugin[plugin] = stats
+		}
+	}
+	return byPlugin
 }
 
 func pluginSpecs(cfg *config.Config, plugins configload.Plugins) map[string]registry.Spec {

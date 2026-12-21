@@ -328,6 +328,11 @@ func WithConfigPath(path string) Option {
 	return func(d *Daemon) { d.configPath = path }
 }
 
+// WithStartupConfigHash pins the on-disk bytes observed before loading plugins.
+func WithStartupConfigHash(hash [sha256.Size]byte) Option {
+	return func(d *Daemon) { d.startupConfigHash = &hash }
+}
+
 // WithLoadedPlugins transfers the runtimes from the startup config load to Run.
 func WithLoadedPlugins(plugins configload.Plugins) Option {
 	return func(d *Daemon) { d.startupPlugins = plugins }
@@ -529,7 +534,9 @@ type Daemon struct {
 	pocketIDConfigPath    string
 	pocketIDFallbackToken string // Bots still require a configured token.
 
-	startupPlugins configload.Plugins
+	startupConfigHash *[sha256.Size]byte
+	startupPlugins    configload.Plugins
+
 	pluginRuntime  atomic.Pointer[registry.Registry]
 	pluginViews    pluginViewCache
 	pluginOverride registry.Caller
@@ -888,6 +895,18 @@ func (d *Daemon) run(ctx context.Context, ready chan<- struct{}) error {
 		return fmt.Errorf("acquiring lock: %w", err)
 	}
 	defer d.releaseLock(lockFile)
+
+	// Offline maintenance uses this same lock. Reject a superseded load
+	// before creating directories, recovering work or starting plugins.
+	if d.startupConfigHash != nil {
+		raw, err := os.ReadFile(d.configPath)
+		if err != nil {
+			return fmt.Errorf("rechecking startup config: %w", err)
+		}
+		if sha256.Sum256(raw) != *d.startupConfigHash {
+			return fmt.Errorf("config %s changed during startup; retry startup", d.configPath)
+		}
+	}
 
 	// Startup snapshot. The values read here are frozen for the daemon's
 	// lifetime, which is why reloadConfig pins them (see pinRestartOnly).

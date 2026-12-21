@@ -1821,6 +1821,12 @@ These subcommands run locally. For new Lua code, read
 | `kontora plugin pack PATH --output FILE` | Verify local dependency pins and pack a local package. |
 | `kontora plugin verify FILE [--sha256 DIGEST]` | Check an archive. |
 | `kontora plugin install FILE --sha256 DIGEST` | Install without activating. Use an independently verified digest. Set `--plugins-dir` if the daemon uses a nondefault store. |
+| `kontora plugin installed [--plugins-dir DIR] [--config FILE] [--json]` | Inspect a local store. Repeat `--config` for saved references. Use `plugin inspect` for applied status. |
+| `kontora plugin dependencies NAME --config FILE [--json]` | Show libraries, provider bindings and consumers without Lua. |
+| `kontora plugin disable NAME --config FILE [--apply]` | Offline only. Preview or back up and remove one API 2 entry from the first config. |
+| `kontora plugin uninstall DIGEST --plugins-dir DIR --config FILE [--apply --exclusive --backup FILE]` | Stop all consumers, supply every config and use a new backup outside the store. Reinstall the backup before restoring config. |
+| `kontora plugin export --config FILE --output FILE` | Write the selection without settings, grants or credentials. |
+| `kontora plugin import FILE --archives-dir DIR --plugins-dir DIR --sha256 DIGEST` | Verify a trusted manifest and digest-named archives before installing into a fresh unwatched store. Set up bindings locally. |
 | `kontora plugin rollback DIGEST` | Verify an installed version under `--plugins-dir` and print the setting to restore. |
 | `kontora plugin describe NAME\|PATH` | Print the Lua descriptor as JSON. |
 | `kontora plugin check PATH` | Check the script and descriptor. Warn if `min_poll` is below 10 seconds. |

@@ -10,6 +10,11 @@ const shared = 'kon-shared';
 const remote = `${studio}/${shared}`;
 const packageStatus = 'Studio · ci 2.0 (active)';
 
+function emitStudio(page, type, payload = {}) {
+  return page.evaluate(([type, data]) => window.__fixtureSSE
+    .findLast(s => s.url === '/api/events' && !s.closed).emit(type, data), [type, { source: studio, ...payload }]);
+}
+
 function remotePluginOptions() {
   const views = name => [
     { id: 'ci/badge', kind: 'card_badge', label: 'Build' },
@@ -168,6 +173,27 @@ export function registerPluginTests(test, withPage) {
       }, remotePluginOptions());
     });
 
+    test(`remote plugin disconnect on ${platform} clears only Studio badges and keeps ticket updates live`, async t => {
+      const options = remotePluginOptions();
+      await withPage(t, width, 'light', async (page, fixture) => {
+        const local = card(page, shared), server = card(page, remote);
+        await expect(local).toContainText('Local build');
+        await expect(server).toContainText('Studio build');
+        await emitStudio(page, 'server_plugins_disconnected');
+        await expect(server).not.toContainText('Studio build');
+        const record = fixture.records.get(remote);
+        record.title = 'Edited while disconnected';
+        await emitStudio(page, 'secondary_ticket_updated', record);
+        await expect(server).toContainText('Edited while disconnected');
+        await expect(server).not.toContainText('Studio build');
+        await expect(local).toContainText('Local build');
+        await expect(local).toContainText('Local task');
+        await emitStudio(page, 'server_plugins_connected');
+        await expect(server).toContainText('Studio build');
+        await expect(server).toContainText('Edited while disconnected');
+      }, options);
+    });
+
     test(`remote plugin state, ticket edits and stream gaps on ${platform} refresh only Studio`, async t => {
       const options = remotePluginOptions();
       const peer = options.serverPlugins[studio];
@@ -175,8 +201,7 @@ export function registerPluginTests(test, withPage) {
       let checks = 'Waiting';
       peer.view = request => request.view === 'ci/checks' ? { components: [{ type: 'text', text: checks }] } : render(request);
       await withPage(t, width, 'light', async (page, fixture) => {
-        const emit = (type, payload = {}) => page.evaluate(([type, data]) => window.__fixtureSSE
-          .findLast(s => s.url === '/api/events' && !s.closed).emit(type, data), [type, { source: studio, ...payload }]);
+        const emit = (type, payload) => emitStudio(page, type, payload);
         const calls = path => fixture.requests.filter(req => req.endsWith(path)).length;
         await expect(card(page, shared)).toContainText('Local build');
         await card(page, remote).click();
@@ -220,11 +245,19 @@ export function registerPluginTests(test, withPage) {
       const peer = options.serverPlugins[studio];
       const render = peer.view;
       const command = { id: 'ci/refresh', label: 'Refresh checks', scope: 'ticket', confirmation: 'Ask the provider?',
-        fields: [{ name: 'branch', type: 'string', required: true }] };
-      Object.assign(peer.catalog, { commands: [command], target_revision: 'reviewed', operations: ['catalog', 'view', 'events', 'run', 'requests'] });
-      peer.catalog.views.find(v => v.id === 'ci/checks').commands = [command.id];
-      peer.view = request => request.view === 'ci/checks' ? { components: [{ type: 'form', command: command.id, ticket: shared }],
-        target_revisions: { [shared]: 'reviewed' } } : render(request);
+        fields: ['commit', 'suite', 'branch'].map(name => ({ name, type: 'string', required: true })) };
+      const control = { type: 'form', command: command.id, preset: { commit: 'old' }, choices: { suite: ['unit', 'integration'] } };
+      Object.assign(peer.catalog, { commands: [command], target_revision: 'reviewed', features: ['view_controls'],
+        operations: ['catalog', 'view', 'events', 'run', 'requests'] });
+      Object.assign(peer.catalog.views.find(v => v.id === 'ci/checks'), { commands: [command.id], features: ['view_controls'] });
+      let inspections = 0;
+      peer.view = request => {
+        if (request.view !== 'ci/checks') return render(request);
+        assert.deepEqual(request, { board: 'studio-board', revision: 'studio-v2', source: 'primary', view: 'ci/checks', tickets: [shared] });
+        inspections++;
+        return { components: [{ type: 'text', text: 'Current build', ticket: shared, children: [control] }],
+          target_revisions: { [shared]: peer.catalog.target_revision } };
+      };
       const writes = [], reads = [];
       peer.run = request => { writes.push(request); return {}; };
       peer.receipt = (id, board) => { reads.push({ id, board }); return { request_id: id, status: 'complete', result: { outcome: 'passed' } }; };
@@ -233,29 +266,47 @@ export function registerPluginTests(test, withPage) {
         const panel = page.locator('[data-plugin-view="ci/checks"]');
         const open = button(panel, 'Refresh checks on Studio');
         const dialog = page.getByRole('dialog', { name: 'Refresh checks on Studio' });
-        const emit = type => page.evaluate(([type, source]) => window.__fixtureSSE
-          .findLast(s => s.url === '/api/events' && !s.closed).emit(type, { source }), [type, studio]);
+        const commit = dialog.getByRole('textbox', { name: /commit/ });
+        const suite = dialog.getByRole('combobox', { name: /suite/ });
+        const branch = dialog.getByRole('textbox', { name: /branch/ });
         await open.click();
         await expect(dialog).toContainText(shared);
+        await expect(commit).toHaveValue('old');
+        await suite.selectOption('unit');
+        await branch.fill('old-branch');
         await dialog.getByRole('checkbox').check();
-        await emit('server_plugins_disconnected');
+        await expect(button(dialog, 'Run command')).toBeEnabled();
+        await emitStudio(page, 'server_plugins_disconnected');
         await expect(dialog).toContainText('out of date');
+        await expect(button(dialog, 'Run command')).toBeHidden();
         await button(dialog, 'Close').click();
         await expect(open).toHaveCount(0);
         const held = fixture.holdRead(`/api/servers/${studio}/plugins/view`, { method: 'POST' });
-        await emit('server_plugins_connected');
+        peer.catalog.target_revision = 'reviewed-again';
+        control.preset.commit = 'new';
+        await emitStudio(page, 'server_plugins_connected');
         await expect.poll(() => held.claimed).toBe(true);
         await expect(open).toHaveCount(0);
         held.release();
         await open.click();
-        await dialog.getByRole('textbox').fill('feature-private');
+        await expect(commit).toHaveValue('new');
+        await expect(commit).toBeDisabled();
+        await expect(suite.locator('option')).toHaveText(['Choose…', 'unit', 'integration']);
+        await expect(suite).toHaveValue('');
+        await expect(branch).toHaveValue('');
+        await expect(dialog.getByRole('checkbox')).not.toBeChecked();
+        await suite.selectOption('integration');
+        await branch.fill('feature-private');
+        const beforeRun = inspections;
         await dialog.getByRole('checkbox').check();
         await button(dialog, 'Run command').click();
         await expect(button(dialog, 'Check status')).toBeVisible();
+        assert.equal(inspections, beforeRun + 1);
         assert.equal(writes.length, 1);
         const { request_id, ...input } = writes[0];
         assert.deepEqual(input, { board: 'studio-board', revision: 'studio-v2', source: 'primary', command: command.id,
-          args: { branch: 'feature-private' }, ticket: shared, target_revision: 'reviewed', confirmed: true });
+          inspection: { view: 'ci/checks', tickets: [shared], control: { ...control, ticket: shared } },
+          args: { commit: 'new', suite: 'integration', branch: 'feature-private' }, ticket: shared, target_revision: 'reviewed-again', confirmed: true });
         assert.ok(!await page.evaluate(() => JSON.stringify(sessionStorage).includes('feature-private')));
         await button(dialog, 'Close').click();
         const recover = button(page, 'Check status: ci/refresh on Studio');
@@ -272,6 +323,36 @@ export function registerPluginTests(test, withPage) {
         assert.deepEqual(reads, [{ id: request_id, board: 'studio-board' }]);
         assert.equal(writes.length, 1);
         await expect(recover).toHaveCount(0);
+      }, options);
+    });
+
+    test(`remote plugin disconnect on ${platform} preserves a same-ID local command draft`, async t => {
+      const options = remotePluginOptions();
+      const { view, command, model } = releaseControls(shared);
+      options.pluginCatalog.commands = [command];
+      options.pluginCatalog.views.push(view);
+      const render = options.pluginView;
+      options.pluginView = request => request.view === view.id ? model : render(request);
+      await withPage(t, width, 'light', async (page, fixture) => {
+        await expect(card(page, remote)).toContainText('Studio build');
+        await card(page, shared).click();
+        await button(page.locator('[data-plugin-view="release/builds"]'), 'Deploy build').click();
+        const dialog = page.getByRole('dialog', { name: 'Deploy' });
+        const note = dialog.getByRole('textbox', { name: /note/ });
+        const region = dialog.getByRole('combobox', { name: /region/ });
+        await note.fill('local draft');
+        await region.selectOption('west');
+        await dialog.getByRole('checkbox').check();
+        await emitStudio(page, 'server_plugins_disconnected');
+        const held = fixture.holdRead(`/api/servers/${studio}/plugins/catalog`);
+        await emitStudio(page, 'server_plugins_connected');
+        await expect.poll(() => held.claimed).toBe(true);
+        held.release();
+        await page.waitForFunction(source => Alpine.$data(document.body).pluginPeers[source].pluginReady, studio);
+        await expect(note).toHaveValue('local draft');
+        await expect(region).toHaveValue('west');
+        await expect(dialog.getByRole('checkbox')).toBeChecked();
+        await expect(button(dialog, 'Run command')).toBeEnabled();
       }, options);
     });
 

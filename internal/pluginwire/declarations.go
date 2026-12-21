@@ -55,8 +55,10 @@ type SubscriptionDescriptor struct {
 	Timeout string `json:"timeout,omitempty"`
 }
 
+const viewControls = "view_controls"
+
 func HostFeatures() []string {
-	return []string{"actions", "channels", "commands", "durable_events", "events", "hooks", "permissions", "plugin_events", "plugin_tools", "providers", "review_report", "schedules", "state_store", "view_controls", "views", "waits", "workflow_bindings", "workflow_inputs"}
+	return []string{"actions", "channels", "commands", "durable_events", "events", "hooks", "permissions", "plugin_events", "plugin_tools", "providers", "review_report", "schedules", "state_store", viewControls, "views", "waits", "workflow_bindings", "workflow_inputs"}
 }
 
 func (d Descriptor) ValidateRequirements() error {
@@ -219,7 +221,7 @@ func (v ViewDescriptor) validateFeatures() error {
 	switch v.Kind {
 	case "page", "queue", "ticket_panel", "ticket_tab", "workflow_evidence":
 		return CheckList("features", v.Features, func(feature string) bool {
-			return feature == "view_controls" || feature == "review_report" && v.Kind == "workflow_evidence" && slices.Contains(v.Features, "view_controls")
+			return feature == viewControls || feature == "review_report" && v.Kind == "workflow_evidence" && slices.Contains(v.Features, viewControls)
 		})
 	default:
 		return fmt.Errorf("view kind %q does not support view features", v.Kind)

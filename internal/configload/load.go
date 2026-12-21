@@ -72,9 +72,10 @@ func (l Loader) Load(path string) (*config.Config, error) {
 }
 
 // LoadPlugins transfers the loaded runtimes to the caller on success.
-func (l Loader) LoadPlugins(ctx context.Context, path string) (*config.Config, Plugins, error) {
+func (l Loader) LoadPlugins(ctx context.Context, path string, options ...config.LoadOption) (*config.Config, Plugins, error) {
 	plugins := make(Plugins)
-	cfg, err := config.Load(path, config.WithCatalogResolver(l.resolver(ctx, plugins)))
+	options = append(options, config.WithCatalogResolver(l.resolver(ctx, plugins)))
+	cfg, err := config.Load(path, options...)
 	if err != nil {
 		plugins.Close()
 		return nil, nil, err
@@ -164,7 +165,7 @@ func LoadConfigured(ctx context.Context, name, path string, entry config.Plugin,
 	if entry.Package == "" {
 		return LoadScriptWithOptions(ctx, name, path, opts)
 	}
-	snapshot, err := packagefs.Load(path)
+	snapshot, release, err := packagefs.LoadLeased(path)
 	if err != nil {
 		return LoadedPlugin{}, err
 	}
@@ -177,9 +178,16 @@ func LoadConfigured(ctx context.Context, name, path string, entry config.Plugin,
 		opts.Credential = func(key string) (string, error) { return lookup(key), nil }
 	}
 	grants := entry.RuntimeGrants()
-	runtime, desc, err := worker.Load(ctx, snapshot, opts, grants)
+	workerPlugin, desc, err := worker.Load(ctx, snapshot, opts, grants)
 	if err != nil {
+		if release != nil {
+			release()
+		}
 		return LoadedPlugin{}, err
+	}
+	var runtime pluginwire.Runtime = workerPlugin
+	if release != nil {
+		runtime = &leasedRuntime{Plugin: workerPlugin, release: release}
 	}
 	err = desc.CheckHost(HostVersion)
 	if err == nil && configured {
@@ -195,6 +203,21 @@ func LoadConfigured(ctx context.Context, name, path string, entry config.Plugin,
 	plugin := LoadedPlugin{Path: path, Descriptor: desc, Runtime: runtime, Grants: grants, Providers: entry.Providers}
 	plugin.Descriptor.PackageIdentity = plugin.Spec(entry).PackageIdentity()
 	return plugin, nil
+}
+
+// Retirement revokes the worker immediately, but the registry defers Close
+// until outstanding calls finish. A timed-out Close must retain the lease.
+type leasedRuntime struct {
+	*worker.Plugin
+	release func()
+}
+
+func (r *leasedRuntime) Close(ctx context.Context) error {
+	if err := r.Plugin.Close(ctx); err != nil {
+		return err
+	}
+	r.release()
+	return nil
 }
 
 // LoadScript loads a disk script, or the bundled script named by name if path

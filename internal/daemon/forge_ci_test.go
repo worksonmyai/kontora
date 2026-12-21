@@ -27,8 +27,13 @@ import (
 
 func installForgeCI(t *testing.T, h *testHarness, origin string) {
 	t.Helper()
+	installForgeSource(t, h, origin, "../../docs/examples/plugins/forge-ci")
+}
+
+func installForgeSource(t *testing.T, h *testHarness, origin, source string) {
+	t.Helper()
 	archive := filepath.Join(t.TempDir(), "forge-ci.tar")
-	digest, err := packagefs.Pack("../../docs/examples/plugins/forge-ci", archive)
+	digest, err := packagefs.Pack(source, archive)
 	require.NoError(t, err)
 	h.cfg.PluginsDir = t.TempDir()
 	path, err := packagefs.Install(archive, digest, h.cfg.PluginsDir)

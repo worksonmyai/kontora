@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -257,7 +258,8 @@ func cmdStart() {
 		}
 	})
 
-	cfg, plugins, ticketsDirNote := loadConfigOrSetup(*configPath)
+	startup := loadConfigOrSetup(*configPath)
+	ticketsDirNote := foldEnvOverConfig(startup.cfg, *configPath)
 
 	// The daemon runs agents against whatever store it resolved, unattended and
 	// for as long as it is up, so a stale exported variable pointing somewhere
@@ -280,12 +282,12 @@ func cmdStart() {
 		}
 	}
 
-	if err := runDaemon(cfg, plugins, *configPath, strings.TrimSpace(os.Getenv(config.ServerTokenEnvVar)), *pocketIDConfig, override); err != nil {
+	if err := runDaemon(startup, strings.TrimSpace(os.Getenv(config.ServerTokenEnvVar)), *pocketIDConfig, override); err != nil {
 		log.Fatalf("daemon: %v", err)
 	}
 }
 
-func runDaemon(cfg *config.Config, plugins configload.Plugins, configPath, webTokenOverride, pocketIDConfig string, override func(*config.Config)) error {
+func runDaemon(startup startupConfig, webTokenOverride, pocketIDConfig string, override func(*config.Config)) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -297,11 +299,12 @@ func runDaemon(cfg *config.Config, plugins configload.Plugins, configPath, webTo
 	logger := slog.New(charmlog.NewWithOptions(os.Stderr, charmlog.Options{
 		ReportTimestamp: true,
 	}))
-	d := daemon.New(cfg,
+	d := daemon.New(startup.cfg,
 		daemon.WithLogger(logger),
-		daemon.WithLockPath(cfg.DaemonLockPath()),
-		daemon.WithConfigPath(configPath),
-		daemon.WithLoadedPlugins(plugins),
+		daemon.WithLockPath(startup.cfg.DaemonLockPath()),
+		daemon.WithConfigPath(startup.path),
+		daemon.WithStartupConfigHash(startup.hash),
+		daemon.WithLoadedPlugins(startup.plugins),
 		daemon.WithConfigOverride(override),
 		daemon.WithWebTokenOverride(webTokenOverride),
 		daemon.WithPocketIDConfig(pocketIDConfig),
@@ -2481,15 +2484,32 @@ func mustLoadConfig(configPath string) *config.Config {
 	return nil
 }
 
-func loadConfigOrSetup(configPath string) (*config.Config, configload.Plugins, string) {
-	loader := configload.Loader{}
-	cfg, plugins, err := loader.LoadPlugins(context.Background(), configPath)
-	if err == nil {
-		return cfg, plugins, foldEnvOverConfig(cfg, configPath)
+type startupConfig struct {
+	path    string
+	hash    [sha256.Size]byte
+	cfg     *config.Config
+	plugins configload.Plugins
+}
+
+func loadConfigOrSetup(configPath string) startupConfig {
+	startup := startupConfig{path: configPath}
+	load := func() error {
+		var err error
+		startup.cfg, startup.plugins, err = (configload.Loader{}).LoadPlugins(context.Background(), configPath, config.WithSourceHash(&startup.hash))
+		return err
 	}
-	if !errors.Is(err, config.ErrNotFound) {
+	err := load()
+	if errors.Is(err, config.ErrNotFound) {
+		setupMissingConfig(configPath)
+		err = load()
+	}
+	if err != nil {
 		log.Fatalf("loading config: %v", err)
 	}
+	return startup
+}
+
+func setupMissingConfig(configPath string) {
 	if !interactiveTerminal() {
 		log.Fatalf("config not found: %s\nRun \"kontora setup\" on a terminal, or \"kontora setup --agent\" to print setup instructions for a coding agent.", configPath)
 	}
@@ -2500,9 +2520,4 @@ func loadConfigOrSetup(configPath string) (*config.Config, configload.Plugins, s
 		}
 		log.Fatalf("setup: %v", setupErr)
 	}
-	cfg, plugins, err = loader.LoadPlugins(context.Background(), configPath)
-	if err != nil {
-		log.Fatalf("loading config after setup: %v", err)
-	}
-	return cfg, plugins, foldEnvOverConfig(cfg, configPath)
 }

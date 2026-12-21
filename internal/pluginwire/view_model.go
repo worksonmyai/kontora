@@ -180,7 +180,7 @@ func decodeView(data json.RawMessage, desc ViewDescriptor, tickets map[string]bo
 	}
 	v := viewValidator{
 		commands: make(map[string]string), tickets: tickets, card: desc.Kind == "card_badge",
-		controls: slices.Contains(desc.Features, "view_controls"),
+		controls: slices.Contains(desc.Features, viewControls),
 	}
 	for _, command := range desc.Commands {
 		owner, name, _ := strings.Cut(command, "/")

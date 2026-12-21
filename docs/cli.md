@@ -1696,6 +1696,12 @@ Use `plugin test` to execute Lua offline and `workflow-simulate` to check graph 
 | `kontora plugin pack PATH --output FILE` | Check pinned local libraries, write a new archive and print its SHA-256. |
 | `kontora plugin verify FILE [--sha256 DIGEST]` | Check an archive and print its digest. |
 | `kontora plugin install FILE --sha256 DIGEST` | Install with an independently obtained digest. Set `--plugins-dir` to the daemon's absolute plugin directory if it differs from the default. |
+| `kontora plugin installed [--plugins-dir DIR] [--config FILE] [--json]` | Supply a store or config. Repeat `--config` to check saved references across a shared store. |
+| `kontora plugin dependencies NAME --config FILE [--json]` | List packaged libraries, configured providers, siblings and consumers without running Lua. |
+| `kontora plugin disable NAME --config FILE [--apply]` | Preview removal from the first config. Apply saves a private backup. Repeat `--config` for shared stores. |
+| `kontora plugin uninstall DIGEST --plugins-dir DIR --config FILE [--apply --exclusive --backup FILE]` | Stop every consumer and supply every config. Preview or remove one archive after backup. See [restore instructions](plugins.md#maintain-a-local-package-store). |
+| `kontora plugin export --config FILE --output FILE` | Write a new installation manifest and print its digest. |
+| `kontora plugin import FILE --archives-dir DIR --plugins-dir DIR --sha256 DIGEST` | Verify a trusted manifest and digest-named archives. Use a fresh unwatched store. Configure local credentials, grants and settings separately. |
 | `kontora plugin rollback DIGEST` | Verify a previously installed archive under `--plugins-dir`. Like `install`, this prints the `package` setting without changing config. |
 
 ### Test a package offline

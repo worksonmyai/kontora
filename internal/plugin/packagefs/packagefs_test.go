@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -70,6 +71,13 @@ func TestPackageLifecycle(t *testing.T) {
 	require.NotEqual(t, digest, next)
 	_, err = Install(second, next, plugins)
 	require.NoError(t, err)
+	put(t, plugins, "packages/broken", "invalid")
+	archives, damaged, err := Inventory(plugins)
+	require.NoError(t, err)
+	require.Equal(t, []string{"broken"}, damaged)
+	require.Len(t, archives, 2)
+	require.Less(t, archives[0].Digest, archives[1].Digest)
+	require.Equal(t, []string{"lib/provider/status.lua"}, archives[0].Libraries)
 	old, err := Rollback(plugins, digest)
 	require.NoError(t, err)
 	require.Equal(t, path, old)
@@ -118,6 +126,109 @@ func TestSingleScriptAndConcurrentInstall(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	require.Equal(t, digest, entries[0].Name())
+
+	installed := filepath.Join(plugins, "packages", digest)
+	backup := filepath.Join(dir, "backup.tar")
+	_, release, err := LoadLeased(installed)
+	require.NoError(t, err)
+	defer release()
+	for range 4 {
+		wg.Go(func() {
+			if _, err := Install(archive, digest, plugins); err != nil {
+				t.Error(err)
+			}
+		})
+		wg.Go(func() {
+			for _, dest := range []string{"", backup} {
+				if err := Uninstall(plugins, digest, dest); !errors.Is(err, unix.EWOULDBLOCK) {
+					t.Errorf("uninstall leased archive: %v", err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	require.NoFileExists(t, backup)
+	release()
+	require.NoError(t, Uninstall(plugins, digest, ""))
+	require.FileExists(t, installed)
+
+	// Either operation can win. Install must never see a half-removed entry.
+	wg.Go(func() {
+		if err := Uninstall(plugins, digest, backup); err != nil {
+			t.Error(err)
+		}
+	})
+	wg.Go(func() {
+		if _, err := Install(archive, digest, plugins); err != nil {
+			t.Error(err)
+		}
+	})
+	wg.Wait()
+	info, err := os.Stat(backup)
+	require.NoError(t, err)
+	require.Zero(t, info.Mode().Perm()&0o077)
+	_, err = Verify(backup, digest)
+	require.NoError(t, err)
+	if _, err := os.Stat(installed); err == nil {
+		require.NoError(t, Uninstall(plugins, digest, filepath.Join(dir, "again.tar")))
+	}
+	require.NoFileExists(t, installed)
+	_, err = Install(backup, digest, plugins)
+	require.NoError(t, err)
+	restored, err := Load(installed)
+	require.NoError(t, err)
+	require.Equal(t, snapshot, restored)
+}
+
+func TestInterruptedUninstall(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		backup  bool
+		replace bool
+	}{
+		{"backup truncated", true, false},
+		{"archive truncated", false, false},
+		{"backup replaced with identical bytes", true, true},
+		{"archive replaced with identical bytes", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			plugins := filepath.Join(dir, "plugins")
+			archive := filepath.Join(dir, "archive.tar")
+			digest, err := Pack(put(t, dir, "example.lua", "return {}"), archive)
+			require.NoError(t, err)
+			path, err := Install(archive, digest, plugins)
+			require.NoError(t, err)
+			installed := filepath.Join(plugins, path)
+			root, err := os.Open(plugins)
+			require.NoError(t, err)
+			defer root.Close()
+			store, err := lockStore(root)
+			require.NoError(t, err)
+			defer store.Close()
+			file, snapshot, err := leaseArchive(store, digest, unix.LOCK_EX)
+			require.NoError(t, err)
+			defer file.Close()
+			_, _, err = LoadLeased(installed)
+			require.ErrorIs(t, err, unix.EWOULDBLOCK)
+			backup := filepath.Join(dir, "backup.tar")
+			created, err := backupArchive(root, backup, snapshot)
+			require.NoError(t, err)
+			target := installed
+			if tc.backup {
+				target = backup
+			}
+			if tc.replace {
+				require.NoError(t, os.Rename(archive, target))
+			} else {
+				require.NoError(t, os.Chmod(target, 0o600))
+				require.NoError(t, os.Truncate(target, 1))
+			}
+			require.Error(t, removeLeased(store, file, backup, created))
+			require.FileExists(t, installed)
+			require.FileExists(t, backup)
+		})
+	}
 }
 
 func TestRejectUnsafePaths(t *testing.T) {
@@ -153,6 +264,8 @@ func TestRejectUnsafePaths(t *testing.T) {
 	_, err = Install(archive, digest, dir)
 	require.Error(t, err)
 	require.NoFileExists(t, filepath.Join(outside, digest))
+	require.NoError(t, os.Link(archive, filepath.Join(outside, digest)))
+	require.Error(t, Uninstall(dir, digest, ""))
 	require.NoError(t, os.Remove(store))
 	require.NoError(t, os.Mkdir(store, 0o700))
 	link := filepath.Join(store, digest)
@@ -161,6 +274,33 @@ func TestRejectUnsafePaths(t *testing.T) {
 	require.Error(t, err)
 	_, err = Load(link)
 	require.Error(t, err)
+	backup := filepath.Join(outside, "backup.tar")
+	require.Error(t, Uninstall(dir, digest, backup))
+	require.NoFileExists(t, backup)
+	require.NoError(t, os.Remove(link))
+	_, err = Install(archive, digest, dir)
+	require.NoError(t, err)
+	alias := filepath.Join(outside, "alias")
+	require.NoError(t, os.Symlink(dir, alias))
+	existing := put(t, outside, "existing", "preserve me")
+	require.NoError(t, os.Symlink(existing, backup))
+	for _, dest := range []string{
+		filepath.Join(dir, "backup"), filepath.Join(store, "backup"), filepath.Join(alias, "source", "backup"),
+		filepath.Join(outside, "missing", "backup"), existing, backup,
+	} {
+		require.Error(t, Uninstall(dir, digest, dest), dest)
+		require.NoError(t, Uninstall(dir, digest, ""))
+	}
+	data, err := os.ReadFile(existing)
+	require.NoError(t, err)
+	require.Equal(t, "preserve me", string(data))
+	require.Error(t, Uninstall(dir, "../"+digest, ""))
+	require.NoError(t, os.Remove(link))
+	put(t, store, digest, "corrupt")
+	require.ErrorContains(t, Uninstall(dir, digest, ""), "SHA-256 mismatch")
+	require.ErrorContains(t, Uninstall(dir, digest, filepath.Join(outside, "new")), "SHA-256 mismatch")
+	require.NoFileExists(t, filepath.Join(outside, "new"))
+	require.FileExists(t, link)
 }
 
 func TestInvalidArchives(t *testing.T) {

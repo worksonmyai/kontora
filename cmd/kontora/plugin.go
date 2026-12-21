@@ -51,6 +51,11 @@ func cmdPlugin() {
 	case "new":
 		cmdPluginNew(fs)
 		return
+	case "installed", "dependencies", "disable", "uninstall", "export", "import":
+		if err := cmdPluginStore(fs, sub); err != nil {
+			log.Fatal(err)
+		}
+		return
 	case "pack", "verify", "install", "rollback":
 		cmdPluginPackage(fs, sub)
 		return

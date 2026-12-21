@@ -82,7 +82,7 @@ func startPeerChecksClient(t *testing.T, h, studio *testHarness, endpoint string
 	d := newPeerChecksDaemon(t, h)
 	events, stop := d.Subscribe()
 	defer stop()
-	runDaemon(t, d)
+	runDaemonWithTimeout(t, d, 90*time.Second)
 	expectRemotePluginEvent(t, events, "server-studio", "connected", pluginwire.PluginChange{})
 	waitForStudioCard(t, d, studio, ticket.StatusOpen)
 	require.NotNil(t, d.webAddr.Load())

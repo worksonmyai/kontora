@@ -742,6 +742,14 @@ Kontora can repeat a probe. Put ticket writes in an action or event handler.
 If a probe starts an automation, reuse the same `request_id` and `input` for the
 same run.
 
+## Manage installed packages
+
+Use `kontora plugin installed --config FILE --json` and `kontora plugin dependencies NAME --config FILE` for saved references. Repeat `--config` for shared stores. Check `plugin inspect` separately for the applied version. A missing version or provider declaration cannot be inferred without Lua.
+
+Only local operators can change the store. Stage agents cannot install, disable, uninstall, export or import. If you cannot identify and stop every consumer, inspect only. Older binaries ignore leases. Finish outstanding work and remove consumers before maintenance. Preview `plugin disable NAME --config FILE` before adding `--apply`. Save the reported backup. Preview `plugin uninstall DIGEST --plugins-dir DIR --config FILE` with every config before adding `--apply --exclusive --backup FILE`. Reinstall the outside-store backup with the original digest and restore config separately. Keep state and receipts.
+
+`plugin export --config FILE --output FILE` writes a selection. Transfer the manifest and digest-named archives. Use `plugin import FILE --archives-dir DIR --plugins-dir DIR --sha256 DIGEST` with an independently trusted manifest digest and a fresh unwatched store. Retry the same import after partial failure. Supply local sources, settings, credentials, grants and bindings separately.
+
 ## Validate and enable
 
 1. In a scratch config, use `path` for a legacy script or `package` and minimal

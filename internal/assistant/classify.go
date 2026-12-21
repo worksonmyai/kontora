@@ -64,12 +64,12 @@ func classifyPlugin(args []string) Decision {
 		return DecisionRead
 	}
 	switch args[0] {
-	case "catalog", "request", "list", "deliveries", "inspect", "logs", "permissions", "history", "failures", "trace", "explain":
+	case "catalog", "request", "list", "deliveries", "inspect", "logs", "permissions", "history", "failures", "trace", "explain", "installed", "dependencies":
 		return DecisionRead
 	case "run", "redeliver":
 		return DecisionWrite
 	default:
-		// Keep resolve-delivery out of auto writes. Only a person can confirm reconciliation.
+		// Reconciliation and offline maintenance need approval even in auto mode.
 		return DecisionUnknown
 	}
 }

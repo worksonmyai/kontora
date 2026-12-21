@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"cmp"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -837,6 +838,9 @@ func LoadReader(r io.Reader, options ...LoadOption) (*Config, error) {
 	var opts loadOptions
 	for _, option := range options {
 		option(&opts)
+	}
+	if opts.sourceHash != nil {
+		*opts.sourceHash = sha256.Sum256(data)
 	}
 	if err := cfg.ValidateWithResolver(opts.resolve); err != nil {
 		return nil, err

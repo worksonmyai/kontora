@@ -99,6 +99,27 @@ func TestRemoteServerReciprocalPluginChanges(t *testing.T) {
 	expectRemotePluginEvent(t, onLaptop, "server-studio", "updated", pluginwire.PluginChange{Kind: "state", Plugin: "ci"})
 }
 
+func TestRemoteServerConnectsWithoutLocalListener(t *testing.T) {
+	laptop, studio := remoteActionHarnesses(t)
+	connectRemote(t, laptop, studio, "")
+	owner := studio.newDaemon(studio.cfg)
+	runDaemon(t, owner)
+	require.NotNil(t, owner.webAddr.Load())
+	laptop.cfg.RemoteServers[0].URL = "http://" + *owner.webAddr.Load()
+
+	blocker, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer blocker.Close()
+	laptop.cfg.Web.Port = blocker.Addr().(*net.TCPAddr).Port
+	board := laptop.newDaemon(laptop.cfg)
+	runDaemon(t, board)
+	require.Eventually(t, func() bool {
+		sources := board.RemoteSources()
+		return len(sources) == 1 && sources[0].Available
+	}, 8*time.Second, 20*time.Millisecond)
+	require.Nil(t, board.webAddr.Load())
+}
+
 func TestRemoteServerLiveCardsWithoutPluginStream(t *testing.T) {
 	for _, scenario := range []string{"interrupted", "older peer"} {
 		t.Run(scenario, func(t *testing.T) {

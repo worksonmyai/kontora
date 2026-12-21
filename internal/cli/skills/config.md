@@ -761,8 +761,8 @@ token file. If `web.host` is `0.0.0.0`, the CLI connects to `127.0.0.1`. If
 `web.host` is `::`, the daemon listens on the IPv6 wildcard and the local CLI
 connects to `::1`. With `web.listen_hosts`, the local CLI, TUI and Assistant
 callbacks prefer the first loopback address in the list. Restart after changing
-bind addresses. If an address fails to bind, the daemon continues without
-the web server.
+bind addresses. If an address fails to bind, the daemon serves the others and
+retries the failed one in the background until it binds.
 
 Before acting, the CLI reads `/api/config` and checks that the daemon serves
 the same directory as the CLI's effective `tickets_dir`. A symlink to the same

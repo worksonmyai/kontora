@@ -5,10 +5,13 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +21,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -3490,28 +3495,117 @@ func TestExitTailUsesOutputAttribute(t *testing.T) {
 }
 
 func TestWebServerPortBound(t *testing.T) {
+	health := func(addr string) error {
+		client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+		resp, err := client.Get("http://" + addr + "/health")
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("health status %d", resp.StatusCode)
+		}
+		return nil
+	}
+	for _, tc := range []struct {
+		name string
+		// listenHosts leaves an address unbound for the whole run. Without it,
+		// the only configured port is blocked until a ticket has run.
+		listenHosts []netip.Addr
+		failed      string
+	}{
+		// 192.0.2.1 is reserved for documentation, so it fails like a tailnet
+		// address that is not up.
+		{name: "one address missing", listenHosts: []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("192.0.2.1")}, failed: "192.0.2.1"},
+		{name: "only port released later", failed: "127.0.0.1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			cfg := h.defaultConfig("true", "true")
+			cfg.Web = config.Web{Enabled: new(true), ListenHosts: tc.listenHosts}
+			var blocker net.Listener
+			if tc.listenHosts == nil {
+				var err error
+				blocker, err = net.Listen("tcp", "127.0.0.1:0")
+				require.NoError(t, err)
+				defer blocker.Close()
+				cfg.Web.Host = "127.0.0.1"
+				cfg.Web.Port = blocker.Addr().(*net.TCPAddr).Port
+			}
+			logBuf := &syncBuffer{}
+			d := h.newDaemon(cfg, WithLogger(slog.New(slog.NewTextHandler(logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))))
+			stop := runDaemon(t, d)
+
+			h.writeTicket("tst-wp.md", h.taskMD("tst-wp", "todo", "one-stage"))
+			h.waitForStatus("tst-wp.md", ticket.StatusDone, 10*time.Second)
+
+			if blocker != nil {
+				require.Nil(t, d.webAddr.Load())
+				require.NoError(t, blocker.Close())
+				require.Eventually(t, func() bool { return d.webAddr.Load() != nil }, 15*time.Second, 20*time.Millisecond)
+			}
+			require.NotNil(t, d.webAddr.Load())
+			addr := *d.webAddr.Load()
+			require.NoError(t, health(addr))
+
+			if blocker == nil {
+				// Stop with a 4s delay pending, long enough to tell a prompt
+				// stop from one that waits for the next retry.
+				require.Eventually(t, func() bool { return strings.Contains(logBuf.String(), "retry_in=4s") }, 15*time.Second, 20*time.Millisecond)
+				start := time.Now()
+				stop()
+				assert.Less(t, time.Since(start), 3*time.Second)
+			}
+			stop()
+			require.ErrorIs(t, health(addr), syscall.ECONNREFUSED)
+			var warnings []string
+			for line := range strings.Lines(logBuf.String()) {
+				if strings.Contains(line, "web server failed to listen") {
+					warnings = append(warnings, line)
+				}
+			}
+			require.Len(t, warnings, 1)
+			assert.Contains(t, warnings[0], "level=WARN")
+			assert.Contains(t, warnings[0], tc.failed)
+			assert.Equal(t, 1, strings.Count(logBuf.String(), "web server started"))
+		})
+	}
+}
+
+func TestWebServerStopsDuringHostLookup(t *testing.T) {
+	var hang atomic.Bool
+	lookup := make(chan struct{}, 1)
+	previous := net.DefaultResolver
+	t.Cleanup(func() { net.DefaultResolver = previous })
+	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		if !hang.Load() {
+			return nil, errors.New("no DNS yet")
+		}
+		select {
+		case lookup <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}}
+
 	h := newHarness(t)
-
-	// Bind the port before starting the daemon.
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer ln.Close()
-
-	port := ln.Addr().(*net.TCPAddr).Port
 	cfg := h.defaultConfig("true", "true")
-	enabled := true
-	cfg.Web.Enabled = &enabled
-	cfg.Web.Host = "127.0.0.1"
-	cfg.Web.Port = port
-	var logBuf bytes.Buffer
-	d := h.newDaemon(cfg, WithLogger(slog.New(slog.NewTextHandler(&logBuf, nil))))
+	cfg.Web = config.Web{Enabled: new(true), Host: "kontora.test."}
+	d := h.newDaemon(cfg)
 	stop := runDaemon(t, d)
+	require.Nil(t, d.webAddr.Load())
 
-	h.writeTicket("tst-wp.md", h.taskMD("tst-wp", "todo", "one-stage"))
-	h.waitForStatus("tst-wp.md", ticket.StatusDone, 10*time.Second)
-
+	hang.Store(true)
+	select {
+	case <-lookup:
+	case <-time.After(15 * time.Second):
+		t.Fatal("no bind retry reached the resolver")
+	}
+	start := time.Now()
 	stop()
-	assert.Contains(t, logBuf.String(), "web server failed to listen, continuing without it")
+	// Without cancellation, the resolver waits at least 5s before it gives up.
+	assert.Less(t, time.Since(start), 3*time.Second)
 }
 
 func TestSimpleTaskCompletedAt(t *testing.T) {

@@ -92,20 +92,107 @@ func TestServer_StartShutdown(t *testing.T) {
 	}
 }
 
-func TestServer_ClosesEarlierListenersAfterBindFailure(t *testing.T) {
-	occupied := listenIPv6Loopback(t)
-	defer occupied.Close()
-	port := occupied.Addr().(*net.TCPAddr).Port
-	srv, err := New(&mockService{}, NewSSEBroker(), "", port, "", nil, "", slog.Default(), WithListenHosts([]string{"127.0.0.1", "::1"}))
-	require.NoError(t, err)
-	err = srv.Start()
-	require.ErrorIs(t, err, syscall.EADDRINUSE)
-	require.ErrorContains(t, err, occupied.Addr().String())
-	require.Empty(t, srv.Addrs())
+func TestServer_StartRetriesOnlyUnboundAddresses(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		blocked int
+	}{
+		{name: "first address blocked", blocked: 0},
+		{name: "second address blocked", blocked: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, listenIPv6Loopback(t).Close())
+			hosts := []string{"127.0.0.1", "::1"}
+			blocker, err := net.Listen("tcp", net.JoinHostPort(hosts[tc.blocked], "0"))
+			require.NoError(t, err)
+			defer blocker.Close()
+			port := blocker.Addr().(*net.TCPAddr).Port
+			want := make([]string, len(hosts))
+			for i, host := range hosts {
+				want[i] = net.JoinHostPort(host, strconv.Itoa(port))
+			}
+			free := want[1-tc.blocked]
 
-	released, err := net.Listen("tcp4", "127.0.0.1:"+strconv.Itoa(port))
+			srv, err := New(&mockService{}, NewSSEBroker(), "", port, "secret", nil, "", slog.Default(), WithListenHosts(hosts))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+			require.Empty(t, srv.Addr())
+			client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+			requireHealthy := func(addr string) {
+				t.Helper()
+				resp, err := client.Get("http://" + addr + "/health")
+				require.NoError(t, err)
+				resp.Body.Close()
+				require.Equal(t, http.StatusOK, resp.StatusCode)
+			}
+
+			err = srv.Start()
+			require.ErrorIs(t, err, syscall.EADDRINUSE)
+			require.ErrorContains(t, err, want[tc.blocked])
+			require.NotContains(t, err.Error(), free)
+			require.Equal(t, []string{free}, srv.Addrs())
+			require.Equal(t, free, srv.Addr())
+			requireHealthy(free)
+
+			require.NoError(t, blocker.Close())
+			require.NoError(t, srv.Start())
+			require.Equal(t, want, srv.Addrs())
+			require.Equal(t, want[0], srv.Addr())
+			for _, addr := range want {
+				requireHealthy(addr)
+			}
+
+			require.NoError(t, srv.Shutdown(t.Context()))
+			for _, addr := range want {
+				resp, err := client.Get("http://" + addr + "/health")
+				if err == nil {
+					resp.Body.Close()
+				}
+				assert.ErrorIs(t, err, syscall.ECONNREFUSED)
+			}
+		})
+	}
+}
+
+func TestServer_RetryReusesAssignedPort(t *testing.T) {
+	// 192.0.2.1 is reserved for documentation, so no machine has it.
+	srv, err := New(&mockService{}, NewSSEBroker(), "", 0, "", nil, "", slog.Default(), WithListenHosts([]string{"192.0.2.1", "127.0.0.1"}))
 	require.NoError(t, err)
-	require.NoError(t, released.Close())
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+	require.ErrorContains(t, srv.Start(), "192.0.2.1:0")
+	addr := srv.Addr()
+	_, port, err := net.SplitHostPort(addr)
+	require.NoError(t, err)
+	require.ErrorContains(t, srv.Start(), "192.0.2.1:"+port)
+	require.Equal(t, []string{addr}, srv.Addrs())
+}
+
+type stubListener struct {
+	net.Listener
+	addr *net.TCPAddr
+}
+
+func (l stubListener) Addr() net.Addr { return l.addr }
+
+func TestServer_AddrPrefersLoopback(t *testing.T) {
+	tailnet := stubListener{addr: &net.TCPAddr{IP: net.IPv4(100, 64, 0, 10), Port: 8080}}
+	loopback := stubListener{addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8080}}
+	for _, tc := range []struct {
+		name      string
+		listeners []net.Listener
+		wantAddr  string
+		wantAddrs []string
+	}{
+		{name: "nothing bound", listeners: []net.Listener{nil, nil}, wantAddrs: []string{}},
+		{name: "loopback still unbound", listeners: []net.Listener{tailnet, nil}, wantAddr: "100.64.0.10:8080", wantAddrs: []string{"100.64.0.10:8080"}},
+		{name: "loopback bound after", listeners: []net.Listener{tailnet, loopback}, wantAddr: "127.0.0.1:8080", wantAddrs: []string{"100.64.0.10:8080", "127.0.0.1:8080"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := &Server{listeners: tc.listeners}
+			assert.Equal(t, tc.wantAddr, srv.Addr())
+			assert.Equal(t, tc.wantAddrs, srv.Addrs())
+		})
+	}
 }
 
 func listenIPv6Loopback(t *testing.T) net.Listener {

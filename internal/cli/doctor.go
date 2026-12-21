@@ -588,8 +588,8 @@ func secretFileMode(path string) (string, bool) {
 
 // checkWebPort is warn-only: a port the dashboard answers on is its own, not a
 // conflict. A running daemon is not proof of that on its own, because the
-// daemon carries on when its web server cannot listen, so the address is asked
-// directly.
+// daemon carries on and retries when it cannot bind an address, so each address
+// is asked directly.
 func checkWebPort(cfg *config.Config, daemonRunning bool, check checkFunc) {
 	if cfg == nil || cfg.Web.Enabled == nil || !*cfg.Web.Enabled {
 		return
@@ -616,7 +616,7 @@ func checkWebAddress(addr string, daemonRunning bool, check checkFunc) {
 		detail = fmt.Sprintf("%s is taken by another process (%v)", addr, err)
 	}
 	if daemonRunning {
-		detail += ", so the running daemon has no dashboard"
+		detail += ", so the running daemon is not serving this address; it keeps retrying"
 	}
 	check("WARN", "Web port", detail)
 }

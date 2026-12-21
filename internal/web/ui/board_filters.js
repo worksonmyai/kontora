@@ -299,7 +299,7 @@ export function kontoraBoardFilters() {
     *boardFilterTickets() {
       const statuses = new Set(this.columns.flatMap(col => col.statuses));
       for (const ticket of this.allBoardTickets()) {
-        if (!statuses.has(ticket.status) || (!this.isSecondary(ticket) && ticket.kind === 'epic' && !this.epicIsAgent(ticket))) continue;
+        if (!statuses.has(ticket.status) || this.serverOffline(ticket) || (!this.isSecondary(ticket) && ticket.kind === 'epic' && !this.epicIsAgent(ticket))) continue;
         if (this.sourceFilter && this.sourceFilter !== (this.isSecondary(ticket) ? ticket.source : 'primary')) continue;
         yield ticket;
       }

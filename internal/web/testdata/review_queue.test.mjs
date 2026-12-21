@@ -125,6 +125,7 @@ test('Skip waits for one fresh outcome and Mark done posts that revision without
 for (const [reason, first, change] of [
   ['no embedded outcome', undefined],
   ['a secondary namesake', outcome('one', { source: 'other' })],
+  ['a server namesake', outcome('one', { source: 'server-studio' })],
   ['a different primary', outcome('two')],
   ['missing permissions', outcome('one', { can_control: undefined })],
   ['an intervening update', outcome('one'), app => app._touchTicket({ id: 'one' })],
@@ -338,7 +339,8 @@ test('the paged fallback cannot turn a source-qualified ID into a secondary read
 test('oversized review queue restarts stale paging, then reads exact outcomes in a fixed primary-only order', async () => {
   const requests = [], reads = [];
   const snapshots = [{ paged: true }, page([row('discard')], 'stale'), stale(),
-    page([row('first', { final_summary: 'Card summary' }), row('secondary', { source: 'team' })], 'next'),
+    page([row('first', { final_summary: 'Card summary' }), row('secondary', { source: 'team' }),
+      outcome('remote', { source: 'server-studio' })], 'next'),
     page([row('second'), row('third')])];
   const app = state({
     async readBoardQuery(request) {

@@ -45,6 +45,11 @@ type Server struct {
 	bbFrame      bbFrame
 	pocketID     *PocketID
 	version      string
+	boardID      string
+	peerTokens   []string
+	peers        map[string]*PeerClient
+	peerStop     context.Context
+	stopPeers    context.CancelFunc
 
 	// browserSessionKey is per server, so a browser credential is not a shared
 	// API token or a credential for another daemon. Cookies still span ports.
@@ -147,6 +152,9 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	mux.HandleFunc("POST /api/objectives", s.handleObjectiveControl)
 	mux.HandleFunc("POST /api/objectives/{id}/controls", s.handleObjectiveControl)
 	s.registerSecondaryRoutes(mux)
+	s.peerStop, s.stopPeers = context.WithCancel(context.Background())
+	mux.HandleFunc("GET /api/servers/{source}/tickets", s.handleRemoteCards)
+	s.registerPeerOperations(mux, false)
 	s.registerAutomationRoutes(mux)
 	s.registerBotRoutes(mux)
 	mux.HandleFunc("POST /api/bootstrap", s.handleBootstrap)
@@ -271,7 +279,7 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	resolved := resolveAllowedHosts(s.bindHosts, allowedHosts)
 	s.wsPatterns = wsOriginPatterns(resolved)
 	s.httpSrv = &http.Server{
-		Handler:           securityMiddleware(resolved, s.bbFrame, s.botTransport(s.supervisorTransport(authenticated))),
+		Handler:           securityMiddleware(resolved, s.bbFrame, s.peerTransport(s.botTransport(s.supervisorTransport(authenticated)))),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	return s, nil
@@ -416,6 +424,9 @@ func (s *Server) Addrs() []string {
 }
 
 func (s *Server) Shutdown(ctx context.Context) error {
+	if s.stopPeers != nil {
+		s.stopPeers()
+	}
 	err := s.httpSrv.Shutdown(ctx)
 	// Serve may not have registered every listener when shutdown begins.
 	for _, ln := range s.listeners {

@@ -150,22 +150,129 @@ export function normalizeProjectPath(raw, home) {
 
 // The full New page and the init-from-an-existing-file modal.
 export function kontoraCreate() {
-  let projectIndexHome;
+  const projectIndexes = new WeakMap();
   let branchConfigGeneration = 0;
   let recentTemplates = { key: null, ids: [] };
   return {
     _recentTemplatesRev: 0,
 
-    // This board's recently used template IDs, most recent first.
-    recentTemplateIDs() {
+    createSource: 'primary',
+    createUnconfirmed: '',
+
+    get createConfigLoading() {
+      return this.createSource !== 'primary' && this._ownerConfigs[this.createSource] === null;
+    },
+
+    createConfig() {
+      return this.createSource === 'primary' ? this.configCache : this.ownerConfig({ source: this.createSource });
+    },
+
+    initConfig() {
+      return this.ownerConfig(this.initForm);
+    },
+
+    syncOwnerForms(source) {
+      if (this.createSource === source) {
+        this.createServerPreview = null;
+        this._createPreviewNonce++;
+        if (this.createConfig() && !this.createSubmitting) {
+          this.prefillCreateDefaults();
+          this.onCreatePathChange();
+        }
+        if (this.paletteOpen) this.recomputePalette();
+      }
+      if (this.initModal && this.initForm.source === source) {
+        this.initForm.autoBranch = '';
+        if (this.initConfig() && !this.initSubmitting) this.syncInitInheritedDefaults();
+      }
+    },
+
+    // The agent picker and notification controls read configCache. Give them
+    // the form's settings without replacing the board's local cache.
+    formSettings(config) {
+      return config === this.configCache ? this : Object.create(this, { configCache: { value: config } });
+    },
+
+    formSettingsScope(host) {
+      const app = this;
+      return {
+        get configCache() { return host === 'init' ? app.initConfig() : app.createConfig(); },
+        agentRunningCount(name) {
+          const remote = host === 'init' ? app.isServer(app.initForm) : app.createSource !== 'primary';
+          return remote ? 0 : app.agentRunningCount(name);
+        },
+      };
+    },
+
+    createAPI() {
+      return this.createSource === 'primary' ? '/api' : this.serverAPI(this.createSource);
+    },
+
+    // A direct link to New does not run the board query that lists machines.
+    async loadCreateMachines() {
+      if (this.ticketSourcesLoaded) return;
+      const current = this._createContext();
+      try {
+        await this.refreshScopedSourceHealth();
+      } catch {
+        if (current() && !this.createError) this.createError = 'Could not load the machine list. Reopen New ticket to try again.';
+      }
+    },
+
+    createMachines() {
+      if (this.createForm.followUp) return [];
+      const machines = this.ticketSources.filter(s => s.kind === 'server').map(s => ({
+        id: s.id, name: s.name || s.id, offline: this.serverOffline({ source: s.id }),
+      }));
+      if (this.createSource !== 'primary' && !machines.some(s => s.id === this.createSource)) {
+        machines.push({ id: this.createSource, name: this.createSource, offline: true });
+      }
+      if (machines.length) machines.unshift({ id: 'primary', name: this.localMachineName(), offline: false });
+      return machines;
+    },
+
+    createMachineIssue() {
+      if (this.createSource === 'primary') return '';
+      const machine = this.createMachines().find(s => s.id === this.createSource);
+      if (!machine || machine.offline) return `${machine?.name || this.createSource} is offline.`;
+      if (this.createConfigLoading) return `Loading settings from ${machine.name}…`;
+      if (!this.createConfig()) return `Could not load settings from ${machine.name}.`;
+      return '';
+    },
+
+    confirmCreateChecked() {
+      if (this.createError === this.createUnconfirmed) this.createError = null;
+      this.createUnconfirmed = '';
+    },
+
+    async changeCreateSource(source) {
+      if (this.createSubmitting || this._createRequest || this.createForm.followUp || this.createUnconfirmed) return;
+      if (!this.createMachines().some(s => s.id === source && !s.offline)) return;
+      if (source === this.createSource) return this.loadCreateConfig();
+      const { title, body, kind, descriptionMode } = this.createForm;
+      this.closeAgentPicker(false);
+      this.resetCreateForm();
+      this.createSource = source;
+      Object.assign(this.createForm, { title, body, kind, descriptionMode });
+      return this.loadCreateConfig({ fresh: true });
+    },
+
+    // Two machines can use the same path for unrelated ticket stores.
+    createTemplateStore() {
+      const config = this.createConfig();
+      return this.createSource === 'primary' ? config : { tickets_dir: this.createSource + ':' + (config?.tickets_dir || '') };
+    },
+
+    recentTemplateIDs(config = this.configCache) {
       void this._recentTemplatesRev;
-      const key = recentTemplatesKey(this.configCache);
-      if (recentTemplates.key !== key) recentTemplates = { key, ids: loadRecentTemplates(this.configCache) };
+      const key = recentTemplatesKey(config);
+      if (recentTemplates.key !== key) recentTemplates = { key, ids: loadRecentTemplates(config) };
       return recentTemplates.ids;
     },
 
     rememberRecentTemplate(id) {
-      recentTemplates = { key: recentTemplatesKey(this.configCache), ids: rememberTemplate(this.configCache, id) };
+      const config = this.createTemplateStore();
+      recentTemplates = { key: recentTemplatesKey(config), ids: rememberTemplate(config, id) };
       this._recentTemplatesRev++;
     },
 
@@ -186,6 +293,11 @@ export function kontoraCreate() {
       if (!this.invalidateCreateForm()) return false;
       for (const entry of Object.values(this.createForm?.files || {})) pickedFiles.delete(entry.token);
       this.createForm = newCreateForm();
+      this.createSource = 'primary';
+      this.createUnconfirmed = '';
+      this._createParentLookup = null;
+      this.createProjectQuery = '';
+      this.createPickerQuery = '';
       this.createPopover = null;
       this.createTouched = { pipeline: false, agent: false };
       this._createDraftActive = true;
@@ -196,6 +308,11 @@ export function kontoraCreate() {
       // Leaving New cannot cancel a POST that the server may already accept.
       if (this._createRequest || this.createSubmitting) return false;
       this._createGeneration++;
+      clearTimeout(this._createPreviewTimer);
+      this._createPreviewResolve?.();
+      this._createPreviewResolve = null;
+      this._createPreviewSeq++;
+      this.createServerPreview = null;
       this.createError = null;
       this.createUploadReceipt = '';
       this.createSubmitting = false;
@@ -205,7 +322,8 @@ export function kontoraCreate() {
     _createContext() {
       var form = this.createForm;
       var generation = this._createGeneration;
-      return () => !this._appDestroyed && form === this.createForm && generation === this._createGeneration;
+      const source = this.createSource;
+      return () => !this._appDestroyed && form === this.createForm && generation === this._createGeneration && source === this.createSource;
     },
 
     // The shared field is also used by ticket details. x-html only receives
@@ -262,22 +380,25 @@ export function kontoraCreate() {
     // Streams each selected file and names the upload in its input. The
     // daemon keeps an upload only for one creation, so a failed creation
     // leaves nothing runnable.
-    async _createUploadFiles(inputs, current) {
+    async _createUploadFiles(inputs, current, api) {
       for (const input of this.createInputs()) {
         const entry = input.type === 'file' && this.createForm.files[input.key];
         if (!entry || entry.status !== 'ready' || !inputs[input.id]) continue;
         const file = pickedFiles.get(entry.token);
         if (!file) throw new Error('the selected file ' + entry.name + ' is no longer available');
         const query = new URLSearchParams({ name: entry.name, size: String(entry.size), sha256: entry.sha256 });
-        const res = await fetch('/api/attachments?' + query, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file });
-        this.checkTicketWriteAuth?.(res);
-        const data = await res.json?.().catch(() => null);
-        if (!current()) return false;
-        if (!res.ok || !data?.upload_id) {
-          this.createError = 'Could not upload ' + entry.name + ': ' + (data?.error || 'the daemon refused the file') + '. No ticket was created.';
+        if (!current() || this.createMachineIssue()) return false;
+        try {
+          const res = await fetch(api + '/attachments?' + query, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file });
+          this.checkTicketWriteAuth?.(res);
+          const data = await res.json?.().catch(() => null);
+          if (!current()) return false;
+          if (!res.ok || !data?.upload_id) throw new Error(data?.error || 'the daemon refused the file');
+          inputs[input.id] = { ...inputs[input.id], upload: data.upload_id };
+        } catch (error) {
+          if (current()) this.createError = `Could not upload ${entry.name}: ${error.message}. No ticket was created.`;
           return false;
         }
-        inputs[input.id] = { ...inputs[input.id], upload: data.upload_id };
       }
       return true;
     },
@@ -292,10 +413,11 @@ export function kontoraCreate() {
     createTemplates() {
       const followUp = this.createForm.followUp;
       const path = this.createForm.path?.trim();
-      return templateChoices(this.configCache?.templates, {
+      const config = this.createConfig();
+      return templateChoices(config?.templates, {
         source: followUp ? followUp.delivery?.kind || 'ticket' : '',
-        project: path ? this.projectForPath(path)?.name || '' : undefined,
-        recent: this.recentTemplateIDs(), keep: this.createForm.templateID,
+        project: path ? this.projectForPath(path, config)?.name || '' : undefined,
+        recent: this.recentTemplateIDs(this.createTemplateStore()), keep: this.createForm.templateID,
       });
     },
 
@@ -406,6 +528,10 @@ export function kontoraCreate() {
         else if (destination?.createTemplateID !== undefined) this.chooseCreateTemplate(destination.createTemplateID, destination.createPRURL);
       };
       if (followUp) {
+        if (this.createUnconfirmed) {
+          this.showToast?.(this.createUnconfirmed);
+          return false;
+        }
         if (this._createRequest || this.createSubmitting) {
           this.showToast?.('Wait for the current ticket request to finish before starting a follow-up');
           return false;
@@ -424,14 +550,21 @@ export function kontoraCreate() {
       if (!this._createDraftActive && !this._createRequest) this.resetCreateForm();
       this.currentView = 'new';
       this.writeHash();
+      const current = this._createContext();
       await this.loadCreateConfig();
-      if (navigation !== this._navigationSeq || this._appDestroyed || this.currentView !== 'new') return false;
+      if (navigation !== this._navigationSeq || !current() || this.currentView !== 'new') return false;
       selectTemplate();
       return true;
     },
 
-    async loadCreateConfig() {
-      var current = this._createContext();
+    async loadCreateConfig({ fresh = false } = {}) {
+      const current = this._createContext();
+      const source = this.createSource;
+      if (source !== 'primary') {
+        if (this._createRequest || (!fresh && (this.createConfigLoading || this.createConfig()))) return;
+        this.createError = this.createUnconfirmed || null;
+        return this.invalidateOwnerConfig(source);
+      }
       if (!this.configCache) {
         try {
           await this.loadConfigCache({ current });
@@ -468,10 +601,11 @@ export function kontoraCreate() {
 
     // Repository path -> project. Older config payloads without home_dir
     // still supply resolved_path for configured tilde paths.
-    _projectIndex() {
-      const projects = this.configCache?.projects;
-      const home = this.configCache?.home_dir;
-      if (this._projectIndexSrc === projects && projectIndexHome === home) return this._projectByPath;
+    _projectIndex(config) {
+      const projects = config.projects;
+      const home = config.home_dir;
+      const cached = projectIndexes.get(projects);
+      if (cached && cached.home === home) return cached.index;
       const index = Object.create(null);
       for (const p of projects || []) {
         for (const raw of home && p.path ? [p.path] : [p.path, p.resolved_path]) {
@@ -479,28 +613,27 @@ export function kontoraCreate() {
           if (norm && index[norm] === undefined) index[norm] = p;
         }
       }
-      projectIndexHome = home;
-      this._projectIndexSrc = projects;
-      this._projectByPath = index;
+      projectIndexes.set(projects, { home, index });
       return index;
     },
 
     // The project configured for a repository path.
-    projectForPath(path) {
-      const typed = normalizeProjectPath(path, this.configCache?.home_dir);
-      if (!typed || !this.configCache?.projects?.length) return null;
-      return this._projectIndex()[typed] || null;
+    projectForPath(path, config = this.configCache) {
+      const typed = normalizeProjectPath(path, config?.home_dir);
+      if (!typed || !config?.projects?.length) return null;
+      return this._projectIndex(config)[typed] || null;
     },
 
     // What `project:` filters against. A repository outside the configured
     // projects still gets a name, so the token narrows those tickets too.
     ticketProjectName(ticket) {
+      if (this.isServer(ticket)) return ticket.project || this.pathBasename(ticket.path);
       var project = this.projectForPath(ticket.path);
       return (project && project.name) || this.pathBasename(ticket.path);
     },
 
     createProject() {
-      return this.projectForPath(this.createRepoFields().path);
+      return this.projectForPath(this.createRepoFields().path, this.createConfig());
     },
 
     createWorkflowName() {
@@ -508,7 +641,7 @@ export function kontoraCreate() {
     },
 
     createWorkflow(name = this.createWorkflowName()) {
-      return this.configCache?.pipeline_infos?.find(info => info.name === name);
+      return this.createConfig()?.pipeline_infos?.find(info => info.name === name);
     },
 
     createWorkflowSummary(name = this.createWorkflowName()) {
@@ -523,9 +656,9 @@ export function kontoraCreate() {
 
     createWorkflowChoices() {
       return [
-        { value: 'inherit', label: this.inheritedPipelineLabel(this.createPipelineDefaults()) },
+        { value: 'inherit', label: this.inheritedPipelineLabel(this.createPipelineDefaults(), this.createConfig()) },
         { value: 'none', label: 'No workflow (single run)' },
-        ...(this.configCache?.pipelines || []).map(name => ({ value: 'pipeline:' + name, label: this.createWorkflowOption(name) })),
+        ...(this.createConfig()?.pipelines || []).map(name => ({ value: 'pipeline:' + name, label: this.createWorkflowOption(name) })),
       ];
     },
 
@@ -537,10 +670,10 @@ export function kontoraCreate() {
 
     createAgentSummary() {
       const agent = this.createForm.agent;
-      if (agent) return this.agentPickerMeta(this.agentPickerAgents('create').find(item => item.name === agent));
+      if (agent) return this.agentPickerMeta(this.formSettings(this.createConfig()).agentPickerAgents('create').find(item => item.name === agent));
       const workflow = this.createWorkflow();
       const graph = workflow?.graph_definition;
-      const fallback = this.configCache?.default_agent || '';
+      const fallback = this.createConfig()?.default_agent || '';
       if (graph) return graph.nodes.filter(node => node.type === 'agent')
         .map(node => [node.template || node.id, node.agent || fallback]).filter(([, name]) => name)
         .map(([stage, name]) => `${stage}: ${name}`).join(' · ');
@@ -551,8 +684,8 @@ export function kontoraCreate() {
       return fallback;
     },
 
-    createWorkflowOption(name) {
-      const required = this.createWorkflow(name)?.inputs?.filter(input => input.required) || [];
+    createWorkflowOption(name, config = this.createConfig()) {
+      const required = config?.pipeline_infos?.find(info => info.name === name)?.inputs?.filter(input => input.required) || [];
       return name + (required.some(input => input.type === 'github_pr') ? ' · needs PR'
         : required.some(input => input.type === 'git_branch') ? ' · needs branch' : required.length ? ' · needs input' : '');
     },
@@ -601,7 +734,7 @@ export function kontoraCreate() {
     changeCreatePRRef(field, url) {
       if (this.createSubmitting) return;
       this.createError = null;
-      return lookupPR(field, url);
+      return lookupPR(field, url, '', this.createAPI());
     },
 
     createPRDetails() {
@@ -651,7 +784,7 @@ export function kontoraCreate() {
       if (this.createSubmitting || field !== this.createForm.gitBranch) return;
       const current = this._createContext();
       this.createError = null;
-      const lookup = lookupBranch(field, force);
+      const lookup = lookupBranch(field, force, this.createAPI());
       this.syncCreateAgent();
       await lookup;
       if (current() && !this.createSubmitting) this.syncCreateAgent();
@@ -667,7 +800,7 @@ export function kontoraCreate() {
       if (this.createSubmitting || field !== this.createForm.pr) return;
       const current = this._createContext();
       this.createError = null;
-      const lookup = lookupPR(field, url);
+      const lookup = lookupPR(field, url, '', this.createAPI());
       this.syncCreateAgent();
       await lookup;
       if (current() && !this.createSubmitting) this.syncCreateAgent();
@@ -681,7 +814,7 @@ export function kontoraCreate() {
       // Project defaults for workflow selection still follow the typed path.
       // Otherwise resolving an inherited PR could change the chosen workflow.
       if (!pr) return { path: f.path, branch: f.branch, base_branch: f.base_branch };
-      const path = pr.path || this.configCache?.projects?.find(project =>
+      const path = pr.path || this.createConfig()?.projects?.find(project =>
         project.name === pr.project || (pr.repo && (project.github_repo || project.name)?.toLowerCase() === pr.repo.toLowerCase()))?.path;
       return { path: path || '', branch: pr.head || '', base_branch: pr.base || '' };
     },
@@ -775,10 +908,19 @@ export function kontoraCreate() {
       return request ? JSON.stringify(request) + '\u0000' + this._createPreviewNonce : '';
     },
 
+    _createPreviewMatches(data) {
+      if (this.createSource === 'primary') return true;
+      const config = this.createConfig();
+      const workflow = this.createWorkflow();
+      return Number.isSafeInteger(config?.revision) && data?.config_revision === config.revision &&
+        data.template === this.createForm.templateID && !!workflow && data.pipeline === workflow.name &&
+        data.pushes === !!workflow.pushes && data.status === this.createEffectiveStatus();
+    },
+
     // Called from an x-effect: every change to the request starts a new
     // preview, and an answer to an older request is ignored.
     syncCreateTemplatePreview() {
-      const request = this.createForm.templateID && !this.createSubmitting ? this.createTemplateRequest() : null;
+      const request = this.createForm.templateID && !this.createSubmitting && !this.createMachineIssue() ? this.createTemplateRequest() : null;
       const key = this._createPreviewKey(request);
       if (this.createSubmitting || this.createServerPreview?.key === key) return;
       clearTimeout(this._createPreviewTimer);
@@ -804,7 +946,8 @@ export function kontoraCreate() {
       const mine = () => current() && seq === this._createPreviewSeq && this.createServerPreview?.key === key;
       let res, data;
       try {
-        res = await fetch(request.source ? '/api/follow-ups/preview' : '/api/templates/preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request) });
+        if (!mine() || this.createMachineIssue()) return;
+        res = await fetch(this.createAPI() + (request.source ? '/follow-ups/preview' : '/templates/preview'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request) });
         data = await res.json?.().catch(() => null);
       } catch (e) {
         if (mine()) this.createServerPreview = { key, status: 'error', data: null, error: 'Could not reach the daemon for a preview: ' + e.message };
@@ -818,6 +961,18 @@ export function kontoraCreate() {
           return;
         }
         this.createServerPreview = { key, status: 'error', data: null, error: data?.error || 'The daemon could not preview this ticket.' };
+        return;
+      }
+      if (!this._createPreviewMatches(data)) {
+        const error = `The preview does not match the settings on ${this.sourceName({ source: this.createSource })}. Review the template again.`;
+        this.createServerPreview = { key, status: 'error', data: null, error };
+        if (Number.isSafeInteger(data?.config_revision) && data.config_revision !== this.createConfig()?.revision) {
+          try {
+            await this.loadOwnerConfig({ source: this.createSource }, { fresh: true });
+          } catch (e) {
+            if (mine()) this.createError = e.message;
+          }
+        }
         return;
       }
       this.createServerPreview = { key, status: 'ready', data, error: '' };
@@ -850,7 +1005,8 @@ export function kontoraCreate() {
 
     createCurrentPreview() {
       const preview = this.createServerPreview;
-      return preview?.status === 'ready' && preview.key === this._createPreviewKey() ? preview.data : null;
+      if (preview?.status !== 'ready' || preview.key !== this._createPreviewKey()) return null;
+      return this._createPreviewMatches(preview.data) ? preview.data : null;
     },
 
     createTemplatePreview() {
@@ -896,23 +1052,23 @@ export function kontoraCreate() {
       return override === undefined ? defaults.pipeline : override === 'none' ? '' : override;
     },
 
-    inheritedPipelineLabel(defaults) {
+    inheritedPipelineLabel(defaults, config = this.initConfig()) {
       var source = defaults.pipelineSource;
       var label = source === 'default_pipeline' ? 'Use global default'
         : source === 'epic_child_pipeline' ? 'Use project epic-child default'
         : source === 'pipeline' ? 'Use project default' : 'Inherit';
-      return label + ' (' + (defaults.pipeline ? this.createWorkflowOption(defaults.pipeline) : 'single run, no stages') + ')';
+      return label + ' (' + (defaults.pipeline ? this.createWorkflowOption(defaults.pipeline, config) : 'single run, no stages') + ')';
     },
 
     _createParentLookup: null,
 
     createPipelineDefaults() {
       var parentID = this.createForm.parent;
-      var parent = this.selectedEpic?.id === parentID ? this.selectedEpic : null;
-      if (!parent && parentID) parent = this.boardScoped
-        ? (this._createParentLookup?.id === parentID ? this._createParentLookup : null)
-        : (this.tickets || []).find(t => t.id === parentID);
-      return this.projectDefaultsFor(this.createForm.path, parent?.kind === 'epic');
+      const match = t => t?.id === parentID && (t?.source || 'primary') === this.createSource;
+      const candidates = this.boardScoped ? [this._createParentLookup]
+        : this.createSource === 'primary' ? this.tickets : this.secondaryTickets;
+      const parent = parentID && (match(this.selectedEpic) ? this.selectedEpic : candidates?.find(match));
+      return this.projectDefaultsFor(this.createForm.path, parent?.kind === 'epic', this.createConfig());
     },
 
     async createRefreshParentLookup() {
@@ -921,10 +1077,11 @@ export function kontoraCreate() {
       const owns = this._createContext();
       const current = () => owns() && this.createForm.parent === parent && !this.createSubmitting &&
         (this.currentView === 'new' || this.sheet?.type === 'new');
-      return this.ticketLookupRun('create-parent', { mode: 'refs', refs: [{ source: 'primary', id: parent }] }, {
+      const source = this.createSource;
+      return this.ticketLookupRun('create-parent', { mode: 'refs', refs: [{ source, id: parent }] }, {
         current,
         apply: data => {
-          this._createParentLookup = data.tickets?.find(t => t.id === parent && t.source === 'primary') || null;
+          this._createParentLookup = data.tickets?.find(t => t.id === parent && t.source === source) || null;
           this.syncCreateInheritedDefaults();
         },
       });
@@ -948,9 +1105,9 @@ export function kontoraCreate() {
 
     syncAppliedProjectDefaults(invalidateBranch) {
       if (invalidateBranch) ++branchConfigGeneration;
-      if ((this._createDraftActive || this.currentView === 'new' || this.sheet?.type === 'new') &&
+      if (this.createSource === 'primary' && (this._createDraftActive || this.currentView === 'new' || this.sheet?.type === 'new') &&
           !this._createRequest && !this.createSubmitting) this.syncCreateInheritedDefaults();
-      if (this.initModal && !this.initSubmitting) {
+      if (this.initModal && !this.initSubmitting && !this.isServer(this.initForm)) {
         this.syncInitInheritedDefaults();
         if (invalidateBranch) this.initForm.autoBranch = '';
       }
@@ -1048,6 +1205,9 @@ export function kontoraCreate() {
 
     createBlockReason() {
       const f = this.createForm;
+      if (this.createUnconfirmed) return this.createUnconfirmed;
+      const issue = this.createMachineIssue();
+      if (issue) return issue;
       if (f.templateID && !this.createTemplate()) return 'Choose a configured ticket template';
       return this.createInputIssue() || this.createMissingFields() || this.createTemplatePreviewIssue() || (this.createBlocked() ? 'Enter a future time' : '');
     },
@@ -1153,7 +1313,7 @@ export function kontoraCreate() {
       if (schedule.delay) lines.push('# scheduled_at: ' + schedule.delay + ' after submission');
       else if (schedule.iso) lines.push('scheduled_at: ' + JSON.stringify(schedule.iso));
       field('parent', f.parent);
-      const notify = !epic && (this.createProject()?.notify ?? this.configCache?.default_notify);
+      const notify = !epic && (this.createProject()?.notify ?? this.createConfig()?.default_notify);
       if (Array.isArray(notify)) lines.push('notify: [' + notify.map(previewScalar).join(', ') + ']');
       field('path', path);
       lines.push('# created: assigned on save');
@@ -1220,7 +1380,7 @@ export function kontoraCreate() {
     },
 
     async submitCreateTicket() {
-      if (this._createRequest || this.createSubmitting) return false;
+      if (this._createRequest || this.createSubmitting || this.createUnconfirmed || this.createMachineIssue()) return false;
       const template = this.createTemplate();
       if ((this.createForm.templateID && !template) || this.createInputIssue() || this.createMissingFields() || this.createTemplatePreviewIssue()) return false;
       const reviewed = template ? this.createCurrentPreview() : null;
@@ -1231,7 +1391,17 @@ export function kontoraCreate() {
       }
       this.closeAgentPicker(false);
       var current = this._createContext();
-      const config = this.configCache;
+      const config = this.createConfig();
+      const source = this.createSource;
+      const api = this.createAPI();
+      const machine = source === 'primary' ? '' : this.sourceName({ source });
+      // A settings change during an upload can change what the workflow does
+      // without changing any of the fields in the request.
+      const readyToSend = () => {
+        if (source === 'primary' || (template ? this.createCurrentPreview() === reviewed : this.createConfig() === config)) return true;
+        this.createError = `Settings changed on ${machine}. Review the ticket before submitting again.`;
+        return false;
+      };
       var request = this._createRequest = ++this._createRequestSeq;
       var created = false;
       this._createDraftActive = true;
@@ -1240,8 +1410,9 @@ export function kontoraCreate() {
       try {
         if (template) {
           const body = { ...this.createTemplateRequest(), preview_token: reviewed.preview_token };
-          if (body.inputs && !await this._createUploadFiles(body.inputs, current)) return false;
-          created = await this._submitCreate(body, current, body.source ? '/api/follow-ups/start' : '/api/templates/create');
+          if (body.inputs && !await this._createUploadFiles(body.inputs, current, api)) return false;
+          if (!readyToSend()) return false;
+          created = await this._submitCreate(body, current, api + (body.source ? '/follow-ups/start' : '/templates/create'));
           if (created) this.rememberRecentTemplate(body.template);
           return !!created;
         }
@@ -1258,7 +1429,7 @@ export function kontoraCreate() {
           if (f.agent) body.agent = f.agent;
         } else {
           const inputs = this.createInputsPayload();
-          if (!await this._createUploadFiles(inputs, current)) return false;
+          if (!await this._createUploadFiles(inputs, current, api)) return false;
           if (Object.keys(inputs).length) body.inputs = inputs;
           // A PR can move the ticket to another project. Keep the workflow
           // that declared its inputs even if the new project has a different default.
@@ -1267,10 +1438,14 @@ export function kontoraCreate() {
           body.agent = f.agent || 'none';
           if (schedule.iso) body.scheduled_at = schedule.iso;
         }
-        created = await this._submitCreate(body, current);
+        if (!readyToSend()) return false;
+        created = await this._submitCreate(body, current, api + '/tickets');
         return !!created;
       } catch (e) {
-        if (current()) this.createError = 'Creation result unknown: ' + e.message + '. Check the board before submitting again.';
+        if (current()) {
+          if (machine) this.createUnconfirmed = this.createError = `Creation unconfirmed. Check ${machine} for the ticket before submitting again.`;
+          else this.createError = 'Creation result unknown: ' + e.message + '. Check the board before submitting again.';
+        }
         return false;
       } finally {
         if (this._createRequest === request) {
@@ -1287,22 +1462,25 @@ export function kontoraCreate() {
                 (followUp.link_error ? `. The link is incomplete: ${followUp.link_error}. Open the ticket and choose Repair link.` : ''));
             } else if (created.id) {
               const status = created.status === 'todo' ? 'Queued' : 'Draft (Open)';
-              this.showToast?.(`Created ${created.id} as ${status}`);
+              this.showToast?.(`Created ${created.id}${machine ? ' on ' + machine : ''} as ${status}`);
             }
             if (this.currentView === 'new') {
               if (created.id && (template || created.inputs)) {
-                void this.navigateDestination({ view: 'board', ticketId: created.id, source: 'primary' });
+                void this.navigateDestination({ view: 'board', ticketId: created.id, source });
               } else this.closeCreateModal();
             }
-          } else if (current() && this.configCache !== config) {
-            this.syncCreateInheritedDefaults();
+          } else if (current() && this.createConfig() !== config) {
+            if (source !== 'primary') this.syncOwnerForms(source);
+            else this.syncCreateInheritedDefaults();
           }
         }
       }
     },
 
     // An obsolete response must not close another form or replace its error.
-    async _submitCreate(body, current, path = '/api/tickets') {
+    async _submitCreate(body, current, path) {
+      if (!current() || this.createMachineIssue()) return false;
+      const source = this.createSource;
       const res = await fetch(path, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1312,13 +1490,24 @@ export function kontoraCreate() {
       if (!current()) return false;
       const data = await res.json?.().catch(() => null);
       if (!current()) return false;
+      if (source !== 'primary') {
+        if (!res.ok && res.headers?.get?.('X-Kontora-Not-Sent') === '1') {
+          this.createError = data?.error || 'The request did not reach the selected machine.';
+          return false;
+        }
+        const confirmed = typeof data?.id === 'string' && data.id.trim() && this.ticketResponseMatches({ source, id: data.id }, data);
+        if (res.status >= 500 || (res.ok && !confirmed)) throw new Error('No confirmation from the selected machine');
+      } else if (res.ok && !body.source && data?.source && data.source !== source) {
+        throw new Error('Unexpected ticket owner');
+      }
       if (!res.ok) {
         if (this._applyCreateLookupFailure(data)) return false;
         if (body.preview_token && res.status === 409) {
           // The board, config or target changed. Show the new preview; the
           // next submit confirms it.
           this.createError = (data?.error || 'The preview changed.') + ' Review the new preview, then submit again.';
-          this._createPreviewNonce++;
+          if (source !== 'primary') await this.invalidateOwnerConfig(source);
+          else this._createPreviewNonce++;
           return false;
         }
         this.createError = data?.error || 'Failed to create ticket';
@@ -1350,6 +1539,10 @@ export function kontoraCreate() {
 
     async handleUpload(fileList) {
       const newDraft = this.currentView === 'new' && this._createContext();
+      if (newDraft && this.createSource !== 'primary') {
+        this.createError = `Select ${this.localMachineName()} to import Markdown files.`;
+        return;
+      }
       if (newDraft) this.createUploadReceipt = '';
       const mdFiles = [...fileList].filter(f => f.name.toLowerCase().endsWith('.md'));
       if (!mdFiles.length) {
@@ -1399,16 +1592,19 @@ export function kontoraCreate() {
     },
 
     async openInitModal(ticket, command = this.lifecycleCommand(ticket, 'initialize'), { chooseWorkflow = false } = {}) {
+      if (typeof ticket === 'string') ticket = this.lifecycleResolve(ticket);
       if (!this.ticketCanControl(ticket)) return;
+      const remote = this.isServer(ticket);
       const origin = this.dialogTrigger?.('init', this.ticketKey(ticket));
       this.closeAgentPicker(false);
       var seq = ++this._initContextSeq;
       var navigation = this._navigationSeq;
-      var current = () => seq === this._initContextSeq && navigation === this._navigationSeq;
+      var current = () => seq === this._initContextSeq && navigation === this._navigationSeq && !this._appDestroyed;
       const branchGeneration = branchConfigGeneration;
       this.initModal = false;
       this._initOpening = true;
       this.initSubmitting = false;
+      const touched = remote && this._beginSnapshot();
       try {
         var res = await fetch(this.ticketURL(ticket), { cache: 'no-store' });
         if (res.status === 404 && current()) {
@@ -1417,11 +1613,24 @@ export function kontoraCreate() {
         }
         if (res.ok) {
           var fresh = await res.json();
-          if (this.sameTicket(fresh, ticket)) ticket = fresh;
+          if (this.ticketResponseMatches(ticket, fresh)) ticket = fresh;
+          else if (remote || fresh?.source) {
+            if (current()) this.error = 'The ticket response does not match the selected machine.';
+            return;
+          }
+        }
+        if (remote && current()) {
+          if (!res.ok) throw new Error(`Could not load ${ticket.id} from ${this.sourceName(ticket)}.`);
+          const settings = await this.loadOwnerConfig(ticket, { fresh: true });
+          if (!settings) throw new Error(`Could not load settings from ${this.sourceName(ticket)}.`);
         }
       } catch (e) {
-        // A failed preview refresh must not turn inheritance into a stored override.
+        if (remote) {
+          if (current()) this.error = e.message;
+          return;
+        }
       } finally {
+        if (touched) this._endSnapshot(touched);
         if (seq === this._initContextSeq) this._initOpening = false;
       }
       if (!current()) return;
@@ -1432,7 +1641,9 @@ export function kontoraCreate() {
       this._lifecycleInitCommand = command;
       var pt = this.parseTitleTag(ticket);
       this.initForm = {
-        ticketId: ticket.id,
+        ticketId: this.ticketKey(ticket),
+        id: ticket.id,
+        source: ticket.source || 'primary',
         kind: ticket.kind || '',
         status: ticket.status || '',
         tag: pt.tag || '',
@@ -1442,12 +1653,12 @@ export function kontoraCreate() {
         canInheritPipeline: !ticket.pipeline,
         chooseWorkflow,
         epicChild: !!ticket.epic_child,
-        parentID: ticket.parent?.id || '',
+        parentID: ticket.parent?.id ? this.ticketKey({ source: ticket.source, id: ticket.parent.id }) : '',
         // Only a stored override is explicit; ticket.agent can be a stage value.
         agent: ticket.agent_override ? (ticket.agent || '') : '',
         path: ticket.path || '',
         branch: ticket.branch || '',
-        autoBranch: branchGeneration === branchConfigGeneration ? (ticket.auto_branch || '') : '',
+        autoBranch: remote || branchGeneration === branchConfigGeneration ? (ticket.auto_branch || '') : '',
         ticketPath: ticket.path || '',
         notify: (ticket.notify || []).slice(),
         notifyFollowsDefaults: ticket.notify == null,
@@ -1460,7 +1671,7 @@ export function kontoraCreate() {
       this.initError = null;
       this.rememberDialogTrigger?.('init', origin);
       this.initModal = true;
-      if (!this.configCache) {
+      if (!remote && !this.configCache) {
         try {
           await this.loadConfigCache({ current: currentForm });
         } catch (e) {
@@ -1480,18 +1691,21 @@ export function kontoraCreate() {
       this.syncInitInheritedDefaults();
       if (this.pipelineOverride(this.initForm.pipelineChoice) !== undefined) this.onInitPipelineChange();
       if (!this.dialogFocusManaged?.()) document.getElementById(ticket.kind === 'epic' ? 'init-agent' : 'init-pipeline')?.focus();
+      if (touched && (touched.has(form.ticketId) || touched.has(form.parentID))) await this.refreshInitContext(ticket);
     },
 
     syncInitNotifyDefaults() {
-      if (!this.configCache || !this.initForm.notifyFollowsDefaults) return;
-      var project = this.projectForPath(this.initForm.path);
-      this.initForm.notify = (project?.notify ?? this.configCache.default_notify ?? []).slice();
+      const config = this.initConfig();
+      if (!config || !this.initForm.notifyFollowsDefaults) return;
+      var project = this.projectForPath(this.initForm.path, config);
+      this.initForm.notify = (project?.notify ?? config.default_notify ?? []).slice();
     },
 
     initPickNotifyMode(key) {
-      if (!this.configCache || (!this.notifyHasChannels() && key !== 'off')) return;
+      const config = this.initConfig();
+      if (!config || (!config.channels?.length && key !== 'off')) return;
       this.notifyPickMode(this.initForm, key);
-      if (key === 'off' && !this.notifyHasChannels()) this.initForm.notifyChannels = [];
+      if (key === 'off' && !config.channels?.length) this.initForm.notifyChannels = [];
       this.initNotifyOpen = false;
     },
 
@@ -1502,7 +1716,7 @@ export function kontoraCreate() {
 
     syncInitInheritedDefaults() {
       this.syncInitNotifyDefaults();
-      this._initInherited = this.projectDefaultsFor(this.initForm.path, this.initForm.epicChild);
+      this._initInherited = this.projectDefaultsFor(this.initForm.path, this.initForm.epicChild, this.initConfig());
       if (this.pipelineOverride(this.initForm.pipelineChoice) === undefined) this.onInitPipelineChange();
       if (this._initAgentFollowsProject) this.initForm.agent = this._initInherited.agent;
     },
@@ -1512,13 +1726,25 @@ export function kontoraCreate() {
       this.initError = null;
     },
 
+    syncInitMembership(ticket) {
+      const parent = ticket.parent?.id ? this.ticketKey({ source: ticket.source, id: ticket.parent.id }) : '';
+      const changed = this.initForm.epicChild !== !!ticket.epic_child || this.initForm.parentID !== parent;
+      if (changed) {
+        this.initForm.epicChild = !!ticket.epic_child;
+        this.initForm.parentID = parent;
+        this.syncInitInheritedDefaults();
+      }
+      return changed;
+    },
+
     async refreshInitContext(ticketID) {
       if (!this.initModal) return;
-      if (ticketID && ticketID !== this.initForm.ticketId && ticketID !== this.initForm.parentID) return;
+      const key = this.ticketKey(ticketID);
+      if (key && key !== this.initForm.ticketId && key !== this.initForm.parentID) return;
       var id = this.initForm.ticketId;
       var seq = ++this._initContextSeq;
       try {
-        var res = await fetch('/api/tickets/' + id);
+        var res = await fetch(this.ticketURL(id), { cache: 'no-store' });
         if (!this.initModal || this.initSubmitting || seq !== this._initContextSeq || this.initForm.ticketId !== id) return;
         if (res.status === 404) {
           this.closeInitModal();
@@ -1526,12 +1752,10 @@ export function kontoraCreate() {
         }
         if (!res.ok) return;
         var ticket = await res.json();
-        if (!this.initModal || this.initSubmitting || seq !== this._initContextSeq || ticket.id !== id) return;
-        this.initForm.epicChild = !!ticket.epic_child;
-        this.initForm.parentID = ticket.parent?.id || '';
-        this.syncInitInheritedDefaults();
+        if (!this.initModal || this.initSubmitting || seq !== this._initContextSeq || !this.ticketResponseMatches(id, ticket)) return;
+        this.syncInitMembership(ticket);
       } catch (e) {
-        // Keep the snapshot on network failure; submission still resolves inheritance on the server.
+        // Remote submission checks the owner again before sending Init.
       }
     },
 
@@ -1546,7 +1770,7 @@ export function kontoraCreate() {
     initPipelineProject() {
       if (this.initForm.pipelineChoice !== 'inherit') return null;
       if (!['pipeline', 'epic_child_pipeline'].includes(this._initInherited.pipelineSource)) return null;
-      return this.projectForPath(this.initForm.path);
+      return this.projectForPath(this.initForm.path, this.initConfig());
     },
 
     // What an empty branch field shows: the name the daemon would assign, as
@@ -1560,7 +1784,7 @@ export function kontoraCreate() {
     // with another branch prefix or another naming mode. Rather than show a name
     // that would then be wrong, a diverged path falls back to the generic line.
     initBranchPlaceholder() {
-      const home = this.configCache?.home_dir;
+      const home = this.initConfig()?.home_dir;
       if (normalizeProjectPath(this.initForm.path, home) !== normalizeProjectPath(this.initForm.ticketPath, home)) return BRANCH_PLACEHOLDER;
       return this.branchPlaceholder(this.initForm.autoBranch);
     },
@@ -1577,7 +1801,7 @@ export function kontoraCreate() {
     // which runs the ticket once with no stage machine behind it.
     initStages() {
       if (this.initForm.kind === 'epic') return [];
-      var infos = this.configCache?.pipeline_infos || [];
+      var infos = this.initConfig()?.pipeline_infos || [];
       var info = infos.find(i => i.name === this.initForm.pipeline);
       return (info && info.stages) || [];
     },
@@ -1589,36 +1813,41 @@ export function kontoraCreate() {
         return;
       }
       this.initError = null;
-      if (!this.configCache) {
+      const config = this.initConfig();
+      if (this.serverOffline(this.initForm)) return;
+      if (!config) {
         this.initError = 'Waiting for notification configuration. Close and reopen this dialog if loading does not finish.';
         return;
       }
       this.syncInitNotifyDefaults();
-      var routeError = this.notifyRouteError(this.initForm);
+      var routeError = this.formSettings(config).notifyRouteError(this.initForm);
       if (routeError) {
         this.initError = routeError;
         this.initSubmitting = false;
         return;
       }
       const form = this.initForm;
-      const config = this.configCache;
       const branchGeneration = branchConfigGeneration;
       const command = this._lifecycleInitCommand;
       const navigation = this._navigationSeq;
       if (!command || command.ticketKey !== form.ticketId) return { outcome: 'refused' };
+      const remote = this.isServer(form);
       this.initSubmitting = true;
       try {
+        // A parent change after the last read must not select an unseen child workflow.
+        const pipeline = remote ? form.pipeline || 'none' : this.pipelineOverride(form.pipelineChoice);
         const result = await this.dispatchLifecycle(form.ticketId, { ...command, body: {
-          pipeline: form.kind === 'epic' ? undefined : this.pipelineOverride(form.pipelineChoice),
+          pipeline: form.kind === 'epic' ? undefined : pipeline,
           status: form.kind === 'epic' ? 'todo' : undefined,
           path: form.path,
           agent: form.agent || 'none',
           branch: (form.branch || '').trim() || undefined,
           notify: form.notifyFollowsDefaults ? undefined : (form.notify || []).slice(),
           notify_channels: (form.notifyChannels || []).slice(),
-        } }, this.boardScoped ? {
+        } }, this.boardScoped || remote ? {
           revalidateExact: true,
-          validateSubject: () => this.initModal && this.initForm === form && command === this._lifecycleInitCommand && navigation === this._navigationSeq,
+          validateSubject: ticket => this.initModal && this.initForm === form && command === this._lifecycleInitCommand &&
+            navigation === this._navigationSeq && (!remote || (config === this.initConfig() && !this.syncInitMembership(ticket))),
         } : undefined);
         if (form === this.initForm) {
           if (result.outcome === 'success') this.closeInitModal();
@@ -1628,8 +1857,8 @@ export function kontoraCreate() {
       } finally {
         if (form === this.initForm) {
           this.initSubmitting = false;
-          if (this.initModal && this.configCache !== config) this.syncInitInheritedDefaults();
-          if (this.initModal && branchConfigGeneration !== branchGeneration) form.autoBranch = '';
+          if (this.initModal && this.initConfig() !== config) this.syncInitInheritedDefaults();
+          if (this.initModal && !this.isServer(form) && branchConfigGeneration !== branchGeneration) form.autoBranch = '';
         }
       }
     },

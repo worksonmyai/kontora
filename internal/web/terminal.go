@@ -7,14 +7,18 @@ import (
 	"io"
 	"math/rand/v2"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/creack/pty/v2"
 
+	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/tmux"
 )
 
@@ -53,6 +57,90 @@ func clampDim(v int) uint16 {
 	return uint16(v)
 }
 
+func serverTerminalPath(path string) bool {
+	return strings.HasPrefix(path, "/api/servers/") && strings.Count(path, "/") == 6 && strings.HasSuffix(path, "/terminal")
+}
+
+func (s *Server) relayPeerTerminal(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !ticket.IsSafeID(id) || !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		writeJSONError(w, http.StatusBadRequest, "invalid terminal request")
+		return
+	}
+	p := s.livePeer(w, r.PathValue("source"))
+	if p == nil {
+		return
+	}
+	p.watchMu.Lock()
+	disconnected := p.disconnected
+	p.watchMu.Unlock()
+	query := url.Values{}
+	params := r.URL.Query()
+	for _, key := range []string{"cols", "rows", "stream", "rw"} {
+		if value := params.Get(key); value != "" {
+			query.Set(key, value)
+		}
+	}
+	headers := make(http.Header)
+	p.authorize(headers)
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	stop := context.AfterFunc(s.peerStop, cancel)
+	defer stop()
+	target := p.base + "tickets/" + url.PathEscape(id) + "/terminal?" + query.Encode()
+	owner, resp, err := websocket.Dial(ctx, target, &websocket.DialOptions{
+		HTTPClient: &p.client, HTTPHeader: headers, CompressionMode: websocket.CompressionContextTakeover,
+	})
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, "server terminal unavailable")
+		return
+	}
+	defer func() { _ = owner.CloseNow() }()
+	if resp.Header.Get(peerBoardHeader) != p.board {
+		writeJSONError(w, http.StatusBadGateway, "unexpected server terminal")
+		return
+	}
+	browser, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		OriginPatterns: s.wsPatterns, CompressionMode: websocket.CompressionContextTakeover,
+	})
+	if err != nil {
+		return
+	}
+	defer func() { _ = browser.CloseNow() }()
+
+	// A viewer owns exactly one pair of sockets. Never buffer input for a replacement.
+	forward := func(dst, src *websocket.Conn) {
+		defer cancel()
+		for {
+			typ, data, err := src.Read(ctx)
+			if err != nil {
+				if websocket.CloseStatus(err) == websocket.StatusNormalClosure {
+					_ = dst.Close(websocket.StatusNormalClosure, "")
+				}
+				return
+			}
+			writeCtx, finish := context.WithTimeout(ctx, wsWriteTimeout)
+			err = dst.Write(writeCtx, typ, data)
+			finish()
+			if err != nil {
+				return
+			}
+		}
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() { forward(browser, owner) })
+	wg.Go(func() { forward(owner, browser) })
+	select {
+	case <-disconnected:
+		cancel()
+	case <-ctx.Done():
+	}
+	wg.Wait()
+}
+
 func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	target, err := s.svc.ResolveTicketTerminal(id)
@@ -82,7 +170,10 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 		rows = clampDim(ro)
 	}
 
-	ctx := r.Context()
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	stop := context.AfterFunc(s.peerStop, cancel)
+	defer stop()
 	rw := r.URL.Query().Get("rw") == "1"
 	if r.URL.Query().Get("stream") == "pane" {
 		s.handlePaneTerminal(ctx, conn, id, target, int(cols), int(rows), rw)

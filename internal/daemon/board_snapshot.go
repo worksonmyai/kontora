@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"slices"
@@ -140,8 +141,7 @@ type boardPathProject struct {
 func (d *Daemon) captureBoard(ctx context.Context, q *web.BoardQueryRequest, reviewsOnly bool) boardSnapshot {
 	s := boardSnapshot{machine: d.boardMachineName()}
 	if !reviewsOnly {
-		d.secondaryMu.Lock()
-		for id, catalog := range d.secondary {
+		for id, catalog := range d.nonPrimaryBoards() {
 			s.sources = append(s.sources, catalog.source)
 			if catalog.source.Available {
 				// Publication replaces the whole map, including its values.
@@ -149,7 +149,6 @@ func (d *Daemon) captureBoard(ctx context.Context, q *web.BoardQueryRequest, rev
 				s.visible += len(catalog.board)
 			}
 		}
-		d.secondaryMu.Unlock()
 	}
 
 	d.mu.Lock()
@@ -338,6 +337,8 @@ func (s *boardSnapshot) card(row *boardRow) web.TicketInfo {
 }
 
 func (s *boardSnapshot) ticketSources() []web.TicketSourceInfo {
-	slices.SortFunc(s.sources, func(a, b web.TicketSourceInfo) int { return strings.Compare(a.Path, b.Path) })
+	slices.SortFunc(s.sources, func(a, b web.TicketSourceInfo) int {
+		return cmp.Or(strings.Compare(a.Kind, b.Kind), strings.Compare(a.Path, b.Path), strings.Compare(a.ID, b.ID))
+	})
 	return append([]web.TicketSourceInfo{{ID: "primary", Name: s.machine, Path: s.cfg.TicketsDir, Available: true}}, s.sources...)
 }

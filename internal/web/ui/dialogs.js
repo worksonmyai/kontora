@@ -11,6 +11,7 @@ const dialogStates = [
   ['delete', 'deleteModal'],
   ['init', 'initModal'],
   ['move-run', 'moveRunModal'],
+  ['run-confirm', 'runConfirmBoardTicket'],
   ['archive-mobile', 'archiveMobilePicker'],
   ['review-queue', 'reviewQueueOpen'],
   ['plugin-command', 'pluginCommandOpen'],
@@ -253,6 +254,7 @@ export function kontoraDialogs() {
               case 'delete': this.closeDeleteModal(); break;
               case 'init': this.closeInitModal(); break;
               case 'move-run': if (!this.claimSubmitting) this.closeMoveRun(true); break;
+              case 'run-confirm': this.closeRunConfirm(true); break;
               case 'whats-new': this.whatsNewClose(); break;
               // Sign-in has no cancel action.
             }

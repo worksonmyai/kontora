@@ -53,8 +53,7 @@ func lookupTicketRow(source string, info web.TicketInfo) web.TicketLookupRow {
 }
 
 func (d *Daemon) lookupTicketRefs(refs []web.TicketLookupRef) []web.TicketLookupRow {
-	// Keep request order while looking up each source independently. There is
-	// no fallback from a missing ID to a ticket with that ID in another folder.
+	// A missing reference must not resolve to the same ID on another source.
 	hits := make([]web.TicketLookupRow, len(refs))
 	d.mu.Lock()
 	cfg := d.config()
@@ -64,15 +63,12 @@ func (d *Daemon) lookupTicketRefs(refs []web.TicketLookupRef) []web.TicketLookup
 		}
 	}
 	d.mu.Unlock()
-	d.secondaryMu.Lock()
+	boards := d.nonPrimaryBoards()
 	for i, ref := range refs {
-		if catalog := d.secondary[ref.Source]; ref.Source != "primary" && catalog != nil && catalog.source.Available {
-			if info, ok := catalog.board[ref.ID]; ok {
-				hits[i] = lookupTicketRow(ref.Source, info)
-			}
+		if info, ok := boards[ref.Source].board[ref.ID]; ok {
+			hits[i] = lookupTicketRow(ref.Source, info)
 		}
 	}
-	d.secondaryMu.Unlock()
 	rows := make([]web.TicketLookupRow, 0, len(refs))
 	seen := make(map[web.TicketLookupRef]bool, len(refs))
 	for i, hit := range hits {
@@ -146,11 +142,11 @@ func (d *Daemon) searchTicketLookup(ctx context.Context, req web.TicketLookupReq
 	if err := d.visitPrimaryLookup(ctx, req.EpicID, len(today.flags) > 0, consider); err != nil {
 		return web.TicketLookupResponse{}, err
 	}
-	// A secondary can only match through a legacy flag in a mixed OR query.
+	// Only the primary store has the history and reservations for Today filters.
 	if req.Scope == web.TicketLookupAllSources && (len(req.Filters.Is) == 0 || slices.ContainsFunc(req.Filters.Is, func(flag string) bool {
-		return flag != "needs-input" && slices.Contains(boardLegacyFlags[:], flag)
+		return slices.Contains(boardLegacyFlags[:], flag)
 	})) {
-		if err := d.visitSecondaryLookup(ctx, func(info web.TicketInfo, source, machine string) {
+		if err := d.visitNonPrimaryLookup(ctx, func(info web.TicketInfo, source, machine string) {
 			consider(info, source, machine, nil, false)
 		}); err != nil {
 			return web.TicketLookupResponse{}, err
@@ -187,32 +183,18 @@ func (d *Daemon) visitPrimaryLookup(ctx context.Context, owner string, includeTo
 			_, reserved = d.running[entry.record.card.ID]
 			primary = entry.record
 		}
-		visit(d.primaryBoardInfo(cfg, ts), "primary", d.instanceName, primary, reserved)
+		visit(d.primaryBoardInfo(cfg, ts), "primary", d.boardMachineName(), primary, reserved)
 	}
 	return ctx.Err()
 }
 
-func (d *Daemon) visitSecondaryLookup(ctx context.Context, visit func(web.TicketInfo, string, string)) error {
-	// Copy immutable map headers, not tickets, so a long search doesn't hold
-	// up the observers publishing new generations.
-	type sourceSnapshot struct {
-		id, name string
-		board    map[string]web.TicketInfo
-	}
-	d.secondaryMu.Lock()
-	sources := make([]sourceSnapshot, 0, len(d.secondary))
-	for id, catalog := range d.secondary {
-		if catalog.source.Available {
-			sources = append(sources, sourceSnapshot{id, catalog.source.Name, catalog.board})
-		}
-	}
-	d.secondaryMu.Unlock()
-	for _, source := range sources {
-		for _, info := range source.board {
+func (d *Daemon) visitNonPrimaryLookup(ctx context.Context, visit func(web.TicketInfo, string, string)) error {
+	for id, b := range d.nonPrimaryBoards() {
+		for _, info := range b.board {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			visit(info, source.id, source.name)
+			visit(info, id, b.source.Name)
 		}
 	}
 	return nil

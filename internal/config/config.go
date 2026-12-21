@@ -125,6 +125,8 @@ type Config struct {
 	TmuxSession                  string                        `yaml:"tmux_session"`
 	Web                          Web                           `yaml:"web"`
 	PocketIDConfigPath           string                        `yaml:"pocket_id,omitempty"`
+	RemoteServers                []RemoteServer                `yaml:"remote_servers,omitempty" json:"-"`
+	RemoteAccess                 RemoteAccess                  `yaml:"remote_access,omitempty" json:"-"`
 	Agents                       map[string]Agent              `yaml:"agents"`
 	Stages                       map[string]Stage              `yaml:"stages"`
 	Pipelines                    map[string]PipelineDefinition `yaml:"pipelines"`
@@ -844,11 +846,16 @@ func LoadReader(r io.Reader, options ...LoadOption) (*Config, error) {
 // skip null values for security settings.
 func validateWebSettingsYAML(document *yaml.Node) error {
 	var fields struct {
-		PocketID yaml.Node `yaml:"pocket_id"`
-		Web      struct{ Theme, Token yaml.Node }
+		PocketID      yaml.Node `yaml:"pocket_id"`
+		RemoteServers yaml.Node `yaml:"remote_servers"`
+		RemoteAccess  yaml.Node `yaml:"remote_access"`
+		Web           struct{ Theme, Token yaml.Node }
 	}
 	if err := document.Decode(&fields); err != nil {
 		return fmt.Errorf("parsing config: %w", err)
+	}
+	if err := validateRemoteYAML(&fields.RemoteServers, &fields.RemoteAccess); err != nil {
+		return err
 	}
 	if path := unalias(&fields.PocketID); !path.IsZero() && (path.Kind != yaml.ScalarNode || path.ShortTag() != "!!str" ||
 		strings.TrimSpace(path.Value) == "" || strings.ContainsAny(path.Value, "\x00\r\n")) {
@@ -1192,6 +1199,9 @@ func (c *Config) Validate() error {
 		return err
 	}
 	if err := c.Web.ValidateConnection(); err != nil {
+		return err
+	}
+	if err := c.validateRemoteConnections(); err != nil {
 		return err
 	}
 	if err := ValidateBBOrigin(c.Web.BBOrigin); err != nil {

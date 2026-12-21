@@ -132,16 +132,24 @@ func primaryBoardVisible(cfg *config.Config, t *ticket.Ticket) bool {
 	return !t.IsPassiveEpic() && t.Status != ticket.StatusArchived && (cfg.IsBoardStatus(string(t.Status)) || t.IsRunning())
 }
 
-func boardNeedsInput(t web.TicketInfo) bool {
-	return (t.Source == "" || t.Source == "primary") && t.Kontora && t.WaitingForInput && t.ExecutionActive
+func boardExecutionSource(source string) bool {
+	return source == "" || source == "primary" || strings.HasPrefix(source, "server-")
 }
 
-var boardLegacyFlags = [...]string{"needs-input", "unmerged", "retry", "scheduled"}
+func boardNeedsInput(t web.TicketInfo) bool {
+	return t.Kontora && t.WaitingForInput && t.ExecutionActive && boardExecutionSource(t.Source)
+}
+
+// Ticket lookup also uses these flags to decide when to search other sources.
+var boardLegacyFlags = [...]string{"needs-input", "unmerged", "retry", "scheduled", "running"}
 
 func boardFlag(t web.TicketInfo, flag string) bool {
 	switch flag {
 	case "needs-input":
 		return boardNeedsInput(t)
+	case "running":
+		// Local runs require a daemon reservation. Servers report active runs on their cards.
+		return strings.HasPrefix(t.Source, "server-") && t.Kontora && t.ExecutionActive
 	case "unmerged":
 		return t.Status == "done" && t.MergeState == "unmerged"
 	case "retry":
@@ -406,10 +414,21 @@ func countBoardActivity(res *web.BoardActivity, status, agent string, active, wa
 	}
 }
 
+func countBoardCardActivity(res *web.BoardActivity, source string, t *web.TicketInfo) {
+	if !t.Kontora || !boardExecutionSource(source) {
+		return
+	}
+	// The agent picker and Settings show only sessions on this machine.
+	var agent string
+	if source == "primary" {
+		agent = t.Agent
+	}
+	countBoardActivity(res, t.Status, agent, t.ExecutionActive, t.WaitingForInput)
+}
+
 func (d *Daemon) BoardActivity() web.BoardActivity {
 	cfg := d.config()
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	result := newBoardActivity(len(d.running))
 	for _, entry := range d.ticketIndexes.nonarchived {
 		r := entry.record
@@ -423,6 +442,15 @@ func (d *Daemon) BoardActivity() web.BoardActivity {
 			agent = r.card.Agent(cfg)
 		}
 		countBoardActivity(&result, v.Status, agent, v.ExecutionActive, waiting)
+	}
+	d.mu.Unlock()
+	for _, b := range d.remoteBoards() {
+		if !b.source.Available {
+			continue
+		}
+		for _, card := range b.board {
+			countBoardCardActivity(&result, b.source.ID, &card)
+		}
 	}
 	return result
 }
@@ -439,12 +467,40 @@ func (d *Daemon) ConfigRevision() int64 {
 	return d.configRevision(d.config())
 }
 
+type nonPrimaryBoard struct {
+	source web.TicketSourceInfo
+	board  map[string]web.TicketInfo
+}
+
+// Queries and lookups can read the immutable maps after releasing the locks.
+// Keep offline sources visible, but exclude their last cards from live results.
+func (d *Daemon) nonPrimaryBoards() map[string]nonPrimaryBoard {
+	servers := d.remoteBoards()
+	d.secondaryMu.Lock()
+	boards := make(map[string]nonPrimaryBoard, len(d.secondary)+len(servers))
+	add := func(id string, source web.TicketSourceInfo, board map[string]web.TicketInfo) {
+		if !source.Available {
+			board = nil
+		}
+		boards[id] = nonPrimaryBoard{source, board}
+	}
+	for id, catalog := range d.secondary {
+		add(id, catalog.source, catalog.board)
+	}
+	d.secondaryMu.Unlock()
+	for _, b := range servers {
+		add(b.source.ID, b.source, b.board)
+	}
+	return boards
+}
+
 func (d *Daemon) QueryBoard(ctx context.Context, q web.BoardQueryRequest) web.BoardQueryResponse {
 	return d.queryBoard(ctx, q, nil)
 }
 
 func (d *Daemon) queryBoard(ctx context.Context, q web.BoardQueryRequest, afterCapture func(time.Time)) web.BoardQueryResponse {
 	if q.Retry {
+		d.retryRemote(q.Source)
 		generations := make([]*secondaryGeneration, 0)
 		for _, source := range d.ListTicketSources() {
 			if q.Source == "" || q.Source == source.ID {
@@ -539,15 +595,13 @@ func filterBoardRows(ctx context.Context, q web.BoardQueryRequest, res *web.Boar
 }
 
 func countBoardInventory(res *web.BoardQueryResponse, row *boardCandidate, statuses map[string]bool, sourceMatches bool) {
-	t := row.info
+	t := &row.info
 	if !statuses[t.Status] {
 		statuses[t.Status] = true
 		res.Statuses = append(res.Statuses, t.Status)
 	}
 	res.SourceCounts[row.source]++
-	if row.primary != nil && t.Kontora {
-		countBoardActivity(&res.BoardActivity, t.Status, t.Agent, t.ExecutionActive, t.WaitingForInput)
-	}
+	countBoardCardActivity(&res.BoardActivity, row.source, t)
 	count := res.Columns[row.column]
 	if sourceMatches {
 		count.Unfiltered++
@@ -638,6 +692,10 @@ func (f *boardRowFilter) matchAndCountFlags(counts map[string]int, row *boardCan
 	// scanning ticket history whenever the ordinary Board is refreshed.
 	if count {
 		for _, flag := range boardLegacyFlags {
+			// Like the local Running facet, count server runs only when requested.
+			if flag == "running" && !slices.Contains(f.today.flags, flag) {
+				continue
+			}
 			if boardFlag(row.info, flag) {
 				counts[flag]++
 			}
@@ -752,7 +810,7 @@ func (p *boardPartitions) addMatch(res *web.BoardQueryResponse, c *boardCandidat
 
 func (p *boardPartitions) addPhoneProgress(res *web.BoardQueryResponse, c *boardCandidate, row *boardRow, input bool) {
 	t := c.info
-	active := t.Source == "" && t.ExecutionActive
+	active := t.ExecutionActive && boardExecutionSource(t.Source)
 	if !input && row.column != "in_progress" && !active {
 		return
 	}

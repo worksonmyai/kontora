@@ -80,6 +80,16 @@ func validateLivePipelineKinds(cur, next *config.Config) error {
 	return nil
 }
 
+func validateRemoteMutation(cur, next *config.Config) error {
+	if !slices.Equal(cur.RemoteServers, next.RemoteServers) {
+		return errors.New("edit remote_servers in the config file and restart the daemon")
+	}
+	if cur.RemoteAccess.ID != next.RemoteAccess.ID || !slices.Equal(cur.RemoteAccess.Clients, next.RemoteAccess.Clients) {
+		return errors.New("edit remote_access in the config file and restart the daemon")
+	}
+	return nil
+}
+
 func (d *Daemon) reloadConfigLocked() (_ *config.Config, err error) {
 	if d.configPath == "" {
 		return nil, errNoConfigPath
@@ -114,6 +124,9 @@ func (d *Daemon) reloadConfigLocked() (_ *config.Config, err error) {
 		return nil, err
 	}
 
+	if err := validateRemoteMutation(cur, next); err != nil {
+		return nil, err
+	}
 	if err := d.validatePocketIDMutation(cur, next); err != nil {
 		return nil, err
 	}

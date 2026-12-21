@@ -7,6 +7,8 @@ Anyone who can access an unprotected API can start agents with the daemon's perm
 For browser access over HTTPS, use [native Pocket ID sign-in](#sign-in-with-pocket-id) or keep your [OAuth2 Proxy deployment](#sign-in-through-oauth2-proxy).
 For direct access from the CLI or browser without native sign-in, use the legacy shared-token setup below. Use TLS outside an encrypted private network.
 
+To run tickets on several machines from one browser, [connect their boards](#use-one-board-for-several-servers).
+
 ## Configure the daemon host
 
 These steps are for legacy shared-token access. For native Pocket ID, follow the [native sign-in setup](#set-up-native-sign-in) instead.
@@ -88,6 +90,102 @@ The session survives a browser restart but expires 30 days after sign-in or when
 Cookies are scoped to a hostname, not a port. A service on another port of the same hostname may receive or overwrite the cookie. The cookie cannot sign in to a different daemon instance, but another service that receives it could use it against the daemon that issued it until it expires. Use a dedicated hostname for Kontora, especially when other services are untrusted or you run multiple daemons.
 
 When a token is configured, `/api/*` and `/ws/*` require authentication. The static page and `GET /health` stay public. Without a token, the API is open to clients that can reach it and pass the Host/origin checks.
+
+## Use one board for several servers
+
+Connect MacBook to Studio only if you trust every MacBook board operator with
+shell access on Studio. Operators can start agents and type into Studio terminals.
+
+Set `web.enabled: true` on both machines. Protect each board with its own
+[daemon token](configuration.md#web-token-file) or [Pocket ID](#sign-in-with-pocket-id).
+Restricted authority mode does not support remote servers.
+
+### Connect MacBook to Studio
+
+1. Generate one token on MacBook, separate from both web logins. Copy the file
+   securely to the same path on Studio. Restrict each copy to the daemon user.
+
+    ```sh
+    mkdir -p ~/.kontora/tokens
+    (umask 077; openssl rand -hex 32 > ~/.kontora/tokens/macbook-to-studio)
+    ```
+
+2. Add this to Studio's `config.yaml`:
+
+    ```yaml
+    remote_access:
+      id: studio
+      clients:
+        - name: MacBook
+          token_file: ~/.kontora/tokens/macbook-to-studio
+    ```
+
+3. On MacBook, open an SSH tunnel to Studio's loopback listener. Replace
+   `studio` with your SSH host and `8080` with Studio's `web.port`.
+   Keep the tunnel open while you use the board.
+
+    ```sh
+    ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:8080 studio
+    ```
+
+4. Add this to MacBook's `config.yaml`:
+
+    ```yaml
+    remote_servers:
+      - name: Studio
+        id: studio
+        url: http://127.0.0.1:18080
+        token_file: ~/.kontora/tokens/macbook-to-studio
+        color: mauve
+    ```
+
+5. Restart both daemons. Open **New ticket** on MacBook and check that
+   **Machine** lists Studio.
+
+If Studio uses native Pocket ID, use the tunnel. Its public hostname rejects
+[peer requests](api.md#peer-api). Otherwise, you can set `url` to a
+[verified HTTPS origin](configuration.md#remote-servers) instead. Add the hostname to Studio's `web.allowed_hosts`. Connect the HTTPS proxy
+to Kontora over loopback. Preserve `Host`, `Authorization` and `X-Kontora-Board`.
+Set `X-Forwarded-Proto` to `https`, disable event buffering and forward WebSocket upgrades.
+
+Studio shares only its primary tickets. Add other servers directly, even if Studio
+already lists them. For access in the opposite direction, reverse the roles and
+use a new token.
+
+To revoke access, remove MacBook from Studio's `remote_access.clients` and restart
+Studio. To rotate the token, replace both copies and restart both daemons.
+
+### Run and review a ticket
+
+**New ticket** defaults to the local machine. **Machine** appears only if you
+configure servers. Select **Studio** to use its projects, workflows and agents.
+Switching machines keeps the title and body but resets machine-specific choices.
+
+Studio stores the ticket and attachments. MacBook creates no local copy.
+Select **Run on Studio** to start the agent in Studio's worktree. Open the Studio
+card to pause or retry the run, read activity and logs, or use the terminal.
+Review changes on each ticket. If Studio rejects a stale review, read the updated
+outcome before completing it.
+
+Use `machine:=Studio` to filter cards. The filter leaves **Open** tickets from
+all machines visible. **Needs input** includes Studio runs.
+
+Studio runs use no MacBook workers and cannot satisfy MacBook dependencies.
+You cannot claim or transfer server tickets. Bulk actions, the review queue,
+Plannotator, Settings, Bots and Automations stay local.
+The CLI connects to one daemon at a time.
+
+### If Studio disconnects
+
+Studio keeps running its agents even if you close the browser or the tunnel.
+Studio cards already on screen become read-only and no longer count toward
+live totals. Other sources stay usable, even if Studio rejects the token.
+MacBook retries the connection automatically. Select **Retry** to check sooner.
+
+The board never queues offline writes or replays terminal input. If a reply
+is lost, check Studio before repeating the action. For an unconfirmed creation,
+the board keeps your draft. Select **I checked** and submit again only if Studio
+did not create the ticket.
 
 ## Sign in with Pocket ID
 

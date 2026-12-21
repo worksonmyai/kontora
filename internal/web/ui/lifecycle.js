@@ -3,6 +3,7 @@ import { workflowDeadline, workflowDuration } from './workflow_graph.js';
 // Semantic ticket commands. Transport adapters retain their existing workflows;
 // this mixin owns subject identity, conflict ownership and draft acknowledgement.
 const MOVE_STATUSES = ['open', 'todo', 'paused', 'human_review', 'done', 'cancelled'];
+const SERVER_COMMANDS = new Set(['initialize', 'start', 'queue-saved', 'retry', 'pause', 'move', 'cancel', 'skip', 'set-stage', 'schedule', 'review-complete']);
 const labels = { open: 'Open', todo: 'Queued', paused: 'Paused', human_review: 'Human review', done: 'Done', cancelled: 'Cancelled' };
 const commands = {
   start: { endpoint: 'run', label: 'Run…' },
@@ -63,7 +64,7 @@ export function kontoraLifecycle() {
 
     _humanWaitIdentity(ticket) {
       const x = ticket?.graph_execution, w = x?.wait;
-      if (!this.ticketCanControl(ticket) || !this.workflowWaiting(ticket) || this.executionActive(ticket) ||
+      if (this.isSecondary(ticket) || !this.ticketCanControl(ticket) || !this.workflowWaiting(ticket) || this.executionActive(ticket) ||
           ticket.invocation_id || w.kind !== 'human' || w.phase !== 'pending' || w.disarmed || w.receipt ||
           w.invocation_id || !x.execution_id || !w.id || w.execution_id !== x.execution_id ||
           w.visit_id !== x.visit_id || w.node_id !== x.current_node ||
@@ -298,7 +299,8 @@ export function kontoraLifecycle() {
         if (id === 'retry') {
           value.label = this.workflowWaitRetry(ticket)?.label ?? (ticket?.stage ? 'Run again from ' + ticket.stage : value.label);
         }
-        if (id === 'start' && ticket?.kind === 'epic') value.label = 'Start epic…';
+        if (id === 'start' && this.isServer(ticket)) value.label = 'Run on ' + this.sourceName(ticket) + (this.needsInitModal(ticket) ? '…' : '');
+        else if (id === 'start' && ticket?.kind === 'epic') value.label = 'Start epic…';
         else if (id === 'start' && ticket && !this.needsInitModal(ticket)) value.label = 'Run';
       } else return null;
       // Capture the schedule payload with the descriptor, not a reference to a
@@ -313,12 +315,16 @@ export function kontoraLifecycle() {
     },
 
     _lifecycleMoveStatuses(ticket) {
-      if (this.isSecondary(ticket)) return this.secondaryMoveStatuses(ticket);
+      if (this.isFolder(ticket)) return this.secondaryMoveStatuses(ticket);
       if (!this.ticketCanControl(ticket) || ticket.status === 'archived') return [];
       if (ticket.kind === 'epic' && !this.epicIsAgent(ticket)) return [];
       if (ticket.graph_execution?.wait_authority) return ['paused', 'cancelled'].filter(status => status !== ticket.status);
-      const statuses = [...new Set(MOVE_STATUSES.concat(this.configCache?.custom_statuses || []))];
+      const statuses = [...new Set(MOVE_STATUSES.concat(this.ownerConfig(ticket)?.custom_statuses || []))];
+      // A card can lag behind its detail. Neither status picker nor drag may skip the owner's revision check.
+      const review = this.isServer(ticket) && (ticket.status === 'human_review' ||
+        (this.sameTicket(ticket, this.selectedTicket) && this.selectedTicket.status === 'human_review'));
       return statuses.filter(status => status !== ticket.status &&
+        (status !== 'done' || !review) &&
         (status !== 'todo' || !ticket.graph_execution?.at_end) &&
         (status !== 'paused' || this.executionActive(ticket) || this.workflowWaiting?.(ticket)));
     },
@@ -366,9 +372,11 @@ export function kontoraLifecycle() {
     _lifecycleAllowed(ticket, command) {
       if (command.kind.startsWith('copy-')) return !!ticket;
       if (this.lifecycleNeedsReconciliation(ticket)) return false;
-      if (this.isSecondary(ticket)) return command.kind === 'move' && !this.editorClaimLocked(ticket) && this._lifecycleMoveStatuses(ticket).includes(command.status);
+      if (this.isFolder(ticket)) return command.kind === 'move' && !this.editorClaimLocked(ticket) && this._lifecycleMoveStatuses(ticket).includes(command.status);
       if (!this.ticketCanControl(ticket) || ticket.status === 'archived') return false;
-      if (ticket.id in (this.plannotatorInFlight || {}) && Object.hasOwn(this.plannotatorInFlight, ticket.id)) return false;
+      if (this.isServer(ticket) && !SERVER_COMMANDS.has(command.kind)) return false;
+      const key = this.ticketKey(ticket);
+      if (key in (this.plannotatorInFlight || {}) && Object.hasOwn(this.plannotatorInFlight, key)) return false;
       switch (command.kind) {
         case 'move': return this._lifecycleMoveStatuses(ticket).includes(command.status);
         case 'start': return this._lifecycleActionID(ticket) === 'start';
@@ -380,8 +388,8 @@ export function kontoraLifecycle() {
         case 'set-stage': return !!command.stage && this.canSetStage(ticket);
         case 'annotate': return this.canAnnotateTicket(ticket);
         case 'review': return ticket.status === 'human_review' && !this.isGraphTicket(ticket) && (ticket.kind !== 'epic' || this.epicIsAgent(ticket));
-        case 'review-complete': return ticket.status === 'human_review' && !!ticket.review_revision &&
-          ticket.review_revision === command.body?.review_revision;
+        case 'review-complete': return ticket.status === 'human_review' && !!ticket.final_summary?.trim() &&
+          !!ticket.review_revision?.trim() && ticket.review_revision === command.body?.review_revision;
         case 'workflow-restart': return this.canRestartGraph(ticket);
         case 'workflow-restart-from': return this.canRestartGraph(ticket) && !ticket.graph_execution?.wait_authority &&
           typeof command.body?.node === 'string' && !!command.body.node && typeof command.body.preview_token === 'string' && !!command.body.preview_token;
@@ -438,13 +446,15 @@ export function kontoraLifecycle() {
       const resolveLocal = () => conditionalReview ? reviewed : !exact && this.lifecycleResolve(key);
       const command = this.lifecycleCommand(subject, request, ticket || reviewed);
       const batch = !!isOwner;
+      // A review dialog owns its errors, even if another ticket opens before the response arrives.
+      const reportError = !batch && !conditionalReview;
       const secondary = this.isSecondary(this.ticketIdentity(key));
       const owned = () => !this._appDestroyed && (!batch || isOwner());
       const reconcileAfterPost = !['annotate', 'review'].includes(command?.kind);
       let transportStarted = false;
       const result = (outcome, error = lifecycleReasons[outcome]) => ({ outcome, ticketKey: key,
         command: command?.id, transportStarted, ...(error ? { error } : {}) });
-      const refused = error => { if (!batch) this.error = error; return result('refused', error); };
+      const refused = error => { if (reportError) this.error = error; return result('refused', error); };
       const obsolete = () => {
         if (blocker && !batch && navigation === this._navigationSeq) {
           if (this._chainActionSubject === blocker) this._chainActionSubject = null;
@@ -453,12 +463,12 @@ export function kontoraLifecycle() {
         return result('obsolete');
       };
       if (!owned()) return result('cancelled');
-      if (!command || command.ticketKey !== key || (command.kind === 'review-complete' && (!conditionalReview || !reviewed))) {
+      if ((batch && secondary) || !command || command.ticketKey !== key || (command.kind === 'review-complete' && (!conditionalReview || !reviewed))) {
         return result('refused');
       }
       if (!command.kind.startsWith('copy-') && this.lifecycleNeedsReconciliation(key)) {
         const pending = this._lifecycleUncertain[key];
-        if (!batch) this.error = pending.error;
+        if (reportError) this.error = pending.error;
         return { ...result('blocked', pending.error), resolution: 'refresh-required', reconciliationId: pending.id };
       }
       if (!ticket && !command.expected) return result('refused');
@@ -494,13 +504,13 @@ export function kontoraLifecycle() {
       // A descriptor is owned until all its awaited work completes. The lock is
       // per source-qualified ticket, never actionLoading/global selection.
       this.lifecyclePending = { __proto__: null, ...this.lifecyclePending, [key]: command.id };
-      if (!batch) this.error = null;
+      if (reportError) this.error = null;
       try {
         const saved = await this.lifecycleDraftBarrier(key);
         if (!owned()) return result('cancelled');
         if (!saved) {
           const error = this.notifyError || this.error || 'Latest ticket changes have not been saved successfully.';
-          if (!batch) this.error = error;
+          if (reportError) this.error = error;
           return result('save-failed', error);
         }
         ticket = resolveLocal() || await this._lifecycleReadSubject(key);
@@ -561,34 +571,36 @@ export function kontoraLifecycle() {
           const requireStatus = this.boardScoped || batch || secondary || ['queue-saved', 'schedule', 'workflow-restart-from'].includes(command.kind);
           outcome = await this._lifecyclePost(key, command.endpoint, body,
             command.kind === 'delete' ? 'DELETE' : 'POST',
-            { reconcileAfterPost, reportError: !batch, requireStatus, confirmStatus: command.confirmStatus });
+            { reconcileAfterPost, reportError, requireStatus, confirmStatus: command.confirmStatus });
         }
         if (outcome?.outcome === 'uncertain' && reconcileAfterPost) {
           const reconciliationId = ++reconciliationSequence;
-          const error = outcome.error ? 'Result unknown: ' + outcome.error : lifecycleReasons.uncertain;
+          const owner = this.isServer(ticket) ? this.sourceName(ticket) + ' · ' + ticket.id + ': ' : '';
+          const error = owner + (outcome.error ? 'Result unknown: ' + outcome.error : lifecycleReasons.uncertain);
           this._lifecycleUncertain[key] = { id: reconciliationId, expected: command.expected, error, reviewRequired: false,
             confirmStatus: command.confirmStatus };
           const resolution = await this.lifecycleReconcile(key, reconciliationId);
           const legacyMessage = !batch && !secondary && command.kind !== 'queue-saved';
           const message = legacyMessage && outcome.error
             ? (moves ? 'Move result' : 'Result') + ' uncertain; refresh before trying again: ' + outcome.error : error;
-          if (!batch) this.error = message;
+          if (reportError) this.error = message;
           return { ...result('uncertain', message), resolution, reconciliationId };
         }
         if (outcome?.outcome === 'success' && !suppressToast && !this._appDestroyed) {
+          const name = this.isServer(ticket) ? this.sourceName(ticket) + ' · ' + ticket.id : ticket.id;
           if (['start', 'queue-saved'].includes(command.kind) || (command.kind === 'initialize' && ticket.kind !== 'epic')) {
-            this.showToast(ticket.id + ': ' + (ticket.blockers?.length ? 'Queued' : 'Run requested'));
+            this.showToast(name + ': ' + (ticket.blockers?.length ? 'Queued' : 'Run requested'));
           } else if (command.kind === 'workflow-restart-from') {
             this.showToast(ticket.id + ': Restarted from ' + command.body.node);
           } else if (command.kind === 'retry') {
             const message = this.workflowWaiting?.(ticket) ? 'Wait re-arm requested' : 'Retry requested';
-            this.showToast(ticket.id + ': ' + message);
+            this.showToast(name + ': ' + message);
           }
         }
         return result(outcome?.outcome || 'failed', outcome?.error);
       } catch (e) {
         if (!transportStarted && !owned()) return result('cancelled');
-        if (!batch) this.error = e.message;
+        if (reportError) this.error = e.message;
         return result('failed', e.message);
       } finally {
         delete this.lifecyclePending[key];
@@ -685,7 +697,7 @@ export function kontoraLifecycle() {
     },
 
     _lifecycleAcknowledges(key, updated, requireStatus = false) {
-      return !!updated?.id && this.ticketKey(updated) === key &&
+      return this.ticketResponseMatches(key, updated) &&
         (!requireStatus || (typeof updated.status === 'string' && !!updated.status));
     },
 

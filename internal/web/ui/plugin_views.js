@@ -99,7 +99,7 @@ export function viewCommand(app, view, model, id, ticket) {
   if (!ticket) return null;
   if (!model.tickets.includes(ticket) && !model.rows.some(c => c.ticket === ticket)) return null;
   const target = ticket === app.selectedTicket?.id && app.currentView === 'board' ? app.selectedTicket : { id: ticket };
-  return app.ticketCanControl(target) ? { command, target } : null;
+  return !app.isSecondary(target) && app.ticketCanControl(target) ? { command, target } : null;
 }
 
 export function projectionMarkup(app, view, model) {

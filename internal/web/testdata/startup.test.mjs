@@ -161,11 +161,11 @@ function harness({ status = 200, preference = 'system', dark = true, width = 120
       if (override) return override;
       switch (url) {
       case BOOTSTRAP: return json({ config_revision: config.revision,
-        board: { ...queries.board(query), ...boardActivityFixture(tickets, config) } });
+        board: { ...queries.board(query), ...boardActivityFixture(tickets, config, sources) } });
       case BOARD: return json(queries.board(query));
       case ACTIVITY:
         assert.equal(options?.method ?? 'GET', 'GET');
-        return json(boardActivityFixture(tickets, config));
+        return json(boardActivityFixture(tickets, config, sources));
       case '/api/config': return json(config);
       case CATALOG: return json({ board: 'primary', revision: 'r1', views: [], commands: [] });
       case '/api/bots': return json({ available: true, bots: [] });
@@ -955,6 +955,179 @@ test('a burst of ticket events during a board decode coalesces one trailing quer
   assert.equal(h.count(BOARD), 3);
   assert.equal(h.state.tickets[0]?.title, primary.title);
   assert.equal(h.state.secondaryTickets[0]?.title, secondary.title);
+});
+
+for (const [view, width] of [['desktop', 1200], ['phone-home', 390]]) {
+  test(`${view} keeps the last server card offline and refreshes Needs input without using local slots`, async () => {
+    const h = harness({ width });
+    const server = { id: 'server-studio', kind: 'server', name: 'Studio Mac', path: '', instance_color: 'mauve', available: true };
+    h.sources.push(server);
+    const card = { source: server.id, id: 'kon-1', title: 'Remote', status: 'checking', agent: 'pi', kontora: true,
+      execution_active: true, claimed_by: 'workstation', waiting_for_input: true, waiting_question: 'Continue?' };
+    const key = `${server.id}/${card.id}`;
+    h.tickets.set(key, card);
+    await openStartup(h);
+    h.flushBoardWatch();
+    await h.flushWork();
+    const app = h.state;
+    const remote = () => app.sourceTicketById(card.id, card);
+    const machine = () => app.boardFilterRows('machine').find(row => row.value === 'studio mac');
+    const inputCounts = () => [app.needsInputCount, app.globalNeedsInputCount, app._statusCounts.needsInput];
+    assert.deepEqual(inputCounts(), [1, 1, 1]);
+    assert.equal(app.runningAgents, 0);
+    assert.equal(app._agentRunning.pi, undefined);
+    assert.equal(app.boardRunningCount(), 1);
+    assert.equal(app.needsLiveInput(remote()), true);
+    assert.equal(machine().count, 1);
+    assert.equal(app.sourceName(remote()), server.name);
+    assert.equal(app.machineHue(remote()), 'mauve');
+    assert.equal(app.remoteRunOwner(remote()), '');
+    if (view === 'phone-home') {
+      assert.equal(app.ticketKey(app.mobileHomeGroups()[0].rows[0]), key);
+      assert.equal(app.mobileHomeGroups()[0].label, 'Needs input');
+    } else {
+      const html = app._cardHTML(app.boardTickets('checking')[0], { key: 'checking' });
+      assert.match(html, /data-machine="Studio Mac"/);
+      assert.match(html, /data-state="waiting"/);
+      assert.match(html, /Continue\?/);
+      assert.doesNotMatch(html, /Source folder|workstation/);
+    }
+
+    Object.assign(server, { available: false, error: 'Authentication failed' });
+    h.streams[0].emit('ticket_sources_changed');
+    await h.flushWork();
+    assert.equal(app.needsAuth, false);
+    assert.equal(h.streams[0].closed, false);
+    assert.match(app.sourceFailureMessage(server), /Studio Mac is offline.*Authentication failed/);
+    assert.equal(app.sourceTicketById(card.id, {}).title, 'Primary');
+    assert.equal(remote()._boardStale, true);
+    assert.equal(app.ticketCanEdit(remote()), false);
+    assert.equal(app.needsLiveInput(remote()), false);
+    assert.deepEqual(inputCounts(), [0, 0, 0]);
+    assert.equal(app.boardRunningCount(), 0);
+    assert.equal(app.scopedBoard.total, 2);
+    assert.equal(machine().available, false);
+    assert.equal(machine().count, 0);
+    if (view === 'phone-home') {
+      assert.equal(app.mobileHomeGroups().some(group => group.key === 'input'), false);
+      assert.equal(app.mobileHomeGroups().flatMap(group => group.rows).filter(row => app.ticketKey(row) === key).length, 1);
+      assert.deepEqual(Array.from(app.mobileHomeTiles(), tile => tile.count), [0, 0, 2, 0]);
+      assert.equal(app.mobileIncompleteCount(), '2 matches from available sources');
+    } else {
+      const html = app._cardHTML(remote(), { key: 'checking' });
+      assert.match(html, /Server offline/);
+      assert.doesNotMatch(html, /Folder unavailable|pulse-dot|Continue\?|data-since/);
+    }
+
+    const before = h.count(BOARD);
+    await app.refreshTickets({ retrySources: true });
+    assert.equal(h.count(BOARD), before + 1);
+    assert.equal(h.boardRequests.at(-1).view, view);
+    assert.equal(h.boardRequests.at(-1).retry, true);
+    assert.equal(remote()._boardStale, true);
+    Object.assign(server, { available: true, error: '' });
+    card.title = 'Current';
+    h.streams[0].emit('ticket_sources_changed');
+    h.streams[0].emit('secondary_ticket_updated', { ticket: card });
+    await h.flushWork();
+    assert.equal(remote().title, 'Current');
+    assert.ok(!remote()._boardStale);
+    assert.deepEqual(inputCounts(), [1, 1, 1]);
+    delete card.waiting_for_input;
+    h.streams[0].emit('secondary_ticket_updated', card);
+    await h.flushWork();
+    assert.deepEqual(inputCounts(), [0, 0, 0]);
+    card.waiting_for_input = true;
+    h.streams[0].emit('secondary_ticket_updated', card);
+    await h.flushWork();
+    assert.deepEqual(inputCounts(), [1, 1, 1]);
+    h.tickets.delete(key);
+    h.streams[0].emit('secondary_ticket_deleted', { ticket: card });
+    await h.flushWork();
+    assert.deepEqual(inputCounts(), [0, 0, 0]);
+    assert.equal(remote(), undefined);
+    assert.equal(app.sourceTicketById(card.id, {}).title, 'Primary');
+    assert.ok(!h.requests.some(url => /^\/api\/(sources|servers)\//.test(url)));
+  });
+}
+
+test('a late first page cannot remove the second page of server cards during a disconnect', async () => {
+  let release;
+  const h = harness({ read(url, _options, query) {
+    if (url !== BOARD || h.count(BOARD) !== 3) return;
+    const page = structuredClone(h.queries.board(query));
+    return { ok: true, json: () => new Promise(resolve => { release = () => resolve(page); }) };
+  } });
+  const server = { id: 'server-studio', kind: 'server', name: 'Studio', available: true };
+  h.sources.push(server);
+  for (let i = 0; i < 51; i++) {
+    const id = 'remote-' + i;
+    h.tickets.set(id, { id, source: server.id, title: id, status: 'in_progress', kontora: true });
+  }
+  await openStartup(h);
+  await h.state.showMoreBoardWindow('in_progress');
+  const before = ids(h.state.boardTickets('in_progress'));
+  assert.equal(before.length, 51);
+  const refresh = h.state.refreshTickets();
+  await settle();
+  server.available = false;
+  h.streams[0].emit('ticket_sources_changed');
+  release();
+  await refresh;
+  await h.flushWork();
+  assert.deepEqual(ids(h.state.boardTickets('in_progress')), before);
+  assert.ok(h.state.boardTickets('in_progress').every(row => row._boardStale));
+  assert.equal(h.state.colCount('in_progress'), 0);
+});
+
+test('the Running filter finds active server tickets in custom columns but not folder copies', async () => {
+  const h = harness();
+  const source = 'server-studio';
+  h.sources.push({ id: source, kind: 'server', name: 'Studio', available: true });
+  const running = { id: 'same', title: 'Active', status: 'checking', kontora: true, execution_active: true };
+  for (const id of [source, 'team']) h.tickets.set(`${id}/same`, { ...running, source: id });
+  await openStartup(h);
+  h.state.searchQuery = 'is:running';
+  h.flushBoardWatch();
+  await h.flushWork();
+  assert.deepEqual(Array.from(h.boardRequests.at(-1).flags), ['running']);
+  assert.equal(h.state.boardRunningCount(), 1);
+  assert.deepEqual(Array.from(h.state.boardTickets('checking'), row => row.source), [source]);
+});
+
+test('New refreshes recovered servers and terminal readiness uses the source-qualified key', async () => {
+  const h = harness({ read(url) { if (url === '/api/ticket-sources') return json(h.sources); } });
+  const server = { id: 'server-studio', kind: 'server', name: 'Studio', available: false };
+  h.sources.push(server);
+  await openStartup(h);
+  h.state.currentView = 'new';
+  assert.equal(h.state.createMachines().at(-1).offline, true);
+  server.available = true;
+  h.streams[0].emit('ticket_sources_changed');
+  await h.flushWork();
+  assert.equal(h.state.createMachines().at(-1).offline, false);
+  const keys = [];
+  h.state.outputReady = key => keys.push(key);
+  h.streams[0].emit('terminal_ready', { id: 'same', source: server.id });
+  h.streams[0].emit('terminal_ready', { id: 'same' });
+  assert.deepEqual(keys, ['server-studio/same', 'same']);
+});
+
+test('retry from an offline server detail requests only its source without loading board windows', async () => {
+  const h = harness({ read(url) { if (url === '/api/ticket-sources') return json(h.sources); } });
+  const server = { id: 'server-studio', kind: 'server', name: 'Studio', available: true };
+  h.sources.push(server);
+  await openStartup(h);
+  h.state.selectedTicket = { id: 'kon-1', source: server.id, title: 'Cached details', can_edit: true };
+  server.available = false;
+  h.streams[0].emit('ticket_sources_changed');
+  await h.flushWork();
+  assert.match(h.state.ticketDetailRefreshError, /Studio is offline/);
+  assert.equal(h.state.ticketCanEdit(h.state.selectedTicket), false);
+  await h.state.refreshTickets({ retrySources: true });
+  assert.deepEqual(h.boardRequests.at(-1), { view: 'desktop', source: server.id, windows: [], retry: true });
+  assert.equal(h.state.selectedTicket.title, 'Cached details');
+  assert.equal(h.state.tickets[0].title, 'Primary');
 });
 
 test('an unavailable source keeps stale rows only for the same query', async () => {

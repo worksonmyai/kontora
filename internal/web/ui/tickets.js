@@ -569,11 +569,14 @@ export function kontoraTickets() {
       }
       for (var status of [...extra].sort()) {
         var archived = status === 'archived';
+        const serverOnly = !archived && this.hasServerSources();
         cols.push({ key: status, statuses: [status],
+          ...(serverOnly && { dropStatus: status, serverOnly }),
           label: archived ? 'Archived' : 'Unknown status (' + status + ')',
           swatch: archived ? 'rgb(var(--surface-600))' : 'rgb(var(--surface-700))',
           color: 'bg-surface-600', emptyText: 'No tickets',
           tip: archived ? 'Archived tickets from another tickets folder. Display only.'
+            : serverOnly ? `Only tickets from servers that declare "${status}" can move here.`
             : 'Unknown status "' + status + '". This daemon\'s config doesn\'t declare it. Display only.' });
       }
       var signature = JSON.stringify(cols);
@@ -620,6 +623,19 @@ export function kontoraTickets() {
       this.$watch('selectedTicket', () => {
         dismissCoveredMenu();
         if (this.isSecondary(this.selectedTicket) && !this.ticketSourcesLoaded) void this.refreshScopedSourceHealth().catch(() => {});
+      });
+      this.$watch('ticketSources', (sources, before) => {
+        for (const source of sources) {
+          if (source.kind !== 'server') continue;
+          const previous = before?.find(s => s.id === source.id);
+          if (previous && previous.available !== source.available) void this.invalidateOwnerConfig(source.id);
+        }
+        const ticket = this.selectedTicket;
+        if (!this.isServer(ticket)) return;
+        const online = list => list?.find(s => s.id === ticket.source)?.available;
+        if (online(sources) === online(before)) return;
+        if (this.serverOffline(ticket)) this.reconcileOutput(ticket);
+        else if (!this.detailLoading) void this.reloadTicketDetail();
       });
       this.$watch('selectedEpic', dismissCoveredMenu);
       this.$watch('activeTicketColumnRouteStatus()', () => this.reconcileMobileColumnRoute());
@@ -803,11 +819,14 @@ export function kontoraTickets() {
       if (secondary && !this.sourceAvailable(selected)) return;
       var current = tickets.find(t => this.sameTicket(t, selected));
       if (current) {
+        // refreshTickets reads the server document after the card snapshot.
+        if (this.isServer(current)) return;
         // An omitted claim in the list clears the previous owner.
         const projection = { ...selected, ...current, claimed_by: current.claimed_by, pause_hint: current.pause_hint };
-        if (!secondary) {
+        if (!this.isFolder(current)) {
+          Object.assign(projection, this.liveWaitFields(current));
           // The list omits empty refs; a missing field clears the stored value.
-          Object.assign(projection, this.liveWaitFields(current), this.changesRefs(current));
+          Object.assign(projection, this.changesRefs(current));
           projection.workflow_card_progress = current.workflow_card_progress;
           if (this.isGraphTicket(selected) || this.isGraphTicket(current)) {
             const before = selected.graph_execution, after = current.graph_execution;
@@ -1029,10 +1048,11 @@ export function kontoraTickets() {
           refreshRetrySources = false;
           const board = this.boardScoped ? this.refreshScopedBoard({ retry, bootstrap }) : this.fetchTasks();
           bootstrap = null;
-          const folders = this.boardScoped
-            ? this.isSecondary(this.selectedTicket) ? this.refreshScopedSourceHealth() : null
+          const sourceRead = this.boardScoped
+            ? !board && (this.isSecondary(this.selectedTicket) || this.currentView === 'new' || this.sheet?.type === 'new')
+              ? this.refreshScopedSourceHealth({ retry }) : null
             : this.fetchTicketSources();
-          const [primary, sources] = await Promise.allSettled([board, folders, config]);
+          const [primary, sources] = await Promise.allSettled([board, sourceRead, config]);
           if (this._appDestroyed || this.needsAuth) return;
           if (refreshAgain) continue;
           this.ticketsLoadError = primary.status === 'rejected' ? primary.reason.message : null;
@@ -1062,13 +1082,17 @@ export function kontoraTickets() {
       return refreshFlight;
     },
 
-    async refreshScopedSourceHealth() {
+    async refreshScopedSourceHealth({ retry = false } = {}) {
       const sequence = ++sourceHealthSeq;
       const current = () => sequence === sourceHealthSeq && !this._appDestroyed && !this.needsAuth;
-      const sources = await this.ticketRead(signal => this.readTicketJSON('/api/ticket-sources', signal, 'Failed to load ticket folders', current));
+      const ticket = this.selectedTicket;
+      const sources = retry && this.isServer(ticket)
+        ? (await this.readBoardQuery({ view: 'desktop', source: ticket.source, windows: [], retry: true }, new AbortController(), current)).sources
+        : await this.ticketRead(signal => this.readTicketJSON('/api/ticket-sources', signal, 'Failed to load ticket sources', current));
       if (current() && !this.scopedBoardPlan()) {
         this.ticketSources = sources;
         this.ticketSourcesLoaded = true;
+        this.sourcesError = null;
       }
       return { ok: !this.ticketSourcesFailed() };
     },
@@ -1088,7 +1112,8 @@ export function kontoraTickets() {
       this._checkingDetailKey = this.ticketKey(ticket);
       documentDirty = null;
       try {
-        const unavailable = 'The ticket folder is unavailable. Return to Tickets and tap Refresh.';
+        const unavailable = this.isServer(ticket) ? `${this.sourceName(ticket)} is offline. This ticket is read-only.`
+          : 'The ticket folder is unavailable. Return to Tickets and tap Refresh.';
         if (!this.sourceAvailable(ticket)) return failed(unavailable);
         if (this.selectedEpic) await this.epicFetchDetail(ticket.id, { refreshing: true });
         else await this.refreshSelectedTicket({ fresh });
@@ -1105,7 +1130,7 @@ export function kontoraTickets() {
       const selected = this.selectedTicket;
       if (!this.sameTicket(selected, full)) return false;
       // A background read can update the editor, but it cannot approve a new version for Claim.
-      if (this.isSecondary(selected) && !this.detailLoading) full = { ...full, revision: selected.revision };
+      if (this.isFolder(selected) && !this.detailLoading) full = { ...full, revision: selected.revision };
       if ((this.editing || this._editorSaves[this.ticketKey(full)]) && !this.reconcileCleanEditor(full)) return false;
       this.selectedTicket = full;
       return true;
@@ -1320,7 +1345,7 @@ export function kontoraTickets() {
     },
 
     hasLiveTerminal(ticket) {
-      return this.executionActive(ticket) && !this.isSecondary(ticket) &&
+      return this.executionActive(ticket) && !this.isFolder(ticket) && !this.serverOffline(ticket) &&
         !ticket.graph_definition?.nodes?.some(node => node.id === ticket.stage && node.type === 'action');
     },
 
@@ -1332,7 +1357,7 @@ export function kontoraTickets() {
     },
 
     showTerminalTab() {
-      if (!this.selectedTicket || this.isSecondary(this.selectedTicket)) return false;
+      if (!this.selectedTicket || this.isFolder(this.selectedTicket) || this.serverOffline(this.selectedTicket)) return false;
       if (this.executionActive(this.selectedTicket)) return true;
       if (this.selectedTicket.history?.length > 0) return true;
       return false;
@@ -1353,11 +1378,11 @@ export function kontoraTickets() {
     },
 
     showReviewWorktree() {
-      return this.selectedTicket?.status === 'human_review' && !this.isSecondary(this.selectedTicket);
+      return this.selectedTicket?.status === 'human_review' && !this.isFolder(this.selectedTicket) && !this.serverOffline(this.selectedTicket);
     },
 
     showDiffTab() {
-      return !this.isSecondary(this.selectedTicket) && (!!this.selectedTicket?.branch || this.showReviewWorktree());
+      return !this.isFolder(this.selectedTicket) && !this.serverOffline(this.selectedTicket) && (!!this.selectedTicket?.branch || this.showReviewWorktree());
     },
 
     // Board entries omit detail-only data: keeping the body and notes would
@@ -1378,7 +1403,7 @@ export function kontoraTickets() {
       }
       if (!('bot_actions' in update) && 'bot_actions' in previous) merged.bot_actions = previous.bot_actions;
       // A secondary revision authorizes Claim of the displayed document, not an unseen SSE update.
-      if (this.isSecondary(previous)) merged.revision = previous.revision;
+      if (this.isFolder(previous)) merged.revision = previous.revision;
       return merged;
     },
 
@@ -1386,7 +1411,21 @@ export function kontoraTickets() {
       if (this.boardScoped && !outputOptions?.optimisticMove) {
         for (const column of this.patchScopedBoardRow(ticket)) patchedColumns.add(column);
       }
-      if (this.isSecondary(ticket)) { this.applySecondaryUpdate(ticket); return; }
+      if (this.isSecondary(ticket)) {
+        const previous = this.isServer(ticket) && this.sameTicket(this.selectedTicket, ticket) ? this.selectedTicket : null;
+        const cardOnly = this.isServer(ticket) && outputOptions?.fromEvent;
+        this.applySecondaryUpdate(ticket, { cardOnly });
+        if (this.isServer(ticket) && this.initModal && !this.initSubmitting) void this.refreshInitContext(ticket);
+        if (cardOnly) {
+          // Server cards omit history, notes and text. Keep the active run until
+          // the exact read can select the completed transcript.
+          if (previous && !this.detailLoading) void this.reloadTicketDetail();
+        } else if (previous) {
+          this.reconcileChanges(this.changesOwner(previous), this.activeTab === 'summary' && ticket.summary !== previous.summary);
+          this.reconcileOutput(previous, outputOptions);
+        }
+        return;
+      }
       if (!outputOptions?.optimisticMove) this.epicObserveTicket?.(ticket);
       this._reconcileWorkflowReleaseReceipts?.(ticket);
       if (!outputOptions?.optimisticMove) this._touchTicket(ticket);
@@ -1496,7 +1535,7 @@ export function kontoraTickets() {
           } else {
             this.selectedTicket = this._mergeDetailProjection(this.selectedTicket, ticket);
           }
-          if (this.runConfirmOpen && !this.lifecycleCanQueueSaved(ticket)) this.closeRunConfirm(false);
+          if (this.runConfirmOpen && this.sameTicket(ticket, this.runConfirmTarget()) && !this.lifecycleCanQueueSaved(ticket)) this.closeRunConfirm(false);
           if ((this.logTabActive() && !this.showTerminalTab()) ||
               (this.activeTab === 'summary' && !this.showSummaryTab()) ||
               (this.activeTab === 'workflow' && !this.showWorkflowGraph(this.selectedTicket))) {
@@ -1510,14 +1549,14 @@ export function kontoraTickets() {
         }
       }
       if (this.createForm.parent === ticket.id && !this.createSubmitting) this.syncCreateInheritedDefaults();
-      if (previousOutput?.id === ticket.id) this.reconcileOutput(previousOutput, outputOptions);
+      if (this.sameTicket(previousOutput, ticket)) this.reconcileOutput(previousOutput, outputOptions);
     },
 
     queueTicketUpdate(ticket, outputOptions) {
       if (this.boardScoped) this.ticketLookupRefresh?.(ticket);
       if (this.isSecondary(ticket) && !this.acceptSecondaryEvent(ticket)) return;
       const selected = this.selectedTicket;
-      if (outputOptions?.fromEvent && this.sameTicket(selected, ticket)) {
+      if (outputOptions?.fromEvent && !this.isServer(ticket) && this.sameTicket(selected, ticket)) {
         // A primary update omits notes when the last one was deleted.
         if (selected.document_deferred && !ticket.notes) ticket.notes = [];
         if (selected.outputs_revision !== ticket.outputs_revision || selected._outputsPending) {
@@ -1537,7 +1576,7 @@ export function kontoraTickets() {
       this.applyTicketUpdate(ticket, outputOptions);
       this.scheduleBoardFlush({ patched: !outputOptions?.optimisticMove });
       // Initial hydration and active detail reads already retry when an event overtakes them.
-      if (!outputOptions?.fromEvent || this.detailLoading || this.archiveDetailLoading) return;
+      if (!outputOptions?.fromEvent || this.isServer(ticket) || this.detailLoading || this.archiveDetailLoading) return;
       const visible = this.selectedTicket || this.selectedEpic;
       if (!this.sameTicket(visible, ticket)) return;
       if (ticket._outputsPending) {
@@ -1593,17 +1632,17 @@ export function kontoraTickets() {
         documentDirty.key === this.ticketKey(selected || this.selectedEpic) && documentDirty.detail === this._ticketDetailSeq;
       if (refreshDependencies || refreshDocument) void this.reloadTicketDetail();
       if (reviewDirtyID && !refreshFlight && !globalThis.document?.hidden) {
-        if (this.reviewQueueTicket?.id === reviewDirtyID) void this.reviewQueueRecheck();
+        if (this.ticketKey(this.reviewQueueTicket) === reviewDirtyID) void this.reviewQueueRecheck();
         reviewDirtyID = null;
       }
     },
 
     _markTicketRelationsDirty(ticket) {
       if (!refreshFlight && this.reviewQueuePhase === 'ready' && this.sameTicket(this.reviewQueueTicket, ticket)) {
-        reviewDirtyID = ticket.id;
+        reviewDirtyID = this.ticketKey(ticket);
       }
       const selected = this.selectedTicket;
-      if (!selected || this.isSecondary(selected)) return;
+      if (!selected || this.isSecondary(selected) || this.isServer(ticket)) return;
       const key = this.ticketKey(selected);
       const affectsDependency = !this.sameTicket(selected, ticket) &&
         (selected.deps || []).some(ref => this._dependencyTouchedBy(ref, ticket));
@@ -1705,6 +1744,7 @@ export function kontoraTickets() {
           if (!this.loading) void this.pluginLoadCatalog?.();
           // A reconnect may reach a daemon with a different instance name.
           this.invalidateConfigReads();
+          void this.invalidateOwnerConfig?.();
           this._runOwnerIdentityStale = true;
           ++this._selectedTicketUpdateSeq;
           this.now = Date.now();
@@ -1725,8 +1765,12 @@ export function kontoraTickets() {
       on('ticket_sources_changed', () => {
         boardFlushGeneration++;
         if (this.boardScoped) this.ticketLookupRefresh?.();
-        if (this.boardScoped && this.scopedBoardPlan()) this.invalidateBoardQuery();
-        else this.resyncTickets();
+        if (this.boardScoped && this.scopedBoardPlan()) {
+          this.invalidateBoardQuery({ sourcesChanged: true });
+          if (!this.ticketSourcesLoaded || this.hasServerSources()) {
+            this.scheduleBoardActivityRefresh({ ticketEvent: true });
+          }
+        } else this.resyncTickets();
       });
       on('ticket_bot_actions_updated', e => {
         const selected = this.selectedTicket || this.selectedEpic;
@@ -1744,7 +1788,9 @@ export function kontoraTickets() {
       });
       on('secondary_ticket_updated', (e) => {
         var payload = JSON.parse(e.data);
-        this.queueTicketUpdate(payload.ticket || payload, { fromEvent: true });
+        var ticket = payload.ticket || payload;
+        this.queueTicketUpdate(ticket, { fromEvent: true });
+        if (this.isServer(ticket)) this.scheduleBoardActivityRefresh({ ticketEvent: true });
       });
       on('secondary_ticket_deleted', (e) => {
         var payload = JSON.parse(e.data);
@@ -1752,6 +1798,11 @@ export function kontoraTickets() {
         this._markTicketRelationsDirty(ticket);
         if (this.boardScoped) this.ticketLookupRefresh?.(ticket);
         this.deleteSecondaryTicket(ticket);
+        if (this.isServer(ticket)) {
+          if (this.initModal && this.initForm.ticketId === this.ticketKey(ticket)) this.closeInitModal();
+          else this.refreshInitContext(ticket);
+          this.scheduleBoardActivityRefresh({ ticketEvent: true });
+        }
         this._flushTicketRelations();
         if (this.paletteOpen) this.recomputePalette();
       });
@@ -1787,7 +1838,11 @@ export function kontoraTickets() {
       on('activity_updated', e => this.activityUpdated(JSON.parse(e.data).id));
       on('terminal_ready', (e) => {
         const ticket = JSON.parse(e.data);
-        this.outputReady(ticket.id);
+        this.outputReady(this.ticketKey(ticket));
+      });
+      on('server_config_reloaded', e => {
+        const { source } = JSON.parse(e.data);
+        if (this.isServer({ source })) void this.invalidateOwnerConfig(source);
       });
       on('config_reloaded', () => {
         if (!this.loading) void this.pluginLoadCatalog?.();
@@ -1865,7 +1920,7 @@ export function kontoraTickets() {
     },
 
     async _startPlannotatorTransport(ticket, endpoint, label) {
-      if (!this.ticketCanControl(ticket)) return { outcome: 'refused' };
+      if (this.isSecondary(ticket) || !this.ticketCanControl(ticket)) return { outcome: 'refused' };
       const id = ticket.id;
       if (Object.hasOwn(this.plannotatorInFlight, id)) return { outcome: 'busy' };
       // Optimistically reflect in-flight state; the SSE event confirms it. The
@@ -1980,7 +2035,7 @@ export function kontoraTickets() {
 
     workflowPluginReleaseIdentity(t) {
       const x = t?.graph_execution, w = x?.wait;
-      if (!this.ticketCanControl(t) || !this.workflowWaiting(t) || this.executionActive(t) ||
+      if (this.isSecondary(t) || !this.ticketCanControl(t) || !this.workflowWaiting(t) || this.executionActive(t) ||
           !t.claimed_by || t.claimed_by !== this.localMachineName('') || t.invocation_id ||
           !isPluginWaitKind(w.kind) || w.phase !== 'pending' || w.disarmed || w.receipt || w.invocation_id ||
           !x.execution_id || !w.id || w.execution_id !== x.execution_id || w.visit_id !== x.visit_id ||
@@ -2205,7 +2260,7 @@ export function kontoraTickets() {
     },
 
     workflowCanOpenRun(t, row) {
-      return !!t && !this.isSecondary(t) && t.status !== 'archived' && !row.imported &&
+      return !!t && !this.isFolder(t) && !this.serverOffline(t) && t.status !== 'archived' && !row.imported &&
         !!row.history.completed_at && !row.history.completed_at.startsWith('0001-');
     },
 
@@ -2217,7 +2272,7 @@ export function kontoraTickets() {
     },
 
     canRestartGraph(ticket = this.selectedTicket) {
-      return this.isGraphTicket(ticket) && this.ticketCanControl(ticket) && !this.executionActive(ticket) &&
+      return this.isGraphTicket(ticket) && !this.isSecondary(ticket) && this.ticketCanControl(ticket) && !this.executionActive(ticket) &&
         ticket.status !== 'archived' && !(ticket.id in (this.plannotatorInFlight || {}) && Object.hasOwn(this.plannotatorInFlight, ticket.id));
     },
 

@@ -11,6 +11,37 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestReadPeerToken(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(ServerTokenEnvVar, "web-login")
+	t.Setenv("KONTORA_TOKEN", "cli-login")
+	path := filepath.Join(home, "peer")
+	for _, tc := range []struct{ name, path, data, wantErr string }{
+		{"absolute", path, "peer-secret", ""},
+		{"home", "~/peer", " \tpeer-secret\r\n", ""},
+		{"relative", "peer", "peer-secret", "absolute"},
+		{"missing", "~/missing", "", "no such file"},
+		{"directory", home, "", "regular file"},
+		{"empty", path, "\n", "empty"},
+		{"two lines", path, "peer-secret\nsecond", "printable ASCII"},
+		{"oversized", path, strings.Repeat("a", maxWebTokenFileSize+1), "8 KiB"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, os.WriteFile(path, []byte(tc.data), 0o600))
+			got, err := ReadPeerToken(tc.path)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				assert.NotContains(t, err.Error(), "peer-secret")
+				assert.Empty(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "peer-secret", got)
+		})
+	}
+}
+
 func TestResolveWebToken(t *testing.T) {
 	for _, tc := range []struct {
 		name, fixture, data, override, want, wantErr string

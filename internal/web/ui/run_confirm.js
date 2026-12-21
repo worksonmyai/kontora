@@ -45,23 +45,47 @@ export function kontoraRunConfirm() {
   let mobileOrigin = null;
   return {
     runConfirmOpen: false,
+    runConfirmBoardTicket: null,
     runConfirmLoading: false,
     runConfirmError: '',
     runConfirmPreview: null,
 
     async _readRunPreview(ticket) {
-      return this.ticketRead(signal => this.readTicketJSON(this.ticketURL(ticket), signal, 'Could not read the saved run settings.'));
+      return this.ticketRead(signal => this.readExactTicket(ticket, signal, 'Could not read the saved run settings.', undefined, { cache: 'no-store' }));
     },
 
-    async openRunConfirm(ticket) {
-      if (!this.lifecycleCanQueueSaved(ticket)) return this.dispatchLifecycle(ticket, 'start');
+    runConfirmTarget() {
+      return this.runConfirmBoardTicket || (this.sheet?.type === 'run' ? this.sheet.ticket : this.selectedTicket);
+    },
+
+    openBoardRun(key, expected, origin) {
+      const ticket = this.lifecycleResolve(key);
+      if (!this.isServer(ticket) || this.lifecycleBusy(key) || this.interactionOwner() ||
+          expected !== this._lifecycleState(ticket) || !this._lifecycleMoveStatuses(ticket).includes('todo')) return;
+      if (this.needsInitModal(ticket) && !this.lifecycleCanQueueSaved(ticket)) {
+        return this.dispatchWithDialogOrigin('init', key, origin, () => this.dispatchLifecycle(key, 'start'));
+      }
+      return this.openRunConfirm(ticket, { fromBoard: true, origin });
+    },
+
+    _runPreviewMatches(fresh, command) {
+      return this.ticketResponseMatches(command.ticketKey, fresh) && this._lifecycleAllowed(fresh, command) &&
+        (command.kind !== 'retry' || this._lifecycleState(fresh) === command.expected);
+    },
+
+    async openRunConfirm(ticket, { fromBoard = false, origin: trigger } = {}) {
+      const retry = fromBoard && this._lifecycleActionID(ticket) === 'retry';
+      if (!retry && !this.lifecycleCanQueueSaved(ticket)) return this.dispatchLifecycle(ticket, 'start');
       const key = this.ticketKey(ticket);
+      const retryCommand = retry && this.lifecycleCommand(key, 'retry');
       const seq = ++previewSequence;
       const origin = globalThis.document?.activeElement;
       const sheet = this.sheet?.type === 'run' ? this.sheet : null;
       mobileOrigin = sheet ? origin : null;
       const current = () => this.runConfirmOpen && seq === previewSequence && !this._appDestroyed &&
-        (sheet ? this.sheet === sheet : this.ticketKey(this.selectedTicket) === key);
+        (!sheet || this.sheet === sheet) && this.ticketKey(this.runConfirmTarget()) === key;
+      if (fromBoard) this.rememberDialogTrigger('run-confirm', trigger);
+      this.runConfirmBoardTicket = fromBoard ? this.ticketIdentity(key) : null;
       this.runConfirmOpen = true;
       this.runConfirmLoading = true;
       this.runConfirmError = '';
@@ -71,13 +95,14 @@ export function kontoraRunConfirm() {
         if (!current()) return;
         const fresh = await this._readRunPreview(ticket);
         if (!current()) return;
-        if (!this.sameTicket(fresh, ticket) || !this._lifecycleCanQueueSaved(fresh)) throw new Error('The ticket changed. Close this dialog and try again.');
+        const command = retryCommand || this.lifecycleCommand(key, 'queue-saved');
+        if (!this._runPreviewMatches(fresh, command)) throw new Error('The ticket changed. Close this dialog and try again.');
         const missingInputs = this.ticketRunInputBlock?.(fresh);
         if (missingInputs) throw new Error(missingInputs);
-        if (!fresh.run_preview) throw new Error('The daemon did not return a run preview.');
+        if (!retry && !fresh.run_preview) throw new Error('The daemon did not return a run preview.');
         this.runConfirmPreview = {
           ...fresh.run_preview,
-          command: this.lifecycleCommand(key, 'queue-saved'),
+          command,
           reviewKey: runReviewKey(fresh),
           start: runCheckoutStart(fresh),
           blocker: this.ticketBlocker(fresh),
@@ -99,13 +124,15 @@ export function kontoraRunConfirm() {
     closeRunConfirm(restoreFocus) {
       if (!this.runConfirmOpen) return;
       ++previewSequence;
+      const fromBoard = !!this.runConfirmBoardTicket;
+      this.runConfirmBoardTicket = null;
       this.runConfirmOpen = false;
       this.runConfirmLoading = false;
       this.runConfirmPreview = null;
       this.runConfirmError = '';
       mobileOrigin = null;
       if (this.sheet?.type === 'run') this.closeSheet(restoreFocus);
-      else if (restoreFocus) this.$refs.runConfirmTrigger?.focus({ preventScroll: true });
+      else if (restoreFocus && !fromBoard) this.$refs.runConfirmTrigger?.focus({ preventScroll: true });
     },
 
     ticketBlocker(ticket) {
@@ -115,7 +142,7 @@ export function kontoraRunConfirm() {
       if (holder) return { id: holder.id, status: holder.status, missing: !!holder.missing, ref: holder };
       // Blocker IDs are unqualified. Use the resolved dependency before looking on the board.
       const dep = ticket.deps?.find(d => d.id === id);
-      const source = dep?.source || ticket.source || 'primary';
+      const source = this.isServer(ticket) ? ticket.source : dep?.source || ticket.source || 'primary';
       const ref = dep?.status || dep?.missing ? dep : this.sourceTicketById(id, { source });
       return { id, status: ref?.status, missing: !!ref?.missing,
         ref: { id, source, title: ref?.title, status: ref?.status, missing: !!ref?.missing } };
@@ -128,7 +155,7 @@ export function kontoraRunConfirm() {
     },
 
     runConfirmBlockerMove(blocker = this.runConfirmPreview?.blocker) {
-      if (!blocker || blocker.missing) return null;
+      if (!blocker || blocker.missing || this.isServer(this.runConfirmTarget())) return null;
       return this.sheet?.type === 'run' ? this.chainResumeMove(blocker.ref) : this.chainResumeMove();
     },
 
@@ -136,14 +163,18 @@ export function kontoraRunConfirm() {
       const preview = this.runConfirmPreview;
       const blocker = preview?.blocker;
       const move = this.runConfirmBlockerMove(blocker);
-      const error = this.runConfirmError || preview?.error || '';
+      const ticket = this.runConfirmTarget();
+      const machine = this.isServer(ticket) ? ' on ' + this.sourceName(ticket) : '';
+      const error = this.runConfirmError || preview?.error || (this.serverOffline(ticket) ? this.sourceName(ticket) + ' is offline.' : '');
       return {
+        title: 'Run ' + (ticket?.id || '') + machine,
+        label: (blocker ? 'Queue' : 'Run') + machine,
         stages: preview?.stages || [],
         agent: preview?.agent || '',
         branch: preview?.branch || '',
         repo: preview?.repo || '',
         start: preview?.start || '',
-        kind: error ? '' : runPreviewKind(preview),
+        kind: error ? '' : preview?.command?.kind === 'retry' ? preview.command.label : runPreviewKind(preview),
         error,
         blocker: blocker ? {
           id: blocker.id,
@@ -160,17 +191,19 @@ export function kontoraRunConfirm() {
     async confirmRun() {
       const preview = this.runConfirmPreview;
       if (!this.runConfirmOpen || !preview || this.runConfirmView().error) return;
-      const ticket = this.sheet?.type === 'run' ? this.sheet.ticket : this.selectedTicket;
+      const ticket = this.runConfirmTarget();
       const seq = previewSequence;
+      const current = () => seq === previewSequence && this.runConfirmOpen && this.sameTicket(ticket, this.runConfirmTarget());
       const result = await this.dispatchLifecycle(ticket, preview.command, {
-        validateBeforeWrite: async current => {
-          const fresh = await this._readRunPreview(current);
-          return seq === previewSequence && this.sameTicket(fresh, current) && !this.ticketRunInputBlock?.(fresh) &&
-            this._lifecycleCanQueueSaved(fresh) && runReviewKey(fresh) === preview.reviewKey &&
+        validateBeforeWrite: async subject => {
+          if (!current()) return false;
+          const fresh = await this._readRunPreview(subject);
+          return current() && this._runPreviewMatches(fresh, preview.command) && !this.ticketRunInputBlock?.(fresh) &&
+            runReviewKey(fresh) === preview.reviewKey &&
             this.sameRunBlocker(preview.blocker, this.ticketBlocker(fresh));
         },
       });
-      if (seq !== previewSequence || !this.runConfirmOpen) return result;
+      if (!current()) return result;
       if (result.outcome === 'success') this.closeRunConfirm(true);
       else {
         this.runConfirmError = result.error || 'Run was not requested. Close this dialog and try again.';

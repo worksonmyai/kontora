@@ -11,8 +11,8 @@ export const DETAIL_FOLLOW_UP = `
       <p class="mt-2 text-sm text-tx-2" data-follow-up-source>
         Follow-up of
         <a class="font-mono text-accent underline underline-offset-2" :class="isMobile && 'inline-flex min-h-11 items-center'"
-           :href="'#/t/' + encodeURIComponent(selectedTicket.follow_up.ticket)"
-           @click.prevent="navigateDestination({ view: 'board', ticketId: selectedTicket.follow_up.ticket, source: 'primary' })"
+           :href="(isServer(selectedTicket) ? '#/s/' + encodeURIComponent(selectedTicket.source) : '#') + '/t/' + encodeURIComponent(selectedTicket.follow_up.ticket)"
+           @click.prevent="navigateDestination(parseHash($el.hash))"
            x-text="selectedTicket.follow_up.ticket"></a>
         <span x-show="selectedTicket.follow_up.delivery" x-text="'· ' + followUpDeliveryLabel(selectedTicket.follow_up.delivery)"></span>
       </p>

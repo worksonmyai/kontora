@@ -124,7 +124,7 @@ export function kontoraTicketInputs() {
 
     ticketTemplateName(ticket = this.selectedTicket) {
       const id = ticket?.template;
-      return (this.configCache?.templates || []).find(item => item.id === id)?.name || id || '';
+      return (this.ownerConfig(ticket)?.templates || []).find(item => item.id === id)?.name || id || '';
     },
 
     ticketStoredPR(ticket = this.selectedTicket) { return storedTicketPR(ticket); },
@@ -148,8 +148,8 @@ export function kontoraTicketInputs() {
     },
     // A file is served only to this ticket, as a download.
     ticketInputFileURL(row, ticket = this.selectedTicket) {
-      if (!isFile(row.saved) || !ticket?.id || this.isSecondary(ticket) || !/^[0-9a-f]{32}$/.test(row.saved.id || '')) return '';
-      return '/api/tickets/' + encodeURIComponent(ticket.id) + '/files/' + row.saved.id;
+      if (!isFile(row.saved) || !ticket?.id || this.isFolder(ticket) || this.serverOffline(ticket) || !/^[0-9a-f]{32}$/.test(row.saved.id || '')) return '';
+      return this.ticketURL(ticket, '/files/' + row.saved.id);
     },
     ticketInputRefText(row) {
       const ref = row.saved;
@@ -165,18 +165,24 @@ export function kontoraTicketInputs() {
     },
 
     ticketRunInputBlock(ticket = this.selectedTicket) {
-      if (!ticket?.pipeline || this.isSecondary(ticket) || ticket.kind === 'epic') return '';
-      const missing = missingInputs(workflowInputs(this.configCache, ticket.pipeline), ticket.inputs);
+      if (!ticket?.pipeline || this.isFolder(ticket) || ticket.kind === 'epic') return '';
+      const missing = missingInputs(workflowInputs(this.ownerConfig(ticket), ticket.pipeline), ticket.inputs);
       if (!missing.length) return '';
+      if (this.isServer(ticket)) return this.serverInputBlock(ticket, ticket.pipeline, missing);
       return `${ticket.pipeline} needs ${inputList(missing)}. Add ${missing.length === 1 ? 'it' : 'them'} in Inputs before running.`;
+    },
+
+    serverInputBlock(ticket, pipeline, missing) {
+      return `${pipeline} needs ${inputList(missing)}. Open the ticket on ${this.sourceName(ticket)} to edit its inputs.`;
     },
 
     ticketInputRows(ticket = this.selectedTicket) {
       if (!ticket) return [];
-      const definitions = workflowInputs(this.configCache, ticket.pipeline);
+      const config = this.ownerConfig(ticket);
+      const definitions = workflowInputs(config, ticket.pipeline);
       const stored = ticket.inputs || {};
       const rows = definitions.map(definition => ({ ...definition, label: inputLabel(definition), saved: ownInput(stored, definition.id) }));
-      const template = (this.configCache?.templates || []).find(item => item.id === ticket.template);
+      const template = (config?.templates || []).find(item => item.id === ticket.template);
       // A template or an older workflow can leave inputs the current workflow does not declare.
       for (const [id, saved] of Object.entries(stored)) {
         if (definitions.some(definition => definition.id === id) ||
@@ -243,10 +249,16 @@ export function kontoraTicketInputs() {
       const ticket = this.selectedTicket;
       if (!ticket || !this.editing || !this.editorCanEdit(ticket) || this.detailLoading || this.lifecycleBusy(ticket) ||
           this.editorClaimLocked() || next === (this.editForm.pipeline || '')) return;
-      const missing = this.isSecondary(ticket) ? [] : missingInputs(workflowInputs(this.configCache, next), ticket.inputs);
+      const config = this.ownerConfig(ticket);
+      if (this.isServer(ticket) && (!config || (next && !config.pipelines?.includes(next)))) return;
+      const missing = this.isFolder(ticket) ? [] : missingInputs(workflowInputs(config, next), ticket.inputs);
       const file = missing.find(input => input.type === 'file');
       if (file) {
         this.showToast?.(`${next} needs the file “${inputLabel(file)}”. Attach files when you create a ticket.`);
+        return;
+      }
+      if (missing.length && this.isServer(ticket)) {
+        this.showToast(this.serverInputBlock(ticket, next, missing));
         return;
       }
       if (!missing.length) {

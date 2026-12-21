@@ -10,10 +10,11 @@ const facetKeys = ['project', 'agent', 'epic', 'machine'];
 const flags = ['needs-input', 'unmerged', 'retry', 'scheduled'];
 const folderOf = t => t.source || 'primary';
 const primary = t => folderOf(t) === 'primary';
+const executionSource = t => primary(t) || folderOf(t).startsWith('server-');
 const compareIdentity = (a, b) => order(folderOf(a), folderOf(b)) || order(a.id, b.id);
 const passive = t => primary(t) && t.kind === 'epic' && t.epic_execution !== 'agent';
 const active = t => !passive(t) && (t.execution_active ?? t.status === 'in_progress');
-const waiting = t => primary(t) && t.kontora && t.waiting_for_input && active(t) && !passive(t);
+const waiting = t => executionSource(t) && t.kontora && t.waiting_for_input && active(t) && !passive(t);
 const sectionRank = { waiting: -1, running: 0, queued: 1, paused: 2, idle: 3, unmerged: 0, done: 1, merged: 2 };
 const millis = value => Date.parse(value) || 0;
 const order = (a, b) => a < b ? -1 : a > b ? 1 : 0;
@@ -64,7 +65,7 @@ function flagMatch(ticket, flag) {
     case 'waiting': return primary(ticket) && (waiting(ticket) || ticket.status === 'human_review' || ticket.workflow_wait?.outcome === 'blocked');
     case 'scheduled-today': return primary(ticket) && ticket.status === 'open' && inToday(ticket.scheduled_at) && ticket.scheduled_at > '2026-12-09T16:08:00Z';
     case 'failed-today': return primary(ticket) && (ticket.history || []).some(run => inToday(run.completed_at) && (run.exit_code > 0 || ['failed', 'protocol_error'].includes(run.run_outcome)));
-    case 'running': return primary(ticket) && active(ticket);
+    case 'running': return executionSource(ticket) && (primary(ticket) || ticket.kontora) && active(ticket);
     default: assert.fail(`Unknown fixture query flag: ${flag}`);
   }
 }
@@ -203,8 +204,8 @@ export function scopedQueries({ records, sources, config, projectName, projectFo
     const inColumn = all.filter(t => !primary(t) || active(t) || menuStatuses.includes(t.status));
     for (const t of inColumn) {
       inc(sourceCounts, folderOf(t));
-      if (primary(t) && t.kontora) {
-        if (active(t)) { inc(statusCounts, 'in_progress'); if (t.agent) inc(agentRunning, t.agent); }
+      if (executionSource(t) && t.kontora) {
+        if (active(t)) { inc(statusCounts, 'in_progress'); if (primary(t) && t.agent) inc(agentRunning, t.agent); }
         else if (['todo', 'paused', 'done'].includes(t.status)) inc(statusCounts, t.status);
         if (t.waiting_for_input) inc(statusCounts, 'needsInput');
       }
@@ -270,7 +271,7 @@ export function scopedQueries({ records, sources, config, projectName, projectFo
     }
     for (const t of withoutProject) if (projectName(t)) inc(facets.project_pick, projectName(t));
 
-    const attention = query.view === 'phone-home' ? matched.filter(t => progressStatuses.includes(t.status) || (primary(t) && active(t))) : [];
+    const attention = query.view === 'phone-home' ? matched.filter(t => progressStatuses.includes(t.status) || (executionSource(t) && active(t))) : [];
     const attentionRank = t => waiting(t) ? 0 : active(t) ? 1 : t.status === 'paused' ? 2 : t.status === 'todo' ? 3 : 4;
     attention.sort((a, b) => attentionRank(a) - attentionRank(b) ||
       (attentionRank(a) < 2 ? millis(b.started_at) - millis(a.started_at) : 0) || compareIdentity(a, b));

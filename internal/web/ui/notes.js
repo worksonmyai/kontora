@@ -60,7 +60,7 @@ export function kontoraNotes() {
     // configured author, so the page has to name the same person to tell your
     // own notes apart from everyone else's.
     noteMe() {
-      return this.configCache?.author || '';
+      return this.ownerConfig(this.selectedTicket)?.author || '';
     },
 
     // Copies the note's own Markdown: no byline, no rendered HTML, and no
@@ -520,6 +520,10 @@ export function kontoraNotes() {
       var previous = requests.get(id)?.promise;
       var request = (async () => {
         if (previous) await previous;
+        if (this.serverOffline(t)) {
+          retain(`Not sent: ${this.sourceName(t)} is offline.`);
+          return false;
+        }
         // Accepted commands outlive selection; the server checks captured-ticket permissions.
         if (ref?.unresolved) {
           retain('Not sent: the original note cannot be identified uniquely. Choose the intended note again.');
@@ -568,14 +572,14 @@ export function kontoraNotes() {
           if (feedback()) this.error = reason;
           return false;
         }
-        // A successful status confirms the mutation even if its body is lost.
-        committed = true;
+        // For a server ticket, only the response body confirms which machine saved the note.
+        committed = !this.isServer(t);
         var full = await res.json();
-        if (full.id !== t.id || (full.source && full.source !== (t.source || 'primary'))) {
+        if (!this.ticketResponseMatches(t, full)) {
           committed = false;
           throw new Error('Invalid note acknowledgement');
         }
-        full = { ...full, source: t.source || full.source };
+        committed = true;
         if (!mine()) {
           // With no selected owner, the accepted ack can still resolve the next
           // queued command. Never do so over a snapshot that overtook it.
@@ -593,8 +597,7 @@ export function kontoraNotes() {
           var fresh = await fetch(this.ticketURL(t));
           if (!fresh.ok) break;
           full = await fresh.json();
-          if (full.id !== t.id || (full.source && full.source !== (t.source || 'primary'))) break;
-          full = { ...full, source: t.source || full.source };
+          if (!this.ticketResponseMatches(t, full)) break;
           if (mine() && this._noteApplyTicket(id, full, update, acknowledged, snapshot)) return true;
           if (!mine() && snapshots.get(id) === targetSnapshot) {
             this._noteReconcileTicket(full);
@@ -620,9 +623,9 @@ export function kontoraNotes() {
         var res = await fetch(this.ticketURL(ticket));
         if (!res.ok) throw new Error('Conversation refresh failed');
         var full = await res.json();
-        if (full.id !== ticket.id || (full.source && full.source !== (ticket.source || 'primary'))) throw new Error('Invalid conversation response');
+        if (!this.ticketResponseMatches(ticket, full)) throw new Error('Invalid conversation response');
         if (snapshot !== snapshots.get(key)) continue;
-        this._noteReconcileTicket({ ...full, source: ticket.source || full.source });
+        this._noteReconcileTicket(full);
         return;
       }
       throw new Error('Conversation refresh overtaken');
@@ -636,11 +639,11 @@ export function kontoraNotes() {
       this._noteReconcileTicket(full);
       if (this.ticketKey(this.selectedTicket) === id) {
         const description = this.descriptionText(this.selectedTicket);
-        const unseen = this.isSecondary(full) && description !== this.descriptionText(full);
+        const unseen = this.isFolder(full) && description !== this.descriptionText(full);
         if (this.editing && (unseen || !this.reconcileCleanEditor(full))) {
           var tail = this.descriptionTail(full);
           // Claim must use the revision of the description the user reviewed.
-          var revision = this.isSecondary(full) ? this.selectedTicket.revision : full.revision;
+          var revision = this.isFolder(full) ? this.selectedTicket.revision : full.revision;
           this.selectedTicket = { ...this.selectedTicket, notes: full.notes,
             description: description, description_tail: tail, body: description + tail, revision: revision,
             can_edit: full.can_edit, can_claim: full.can_claim, refusal_reason: full.refusal_reason, claim_warnings: full.claim_warnings };

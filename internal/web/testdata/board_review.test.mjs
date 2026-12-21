@@ -31,6 +31,23 @@ function setup(t, key, { hidden = false, reduceMotion = false } = {}) {
 
 globalThis.requestAnimationFrame = () => { throw new Error('unexpected animation frame'); };
 
+test('direct ticket links count server runs before the board loads its sources', () => {
+  const app = globalThis.kontora();
+  app.selectedTicket = { id: 'local', status: 'open' };
+  app.automations = [{ running: true }];
+  app.updateFavicon = () => {};
+  app.applyBoardActivity({ status_counts: { in_progress: 3 }, running_agents: 1, agent_running: { pi: 1 } });
+  assert.equal(app.ticketSourcesLoaded, false);
+  assert.equal(app.boardRunningCount(), 4);
+  assert.equal(app.runningAgents, 1);
+  assert.equal(app._agentRunning.pi, 1);
+  app.ticketSourcesLoaded = true;
+  app.ticketSources = [{ id: 'server-studio', kind: 'server', available: true }];
+  assert.equal(app.boardRunningCount(), 4);
+  app.ticketSources = [{ id: 'team', available: true }];
+  assert.equal(app.boardRunningCount(), 2);
+});
+
 for (const resume of ['save', 'discard', 'keep editing', 'failed save']) {
   test(`running pill retains its destination across dirty Settings / ${resume}`, async t => {
     const { app, actions, frames, show } = setup(t, 'in_progress', { hidden: true });
@@ -90,6 +107,66 @@ test('column reveal respects reduced motion and abandons a stale navigation', as
   assert.deepEqual(actions, []);
   await app.showInProgress();
   assert.deepEqual(actions, [['scroll', 'auto']]);
+});
+
+test('a server card can drop into a custom column only its owner declares', async t => {
+  const app = globalThis.kontora();
+  const ticket = { id: 'same', source: 'server-studio', status: 'open', can_control: true };
+  app.boardScoped = true;
+  app.configCache = { custom_statuses: [] };
+  app.ticketSources = [{ id: ticket.source, kind: 'server', available: true }, { id: 'team', available: true }];
+  app.scopedBoard = { statuses: ['building', 'other', 'archived'] };
+  app.tickets = [{ id: ticket.id, status: 'open' }];
+  app.secondaryTickets = [ticket, { id: ticket.id, source: 'team', status: 'open' }];
+  app._deriveColumns();
+  const column = key => ({ id: 'col-' + key, closest: () => null,
+    dataset: { dropStatus: app.columns.find(col => col.key === key).dropStatus } });
+  const from = column('open');
+  const original = globalThis.Sortable;
+  let drag;
+  globalThis.Sortable = class { constructor(el, options) { drag = options; } };
+  document.querySelectorAll = () => [];
+  t.after(() => { globalThis.Sortable = original; delete document.querySelectorAll; });
+  let config = Promise.withResolvers();
+  const read = t.mock.method(app, 'readTicketJSON', () => config.promise);
+  const move = t.mock.method(app, 'moveTask', () => {});
+  app.initSortable(from);
+  const item = { dataset: { ticketId: app.ticketKey(ticket), server: '' } };
+  const accepts = (item, key) => drag.group.put({ el: column(key) }, { el: from }, item);
+  drag.onStart({ from, item });
+  assert.equal(accepts(item, 'building'), false);
+  assert.equal(read.mock.calls[0]?.arguments[0], '/api/servers/server-studio/config');
+  config.resolve({ custom_statuses: ['building'] });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(accepts(item, 'building'), true);
+  assert.equal(accepts(item, 'other'), false);
+  assert.equal(accepts(item, 'archived'), false);
+  await drag.onEnd({ from, to: column('building'), item });
+  assert.deepEqual(move.mock.calls[0].arguments, [app.ticketKey(ticket), 'building', app._lifecycleState(ticket)]);
+
+  const nativeDrop = (card, key) => {
+    const target = { closest: () => ({ querySelector: () => column(key) }) };
+    return drag.onEnd({ from, to: from, item: card, originalEvent: { type: 'drop', target } });
+  };
+  for (const [card, key] of [
+    [item, 'other'],
+    [{ dataset: { ticketId: 'same' } }, 'building'],
+    [{ dataset: { ticketId: 'team/same', sourceDrops: 'open done' } }, 'building'],
+  ]) {
+    drag.onStart({ from, item: card });
+    assert.equal(accepts(card, key), false);
+    await nativeDrop(card, key);
+  }
+  assert.equal(move.mock.callCount(), 1);
+
+  delete app._ownerConfigs[ticket.source];
+  config = Promise.withResolvers();
+  drag.onStart({ from, item });
+  const pending = nativeDrop(item, 'building');
+  assert.equal(move.mock.callCount(), 1);
+  config.resolve({ custom_statuses: ['building'] });
+  await pending;
+  assert.equal(move.mock.callCount(), 2);
 });
 
 test('secondary cards escape the machine name and keep the folder in the tooltip', () => {

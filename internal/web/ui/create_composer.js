@@ -147,7 +147,7 @@ export function kontoraCreateComposer() {
     },
 
     createPickerEmpty() {
-      const templates = this.configCache?.templates || [];
+      const templates = this.createConfig()?.templates || [];
       if (!templates.length) return 'No templates yet.';
       if (!this.createTemplates().length) return 'No template is available for this project.';
       return this.createPickerQuery.trim() && !this.createPickerRows().length ? `No template matches “${this.createPickerQuery.trim()}”.` : '';
@@ -314,7 +314,7 @@ export function kontoraCreateComposer() {
       const query = this.createProjectQuery.trim();
       const lower = query.toLowerCase();
       const current = this.createProject();
-      const options = (this.configCache?.projects || [])
+      const options = (this.createConfig()?.projects || [])
         .filter(project => !lower || project.name.toLowerCase().includes(lower) || (project.path || '').toLowerCase().includes(lower))
         .map(project => ({ key: 'project:' + project.path, path: project.path, name: project.name, meta: project.path, current: current === project, use: false }));
       if (/^[~/]/.test(query) && !options.some(option => option.path === query)) {
@@ -492,7 +492,7 @@ export function kontoraCreateComposer() {
     },
 
     createFooterHint() {
-      if (this.createSubmitting) return { text: '', tone: '' };
+      if (this.createSubmitting || this.createUnconfirmed || this.createMachineIssue()) return { text: '', tone: '' };
       const reason = this.createBlockReason();
       if (reason) return { text: reason, tone: 'warn' };
       const warning = this.createQueueWarning();
@@ -501,7 +501,7 @@ export function kontoraCreateComposer() {
     },
 
     createTicketsDirTail() {
-      const dir = this.configCache?.tickets_dir || '';
+      const dir = this.createConfig()?.tickets_dir || '';
       return dir ? dir.split('/').filter(Boolean).slice(-2).join('/') : 'tickets folder';
     },
 

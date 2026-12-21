@@ -449,7 +449,7 @@ function documentApp({ evidence = false, cost = false } = {}) {
   if (!evidence) state.fetchChain = state.fetchChanges = () => {};
   const reads = [];
   globalThis.fetch = (url, { signal, priority, method, body } = {}) => new Promise((resolve, reject) => {
-    reads.push({ url, signal, priority, method, body, reject, reply: (data, status = 200) => resolve({ ok: status === 200, status, json: async () => structuredClone(data) }) });
+    reads.push({ url, signal, priority, method, body, reject, reply: (data, status = 200) => resolve({ ok: status === 200, status, headers: new Headers(), json: async () => structuredClone(data) }) });
   });
   return { state, reads };
 }
@@ -969,6 +969,361 @@ test('a full refresh supersedes a pending document without discarding a new draf
   assert.equal(state.selectedTicket.edit_revision, 'fresh:v2');
   assert.equal(state.editForm.body, 'New typing');
   assert.equal(reads.length, 2);
+});
+
+const studio = { id: 'server-studio', kind: 'server', name: 'Studio', available: true };
+const studioTicket = { id: 'same', source: studio.id, can_edit: true, can_control: true, status: 'open', kontora: true,
+  edit_revision: 'studio:v1', body: 'On Studio', path: '/studio/repo', pipeline: 'studio' };
+const studioURL = '/api/servers/server-studio/tickets/same';
+const studioConfig = { home_dir: '/studio', projects: [{ path: '~/repo', agent: 'studio-agent' }], custom_statuses: ['parked'],
+  default_pipeline: 'studio', agents: ['studio-agent'], pipelines: ['studio'], author: 'studio-author', default_channels: ['studio-channel'],
+  pipeline_infos: [{ name: 'studio', inputs: [{ id: 'branch', type: 'git_branch', required: true }] }] };
+
+function studioApp(options) {
+  const fixture = documentApp(options);
+  Object.assign(fixture.state, { selectedTicket: null, ticketSources: [studio], ticketSourcesLoaded: true,
+    configCache: { projects: [{ path: '/studio/repo', agent: 'local' }], custom_statuses: ['local'], default_pipeline: 'local' },
+    tickets: [{ id: 'same', status: 'open', body: 'Local' }], secondaryTickets: [{ ...studioTicket }],
+    recomputeBoard() {}, mobileAcceptDetail() {} });
+  return fixture;
+}
+
+for (const mobile of [false, true]) test(`server output stays with the selected ticket on ${mobile ? 'phone' : 'desktop'}`, async () => {
+  const { state, reads } = studioApp({ evidence: true, cost: true });
+  state.isMobile = mobile;
+  const ticket = { ...studioTicket, status: 'done', stage: 'test', branch: 'feat',
+    history: [{ stage: 'code' }, { stage: 'code' }, { stage: 'test' }] };
+  const opening = state.selectTicket(ticket);
+  reads[0].reply(ticket);
+  reads[1].reply(studioConfig);
+  await opening;
+  const changes = studioURL + '/changes';
+  const activity = (stage, run) => studioURL + `/activity?stage=${stage}&run=${run}&log_tail_bytes=262144&results=defer&limit=200`;
+  assert.deepEqual(reads.map(read => read.url), [studioURL, '/api/servers/server-studio/config', changes, activity('test', 0)]);
+  if (mobile) state.selectOutputRun('code#1');
+  else state.pickRailRun(state.railRuns()[1]);
+  assert.equal(reads[4].url, activity('code', 1));
+  assert.equal(state.outputRunKey(), 'code#1');
+  if (mobile) {
+    state.mobileSwitchTab('logs');
+    assert.equal(reads[5].url, studioURL + '/logs?stage=code');
+  }
+  const count = reads.length;
+  await state.fetchChanges(ticket.id);
+  await state.fetchStageLogs(ticket.id, 'test');
+  assert.equal(reads.length, count, 'a bare ID cannot select server output');
+  const local = { ...ticket, source: 'primary', summary: 'Finished locally' };
+  const selectLocal = state.selectTicket(local);
+  reads[count].reply(local);
+  await selectLocal;
+  const localChanges = reads.find(read => read.url === '/api/tickets/same/changes');
+  localChanges.reply({ files: [{ path: 'local.go' }], commits: [{ sha: 'local' }] });
+  await turn();
+  reads[2].reply({ files: [{ path: 'studio.go' }] });
+  reads[3].reply({ content: 'Studio last run' });
+  reads[4].reply({ content: 'Studio second run' });
+  if (mobile) reads[5].reply({ content: 'Studio logs' });
+  await turn();
+  assert.equal(state.ticketChanges.files[0].path, 'local.go');
+  assert.equal(state.ticketMetaCommit().sha, 'local');
+  assert.equal(state.activity, null);
+  assert.equal(state.logViewContent, null);
+});
+
+for (const tab of ['logs', 'terminal', 'session']) test(`reconnecting to the owner restores ${tab} without restoring input`, async () => {
+  const { state, reads } = studioApp();
+  const server = { ...studio };
+  const ticket = { ...studioTicket, status: 'in_progress', stage: 'test', history: [{ stage: 'code' }] };
+  const sessions = [];
+  Object.assign(state, { selectedTicket: ticket, ticketSources: [server], isMobile: tab !== 'session',
+    detailTab: tab, activeTab: tab === 'logs' ? 'logs' : 'session', logViewStage: 'code',
+    terminalOpen: tab !== 'logs', terminalRW: tab !== 'logs',
+    openTerminal() { sessions.push([this.ticketKey(this.outputSubject()), this.terminalRW]); },
+    closeTerminal() { this.terminalOpen = false; },
+  });
+  if (tab === 'logs') state.fetchStageLogs(state.ticketKey(ticket), 'code');
+  server.available = false;
+  state.reconcileOutput(ticket);
+  assert.equal(state.terminalOpen, false);
+  assert.equal(state.terminalRW, false);
+  assert.equal(state.logViewLoading, false);
+  server.available = true;
+  const refresh = state.reloadTicketDetail();
+  reads.at(-1).reply(ticket);
+  assert.equal((await refresh).ok, true);
+  if (tab === 'logs') {
+    assert.deepEqual(sessions, []);
+    const logs = studioURL + '/logs?stage=code';
+    assert.deepEqual(reads.map(read => read.url), [logs, studioURL, logs]);
+    reads[2].reply({ content: 'recovered' });
+    reads[0].reply({ content: 'old' });
+    await turn();
+    assert.equal(state.logViewContent, 'recovered');
+  } else {
+    assert.deepEqual(sessions, [['server-studio/same', false]]);
+  }
+});
+
+test('server setup tracks the owner’s parent and rechecks membership before Init', async () => {
+  const { state, reads } = studioApp();
+  const ticket = { ...studioTicket, pipeline: '', kontora: false };
+  const child = { ...ticket, epic_child: true, parent: { id: 'group' } };
+  Object.assign(state, { secondaryTickets: [ticket], dialogFocusManaged: () => true });
+  const opening = state.openInitModal(ticket);
+  reads[0].reply(ticket);
+  await turn();
+  state.queueTicketUpdate(child, { fromEvent: true });
+  reads[1].reply({ ...studioConfig, projects: [{ path: '~/repo', epic_child_pipeline: 'child' }] });
+  await turn();
+  assert.equal(state.initForm.pipeline, 'studio');
+  assert.equal(reads[2]?.url, studioURL);
+  reads[2].reply(child);
+  await opening;
+  assert.equal(state.initForm.pipeline, 'child');
+  state.queueTicketUpdate({ id: 'group', source: 'server-other' }, { fromEvent: true });
+  assert.equal(reads.length, 3);
+  state.applyTicketUpdate({ id: 'group', source: studio.id });
+  assert.equal(reads[3]?.url, studioURL);
+  reads[3].reply(child);
+  await turn();
+  const submitting = state.submitInitTicket();
+  await turn();
+  assert.equal(reads[4]?.url, studioURL);
+  reads[4].reply(ticket);
+  assert.equal((await submitting).outcome, 'obsolete');
+  assert.equal(reads.some(read => read.method === 'POST'), false);
+  assert.equal(state.initForm.pipeline, 'studio');
+});
+
+test('a server card during settings loading invalidates the opening document', async () => {
+  const { state, reads } = studioApp();
+  const opening = state.selectTicket(studioTicket);
+  reads[0].reply(studioTicket);
+  await turn();
+  state.queueTicketUpdate(state.boardEntry(studioTicket), { fromEvent: true });
+  reads[1].reply(studioConfig);
+  await turn();
+  assert.equal(reads[2]?.url, studioURL);
+  reads[2].reply({ ...studioTicket, body: 'New text', notes: [{ id: 'a', text: 'Updated' }] });
+  await opening;
+  assert.equal(state.editForm.body, 'New text');
+  assert.equal(state.selectedTicket.notes[0].text, 'Updated');
+});
+
+for (const mobile of [false, true]) test(`server completion reads history before leaving the terminal: mobile=${mobile}`, async () => {
+  const { state, reads } = studioApp();
+  const ticket = { ...studioTicket, status: 'in_progress', stage: 'test', history: [{ stage: 'code' }] };
+  Object.assign(state, { selectedTicket: ticket, activeTab: 'session', detailTab: 'terminal', isMobile: mobile });
+  const card = { id: ticket.id, source: studio.id, status: 'done' };
+  state.queueTicketUpdate(card, { fromEvent: true });
+  assert.equal(state.outputTab(), 'session');
+  assert.equal(reads[0]?.url, studioURL);
+  state.queueTicketUpdate(card, { fromEvent: true });
+  reads[0].reply(ticket);
+  await turn();
+  assert.equal(reads[1]?.url, studioURL);
+  reads[1].reply({ ...ticket, status: 'done', history: [...ticket.history, { stage: 'test' }] });
+  await turn();
+  assert.equal(state.outputTab(), 'activity');
+  assert.ok(reads[2]?.url.startsWith(studioURL + '/activity?stage=test&run=0'));
+  reads[2].reply({ content: 'Finished' });
+  await turn();
+  assert.equal(state.activity.content, 'Finished');
+});
+
+test('server changes belong to the exact branch and stay unavailable offline', async () => {
+  const { state, reads } = studioApp({ evidence: true });
+  const ticket = state.selectedTicket = { ...studioTicket, branch: 'feat' };
+  const key = state.ticketKey(ticket);
+  state.ticketChangesOwner = state.changesOwner(ticket);
+  state.ticketChanges = { branch: 'feat', commits: [{ sha: 'old' }] };
+  const old = state.fetchChanges(key);
+  reads[0].reply({ branch: 'replaced', files: [{ path: 'old.go' }] });
+  assert.equal(await old, false);
+  assert.equal(state.ticketChanges, null);
+  assert.match(state.ticketChangesError, /Refresh the ticket/);
+  state.ticketSources = [{ ...studio, available: false }];
+  state.reconcileOutput(ticket);
+  assert.equal(await state.fetchChanges(key), false);
+  assert.equal(reads.length, 1);
+  const owner = state.changesOwner(ticket);
+  state.ticketSources = [studio];
+  state.reconcileChanges(owner);
+  assert.equal(reads[1].url, studioURL + '/changes');
+  reads[1].reply({ branch: 'feat', base: 'main', commits: [{ sha: 'studio' }] });
+  await turn();
+  assert.equal(state.ticketMetaBase(), 'main');
+  assert.equal(state.ticketMetaCommit().sha, 'studio');
+});
+
+for (const mobile of [false, true]) test(`server detail uses the owner's settings and edit revision on ${mobile ? 'phone' : 'desktop'}`, async () => {
+  const { state, reads } = studioApp();
+  state.isMobile = mobile;
+  const opening = state.selectTicket(state.secondaryTickets[0]);
+  reads[0].reply({ ...studioTicket, status: 'parked' });
+  await turn();
+  assert.deepEqual(reads.map(r => r.url), [studioURL, '/api/servers/server-studio/config']);
+  reads[1].reply(studioConfig);
+  await opening;
+  assert.equal(state.routeHash(), '#/s/server-studio/t/same');
+  assert.equal(state.editForm.body, 'On Studio');
+  assert.equal(state._editInherited.agent, 'studio-agent');
+  assert.equal(state._editInherited.pipeline, 'studio');
+  assert.equal(state.configCache.default_pipeline, 'local');
+  const settings = Object.setPrototypeOf(state.editSettingsScope(), state);
+  assert.deepEqual(settings.agentPickerAgents('edit').map(agent => agent.name), ['studio-agent']);
+  assert.deepEqual(settings.configCache.pipelines, ['studio']);
+  assert.equal(state.ticketInputRows()[0].id, 'branch');
+  assert.match(state.ticketRunInputBlock(), /Studio/);
+  const file = { type: 'file', id: 'a'.repeat(32) };
+  assert.equal(state.ticketInputFileURL({ saved: file }), studioURL + '/files/' + file.id);
+  assert.equal(state.noteMe(), 'studio-author');
+  assert.equal(state.notifyCanEdit(), false);
+  state.selectedTicket.notify = ['done'];
+  assert.match(state.notifyRailLabel(), /studio-channel/);
+  state.plannotatorInFlight.same = true;
+  assert.equal(state.canSetStage(), true);
+  assert.equal(state.canSetStage({ ...studioTicket, status: 'local' }), false);
+  state.openDeleteModal();
+  assert.equal(state.deleteModal, false);
+  state.editForm.body = 'New description';
+  const saving = state.saveEdit();
+  await turn();
+  assert.equal(reads[2].url, studioURL + '/edit');
+  assert.equal(reads[2].method, 'PUT');
+  assert.deepEqual(JSON.parse(reads[2].body), { description: 'New description', expected_edit_revision: 'studio:v1' });
+  reads[2].reply({ ...studioTicket, body: 'New description', edit_revision: 'studio:v2' });
+  assert.equal(await saving, true);
+  assert.equal(state.selectedTicket.edit_revision, 'studio:v2');
+  assert.equal(state.tickets[0].body, 'Local');
+});
+
+test('loading server settings cannot replace another editor with the same ticket ID', async () => {
+  const { state, reads } = studioApp();
+  state.selectedTicket = { ...studioTicket };
+  const loading = state.startEditing();
+  assert.equal(reads[0].url, '/api/servers/server-studio/config');
+  state.closeDetail(false);
+  state.selectedTicket = state.tickets[0];
+  await state.startEditing();
+  state.editForm.body = 'Local draft';
+  reads[0].reply(studioConfig);
+  await loading;
+  assert.equal(state.editForm.body, 'Local draft');
+  assert.equal(state._editInherited.pipeline, 'local');
+  assert.equal(state.configCache.default_pipeline, 'local');
+});
+
+for (const source of [undefined, 'primary', 'server-linux']) test(`server reads and edits reject a namesake from ${source || 'an omitted source'}`, async () => {
+  const { state, reads } = studioApp();
+  state._ownerConfigs[studio.id] = studioConfig;
+  const wrong = { ...studioTicket, source, body: 'Wrong', edit_revision: 'wrong:v2' };
+  const lookup = state.ticketRead(signal => state.readExactTicket(studioTicket, signal));
+  reads[0].reply(wrong);
+  await assert.rejects(lookup, /different ticket/);
+  state.selectedTicket = { ...studioTicket };
+  await state.startEditing();
+  state.editForm.body = 'My draft';
+  const saving = state.saveEdit();
+  await turn();
+  reads[1].reply(wrong);
+  assert.equal(await saving, false);
+  assert.equal(await state.flushEditSave(), false);
+  assert.equal(state.selectedTicket.body, 'On Studio');
+  const checking = state.reviewEditorDraft();
+  assert.deepEqual(reads.map(r => [r.method || 'GET', r.url]), [['GET', studioURL], ['PUT', studioURL + '/edit'], ['GET', studioURL]]);
+  reads[2].reply(studioTicket);
+  await checking;
+  assert.equal(state.editorReview.rows[0].draft, 'My draft');
+  assert.equal(state.tickets[0].body, 'Local');
+});
+
+test('a server going offline blocks the next queued edit until the operator checks the draft', async () => {
+  const { state, reads } = studioApp();
+  state._ownerConfigs[studio.id] = studioConfig;
+  state.selectedTicket = { ...studioTicket };
+  await state.startEditing();
+  state.editForm.body = 'First';
+  const first = state.saveEdit();
+  await turn();
+  state.editForm.body = 'Second';
+  const next = state.saveEdit();
+  state.ticketSources = [{ ...studio, available: false }];
+  reads[0].reply({ ...studioTicket, body: 'First', edit_revision: 'studio:v2' });
+  assert.equal(await first, true);
+  await turn();
+  assert.equal(reads.length, 1);
+  assert.equal(await next, false);
+  state.ticketSources = [studio];
+  assert.equal(await state.flushEditSave(), false);
+  assert.equal(state.editForm.body, 'Second');
+  assert.match(state.editorFailure(), /Studio/);
+});
+
+test('a draft flushed offline stays unsent when the server reconnects', async () => {
+  const { state, reads } = studioApp();
+  state._ownerConfigs[studio.id] = studioConfig;
+  state.selectedTicket = { ...studioTicket };
+  await state.startEditing();
+  state.editForm.body = 'Offline draft';
+  state.ticketSources = [{ ...studio, available: false }];
+  const saving = state.flushEditSave();
+  state.ticketSources = [studio];
+  await turn();
+  assert.equal(reads.length, 0);
+  assert.equal(await saving, false);
+  assert.equal(await state.flushEditSave(), false);
+  assert.equal(state.editForm.body, 'Offline draft');
+  assert.match(state.editorFailure(), /Studio/);
+});
+
+test('a server note rejects a local acknowledgement and sends reactions to the owner', async () => {
+  const { state, reads } = studioApp();
+  state.selectedTicket = { ...studioTicket };
+  state.noteDraft = 'Studio note';
+  const adding = state.submitNote();
+  assert.equal(reads[0].url, studioURL + '/note');
+  reads[0].reply(state.tickets[0]);
+  await adding;
+  assert.equal(state.noteDraft, 'Studio note');
+  assert.equal(state.selectedTicket.body, 'On Studio');
+  const reacting = state.toggleReaction({ id: 'note' }, '👍');
+  assert.equal(reads[1].url, studioURL + '/notes/note/reactions');
+  reads[1].reply(studioTicket);
+  await reacting;
+  assert.equal(state.tickets[0].body, 'Local');
+});
+
+test('server relationships stay on the owner and do not open folders from that machine', async () => {
+  const { state } = studioApp();
+  const parent = { id: 'parent', source: 'primary', status: 'open' };
+  state.selectedTicket = { ...studioTicket, parent };
+  const routes = [];
+  state.navigateDestination = route => routes.push(route);
+  assert.equal(state._proseTicketById(parent.id, state.selectedTicket).source, studio.id);
+  await state.openTicketRef(parent);
+  await state.openTicketRef({ ...parent, source: 'other-folder' });
+  assert.deepEqual(routes, [{ view: 'board', ticketId: 'parent', source: studio.id }]);
+});
+
+test('a late server schedule does not update the local namesake or its schedule editor', async () => {
+  const { state } = studioApp();
+  state.selectedTicket = { ...studioTicket };
+  let finish;
+  state.dispatchLifecycle = key => {
+    assert.equal(key, 'server-studio/same');
+    return new Promise(resolve => { finish = resolve; });
+  };
+  const clearing = state.clearTicketSchedule();
+  state.selectedTicket = { ...state.tickets[0], kontora: true };
+  state.openScheduleEditor();
+  assert.equal(state.scheduleSubmitting, false);
+  state._applyScheduled({ ...studioTicket, status: 'todo' });
+  finish({ outcome: 'success' });
+  await clearing;
+  assert.equal(state.scheduleEditing, true);
+  assert.equal(state.tickets[0].status, 'open');
+  assert.equal(state.secondaryTickets[0].status, 'todo');
 });
 
 test('a scoped edit sends only the changed field and accepts the exact source acknowledgement', async () => {

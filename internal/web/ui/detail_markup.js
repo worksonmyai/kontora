@@ -167,13 +167,13 @@ export function kontoraDetailMarkup() {
     ticketMetaBase() {
       const t = this.selectedTicket;
       if (!t?.branch) return '';
-      return (!this.isSecondary(t) && this.ticketChanges?.base) || t.base_branch || '';
+      return (!this.isFolder(t) && this.ticketChanges?.base) || t.base_branch || '';
     },
 
     // The newest commit on the branch, for the header. The daemon lists
     // commits newest first.
     ticketMetaCommit() {
-      const commits = (!this.isSecondary(this.selectedTicket) && this.ticketChanges?.commits) || [];
+      const commits = (!this.isFolder(this.selectedTicket) && this.ticketChanges?.commits) || [];
       if (!commits.length) return null;
       return { sha: commits[0].sha, subject: commits[0].subject || '', more: commits.length - 1 };
     },
@@ -202,7 +202,7 @@ export function kontoraDetailMarkup() {
           verdict: (h.verdict || '').replace(/_/g, ' '),
         };
       });
-      const live = secondary ? null : this.runningRun();
+      const live = this.isFolder(t) || this.serverOffline(t) ? null : this.runningRun();
       if (live) {
         const graph = t.graph_execution;
         rows.push({
@@ -271,7 +271,6 @@ export function kontoraDetailMarkup() {
     pickRailRun(row) {
       const t = this.selectedTicket;
       if (!t || !row) return;
-      const secondary = this.isSecondary(t);
       if (row.live) {
         if (this.hasLiveTerminal(t)) this.switchTab('session');
         else this.openActivity(row.stage, row.run);
@@ -284,7 +283,7 @@ export function kontoraDetailMarkup() {
         return;
       }
       const toLog = this.activeTab === 'activity' || this.activeTab === 'session' || !this.showSummaryTab();
-      if (toLog && !secondary) this.openActivity(row.stage, row.run);
+      if (toLog && !this.isFolder(t) && !this.serverOffline(t)) this.openActivity(row.stage, row.run);
       else if (this.activeTab !== 'summary' && this.showSummaryTab()) this.switchTab('summary');
     },
 

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/stats"
 	"github.com/worksonmyai/kontora/internal/ticket"
@@ -46,6 +47,7 @@ type statsResult struct {
 // stats.Run.Run counts stage attempts alone.
 type statsTicket struct {
 	ticket stats.Ticket
+	fields map[string]ticket.PluginFieldNamespace
 	// paths has one entry per projected run. An unsafe stage has an empty path.
 	paths []string
 }
@@ -60,25 +62,42 @@ func newStatsCache() *statsCache {
 // GetStats aggregates every tracked ticket, archived ones included, over the
 // requested window.
 func (d *Daemon) GetStats(q web.StatsQuery) (web.StatsInfo, error) {
-	return d.statsAt(q, time.Now()), nil
+	return d.statsAt(q, time.Now())
 }
 
-func (d *Daemon) statsAt(q web.StatsQuery, now time.Time) web.StatsInfo {
+func (d *Daemon) statsAt(q web.StatsQuery, now time.Time) (web.StatsInfo, error) {
 	cfg := d.config()
-	key := fmt.Sprintf("%d\x00%d\x00%s\x00%s", d.configRevision(cfg), q.Days, q.Project, q.Pipeline)
-	return d.stats.result(key, now, func() web.StatsInfo {
-		return d.computeStats(cfg, q, now)
-	})
-}
-
-func (d *Daemon) computeStats(cfg *config.Config, q web.StatsQuery, now time.Time) web.StatsInfo {
 	opts := stats.Options{
 		Now:      now,
 		Days:     q.Days,
 		Project:  q.Project,
 		Pipeline: q.Pipeline,
+		Field:    q.Field,
 	}
-	snapshot, live := d.statsSnapshot(cfg, now)
+	key := fmt.Sprintf("%d:%d:%q:%q", d.configRevision(cfg), q.Days, q.Project, q.Pipeline)
+	if q.Field != "" {
+		schema := cfg.TicketFields[q.Field]
+		switch {
+		case schema.Type == "bool":
+			opts.Values = []any{false, true}
+		case schema.Type == "string" && len(schema.Enum) != 0:
+			for _, v := range schema.Enum {
+				opts.Values = append(opts.Values, v)
+			}
+		default:
+			return web.StatsInfo{}, fmt.Errorf("%w: select a declared enum or boolean ticket field", web.ErrInvalidConfig)
+		}
+		// Publication advances boardVersion even on a field-only edit. Keep
+		// ordinary Stats queries on their original time-based cache policy.
+		key += fmt.Sprintf(":%q:%s:%d", q.Field, cfg.TicketFields.Revision(), d.pluginViews.boardVersion.Load())
+	}
+	return d.stats.result(key, now, func() web.StatsInfo {
+		return d.computeStats(cfg, opts)
+	}), nil
+}
+
+func (d *Daemon) computeStats(cfg *config.Config, opts stats.Options) web.StatsInfo {
+	snapshot, live := d.statsSnapshot(cfg, opts)
 	d.stats.fillUsage(snapshot, opts)
 
 	tickets := make([]stats.Ticket, len(snapshot))
@@ -96,8 +115,12 @@ func (d *Daemon) computeStats(cfg *config.Config, q web.StatsQuery, now time.Tim
 //
 // Unlike ListTickets this keeps every status. Archived tickets are the bulk of
 // any long window, and dropping them would report a fraction of the throughput.
-func (d *Daemon) statsSnapshot(cfg *config.Config, now time.Time) ([]statsTicket, stats.Live) {
-	out, live := d.statsTicketsLocked(cfg, now)
+func (d *Daemon) statsSnapshot(cfg *config.Config, opts stats.Options) ([]statsTicket, stats.Live) {
+	out, live := d.statsTicketsLocked(cfg, opts)
+	var catalog pluginwire.TicketFieldCatalog
+	if opts.Field != "" {
+		catalog = pluginwire.TicketFieldCatalog{opts.Field: cfg.TicketFields[opts.Field]}
+	}
 
 	// ProjectFor normalises every configured repo path on each call, so it runs
 	// outside d.mu and once per distinct ticket path. That lock is the one the
@@ -111,11 +134,16 @@ func (d *Daemon) statsSnapshot(cfg *config.Config, now time.Time) ([]statsTicket
 			projects[path] = name
 		}
 		out[i].ticket.Project = name
+		if len(out[i].fields) != 0 && stats.Selected(out[i].ticket, opts) {
+			values, _ := pluginwire.ProjectTicketFields(catalog, out[i].fields)
+			out[i].ticket.FieldValue = values[opts.Field]
+		}
 	}
 	return out, live
 }
 
-func (d *Daemon) statsTicketsLocked(cfg *config.Config, now time.Time) ([]statsTicket, stats.Live) {
+func (d *Daemon) statsTicketsLocked(cfg *config.Config, opts stats.Options) ([]statsTicket, stats.Live) {
+	start := stats.CurrentStart(opts)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -125,7 +153,7 @@ func (d *Daemon) statsTicketsLocked(cfg *config.Config, now time.Time) ([]statsT
 		Queued:  len(d.queue),
 	}
 	for _, item := range d.queue {
-		if wait := now.Sub(item.enqueuedAt).Milliseconds(); wait > live.OldestWaitMS {
+		if wait := opts.Now.Sub(item.enqueuedAt).Milliseconds(); wait > live.OldestWaitMS {
 			live.OldestWaitMS = wait
 		}
 	}
@@ -144,6 +172,16 @@ func (d *Daemon) statsTicketsLocked(cfg *config.Config, now time.Time) ([]statsT
 				StartedAt:   cloneTime(t.StartedAt),
 				CompletedAt: cloneTime(t.CompletedAt),
 			},
+		}
+		if opts.Field != "" && t.CompletedAt != nil && !t.CompletedAt.Before(start) &&
+			(t.Status == ticket.StatusDone || t.Status == ticket.StatusArchived) {
+			// Archived tickets have no board record. Detach their scalars
+			// while the same lock still protects the completion timestamps.
+			if record := d.ticketIndexes.nonarchived[t.ID].record; record != nil {
+				st.fields = record.fields
+			} else {
+				st.fields, _ = t.PluginFields()
+			}
 		}
 		st.ticket.History, st.paths = statsHistory(cfg, logsDir, t, time.Time{})
 		out = append(out, st)

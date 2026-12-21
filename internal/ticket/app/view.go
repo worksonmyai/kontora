@@ -406,7 +406,10 @@ func buildGraphExecution(t *ticket.Ticket, detail bool, node config.WorkflowNode
 		v.WaitHistory = s.WaitHistory
 		v.Transitions = s.Transitions
 		v.Overrides = s.Overrides
-		v.PreviousExecutions = s.PreviousExecutions
+		v.PreviousExecutions = slices.Clone(s.PreviousExecutions)
+		for i := range v.PreviousExecutions {
+			v.PreviousExecutions[i].TicketFields = nil
+		}
 	}
 	return v
 }

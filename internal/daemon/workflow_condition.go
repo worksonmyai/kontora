@@ -32,6 +32,7 @@ type workflowConditionJournal struct {
 	EvaluationID  string                         `json:"evaluation_id"`
 	Revision      uint64                         `json:"revision"`
 	Fingerprint   string                         `json:"fingerprint"`
+	FieldsDigest  string                         `json:"fields_digest,omitempty"`
 	Path          string                         `json:"path"`
 	RepoPath      string                         `json:"repo_path"`
 	Branch        string                         `json:"branch"`
@@ -121,7 +122,8 @@ func (d *Daemon) runGraphCondition(root, task context.Context, cfg *config.Confi
 	}
 	j := &workflowConditionJournal{TicketID: t.ID, ExecutionID: t.GraphState.ExecutionID, NodeID: node.ID,
 		EvaluationID: id, Revision: t.GraphState.Revision, Fingerprint: t.GraphState.DefinitionFingerprint,
-		Path: path, RepoPath: t.Path, Branch: t.Branch, Worktree: wtPath, Instance: d.instanceName, LogPath: logPath, Phase: "launched"}
+		FieldsDigest: workflowFieldsDigest(t.GraphState),
+		Path:         path, RepoPath: t.Path, Branch: t.Branch, Worktree: wtPath, Instance: d.instanceName, LogPath: logPath, Phase: "launched"}
 	env := d.workflowConditionEnv(cfg, t, node.ID, repoPath, wtPath)
 	if err := d.recordConditionLaunch(task, cfg, t, j); err != nil {
 		if !errors.Is(err, errExecutionChanged) && !errors.Is(err, app.ErrNotFound) {
@@ -220,6 +222,12 @@ func (d *Daemon) recordConditionLaunch(ctx context.Context, cfg *config.Config, 
 }
 
 func (d *Daemon) commitWorkflowCondition(t *ticket.Ticket, graph *config.WorkflowGraph, j *workflowConditionJournal) error {
+	if err := config.ValidateWorkflowFields(d.config().Pipelines[t.Pipeline].Graph, t.GraphState); err != nil {
+		if setErr := t.SetField("status", string(ticket.StatusPaused)); setErr != nil {
+			return setErr
+		}
+		return t.SetField("last_error", err.Error())
+	}
 	after := pipeline.ResolveGraphCondition(graph, t.Stage, t.GraphState, *j.Result)
 	if after.Rejected {
 		after.Reason = fmt.Sprintf("%s (%s)", after.Reason, conditionLogDescription(j))
@@ -273,6 +281,7 @@ func conditionRecoveryReason(j *workflowConditionJournal) string {
 func (j *workflowConditionJournal) matches(t *ticket.Ticket, path string) bool {
 	s := t.GraphState
 	return s != nil && s.ExecutionID == j.ExecutionID && s.Revision == j.Revision && t.Stage == j.NodeID &&
+		workflowFieldsDigest(s) == j.FieldsDigest &&
 		t.InvocationID == "" && sameJournalTicketPath(j.Path, path) && t.Path == j.RepoPath && t.Branch == j.Branch
 }
 
@@ -283,6 +292,9 @@ func (d *Daemon) requireConditionRecoveryLocked(cfg *config.Config, t *ticket.Ti
 	}
 	d.reserveRecoveredExecutionLocked(t)
 	if j.matches(t, path) {
+		if err := config.ValidateWorkflowFields(cfg.Pipelines[t.Pipeline].Graph, t.GraphState); err != nil {
+			return d.pauseConditionRecoveryLocked(t, path, err.Error())
+		}
 		return d.pauseConditionRecoveryLocked(t, path, conditionRecoveryReason(j))
 	}
 	return nil
@@ -353,7 +365,7 @@ func (d *Daemon) recoverStoppedConditionLocked(cfg *config.Config, t *ticket.Tic
 	committed := s != nil && s.ExecutionID == j.ExecutionID && (s.Revision > j.Revision ||
 		slices.ContainsFunc(s.Transitions, func(e ticket.GraphTransition) bool { return e.EvaluationID == j.EvaluationID }))
 	if j.matches(t, path) && t.IsRunning() && !committed {
-		if !commandCursor {
+		if !commandCursor || config.ValidateWorkflowFields(graph, s) != nil {
 			return d.requireConditionRecoveryLocked(cfg, t, path, j)
 		}
 		fingerprint, err := workflowFingerprint(cfg, t, graph)
@@ -399,7 +411,8 @@ func (d *Daemon) recoverLaunchedConditionLocked(cfg *config.Config, t *ticket.Ti
 	}
 	matches := j.matches(t, path)
 	if matches && t.IsRunning() {
-		if commandCursor {
+		fieldErr := config.ValidateWorkflowFields(graph, t.GraphState)
+		if commandCursor && fieldErr == nil {
 			fingerprint, err := workflowFingerprint(cfg, t, graph)
 			if err == nil && fingerprint == j.Fingerprint && fingerprint == t.GraphState.DefinitionFingerprint {
 				d.resumeRecoveredConditionLocked(cfg, t, path)
@@ -408,7 +421,11 @@ func (d *Daemon) recoverLaunchedConditionLocked(cfg *config.Config, t *ticket.Ti
 		}
 		next := t.Clone()
 		_ = next.SetField("status", string(ticket.StatusPaused))
-		_ = next.SetField("last_error", fmt.Sprintf("condition %s stopped after the workflow definition changed; restore the definition before retrying or use workflow-restart", j.NodeID))
+		reason := fmt.Sprintf("condition %s stopped after the workflow definition changed; restore the definition before retrying or use workflow-restart", j.NodeID)
+		if fieldErr != nil {
+			reason = fieldErr.Error()
+		}
+		_ = next.SetField("last_error", reason)
 		if !d.saveConditionRecoveryLocked(t, next, path) {
 			return nil
 		}

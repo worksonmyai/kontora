@@ -431,6 +431,9 @@ func TestArchiveTicketAndRestoreTicket(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := newMemRepo()
 			repo.add("tst-001", "---\nid: tst-001\nkontora: true\n"+tc.frontmatter+"---\n# Title\n\nBody paragraph.\n")
+			original := repo.tickets["tst-001"].Ticket
+			require.NoError(t, original.PatchPluginFields("disabled", "stored", 3, map[string]any{"flag": false}, nil))
+			fieldRev := original.PluginFieldRevision()
 			rt := &spyRuntime{}
 			cfg := testCfg()
 			cfg.Statuses = tc.customStatuses
@@ -460,6 +463,7 @@ func TestArchiveTicketAndRestoreTicket(t *testing.T) {
 			rendered, err := got.Marshal()
 			require.NoError(t, err)
 			assert.Contains(t, string(rendered), "Body paragraph.")
+			assert.Equal(t, fieldRev, got.PluginFieldRevision())
 
 			if tc.restore {
 				// The four fields are removed, not blanked: a leftover

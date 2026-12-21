@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"gopkg.in/yaml.v3"
 )
 
@@ -26,6 +27,8 @@ pipelines:
       - {from: {node: package, port: uploaded}, to: finish}
       - {from: {node: package, port: review}, to: inspect}
 `
+
+func (workflowActionCatalog) TicketFields() pluginwire.TicketFieldCatalog { return nil }
 
 type workflowActionCatalog struct {
 	Catalog

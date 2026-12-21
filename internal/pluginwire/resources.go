@@ -116,10 +116,21 @@ func (d ResourceDefinition) decodeRequest(input json.RawMessage) (any, error) {
 		}
 		return nil, err
 	}
+	if patch, ok := request.(*PatchTicketFieldsRequest); ok {
+		if err := patch.validate(); err != nil {
+			return nil, err
+		}
+	}
 	return request, nil
 }
 
 func (d ResourceDefinition) ValidateRequest(input json.RawMessage) error {
+	return d.ValidateReadOptions(input, nil)
+}
+
+// ValidateReadOptions lets the parent worker check dynamic read permissions
+// against the package's effective grants, including for offline hosts.
+func (d ResourceDefinition) ValidateReadOptions(input json.RawMessage, allowed map[string]bool) error {
 	request, err := d.decodeRequest(input)
 	if err != nil {
 		return err
@@ -128,14 +139,31 @@ func (d ResourceDefinition) ValidateRequest(input json.RawMessage) error {
 	if err := jsonv2.Unmarshal(input, &fields); err != nil {
 		return err
 	}
-	for field := range d.Request.Fields() {
+	for _, field := range reflect.VisibleFields(d.Request) {
 		name, options, _ := strings.Cut(field.Tag.Get("json"), ",")
+		if name == "" { // Embedded request; its promoted fields are checked below.
+			continue
+		}
 		value, present := fields[name]
 		if !present && options == "" {
 			return fmt.Errorf("missing field %q", name)
 		}
 		if present && value.Kind() == 'n' {
 			return fmt.Errorf("%s cannot be null", name)
+		}
+	}
+	if allowed != nil {
+		var keys []string
+		switch r := request.(type) {
+		case *GetTicketRequest:
+			keys = r.Fields
+		case *QueryTicketsRequest:
+			keys = r.Keys()
+		}
+		for _, key := range keys {
+			if !allowed["tickets.fields.read:"+key] {
+				return &ResourceError{Code: "denied", Message: "ticket field permission denied"}
+			}
 		}
 	}
 	if r, ok := request.(*RunRequest); ok {
@@ -202,6 +230,16 @@ fields:
 }
 
 func (d ResourceDefinition) Granted(allowed map[string]bool) bool {
+	if d.Name == "tickets.patch_fields" {
+		// The worker can reject callers with no field access up front. The
+		// daemon checks ownership and every exact key in the actual patch.
+		for grant, enabled := range allowed {
+			if enabled && strings.HasPrefix(grant, "tickets.fields.write:") && ValidPermission(grant) {
+				return allowed[d.Grant]
+			}
+		}
+		return false
+	}
 	return d.Grant != "" && (allowed[d.Grant] || d.NarrowGrant != "" && allowed[d.NarrowGrant])
 }
 
@@ -231,6 +269,7 @@ var resourceDefinitions = []ResourceDefinition{
 	read[QueryTicketsRequest, TicketPage]("tickets.query", "tickets.read"),
 	write[CreateTicketRequest, TicketChange]("tickets.create", "tickets.write", ""),
 	write[UpdateTicketRequest, TicketChange]("tickets.update", "tickets.write", "tickets.edit"),
+	write[PatchTicketFieldsRequest, TicketChange]("tickets.patch_fields", "tickets.write", ""),
 	write[RelationRequest, TicketChange]("tickets.depend", "tickets.write", "tickets.relations"),
 	write[RelationRequest, TicketChange]("tickets.undepend", "tickets.write", "tickets.relations"),
 	write[RelationRequest, TicketChange]("tickets.link", "tickets.write", "tickets.relations"),

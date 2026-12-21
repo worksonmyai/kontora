@@ -552,6 +552,9 @@ func (c *Client) ConfigContext(ctx context.Context) (web.ConfigInfo, error) {
 
 // CreateTicket creates a ticket on the daemon host.
 func (c *Client) CreateTicket(req web.CreateTicketRequest) (web.TicketInfo, error) {
+	if len(req.Fields) != 0 || req.SchemaRevision != "" {
+		return c.CreateTicketWithFields(context.Background(), req)
+	}
 	var info web.TicketInfo
 	if err := c.doJSON(http.MethodPost, "/api/tickets", req, &info); err != nil {
 		return web.TicketInfo{}, err
@@ -581,6 +584,10 @@ func templateError(err error) error {
 func (c *Client) PreviewTemplateTicket(req web.TemplateTicketRequest) (web.TemplateTicketPreview, error) {
 	req.PreviewToken = ""
 	var preview web.TemplateTicketPreview
+	if len(req.Fields) != 0 || req.SchemaRevision != "" {
+		err := c.scopedTicketJSON(http.MethodPost, "/api/templates/preview/with-fields", req, &preview)
+		return preview, templateError(err)
+	}
 	err := c.doJSON(http.MethodPost, "/api/templates/preview", req, &preview)
 	return preview, templateError(err)
 }
@@ -589,6 +596,10 @@ func (c *Client) PreviewTemplateTicket(req web.TemplateTicketRequest) (web.Templ
 // refuses a token that no longer matches.
 func (c *Client) CreateTemplateTicket(req web.TemplateTicketRequest) (web.TicketInfo, error) {
 	var info web.TicketInfo
+	if len(req.Fields) != 0 || req.SchemaRevision != "" {
+		err := c.scopedTicketJSON(http.MethodPost, "/api/templates/create/with-fields", req, &info)
+		return info, templateError(err)
+	}
 	err := c.doJSON(http.MethodPost, "/api/templates/create", req, &info)
 	return info, templateError(err)
 }

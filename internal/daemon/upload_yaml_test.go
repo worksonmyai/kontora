@@ -230,6 +230,23 @@ copy: *values
 	assert.Empty(t, d.queuedIDs())
 }
 
+func TestUploadPreservesPluginFieldsWithoutDeclaration(t *testing.T) {
+	h := newHarness(t)
+	d := h.newDaemon(h.cfg)
+	input, err := ticket.ParseBytes([]byte("---\nid: imported\nstatus: todo\npriority: 2\n---\n# Imported\n"))
+	require.NoError(t, err)
+	require.NoError(t, input.PatchPluginFields("disabled", "stored", 3, map[string]any{"priority": "urgent", "enabled": false}, nil))
+	data, err := input.Marshal()
+	require.NoError(t, err)
+	info, err := d.UploadTicket(data)
+	require.NoError(t, err)
+	got := h.readTask(info.ID + ".md")
+	assert.Equal(t, input.PluginFieldRevision(), got.PluginFieldRevision())
+	saved, err := got.Marshal()
+	require.NoError(t, err)
+	assert.Contains(t, string(saved), "priority: 2")
+}
+
 func TestUploadAndTransferDropSupervisorApproval(t *testing.T) {
 	const input = `---
 id: tst-epic

@@ -127,6 +127,11 @@ func (s *Sequence) Begin(step Step) error {
 	if err != nil {
 		return err
 	}
+	for i, call := range expect {
+		if err := call.validateFieldGrants(s.Grants); err != nil {
+			return fmt.Errorf("fixture expectation %d: %w", i+1, err)
+		}
+	}
 	switch step.Method {
 	case "tool":
 		if len(expect) != 0 {

@@ -55,6 +55,16 @@ func pluginTicketInfo(t web.TicketInfo) pluginwire.TicketInfo {
 	return row
 }
 
+// Only get and query can opt into fields. Their snapshots already contain
+// just the selected keys, never all the values consulted by the filter.
+func pluginTicketRead(t web.TicketInfo, selected bool) pluginwire.TicketInfo {
+	row := pluginTicketInfo(t)
+	if selected && t.Source == "primary" {
+		row.Fields, row.FieldRevision, row.SchemaRevision = t.Fields, t.FieldRevision, t.SchemaRevision
+	}
+	return row
+}
+
 func pluginTicketRefs(refs []web.TicketRef) []pluginwire.TicketRef {
 	rows := make([]pluginwire.TicketRef, len(refs))
 	for i, ref := range refs {

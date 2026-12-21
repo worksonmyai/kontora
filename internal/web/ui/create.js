@@ -9,6 +9,8 @@ export function newCreateForm() {
     title: '', path: '', pipeline: '', pipelineChoice: 'inherit', agent: '', status: 'open', body: '', branch: '', base_branch: '', scheduled_at: '', scheduleMode: 'now', kind: '', parent: '',
     templateID: '', openedFromLink: '', descriptionMode: 'write', pr: newPRField(), gitBranch: newBranchField(), textInputs: Object.create(null),
     files: Object.create(null), refs: Object.create(null),
+    // Presence in this draft, not truthiness, opts a public field into creation.
+    ticketFields: Object.create(null), ticketFieldRevision: '',
     // Optional inputs the user revealed with Add, by input key.
     revealed: Object.create(null),
     // The template default each untouched field shows, by input key.
@@ -819,6 +821,60 @@ export function kontoraCreate() {
       return { path: path || '', branch: pr.head || '', base_branch: pr.base || '' };
     },
 
+    createTicketFieldChoices() {
+      if (this.createSource !== 'primary' || this.createForm.followUp) return [];
+      return this.ticketFieldEntries().map(([key]) => key).filter(key => !(key in this.createForm.ticketFields));
+    },
+
+    createTicketFieldRows() {
+      return Object.keys(this.createForm.ticketFields).map(key => [key, this.configCache?.ticket_fields?.[key]]);
+    },
+
+    createTicketFieldsStale() {
+      const f = this.createForm;
+      return Object.keys(f.ticketFields).length > 0 && f.ticketFieldRevision !== this.configCache?.ticket_field_revision;
+    },
+
+    createUseCurrentFields() {
+      this.createForm.ticketFieldRevision = this.configCache?.ticket_field_revision;
+      this.createError = null;
+    },
+
+    createToggleTicketField(key, add) {
+      if (this.createSubmitting) return;
+      const fields = this.createForm.ticketFields;
+      if (add) {
+        if (!Object.keys(fields).length) this.createUseCurrentFields();
+        fields[key] = '';
+        this.createFocusWhenShown(() => document.getElementById('new-field-' + key), { scroll: true });
+      } else {
+        delete fields[key];
+        this.createFocus('#new-ticket-fields .nt-add button');
+      }
+      this.createError = null;
+    },
+
+    // Only the primary, direct routes can bind values to a schema. Keep the
+    // original text available for review if a reload changes that schema.
+    createTicketFieldPatch() {
+      const f = this.createForm;
+      const entries = Object.entries(f.ticketFields || {});
+      if (!entries.length) return {};
+      if (this.createSource !== 'primary' || f.followUp || !f.ticketFieldRevision || this.createTicketFieldsStale()) {
+        return { issue: 'Review the changed ticket fields before creating.' };
+      }
+      const fields = Object.create(null);
+      for (const [key, raw] of entries) {
+        if (!this.configCache.ticket_fields?.[key]) return { issue: `Remove the unavailable field ${key}.` };
+        try {
+          fields[key] = this.ticketFieldValue(key, raw);
+        } catch (error) {
+          return { issue: error.message };
+        }
+      }
+      return { fields, schema_revision: f.ticketFieldRevision };
+    },
+
     createInputIssue() {
       const f = this.createForm;
       for (const input of this.createInputs()) {
@@ -853,7 +909,7 @@ export function kontoraCreate() {
           return (input.type === 'choice' || input.type === 'boolean' ? 'Choose a value for ' : 'Enter a value for ') + input.label;
         }
       }
-      return '';
+      return this.createTicketFieldPatch().issue || '';
     },
 
     createInputsPayload() {
@@ -893,7 +949,7 @@ export function kontoraCreate() {
         if (Object.keys(inputs).length) request.inputs = inputs;
         return request;
       }
-      const request = { template: template.id };
+      const request = { template: template.id, ...this.createTicketFieldPatch() };
       const path = this.createRepoFields().path?.trim();
       if (this.createTemplateNeedsPath() && path) request.path = path;
       request.status = this.createEffectiveStatus();
@@ -947,7 +1003,8 @@ export function kontoraCreate() {
       let res, data;
       try {
         if (!mine() || this.createMachineIssue()) return;
-        res = await fetch(this.createAPI() + (request.source ? '/follow-ups/preview' : '/templates/preview'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request) });
+        const route = request.source ? '/follow-ups/preview' : '/templates/preview';
+        res = await fetch(this.createAPI() + route + (request.fields ? '/with-fields' : ''), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request) });
         data = await res.json?.().catch(() => null);
       } catch (e) {
         if (mine()) this.createServerPreview = { key, status: 'error', data: null, error: 'Could not reach the daemon for a preview: ' + e.message };
@@ -961,6 +1018,13 @@ export function kontoraCreate() {
           return;
         }
         this.createServerPreview = { key, status: 'error', data: null, error: data?.error || 'The daemon could not preview this ticket.' };
+        if (request.fields && res.status === 409) await this.refreshConfigCache();
+        return;
+      }
+      if (request.fields && (data?.schema_revision !== request.schema_revision ||
+          Object.keys(data.fields || {}).length !== Object.keys(request.fields).length ||
+          Object.entries(request.fields).some(([name, value]) => data.fields[name] !== value))) {
+        this.createServerPreview = { key, status: 'error', data: null, error: 'The preview does not match your ticket fields.' };
         return;
       }
       if (!this._createPreviewMatches(data)) {
@@ -1328,6 +1392,11 @@ export function kontoraCreate() {
         }
         lines.push('  # key: assigned on save', `links: [${previewScalar(f.followUp.source)}]`);
       }
+      // The daemon supplies the storage marker and instance identities.
+      const patch = this.createTicketFieldPatch();
+      for (const [key, value] of Object.entries(patch.fields || {})) {
+        lines.push(`# plugin_fields ${key}: ${typeof value === 'string' ? previewScalar(value) : value}`);
+      }
       const inputs = Object.entries(this.createInputsPayload());
       if (inputs.length) {
         lines.push('inputs:');
@@ -1418,7 +1487,7 @@ export function kontoraCreate() {
         }
         const f = this.createForm;
         const { path, branch, base_branch } = this.createRepoFields();
-        const body = { title: f.title, path, status: this.createEffectiveStatus() };
+        const body = { title: f.title, path, status: this.createEffectiveStatus(), ...this.createTicketFieldPatch() };
         if (f.parent) body.parent = f.parent;
         if (branch) body.branch = branch;
         if (base_branch) body.base_branch = base_branch;
@@ -1481,7 +1550,11 @@ export function kontoraCreate() {
     async _submitCreate(body, current, path) {
       if (!current() || this.createMachineIssue()) return false;
       const source = this.createSource;
-      const res = await fetch(path, {
+      if (body.fields && body.schema_revision !== this.configCache?.ticket_field_revision) {
+        this.createError = 'Ticket fields changed. Review them before submitting again.';
+        return false;
+      }
+      const res = await fetch(path + (body.fields ? '/with-fields' : ''), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
@@ -1502,6 +1575,10 @@ export function kontoraCreate() {
       }
       if (!res.ok) {
         if (this._applyCreateLookupFailure(data)) return false;
+        if (body.fields && res.status === 409) {
+          await this.refreshConfigCache();
+          if (!current()) return false;
+        }
         if (body.preview_token && res.status === 409) {
           // The board, config or target changed. Show the new preview; the
           // next submit confirms it.

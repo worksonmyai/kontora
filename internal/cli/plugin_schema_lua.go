@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -100,11 +101,14 @@ func (defs pluginDefs) hostCalls() map[string]pluginCall {
 		if source := defs[op.Request.Name()].Properties["source"]; op.Mutation && source != nil {
 			source.Enum = []string{"primary"}
 		}
-		// These two Lua calls predate the options table used by the worker.
 		arg := "options: " + request.luaType()
 		switch op.Name {
+		case "tickets.query":
+			// The wire request embeds the shared field query inline.
+			defs.wire(reflect.TypeFor[pluginwire.TicketFieldQuery]())
+			maps.Copy(defs[op.Request.Name()].Properties, defs["TicketFieldQuery"].Properties)
 		case "tickets.get":
-			arg = "id: string"
+			arg = "id: string|" + request.luaType()
 		case "tickets.list":
 			arg = "options?: " + request.luaType()
 		}

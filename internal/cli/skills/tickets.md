@@ -66,6 +66,25 @@ must match the saved input and project. Edit the input to change the pull reques
 Any field not listed here is preserved through a round trip. The daemon does
 not remove or overwrite fields it does not recognise.
 
+## Plugin ticket fields
+
+Use `kontora view --fields --json ID` on the owning daemon's primary board.
+An API 2 field such as `triage/priority` is public ticket metadata, not a
+secret or a scheduling instruction. It never adopts a top-level `priority`.
+The versioned `plugin_fields` block in Markdown stores each instance's schema
+identity, version and values. Offline edits preserve it. Disabling a package
+hides the values until the same instance has a compatible declaration again.
+
+Set values before pickup with `kontora new --field triage/priority=urgent` and
+a title. For an editable ticket use a separate `kontora update --field` or
+`--unset-field` patch. False, zero and an allowed empty string are not absence.
+Do not patch running or managed tickets. On a conflict, compare the latest
+fields with your draft. For incompatible data, restore the matching declaration
+or explicitly migrate the data. Never overwrite an unknown `plugin_fields` key.
+
+Use `kontora skills show cli 'kontora ls'` for filter and sort options. The
+board and Stats reflect current values, not the values when work ran.
+
 ## Scheduled pickup
 
 `scheduled_at` is the instant an `open` ticket becomes `todo`:

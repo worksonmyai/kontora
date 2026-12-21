@@ -90,15 +90,20 @@ func TestWorkflowHandoffFingerprintEncoding(t *testing.T) {
 	data, err = json.Marshal(node)
 	require.NoError(t, err)
 	require.Contains(t, string(data), `"FinalOutcome":true`)
-	require.ErrorContains(t, (&Config{}).validateWorkflowNode(WorkflowNode{Type: "check", Handoff: WorkflowHandoffPrevious}), "not supported")
-	require.ErrorContains(t, (&Config{}).validateWorkflowNode(WorkflowNode{Type: "agent", Handoff: "all"}), "handoff must be previous")
+	require.ErrorContains(t, (&Config{}).validateWorkflowNode(nil, WorkflowNode{Type: "check", Handoff: WorkflowHandoffPrevious}), "not supported")
+	require.ErrorContains(t, (&Config{}).validateWorkflowNode(nil, WorkflowNode{Type: "agent", Handoff: "all"}), "handoff must be previous")
 }
 
 func TestWorkflowGraphFingerprintEncoding(t *testing.T) {
 	graph := WorkflowGraph{Version: 2, Entry: "end"}
 	data, err := json.Marshal(graph)
 	require.NoError(t, err)
-	require.JSONEq(t, `{"Version":2,"Entry":"end","Nodes":null,"Edges":null}`, string(data))
+	const original = `{"Version":2,"Entry":"end","Nodes":null,"Edges":null}`
+	require.Equal(t, original, string(data))
+	graph.TicketFields = map[string]string{}
+	data, err = json.Marshal(graph)
+	require.NoError(t, err)
+	require.Equal(t, original, string(data))
 	graph.SummaryPrompt = "List the changes."
 	data, err = json.Marshal(graph)
 	require.NoError(t, err)
@@ -155,7 +160,7 @@ func TestWorkflowCompletionInMemoryValidation(t *testing.T) {
 		{"wake", WorkflowNode{Type: "agent", Completion: WorkflowCompletionExitCode, Wake: &WorkflowWake{Max: 1}}, "cannot be combined with verdicts or wake"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			require.ErrorContains(t, (&Config{}).validateWorkflowNode(tc.node), tc.want)
+			require.ErrorContains(t, (&Config{}).validateWorkflowNode(nil, tc.node), tc.want)
 		})
 	}
 }

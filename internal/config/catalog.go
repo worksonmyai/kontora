@@ -22,6 +22,7 @@ type Catalog interface {
 	ActionMode(name string) (*PluginActionMode, error)
 	ActionModes() []PluginActionModeInfo
 	Tool(name string) (*PluginTool, error)
+	TicketFields() pluginwire.TicketFieldCatalog
 }
 
 type PluginTool struct {
@@ -152,14 +153,27 @@ func (c *Config) ValidateWithResolver(resolve CatalogResolver) error {
 			return &PluginCandidateError{Name: key, Path: c.Plugins[key].SourcePath(), Err: fmt.Errorf("plugin %q: %w", key, err)}
 		}
 	}
-	if len(c.Plugins) > 0 && resolve != nil {
-		catalog, err := resolve(c)
+	if resolve == nil {
+		return c.Validate()
+	}
+	var catalog Catalog
+	if len(c.Plugins) > 0 {
+		var err error
+		catalog, err = resolve(c)
 		if err != nil {
 			return err
 		}
-		c.catalog = catalog
 	}
-	return c.Validate()
+	previous, fields := c.catalog, c.TicketFields
+	c.catalog, c.TicketFields = catalog, nil
+	if catalog != nil {
+		c.TicketFields = catalog.TicketFields()
+	}
+	if err := c.Validate(); err != nil {
+		c.catalog, c.TicketFields = previous, fields
+		return err
+	}
+	return nil
 }
 
 var errPluginCatalogRequired = errors.New("plugin configuration requires a catalog resolver")

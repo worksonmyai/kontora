@@ -641,6 +641,7 @@ export function kontoraTickets() {
       });
       this.$watch('selectedEpic', dismissCoveredMenu);
       this.$watch('activeTicketColumnRouteStatus()', () => this.reconcileMobileColumnRoute());
+      this.$watch('configCache?.ticket_field_revision', () => this.refreshDetailFields?.());
       this.$watch('configCache', () => this.$nextTick(() => {
         this._deriveColumns();
         this.recomputePalette?.();
@@ -1118,7 +1119,10 @@ export function kontoraTickets() {
           : 'The ticket folder is unavailable. Return to Tickets and tap Refresh.';
         if (!this.sourceAvailable(ticket)) return failed(unavailable);
         if (this.selectedEpic) await this.epicFetchDetail(ticket.id, { refreshing: true });
-        else await this.refreshSelectedTicket({ fresh });
+        else {
+          void this.refreshDetailFields?.();
+          await this.refreshSelectedTicket({ fresh });
+        }
         if (!this.sourceAvailable(ticket)) return failed(unavailable);
         return { ok: true };
       } catch (e) {
@@ -1810,6 +1814,7 @@ export function kontoraTickets() {
         const ticket = stampPluginRelease(JSON.parse(e.data));
         this.pluginTicketChanged?.(ticket.id);
         this.queueTicketUpdate(ticket, { fromEvent: true });
+        if (this.sameTicket(this.selectedTicket, ticket)) void this.refreshDetailFields?.();
         this.scheduleBoardActivityRefresh({ ticketEvent: true });
       });
       on('server_ticket_invalidated', e => {

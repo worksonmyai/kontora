@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/web"
 )
@@ -129,11 +131,83 @@ func (c *Client) scopedTicketInfo(method, path, source, id string, body any) (js
 }
 
 func (c *Client) scopedTicketJSON(method, path string, body, out any) error {
-	// In particular, a redirect must not turn a guarded unparent into a legacy clear.
+	return c.scopedTicketJSONContext(context.Background(), method, path, body, out)
+}
+
+func (c *Client) scopedTicketJSONContext(ctx context.Context, method, path string, body, out any) error {
+	ctx, cancel := context.WithTimeout(ctx, unaryRequestTimeout)
+	defer cancel()
+	// Never redirect a guarded operation to a legacy unguarded route.
 	client, httpClient := *c, *c.hc
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return errors.New("redirects are disabled for scoped ticket requests")
 	}
 	client.hc = &httpClient
-	return client.doJSON(method, path, body, out)
+	return client.doJSONContext(ctx, method, path, body, out)
+}
+
+func (c *Client) TicketFields(ctx context.Context) (pluginwire.TicketFieldCatalog, string, error) {
+	var out struct {
+		Fields         pluginwire.TicketFieldCatalog `json:"fields"`
+		SchemaRevision string                        `json:"schema_revision"`
+	}
+	if err := c.scopedTicketJSONContext(ctx, http.MethodGet, "/api/ticket-fields", nil, &out); err != nil {
+		return nil, "", err
+	}
+	if out.SchemaRevision == "" {
+		return nil, "", errors.New("daemon did not return a ticket field schema revision")
+	}
+	return out.Fields, out.SchemaRevision, nil
+}
+
+func (c *Client) GetTicketFields(ctx context.Context, id string) (web.TicketFieldState, error) {
+	return c.ticketFieldState(ctx, http.MethodGet, id, nil)
+}
+
+func (c *Client) PatchTicketFields(ctx context.Context, id string, patch web.TicketFieldPatch) (web.TicketFieldState, error) {
+	return c.ticketFieldState(ctx, http.MethodPut, id, patch)
+}
+
+func (c *Client) ticketFieldState(ctx context.Context, method, id string, body any) (web.TicketFieldState, error) {
+	segment, err := escapeTicketID(id)
+	if err != nil {
+		return web.TicketFieldState{}, err
+	}
+	var state web.TicketFieldState
+	if err := c.scopedTicketJSONContext(ctx, method, "/api/tickets/"+segment+"/fields", body, &state); err != nil {
+		return web.TicketFieldState{}, err
+	}
+	// Conflicting storage may not have a hashable field subtree. Only a
+	// diagnostic read may omit its revision, never a successful write.
+	diagnostic := method == http.MethodGet && state.Conflict
+	if state.SchemaRevision == "" || (state.FieldRevision == "" && !diagnostic) {
+		return web.TicketFieldState{}, errors.New("daemon did not return ticket field revisions")
+	}
+	return state, nil
+}
+
+func (c *Client) CreateTicketWithFields(ctx context.Context, req web.CreateTicketRequest) (web.TicketInfo, error) {
+	var info web.TicketInfo
+	if err := c.scopedTicketJSONContext(ctx, http.MethodPost, "/api/tickets/with-fields", req, &info); err != nil {
+		return web.TicketInfo{}, err
+	}
+	if info.ID == "" {
+		return web.TicketInfo{}, errors.New("daemon did not return a created ticket ID")
+	}
+	return info, nil
+}
+
+func (c *Client) ListTicketsWithFields(ctx context.Context, includeHidden bool, q pluginwire.TicketFieldQuery) ([]web.TicketInfo, error) {
+	body := struct {
+		pluginwire.TicketFieldQuery
+		IncludeHidden bool `json:"include_hidden"`
+	}{q, includeHidden}
+	var tickets []web.TicketInfo
+	if err := c.scopedTicketJSONContext(ctx, http.MethodPost, "/api/tickets/query-fields", body, &tickets); err != nil {
+		return nil, err
+	}
+	if tickets == nil {
+		return nil, errors.New("daemon did not return a ticket list")
+	}
+	return tickets, nil
 }

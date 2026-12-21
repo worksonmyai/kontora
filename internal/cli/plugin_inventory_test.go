@@ -29,11 +29,14 @@ func inventoryFixture(t *testing.T) (string, string, string, string) {
 
 func TestPluginDependencyLocations(t *testing.T) {
 	cfg := &config.Config{
-		Pipelines: map[string]config.PipelineDefinition{"work": {Graph: &config.WorkflowGraph{Nodes: []config.WorkflowNode{{ID: "wait", Mode: "forge/checks"}, {ID: "another", Mode: "forge2/checks"}}}}},
-		Stages:    map[string]config.Stage{"test": {PluginTools: map[string]string{"fetch": "forge/read"}}},
-		Plugins:   map[string]config.Plugin{"sender": {EventRoutes: map[string][]string{"build": {"forge/index", "forge2/index"}}}, "forge": {Webhooks: map[string]config.PluginWebhook{"push": {Subscription: "index"}}}},
+		Pipelines: map[string]config.PipelineDefinition{"work": {Graph: &config.WorkflowGraph{
+			TicketFields: map[string]string{"rating": "forge/score", "flag": "forge2/flag"},
+			Nodes:        []config.WorkflowNode{{ID: "wait", Mode: "forge/checks"}, {ID: "another", Mode: "forge2/checks"}},
+		}}},
+		Stages:  map[string]config.Stage{"test": {PluginTools: map[string]string{"fetch": "forge/read"}}},
+		Plugins: map[string]config.Plugin{"sender": {EventRoutes: map[string][]string{"build": {"forge/index", "forge2/index"}}}, "forge": {Webhooks: map[string]config.PluginWebhook{"push": {Subscription: "index"}}}},
 	}
-	require.Equal(t, []string{"pipelines.work.wait: forge/checks", "plugins.forge.webhooks.push", "plugins.sender.event_routes.build: forge/index", "stages.test.plugin_tools.fetch: forge/read"}, pluginConsumers(cfg, "forge"))
+	require.Equal(t, []string{"pipelines.work.ticket_fields.rating: forge/score", "pipelines.work.wait: forge/checks", "plugins.forge.webhooks.push", "plugins.sender.event_routes.build: forge/index", "stages.test.plugin_tools.fetch: forge/read"}, pluginConsumers(cfg, "forge"))
 }
 
 func TestInstalledPluginInventory(t *testing.T) {

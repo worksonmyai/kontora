@@ -354,6 +354,40 @@ func LoadPluginConfig(path string) (*config.Config, error) {
 	return config.Load(path, config.WithCatalogResolver(deferDescriptors))
 }
 
+// ResolveRecoveryFields completes the workflow contracts needed for offline
+// fingerprint checks after LoadPluginConfig. Leave unrelated descriptors deferred:
+// the package being disabled may itself be unloadable.
+func ResolveRecoveryFields(cfg *config.Config) error {
+	selected := *cfg
+	selected.Plugins = make(map[string]config.Plugin)
+	for _, pipeline := range cfg.Pipelines {
+		if pipeline.Graph == nil {
+			continue
+		}
+		for _, key := range pipeline.Graph.TicketFields {
+			name, _, _ := strings.Cut(key, "/")
+			selected.Plugins[name] = cfg.Plugins[name]
+		}
+	}
+	if len(selected.Plugins) == 0 {
+		return nil
+	}
+	resolve := catalog.Resolver(context.Background(), func(ctx context.Context, name, path string) (pluginwire.Descriptor, error) {
+		plugin, err := LoadConfigured(ctx, name, path, selected.Plugins[name], lua.Options{StateDir: pluginStateDir(cfg.PluginsDir, name)})
+		if err != nil {
+			return pluginwire.Descriptor{}, err
+		}
+		return plugin.Descriptor, plugin.Runtime.Close(ctx)
+	})
+	fields, err := resolve(&selected)
+	if err != nil {
+		return err
+	}
+	return cfg.ValidateWithResolver(func(*config.Config) (config.Catalog, error) {
+		return remoteCatalog{fields: fields}, nil
+	})
+}
+
 // LoadForDoctor prefers descriptor errors over errors they can cause later in
 // validation (for example, unreachable nodes). It returns a config alongside
 // the error only if the config passes validation without descriptors.
@@ -392,7 +426,7 @@ func LoadDaemonConnection(path string) (*config.Config, error) {
 
 func deferDescriptors(*config.Config) (config.Catalog, error) { return remoteCatalog{}, nil }
 
-type remoteCatalog struct{}
+type remoteCatalog struct{ fields config.Catalog }
 
 func (remoteCatalog) PluginSettings(string) (*config.PluginSettings, error) { return nil, nil }
 func (remoteCatalog) ChannelType(string) (*config.PluginChannelType, error) { return nil, nil }
@@ -402,3 +436,9 @@ func (remoteCatalog) WaitModes() []config.PluginWaitModeInfo                { re
 func (remoteCatalog) ActionMode(string) (*config.PluginActionMode, error)   { return nil, nil }
 func (remoteCatalog) ActionModes() []config.PluginActionModeInfo            { return nil }
 func (remoteCatalog) Tool(string) (*config.PluginTool, error)               { return nil, nil }
+func (c remoteCatalog) TicketFields() pluginwire.TicketFieldCatalog {
+	if c.fields == nil {
+		return nil
+	}
+	return c.fields.TicketFields()
+}

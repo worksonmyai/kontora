@@ -550,7 +550,11 @@ func (d *Daemon) reconcileRecoveredWorkflowProbeLocked(id string, t *ticket.Tick
 	next := t.Clone()
 	_ = next.SetField("graph_state", state)
 	_ = next.SetField("status", string(ticket.StatusPaused))
-	_ = next.SetField("last_error", "previous workflow probe did not finish; Retry checks whether it stopped")
+	reason := "previous workflow probe did not finish; Retry checks whether it stopped"
+	if err := config.ValidateWorkflowFields(d.config().Pipelines[t.Pipeline].Graph, state); err != nil {
+		reason = err.Error()
+	}
+	_ = next.SetField("last_error", reason)
 	if save(next) == nil {
 		*t = *next
 	}
@@ -673,6 +677,10 @@ func (d *Daemon) replayWorkflowProbeLocked(t *ticket.Ticket, j *workflowProbeJou
 			return true
 		}
 	} else if reflect.DeepEqual(t.GraphState, j.Active) {
+		if !reflect.DeepEqual(j.Active.TicketFields, j.After.TicketFields) ||
+			config.ValidateWorkflowFields(d.config().Pipelines[t.Pipeline].Graph, j.After) != nil {
+			return false
+		}
 		next := t.Clone()
 		_ = next.SetField("graph_state", j.After.Clone())
 		_ = next.SetField("status", string(j.Status))
@@ -708,7 +716,7 @@ func (d *Daemon) releaseRecoveredProbeLocked(id, pollID string) {
 func workflowProbeMatches(t *ticket.Ticket, path string, j *workflowProbeJournal) bool {
 	return t.GraphState != nil && j.TicketID == t.ID && j.ExecutionID == t.GraphState.ExecutionID &&
 		sameJournalTicketPath(j.Path, path) && j.RepoPath == t.Path && j.Branch == t.Branch &&
-		j.Fingerprint == t.GraphState.DefinitionFingerprint
+		j.Fingerprint == t.GraphState.DefinitionFingerprint && workflowFieldsDigest(j.Active) == workflowFieldsDigest(t.GraphState)
 }
 
 func workflowProbeMatchesRetiredWait(t *ticket.Ticket, j *workflowProbeJournal) bool {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log"
@@ -75,7 +76,13 @@ func cmdRelease() {
 
 // printRemoteList fetches all daemon tickets and applies the shared listing filters.
 func printRemoteList(w io.Writer, rc *remote.Client, opts cli.ListOpts) error {
-	tickets, _, err := rc.ListAllTickets()
+	var tickets []web.TicketInfo
+	var err error
+	if opts.FieldQuery.Active() {
+		tickets, err = rc.ListTicketsWithFields(context.Background(), true, opts.FieldQuery)
+	} else {
+		tickets, _, err = rc.ListAllTickets()
+	}
 	if err != nil {
 		return err
 	}
@@ -124,6 +131,7 @@ func remoteListItem(t web.TicketInfo) cli.ListItem {
 		WaitingQuestion: t.WaitingQuestion,
 		Ready:           t.Ready,
 		Blockers:        t.Blockers,
+		Fields:          t.Fields,
 	}
 }
 

@@ -275,6 +275,7 @@ func (defs pluginDefs) declarations() {
 	defs.viewDeclarations()
 	root.AllOf = []*pluginType{
 		requireSchemaFeature(schemaProperty("tools", &pluginType{MinItems: new(1)}), "plugin_tools"),
+		requireSchemaFeature(schemaProperty("ticket_fields", &pluginType{MinItems: new(1)}), "ticket_fields"),
 		requireSchemaFeature(schemaProperty("jobs", &pluginType{MinItems: new(1)}), "jobs"),
 		requireSchemaFeature(schemaProperty("state_version", &pluginType{Min: new(1)}), "state_store"),
 	}
@@ -284,6 +285,7 @@ func (defs pluginDefs) declarations() {
 	defs["HookDescriptor"].Properties["event"].Enum = []string{"worktree_created", "stage_start", "stage_end"}
 	defs["HookDescriptor"].Properties["on_failure"].Enum = []string{"warn", "pause"}
 	defs.toolDeclarations()
+	defs.ticketFieldDeclarations()
 	defs.eventDeclarations()
 }
 
@@ -296,7 +298,7 @@ func schemaPlainText(maxRunes int) *pluginType {
 	}
 }
 
-func (defs pluginDefs) toolDeclarations() {
+func (defs pluginDefs) scalarField() *pluginType {
 	field := *defs["ContractField"]
 	field.Required = []string{"name", "type"}
 	field.Properties = maps.Clone(field.Properties)
@@ -306,7 +308,29 @@ func (defs pluginDefs) toolDeclarations() {
 	for _, key := range []string{"default", "fields", "items", "min_items", "max_items"} {
 		delete(field.Properties, key)
 	}
-	defs["ToolField"] = &field
+	return &field
+}
+
+func (defs pluginDefs) ticketFieldDeclarations() {
+	fields := defs["Descriptor"].Properties["ticket_fields"]
+	fields.MaxItems = new(pluginwire.MaxTicketFields)
+	fields.Description = "Request ticket_fields. Declare optional public scalars without defaults. String enums sort in declaration order."
+	// The wire type embeds Field, so its scalar properties are inline alongside the display options.
+	field := defs["TicketField"]
+	scalar := defs.scalarField()
+	maps.Copy(field.Properties, scalar.Properties)
+	field.Required = append(scalar.Required, field.Required...)
+	field.Properties["name"].Pattern = pluginwire.LocalIDPattern
+	field.Properties["name"].MaxLength = new(pluginwire.MaxLocalIDLength)
+	field.Properties["required"] = &pluginType{Type: "boolean", Not: map[string]bool{"const": true}, Lua: "false"}
+	field.Properties["label"] = schemaPlainText(64)
+	field.Properties["enum"].UniqueItems = true
+	field.If = &pluginType{Required: []string{"enum"}}
+	field.Then = schemaProperty("type", &pluginType{Enum: []string{"string"}})
+}
+
+func (defs pluginDefs) toolDeclarations() {
+	defs["ToolField"] = defs.scalarField()
 	tool := defs["ToolDescriptor"].Properties
 	tool["id"].Pattern = pluginwire.LocalIDPattern
 	tool["id"].MaxLength = new(pluginwire.MaxLocalIDLength)

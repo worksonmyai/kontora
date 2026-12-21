@@ -45,6 +45,23 @@ func (d *Daemon) PluginCatalog(ctx context.Context, id string) (pluginwire.Plugi
 	return d.pluginCatalog(ctx, id, web.PluginFeatures(ctx))
 }
 
+// TicketFieldCatalog pairs the applied schema with the registry snapshot the
+// operator inspected. A reload between the two reads requires a fresh catalog.
+func (d *Daemon) TicketFieldCatalog(revision string) (pluginwire.TicketFieldCatalog, error) {
+	d.mu.Lock()
+	r := d.pluginRuntime.Load()
+	if r == nil || revision != pluginCatalogRevision(d.pluginBoard(), r.Interactive()) {
+		d.mu.Unlock()
+		return nil, commandConflict()
+	}
+	fields := d.config().TicketFields
+	d.mu.Unlock()
+	if fields == nil {
+		return pluginwire.TicketFieldCatalog{}, nil
+	}
+	return fields.Clone(), nil
+}
+
 func (d *Daemon) pluginCatalog(ctx context.Context, id string, features []string) (pluginwire.PluginCatalog, error) {
 	if web.PluginPeer(ctx).Client != "" {
 		features = nil

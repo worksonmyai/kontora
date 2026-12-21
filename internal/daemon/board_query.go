@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
 	"github.com/worksonmyai/kontora/internal/web"
@@ -58,7 +59,13 @@ func pauseHint(t *ticket.Ticket) string {
 	return truncate(hint, 240, "…")
 }
 
+func withoutBoardFields(info web.TicketInfo) web.TicketInfo {
+	info.Fields, info.FieldRevision, info.SchemaRevision, info.SnapshotRevision = nil, "", "", ""
+	return info
+}
+
 func secondaryBoardCard(info web.TicketInfo) web.TicketInfo {
+	info = withoutBoardFields(info)
 	info.Body, info.Description, info.DescriptionTail, info.EditRevision = "", nil, nil, ""
 	info.History, info.Notes, info.Blocks, info.Children = nil, nil, nil, nil
 	info.LastError, info.LastLog, info.Summary, info.FinalSummary = "", "", "", ""
@@ -101,6 +108,7 @@ func (c *boardCandidate) setProject() string {
 // continuation checks and building the returned card need.
 type boardRow struct {
 	id, title, source, column, group, sortTime string
+	fields                                     map[string]any
 	primary                                    *boardRecord
 	board                                      map[string]web.TicketInfo
 	updatedAt                                  *time.Time
@@ -113,7 +121,7 @@ func newBoardRow(c *boardCandidate) boardRow {
 	t := &c.info
 	row := boardRow{id: t.ID, title: t.Title, source: c.source, column: c.column, primary: c.primary, board: c.board,
 		updatedAt: t.UpdatedAt, sortTime: boardSortTime(c), columnRank: boardStatusRank(t.Status),
-		waiting: boardNeedsInput(*t)}
+		waiting: boardNeedsInput(*t), fields: t.Fields}
 	if t.WaitingSince != nil {
 		row.waitingSince, row.waitingDated = t.WaitingSince.UnixMilli(), true
 	}
@@ -322,15 +330,6 @@ func boardIdentityOrder(a, b *boardRow) int {
 
 func boardWaitingOrder(a, b *boardRow) int {
 	switch {
-	case a.waiting && !b.waiting:
-		return -1
-	case b.waiting && !a.waiting:
-		return 1
-	case !a.waiting:
-		return 0
-	}
-
-	switch {
 	case a.waitingDated && b.waitingDated:
 		// Match the browser's Date.parse precision before falling back to rank.
 		return cmp.Compare(a.waitingSince, b.waitingSince)
@@ -343,15 +342,27 @@ func boardWaitingOrder(a, b *boardRow) int {
 	}
 }
 
-func boardColumnOrder(a, b *boardRow, desktop bool) int {
-	if desktop && a.column == "in_progress" {
-		if waiting := boardWaitingOrder(a, b); waiting != 0 {
-			return waiting
+func boardColumnOrder(a, b *boardRow, desktop bool, fields *pluginwire.CompiledFieldQuery) int {
+	// Keep sections intact, but use the field before the usual within-section order.
+	waiting := desktop && a.column == "in_progress" && (a.waiting || b.waiting)
+	if waiting {
+		if !a.waiting {
+			return 1
 		}
-	}
-	if a.column == "in_progress" || (desktop && a.column == "done") {
+		if !b.waiting {
+			return -1
+		}
+	} else if a.column == "in_progress" || (desktop && a.column == "done") {
 		if rank := cmp.Compare(a.columnRank, b.columnRank); rank != 0 {
 			return rank
+		}
+	}
+	if n := fields.Compare(a.fields, b.fields); n != 0 {
+		return n
+	}
+	if waiting {
+		if n := cmp.Or(boardWaitingOrder(a, b), cmp.Compare(a.columnRank, b.columnRank)); n != 0 {
+			return n
 		}
 	}
 	return cmp.Or(strings.Compare(b.sortTime, a.sortTime), strings.Compare(a.title, b.title),
@@ -528,8 +539,12 @@ func (d *Daemon) queryBoard(ctx context.Context, q web.BoardQueryRequest, afterC
 	if afterCapture != nil {
 		afterCapture(s.now)
 	}
+	if msg, stale := s.prepareFields(&q); msg != "" {
+		return web.BoardQueryResponse{FieldError: msg, Stale: stale}
+	}
 	res := web.BoardQueryResponse{
-		Windows: []web.BoardPage{}, Statuses: []string{},
+		SchemaRevision: s.schemaRevision,
+		Windows:        []web.BoardPage{}, Statuses: []string{},
 		Sources: s.ticketSources(), BoardActivity: newBoardActivity(s.running),
 		Columns: map[string]web.BoardCount{}, SourceCounts: map[string]int{},
 		Facets: map[string]map[string]int{},
@@ -550,7 +565,7 @@ func (d *Daemon) queryBoard(ctx context.Context, q web.BoardQueryRequest, afterC
 		res.Columns[boardColumn(status)] = web.BoardCount{}
 	}
 	if ctx.Err() == nil {
-		filterBoardRows(ctx, q, &res, s.now, s.visible, s.candidates, statusSet, s.cfg.Statuses, s.card)
+		filterBoardRows(ctx, q, &res, s.now, s.visible, s.candidates, statusSet, s.cfg.Statuses, s.fieldQuery, s.card)
 	}
 	return res
 }
@@ -558,12 +573,12 @@ func (d *Daemon) queryBoard(ctx context.Context, q web.BoardQueryRequest, afterC
 // filterBoardRows counts every candidate and keeps the matching ones. visible
 // reserves the row storage; it is the number of candidates.
 func filterBoardRows(ctx context.Context, q web.BoardQueryRequest, res *web.BoardQueryResponse, now time.Time, visible int, candidates iter.Seq[*boardCandidate],
-	statuses map[string]bool, custom []string, project func(*boardRow) web.TicketInfo) {
+	statuses map[string]bool, custom []string, fields *pluginwire.CompiledFieldQuery, project func(*boardRow) web.TicketInfo) {
 	partitions := newBoardPartitions(&q, now)
 	if q.View == "desktop" {
 		res.ProjectStatus = make(map[string]web.BoardProjectStatus)
 	}
-	filter := newBoardRowFilter(&q, now)
+	filter := newBoardRowFilter(&q, now, fields)
 	var rows []boardRow
 	if len(q.Windows) != 0 {
 		rows = make([]boardRow, 0, visible)
@@ -599,7 +614,7 @@ func filterBoardRows(ctx context.Context, q web.BoardQueryRequest, res *web.Boar
 	if ctx.Err() == nil {
 		slices.Sort(res.Statuses)
 		res.Groups = partitions.orderedGroups()
-		appendBoardWindows(ctx, &q, res, &partitions, custom, project)
+		appendBoardWindows(ctx, &q, res, &partitions, custom, fields, project)
 	}
 }
 
@@ -620,12 +635,13 @@ func countBoardInventory(res *web.BoardQueryResponse, row *boardCandidate, statu
 
 type boardRowFilter struct {
 	query           *web.BoardQueryRequest
+	fields          *pluginwire.CompiledFieldQuery
 	text, agentPick string
 	today           boardTodayFilter
 }
 
-func newBoardRowFilter(q *web.BoardQueryRequest, now time.Time) boardRowFilter {
-	return boardRowFilter{query: q, text: archiveLower(q.Text), agentPick: archiveLower(q.AgentPick), today: newBoardTodayFilterAt(q.Flags, now)}
+func newBoardRowFilter(q *web.BoardQueryRequest, now time.Time, fields *pluginwire.CompiledFieldQuery) boardRowFilter {
+	return boardRowFilter{query: q, fields: fields, text: archiveLower(q.Text), agentPick: archiveLower(q.AgentPick), today: newBoardTodayFilterAt(q.Flags, now)}
 }
 
 type boardFacetMatch struct {
@@ -636,6 +652,11 @@ type boardFacetMatch struct {
 // The review queue passes nil to apply the board filters without counting facets.
 func (f *boardRowFilter) matchAndCountFacets(res *web.BoardQueryResponse, row *boardCandidate, basename string, input, sourceMatches bool) bool {
 	q, t := f.query, row.info
+	// A secondary row isn't a primary ticket with absent values, even if
+	// it shares the ID of one. Never include it in a typed query.
+	if f.fields != nil && (row.primary == nil || !f.fields.Matches(t.Fields)) {
+		return false
+	}
 	epicID := ticketQueryEpicID(t)
 	epic, machine, agent := archiveLower(epicID), archiveLower(row.machine), archiveLower(t.Agent)
 	projectTerm := len(q.Project) == 0 || boardMatchesToken(q.Project, row.project, archiveLower(row.project), true)
@@ -888,6 +909,7 @@ func (p *boardPartitions) orderedGroups() []web.BoardGroup {
 }
 
 type boardWindowOrder struct {
+	fields      *pluginwire.CompiledFieldQuery
 	ctx         context.Context
 	columns     map[string][]*boardRow
 	sorted      map[string]bool
@@ -903,9 +925,9 @@ func (o *boardWindowOrder) orderedColumn(key string) []*boardRow {
 	if !o.sorted[key] {
 		slices.SortFunc(rows, func(a, b *boardRow) int {
 			if key == ":progress" || key == ":input" {
-				return cmp.Or(cmp.Compare(a.progressRank, b.progressRank), cmp.Compare(b.progressTime, a.progressTime), boardIdentityOrder(a, b))
+				return cmp.Or(cmp.Compare(a.progressRank, b.progressRank), o.fields.Compare(a.fields, b.fields), cmp.Compare(b.progressTime, a.progressTime), boardIdentityOrder(a, b))
 			}
-			return boardColumnOrder(a, b, o.desktop)
+			return boardColumnOrder(a, b, o.desktop, o.fields)
 		})
 		o.sorted[key] = true
 	}
@@ -936,9 +958,9 @@ func (p *boardPartitions) groupCandidates(ctx context.Context, rows []*boardRow,
 	return matching
 }
 
-func appendBoardWindows(ctx context.Context, q *web.BoardQueryRequest, res *web.BoardQueryResponse, partitions *boardPartitions, custom []string, project func(*boardRow) web.TicketInfo) {
+func appendBoardWindows(ctx context.Context, q *web.BoardQueryRequest, res *web.BoardQueryResponse, partitions *boardPartitions, custom []string, fields *pluginwire.CompiledFieldQuery, project func(*boardRow) web.TicketInfo) {
 	order := boardWindowOrder{
-		ctx: ctx, columns: partitions.columns, sorted: make(map[string]bool), desktop: q.View == "desktop",
+		fields: fields, ctx: ctx, columns: partitions.columns, sorted: make(map[string]bool), desktop: q.View == "desktop",
 		resultOrder: slices.Concat([]string{"open", "in_progress", "human_review"}, custom, []string{"done", "cancelled"}, res.Statuses),
 	}
 	for _, w := range q.Windows {

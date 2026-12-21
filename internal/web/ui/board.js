@@ -323,10 +323,20 @@ export function kontoraBoard() {
       return stateGlyphHTML(CARD_STATES[key]?.icon || 'open', 11);
     },
 
+    boardCardFields(ticket) {
+      if (!ticket.fields || this.isSecondary(ticket) ||
+          (ticket.schema_revision && ticket.schema_revision !== this.configCache?.ticket_field_revision)) return '';
+      return this.ticketFieldEntries().filter(([key]) => Object.hasOwn(ticket.fields, key)).map(([key]) => {
+        const value = ticket.fields[key];
+        return `${this.ticketFieldLabel(key)}: ${value === '' ? '""' : value}`;
+      }).join(' · ');
+    },
+
     // Build one card's HTML. Every interpolated string is escaped.
     _cardHTML(ticket, col) {
       var esc = (s) => this._escapeHtml(s);
       var st = this.cardState(ticket, col);
+      var fields = this.boardCardFields(ticket);
       var supervisor = this.epicIsAgent(ticket);
       var selected = this.sameTicket(this.selectedTicket || this.selectedEpic, ticket);
       var canControl = this.ticketCanControl(ticket);
@@ -459,6 +469,7 @@ export function kontoraBoard() {
         + (ticket.status === 'paused' && ticket.pause_hint ? '<p class="card-pause-hint">' + esc(ticket.pause_hint) + '</p>' : '')
         + ask
         + (notKontoraBadge ? '<div class="flex items-center gap-2 flex-wrap min-w-0">' + notKontoraBadge + '</div>' : '')
+        + (fields ? '<p class="truncate text-xs text-tx-3" title="' + esc(fields) + '">' + esc(fields) + '</p>' : '')
         + (this.pluginCardMarkup?.(ticket) || '')
         + footerHTML({
           project: pt.tag, projectHue: pt.tag && this.pipelineColorByName(pt.tag),
@@ -509,7 +520,7 @@ export function kontoraBoard() {
               reviewAt, reviewAt && this._cardReviewTimeKind(ticket),
               (ticket.stages || []).join('>'), JSON.stringify(ticket.graph_execution || null), !!ticket.graph_definition,
               ticket.graph_definition && this.hasLiveTerminal(ticket), progress?.index, progress?.total, progress?.segments.join(','),
-              this._cardRelationSummary(ticket), prSig, this.pluginCardMarkup?.(ticket),
+              this._cardRelationSummary(ticket), prSig, this.pluginCardMarkup?.(ticket), this.boardCardFields(ticket),
               ticket.kind, ticket.epic_execution, epicSig,
               this.showPipelineBadges ? 1 : 0, this.showAgentMeta ? 1 : 0].join('\u0001');
     },

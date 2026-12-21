@@ -230,8 +230,8 @@ func TestBoardColumnOrderWaitingTimestampFallback(t *testing.T) {
 					Kontora: true, ExecutionActive: true, WaitingForInput: waiting, WaitingSince: since}}))
 			}
 			left, right := row(tc.leftStatus, tc.leftSince, true), row(tc.rightStatus, tc.rightSince, tc.rightWaiting)
-			assert.Equal(t, tc.want, boardColumnOrder(left, right, true))
-			assert.Equal(t, -tc.want, boardColumnOrder(right, left, true))
+			assert.Equal(t, tc.want, boardColumnOrder(left, right, true, nil))
+			assert.Equal(t, -tc.want, boardColumnOrder(right, left, true, nil))
 		})
 	}
 }

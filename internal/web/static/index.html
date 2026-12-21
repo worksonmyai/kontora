@@ -423,6 +423,9 @@
       box-shadow: 0 12px 30px -10px rgba(0,0,0,.6);
     }
     .board-filter-popup[data-panel="views"] { width: 250px; }
+    .board-filter-popup[data-panel="fields"] { width: 300px; padding: 12px; font-size: 13px; }
+    .mobile-ticket-filters .mobile-ticket-search { width: 100%; }
+    .board-filter-popup :is(select, .board-field-input) { width: 100%; min-width: 0; min-height: 32px; border: 1px solid rgb(var(--edge-input)); border-radius: 6px; padding: 0 6px; background: rgb(var(--surface-850)); color: rgb(var(--tx)); }
     .board-filter-popup[data-panel="time"] { width: 210px; border-radius: 10px; box-shadow: 0 18px 40px -12px rgba(0,0,0,.5); }
     .board-filter-popup[data-panel="time"].is-custom { width: 510px; }
     .board-filter-rows, .board-filter-presets { display: flex; flex-direction: column; gap: 1px; padding: 6px; }
@@ -2138,6 +2141,64 @@
     </div>
   </div>
 
+  <template x-ref="boardFieldControls">
+    <div class="grid gap-2 min-w-0" role="group" aria-label="Ticket fields">
+      <p class="text-xs text-tx-3">Field filters and sorting apply to primary tickets only.</p>
+      <template x-for="(summary, index) in boardFieldSummary()" :key="index">
+        <button type="button" class="flex items-center justify-between gap-2 min-w-0 text-accent-bright" :class="isMobile ? 'mobile-control' : 'board-filter-row'"
+                :aria-label="'Remove ' + summary" :title="summary" @click="boardFieldRemove(index)">
+          <span class="truncate" x-text="summary"></span><span aria-hidden="true">×</span>
+        </button>
+      </template>
+      <template x-if="ticketFieldEntries().some(([, field]) => field.filterable)">
+        <form class="grid gap-2 min-w-0" x-data="{ fieldKey: '', match: 'equals', issue: '' }"
+              @submit.prevent="issue = boardFieldAdd(fieldKey, match, $el.elements.namedItem('fieldValue')?.value)">
+          <label class="grid gap-1 min-w-0">Filter by field
+            <select x-model="fieldKey" @change="issue = ''; match = 'equals'">
+              <option value="">Choose a field</option>
+              <template x-for="[key, field] in ticketFieldEntries().filter(([, field]) => field.filterable)" :key="key">
+                <option :value="key" x-text="ticketFieldLabel(key) + ' · ' + key"></option>
+              </template>
+            </select>
+          </label>
+          <template x-for="[key, field] in ticketFieldEntries().filter(([key, field]) => key === fieldKey && field.filterable)" :key="key">
+            <div class="grid gap-2 min-w-0" @input="issue = ''">
+              <select aria-label="Match" x-model="match">
+                <option value="equals">Equals</option><option value="present">Has a value</option><option value="missing">Is missing</option>
+              </select>
+              <template x-if="match === 'equals' && (field.enum?.length || field.type === 'bool')">
+                <select name="fieldValue" :aria-label="ticketFieldLabel(key)">
+                  <template x-for="choice in (field.type === 'bool' ? ['false', 'true'] : field.enum)" :key="choice">
+                    <option :value="choice" x-text="choice === '' ? 'Empty string' : choice"></option>
+                  </template>
+                </select>
+              </template>
+              <template x-if="match === 'equals' && !field.enum?.length && field.type === 'string'">
+                <textarea rows="2" name="fieldValue" :aria-label="ticketFieldLabel(key)" placeholder="Text (can be empty)"
+                          :class="isMobile ? 'mobile-ticket-search' : 'board-field-input'"></textarea>
+              </template>
+              <template x-if="match === 'equals' && !field.enum?.length && field.type === 'int'">
+                <input type="text" name="fieldValue" :aria-label="ticketFieldLabel(key)" placeholder="Whole number"
+                       :class="isMobile ? 'mobile-ticket-search' : 'board-field-input'">
+              </template>
+              <p role="alert" class="text-xs text-err" x-show="issue" x-text="issue"></p>
+              <button type="submit" :class="isMobile ? 'mobile-control' : 'board-filter-row is-selected'"
+                      x-text="match === 'equals' && boardFieldSelection.filters.some(f => f.key === key && f.values) ? 'Add another matching value' : 'Apply filter'"></button>
+            </div>
+          </template>
+        </form>
+      </template>
+      <label class="grid gap-1 min-w-0" x-show="ticketFieldEntries().some(([, field]) => field.sortable)">Sort by field
+        <select @change="boardFieldSet(boardFieldSelection.filters, $event.target.value)">
+          <option value="" :selected="!boardFieldSelection.sort">Default order</option>
+          <template x-for="order in ticketFieldEntries().filter(([, field]) => field.sortable).flatMap(([key]) => ['+' + key, '-' + key])" :key="order">
+            <option :value="order" :selected="boardFieldSelection.sort === order" x-text="ticketFieldLabel(order.slice(1)) + (order[0] === '-' ? ' descending' : ' ascending') + ' · ' + order.slice(1)"></option>
+          </template>
+        </select>
+      </label>
+    </div>
+  </template>
+
   <!-- Top bar (desktop / tablet; the phone-width layer has its own app bar) -->
   <header x-show="!isMobile && !sessionFocused()" data-mobile-sheet-background class="desktop-header bg-surface-rail border-b border-surface-700 flex items-center gap-[10px] px-[16px] shrink-0">
     <button type="button" x-show="!uiBB" @click="toggleSidebar()"
@@ -2698,12 +2759,15 @@
       <p x-show="(!isMobile || !mobileFreshnessMessage) && (ticketsRefreshing || (boardAwaitingRefresh && !ticketsLoadError))">Refreshing tickets…</p>
       <p x-show="epicRailError">Could not refresh epics.</p>
       <p x-show="ticketsLoadError">Could not refresh the board.</p>
+      <p x-show="ticketsLoadError && boardFieldIssue()" x-text="boardFieldIssue()"></p>
       <p x-show="ticketsLoadError && ticketsLastLoaded !== null && !boardAwaitingRefresh" x-text="'Showing results from ' + new Date(ticketsLastLoaded).toLocaleString()"></p>
       <p x-show="sourcesError" x-text="sourcesError"></p>
       <template x-for="source in ticketSources.filter(s => s.available === false)" :key="source.id">
         <p x-text="sourceFailureMessage(source)"></p>
       </template>
     </div>
+    <button type="button" x-show="isMobile && ticketsLoadError && boardFieldCount()" @click="boardFieldSet([], '')"
+            aria-label="Clear ticket field filters and sort" class="px-2 py-2 text-accent underline">Clear</button>
     <button type="button" x-show="epicRailError" @click="_epicRefreshRail()" class="px-2 py-2 text-accent underline">Retry epics</button>
     <button type="button" x-show="ticketsLoadError || ticketSourcesFailed() || (isMobile && mobileFreshnessRetry)"
             @click="isMobile && mobileFreshnessRetry ? retryMobileFreshness() : refreshTickets({ retrySources: true })"
@@ -2961,6 +3025,11 @@
         <svg width="11" height="11" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
         Add filter
       </button>
+      <button type="button" x-show="boardFieldCount() || ticketFieldEntries().some(([, field]) => field.filterable || field.sortable)"
+              class="board-filter-pill px-[9px] max-w-[260px]" :class="{ 'is-active': boardFieldCount() }" :aria-expanded="boardFilterMenu === 'fields'"
+              aria-label="Ticket fields" :title="boardFieldSummary().join(', ')" @click="boardFilterToggleMenu('fields', $el)">
+        <span class="truncate" x-text="boardFieldSummary().join(', ') || 'Ticket fields'"></span>
+      </button>
       <div class="flex-1"></div>
       <button type="button" class="board-filter-ghost" :aria-expanded="boardFilterMenu === 'views'"
               @click="boardFilterToggleMenu('views', $el)">
@@ -2974,8 +3043,9 @@
         <div x-ref="boardFilterPopup" class="board-filter-popup" role="group" style="visibility:hidden" x-init="boardFilterPlace($el)"
              :aria-label="boardFilterMenu === 'time' ? 'Last activity' : boardFilterMenu === 'views' ? 'Saved views' : 'Filter options'"
              :data-panel="boardFilterMenu" :class="{ 'is-custom': boardFilterCustomOpen }"
-             x-effect="boardFilterMenu; boardFilterCustomOpen; boardFilterEffective(); $nextTick(() => boardFilterPlace($el))"
+             x-effect="boardFilterMenu; boardFilterCustomOpen; boardFilterEffective(); boardFieldSelection; $nextTick(() => boardFilterPlace($el))"
              @resize.window="boardFilterPlace($el)">
+          <template x-if="boardFilterMenu === 'fields'"><div x-html="$refs.boardFieldControls.innerHTML"></div></template>
           <template x-if="boardFilterMenu === 'time'">
             <div class="board-filter-time">
               <template x-if="boardFilterCustomOpen">
@@ -3065,7 +3135,7 @@
                 <button type="button" class="board-filter-row" @click="boardFilterCloseMenu(); navigateDestination({ view: 'plugin', pluginPage: view.id })" x-text="view.label"></button>
               </template>
               <p x-show="!boardFilterSavedViews.length && !pluginViews('board_filter').length" class="px-2 py-1 text-[12px] text-tx-3">No saved views</p>
-              <template x-for="view in boardFilterSavedViews" :key="view.query">
+              <template x-for="(view, index) in boardFilterSavedViews" :key="index">
                 <button type="button" class="board-filter-row" :title="view.query" :aria-pressed="boardFilterViewSelected(view)" @click="boardFilterApplyView(view)">
                   <span x-text="view.name" class="truncate"></span><span class="board-filter-checkmark" x-show="boardFilterViewSelected(view)" aria-hidden="true">&#10003;</span>
                 </button>
@@ -3891,6 +3961,7 @@
             </template>
 
             <template x-if="ticketInputRows().length"><div x-html="detailInputsMarkup"></div></template>
+            <template x-for="panel in detailFieldPanel() ? [fieldPanel] : []" :key="panel.id"><div x-html="detailFieldsMarkup"></div></template>
             <template x-if="followUpSectionVisible(selectedTicket)"><div x-html="detailFollowUpMarkup"></div></template>
 
             <!-- On every tab with the rail, and in the live session's drawer. -->
@@ -4490,6 +4561,9 @@
                       <div x-show="createCurrentPreview()?.worktree"><dt>Checkout</dt><dd x-text="createCurrentPreview()?.worktree + ' · ' + createCurrentPreview()?.branch + ' @ ' + (createCurrentPreview()?.head || '').slice(0, 7)"></dd></div>
                       <div x-show="createForm.followUp?.mode === 'in_place'"><dt>Agent</dt><dd x-text="createCurrentPreview()?.agent"></dd></div>
                       <div><dt>Workflow</dt><dd x-text="[createWorkflowName(), (createWorkflowSummary().match(/(\d+ stages?)$/) || [])[1]].filter(Boolean).join(' · ')"></dd></div>
+                      <template x-for="[key, value] in Object.entries(createCurrentPreview()?.fields || {})" :key="key">
+                        <div><dt :title="key" class="nt-help" x-text="ticketFieldLabel(key)"></dt><dd x-text="JSON.stringify(value)"></dd></div>
+                      </template>
                       <div x-show="createCurrentPreview()?.host || createCurrentPreview()?.instance"><dt>Machine</dt><dd x-text="[createCurrentPreview()?.host, createCurrentPreview()?.instance].filter((v, i, all) => v && all.indexOf(v) === i).join(' · ')"></dd></div>
                     </dl>
                     <p x-show="createCurrentPreview()?.blockers?.length" role="alert" class="nt-preview-warn" x-text="createCurrentPreview()?.blockers?.join(' ')"></p>
@@ -4505,6 +4579,60 @@
                   </section>
                 </template>
               </div>
+
+              <template x-if="createTicketFieldChoices().length || Object.keys(createForm.ticketFields).length">
+                <section id="new-ticket-fields" class="nt-tbody" aria-labelledby="new-ticket-fields-title">
+                  <div class="nt-section-head">
+                    <h2 id="new-ticket-fields-title" class="nt-label">Ticket fields</h2>
+                    <p class="nt-note">Public metadata. Don’t include secrets.</p>
+                  </div>
+                  <template x-if="createTicketFieldsStale()">
+                    <p class="nt-preview-warn" role="alert">Ticket fields changed. Review your values or remove them.
+                      <button type="button" class="nt-link" x-show="configCache?.ticket_field_revision" @click="createUseCurrentFields()">Use current definitions</button>
+                    </p>
+                  </template>
+                  <template x-for="[key, field] in createTicketFieldRows()" :key="key">
+                    <div class="nt-field" :data-ticket-field="key">
+                      <div class="nt-label-row">
+                        <label :for="'new-field-' + key" class="nt-label" x-text="ticketFieldLabel(key)"></label>
+                        <button type="button" class="nt-remove" :aria-label="'Remove ' + ticketFieldLabel(key)" @click="createToggleTicketField(key, false)">Remove</button>
+                      </div>
+                      <p class="nt-help font-mono" x-text="key"></p>
+                      <template x-if="createTicketFieldsStale() || !field">
+                        <p class="nt-help" x-text="JSON.stringify(createForm.ticketFields[key])"></p>
+                      </template>
+                      <template x-if="!createTicketFieldsStale() && field">
+                        <div class="nt-control">
+                          <template x-if="field.type === 'bool' || field.enum?.length">
+                            <div class="flex flex-wrap gap-2" role="radiogroup" :aria-label="ticketFieldLabel(key)">
+                              <template x-for="(option, index) in field.type === 'bool' ? ['true', 'false'] : field.enum" :key="option">
+                                <label class="nt-addbtn max-w-full">
+                                  <input type="radio" :id="index === 0 ? 'new-field-' + key : null" :name="'field-' + key" :value="option" :checked="createForm.ticketFields[key] === option" @change="createForm.ticketFields[key] = option; createError = null">
+                                  <span class="truncate" x-text="option"></span>
+                                </label>
+                              </template>
+                            </div>
+                          </template>
+                          <template x-if="field.type === 'int'">
+                            <input type="text" inputmode="numeric" class="nt-input" :id="'new-field-' + key" x-model="createForm.ticketFields[key]" @input="createError = null">
+                          </template>
+                          <template x-if="field.type === 'string' && !field.enum?.length">
+                            <textarea rows="2" class="nt-input" :id="'new-field-' + key" x-model="createForm.ticketFields[key]" @input="createError = null"></textarea>
+                          </template>
+                        </div>
+                      </template>
+                    </div>
+                  </template>
+                  <div x-show="createTicketFieldChoices().length && !createTicketFieldsStale()" class="nt-add">
+                    <span class="nt-add-label">Add</span>
+                    <template x-for="key in createTicketFieldChoices()" :key="key">
+                      <button type="button" class="nt-addbtn max-w-full" :title="key" :aria-label="'Add ' + ticketFieldLabel(key)" @click="createToggleTicketField(key, true)">
+                        <span aria-hidden="true">+</span><span class="truncate" x-text="ticketFieldLabel(key)"></span>
+                      </button>
+                    </template>
+                  </div>
+                </section>
+              </template>
 
               <!-- Run settings -->
               <div class="nt-pills" role="group" aria-label="Run settings">
@@ -5594,6 +5722,29 @@
           </div>
         </template>
       </div>
+
+      <template x-if="!statsPluginsOpen && statsFieldOptions().length">
+        <section class="stats-card shrink-0 flex-wrap items-center gap-2.5 min-w-0">
+          <label class="flex flex-wrap items-center gap-2 min-w-0">
+            <span class="stats-title">Tickets shipped by current value</span>
+            <select class="max-w-full bg-surface-900 border border-edge-input rounded-md px-2 py-1 text-tx-hi"
+                    :class="isMobile ? 'min-h-11 text-base' : 'text-sm'" @change="setStatsField($event.target.value)">
+              <option value="">Select a field</option>
+              <template x-for="[key, field] in statsFieldOptions()" :key="key">
+                <option :value="key" :selected="statsField === key" x-text="field.label ? field.label + ' · ' + key : key"></option>
+              </template>
+            </select>
+          </label>
+          <dl class="flex flex-wrap gap-2.5 min-w-0 text-sm" aria-live="polite">
+            <template x-for="(row, i) in (statsField && stats?.field === statsField ? stats.field_counts : [])" :key="i">
+              <div class="flex gap-1.5 min-w-0">
+                <dt class="text-tx-3 break-all" x-text="row.value === null ? 'Missing or invalid' : JSON.stringify(row.value)"></dt>
+                <dd class="num font-mono text-tx-hi" x-text="row.count"></dd>
+              </div>
+            </template>
+          </dl>
+        </section>
+      </template>
 
       <!-- Activity: heat map | throughput buckets -->
       <div x-show="!statsPluginsOpen" class="stats-activity stats-card shrink-0">
@@ -8540,6 +8691,7 @@
                       <span x-show="serverOffline(ticket) || ticket._boardStale" class="text-warn shrink-0">Stale</span>
                       <template x-if="needsLiveInput(ticket) && ticket.waiting_since"><span x-text="noteAgo(ticket.waiting_since)"></span></template>
                     </span>
+                    <template x-if="!mobileSelecting && boardCardFields(ticket)"><span class="max-w-full truncate text-xs text-tx-3" x-text="boardCardFields(ticket)"></span></template>
                     <template x-if="!mobileSelecting && pluginCardMarkup(ticket)"><span class="flex max-w-full flex-wrap gap-1" x-html="pluginCardMarkup(ticket)"></span></template>
                     <template x-if="isSecondary(ticket)"><span class="sr-only" x-text="'From ' + sourceLabel(ticket)"></span></template>
                     <template x-if="mobileSelecting && mobileSelectionReason(ticket)"><span class="mobile-ios-selection-reason" aria-hidden="true" x-text="mobileSelecting ? mobileSelectionReason(ticket) : ''"></span></template>
@@ -9251,6 +9403,7 @@
             </section>
           </template>
           <template x-if="ticketInputRows().length"><div x-html="detailInputsMarkup"></div></template>
+          <template x-for="panel in detailFieldPanel() ? [fieldPanel] : []" :key="panel.id"><div x-html="detailFieldsMarkup"></div></template>
           <div class="mobile-ticket-group">
             <button type="button" @click="mobileOpenTicketSubSheet('run-settings')" aria-haspopup="dialog">
               <span><span>Run settings</span><small x-text="[selectedTicket?.pipeline, selectedTicket?.agent, displayStage() && 'from ' + displayStage()].filter(Boolean).join(' · ') || 'Workflow, agent and stage'"></small></span><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg>
@@ -9566,6 +9719,9 @@
                   <template x-for="project in mobileFacetOptions('project')" :key="project"><option :value="project" :selected="mobileProjectFilter === project" x-text="project"></option></template>
                 </select>
               </label>
+              <template x-if="boardFieldCount() || ticketFieldEntries().some(([, field]) => field.filterable || field.sortable)">
+                <div class="min-w-0" x-html="$refs.boardFieldControls.innerHTML"></div>
+              </template>
               <label for="mobile-ticket-agent">Agent
                 <select id="mobile-ticket-agent" x-model="mobileAgentFilter">
                   <option value="">All agents</option>

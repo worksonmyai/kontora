@@ -110,12 +110,18 @@ func pullRequestData(pr ticket.GitHubPRInput) PullRequestData {
 
 type Data struct {
 	Ticket TicketData
+	// TicketFields holds only present scalars from the execution snapshot, by alias.
+	TicketFields map[string]any
 	// Wake is the frozen continuation context; nil leaves the prompt unchanged.
 	Wake *ticket.WakeContext
 }
 
 // Options controls optional data plumbed into template helpers.
 type Options struct {
+	// TicketFieldKeys includes selected aliases whose optional value is absent.
+	// It is used only for validation, never passed to the template.
+	TicketFieldKeys map[string]string
+
 	// ReviewsDir is the plannotator reviews directory. It is used as-is in
 	// filepath.Join, so callers are expected to resolve ~ / relative paths
 	// before passing it in if they want an absolute path.
@@ -165,6 +171,15 @@ func RenderWithOptions(tmpl string, data Data, workDir string, opts Options) (st
 		return "", err
 	}
 
+	if strings.Contains(tmpl, "TicketFields") {
+		if err := checkTicketFields(t, opts.TicketFieldKeys, data.TicketFields); err != nil {
+			return "", err
+		}
+	}
+	data.TicketFields, err = promptFields(data.TicketFields, opts.TicketFieldKeys)
+	if err != nil {
+		return "", err
+	}
 	var buf strings.Builder
 	if err := t.Execute(&buf, data); err != nil {
 		return "", err

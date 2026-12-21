@@ -753,6 +753,63 @@ tags: [ui, backend]
 ---
 ```
 
+### Plugin ticket fields
+
+An API 2 package can add optional fields to the primary board. The key is the
+configured instance and field name, such as `triage/priority`. The `priority: 2`
+above still belongs to you. Neither it nor `another/priority` supplies a value
+for `triage/priority`. Sorting by priority does not change pickup order.
+
+On desktop or phone, add values under **Ticket fields** when creating an
+ordinary or template ticket, or edit them in ticket detail. A template preview
+includes your choices. The daemon saves them before
+pickup. Leave a field unset to omit it, or clear a saved value to remove it.
+`false`, `0` and an allowed empty string are values, not ways to clear a field.
+Fields are public ticket data. Never put secrets in them.
+
+Connect directly to the owning daemon, not through a peer board or a secondary
+folder. Running and managed tickets cannot take field edits. If another editor
+saves fields or the applied schema changes, the daemon rejects the entire patch.
+Compare your draft with the latest values before reapplying changes. Description
+edits and Notes use separate checks. See [CLI examples](cli.md#plugin-ticket-fields).
+
+In the board filters, choose a field and match a value, presence or absence.
+Add another value for the same key to match either. Choose **Sort by field**
+to order the results. Saved views remember both choices. The package decides
+which fields support each option. Filters apply before counts and paging,
+including in Human review. Within each section, ascending
+order is numeric for integers, `false` before `true` for booleans, declaration
+order for enums and lexical order for other strings. Missing and invalid values
+sort last in either direction. Ties keep the usual order. [Stats](api.md#stats) groups shipped
+tickets by **current** enum or boolean value, including missing values and
+archived tickets in scope. Changing a field can change a breakdown for an earlier period.
+
+Kontora stores the values in Markdown. For example, an instance named `triage`
+of a package named `review-tools` might write:
+
+```yaml
+plugin_fields:
+  format: kontora/v1
+  instances:
+    triage:
+      identity: review-tools
+      version: 1
+      values:
+        priority: urgent
+```
+
+`version` identifies the field format, not the package release. The encoded
+`plugin_fields` block, including inactive instances and comments, is limited to
+64 KiB. Offline edits, upload, archive, restore and transfer preserve the data.
+Disabling the package hides its values. Restoring a compatible declaration under
+the same instance key makes them visible again.
+
+Kontora does not adopt an unmarked `plugin_fields` key or rewrite incompatible
+values on read. The ticket stays readable. Use `kontora view --fields --json ID`
+to identify conflicting storage or invalid keys without exposing invalid values.
+Restore the matching declaration or explicitly migrate the data before editing
+the affected fields. Avoid duplicate keys, anchors, aliases and merges in the block.
+
 ## Body
 
 Everything after the closing `---` is the ticket body. It's standard markdown.

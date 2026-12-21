@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"path/filepath"
+	"slices"
 
 	"github.com/worksonmyai/kontora/internal/plugin/receipt"
+	"github.com/worksonmyai/kontora/internal/plugin/worker"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/web"
@@ -14,6 +17,19 @@ import (
 
 func (d *Daemon) pluginReceipts() receipt.Store {
 	return receipt.Store{Dir: filepath.Join(expandTilde(d.config().TicketsDir), ".plugin-requests")}
+}
+
+type resourceInstanceKey struct{}
+
+// checkActiveFieldCaller runs under d.mu, which also guards runtime replacement
+// during reload. Cancellation alone can arrive after the host starts a write.
+func (d *Daemon) checkActiveFieldCaller(ctx context.Context) error {
+	name, _ := ctx.Value(resourceInstanceKey{}).(string)
+	r := d.pluginRuntime.Load()
+	if name == "" || r == nil || !r.ActiveCaller(ctx, name) {
+		return &pluginwire.ResourceError{Code: "denied", Message: "plugin caller is no longer active"}
+	}
+	return ctx.Err()
 }
 
 func (h *pluginHost) Resource(ctx context.Context, op string, input json.RawMessage) (json.RawMessage, error) {
@@ -26,6 +42,26 @@ func (h *pluginHost) Resource(ctx context.Context, op string, input json.RawMess
 	def, known := pluginwire.LookupResource(op)
 	if !known {
 		return nil, &pluginwire.ResourceError{Code: "invalid", Message: "unknown resource operation"}
+	}
+	var instance string
+	if worker.AuthorizedResource(ctx, h.name, op) {
+		instance = h.name
+	}
+	ctx = context.WithValue(ctx, resourceInstanceKey{}, instance)
+	if op == "tickets.patch_fields" {
+		// Receipt replays skip the mutation and its publication guard.
+		r, err := pluginwire.DecodeResourceWrite(op, input)
+		if err != nil {
+			return nil, resourceFailure(err)
+		}
+		var patch web.TicketFieldPatch
+		if err := r.DecodeOptions(&patch); err != nil {
+			return nil, resourceFailure(err)
+		}
+		keys := slices.AppendSeq(patch.Unset, maps.Keys(patch.Set))
+		if err := h.authorizeTicketFields(ctx, "write", keys); err != nil {
+			return nil, err
+		}
 	}
 	if !def.Mutation {
 		result, err := h.readResource(ctx, op, input)

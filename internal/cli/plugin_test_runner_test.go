@@ -49,6 +49,25 @@ func TestDocumentedPluginPackages(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, []byte(code), 0o600))
 		return path
 	}
+	t.Run("triage ticket fields", func(t *testing.T) {
+		dir, err := filepath.Abs("../../docs/examples/plugins/triage")
+		require.NoError(t, err)
+		var out bytes.Buffer
+		require.NoError(t, TestPluginDir(t.Context(), &out, dir))
+		require.Equal(t, "tests/denied.json: OK: triage (1 steps)\ntests/next.json: OK: triage (2 steps)\n", out.String())
+
+		data, err := os.ReadFile("../../docs/configuration.md")
+		require.NoError(t, err)
+		text := strings.Replace(string(data), "/absolute/path/to/triage", fmt.Sprintf("%q", dir), 1)
+		cfg := writeBlock(t, t.TempDir(), text, "triage.yaml", "yaml")
+		graph, _, err := simulationGraph(WorkflowSimulationOptions{Config: cfg, Pipeline: "assess-issue"})
+		require.NoError(t, err)
+		require.Equal(t, "triage/priority", graph.TicketFields["urgency"])
+		schema := graph.FieldSchemas["urgency"]
+		require.ElementsMatch(t, []string{"low", "normal", "high", "urgent"}, schema.Enum)
+		require.True(t, schema.Filterable)
+		require.True(t, schema.Sortable)
+	})
 	t.Run("pinned release slots", func(t *testing.T) {
 		const dir = "../../docs/examples/plugins/release-slots"
 		var out bytes.Buffer

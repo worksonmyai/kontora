@@ -79,8 +79,10 @@ func (h *pluginHost) readResourceValue(ctx context.Context, op string, input jso
 	}
 	d := h.d
 	switch op {
+	case "tickets.get":
+		return h.pluginGetTicket(ctx, input)
 	case "tickets.query":
-		return d.pluginQueryTickets(ctx, input)
+		return h.pluginQueryTickets(ctx, input)
 	case "tickets.list":
 		var options pluginwire.ListTicketsRequest
 		if err := decodePluginRead(input, &options); err != nil {
@@ -126,14 +128,12 @@ func (h *pluginHost) readResourceValue(ctx context.Context, op string, input jso
 			}
 			return rows, err
 		}
-	case "tickets.get", "runs.list", "workflows.get", "workflows.waits", "workflows.history":
+	case "runs.list", "workflows.get", "workflows.waits", "workflows.history":
 		info, err := d.pluginReadTicket(ctx, target)
 		if err != nil {
 			return nil, err
 		}
 		switch op {
-		case "tickets.get":
-			return pluginTicketInfo(info), nil
 		case "runs.list":
 			return pluginRunHistory(info.History), nil
 		default:
@@ -144,7 +144,46 @@ func (h *pluginHost) readResourceValue(ctx context.Context, op string, input jso
 	}
 }
 
+// Authorize before looking up the schema or the ticket, and recheck after
+// reading: reload can revoke a callback while the board query runs unlocked.
+func (h *pluginHost) checkFieldRead(ctx context.Context, source string, q pluginwire.TicketFieldQuery) error {
+	if !q.Active() {
+		return nil
+	}
+	keys := q.Keys()
+	if len(keys) == 0 || source != "" && source != "primary" {
+		return invalidPluginRead("select ticket fields on the primary source")
+	}
+	return h.authorizeTicketFieldReads(ctx, keys)
+}
+
+func (h *pluginHost) pluginGetTicket(ctx context.Context, input json.RawMessage) (any, error) {
+	var opts pluginwire.GetTicketRequest
+	if err := decodePluginRead(input, &opts); err != nil {
+		return nil, err
+	}
+	if !ticket.IsSafeID(opts.ID) {
+		return nil, invalidPluginRead("a valid id is required")
+	}
+	q := pluginwire.TicketFieldQuery{Fields: opts.Fields, SchemaRevision: opts.SchemaRevision}
+	if err := h.checkFieldRead(ctx, opts.Source, q); err != nil {
+		return nil, err
+	}
+	info, err := h.d.pluginReadTicketFields(ctx, pluginReadTarget{ID: opts.ID, Source: opts.Source}, q)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.checkFieldRead(ctx, opts.Source, q); err != nil {
+		return nil, err
+	}
+	return pluginTicketRead(info, len(q.Fields) != 0), nil
+}
+
 func (d *Daemon) pluginReadTicket(ctx context.Context, target pluginReadTarget) (web.TicketInfo, error) {
+	return d.pluginReadTicketFields(ctx, target, pluginwire.TicketFieldQuery{})
+}
+
+func (d *Daemon) pluginReadTicketFields(ctx context.Context, target pluginReadTarget, q pluginwire.TicketFieldQuery) (web.TicketInfo, error) {
 	if target.Source != "" && target.Source != "primary" {
 		// A claim preview would resolve the secondary ticket against the primary checkout.
 		return d.secondaryMutationResult(target.Source, target.ID)
@@ -167,6 +206,18 @@ func (d *Daemon) pluginReadTicket(ctx context.Context, target pluginReadTarget) 
 		ts = newTicketState(st.Ticket, st.FilePath)
 	}
 	info := d.buildTicketDetailLocked(cfg, ts)
+	if q.Active() {
+		compiled, err := q.Compile(cfg.TicketFields)
+		if err != nil {
+			if q.SchemaRevision != "" && q.SchemaRevision != cfg.TicketFields.Revision() {
+				return web.TicketInfo{}, &pluginwire.ResourceError{Code: "conflict", Message: err.Error()}
+			}
+			return web.TicketInfo{}, invalidPluginRead(err.Error())
+		}
+		state := fieldState(ts.ticket, cfg.TicketFields)
+		info.Fields = compiled.Select(state.Fields)
+		info.FieldRevision, info.SchemaRevision = state.FieldRevision, state.SchemaRevision
+	}
 	info.Source, info.Revision = "primary", pluginTicketRevision(ts.ticket)
 	if info.Revision == "" {
 		return web.TicketInfo{}, errors.New("cannot compute ticket revision")
@@ -198,38 +249,32 @@ func (d *Daemon) pluginListTickets(ctx context.Context, includeHidden bool) ([]p
 	return rows, nil
 }
 
-func (d *Daemon) pluginTicketRows(ctx context.Context, tickets []web.TicketInfo) ([]pluginwire.TicketInfo, error) {
-	if err := lockWithContext(ctx, &d.mu); err != nil {
-		return nil, err
-	}
-	defer d.mu.Unlock()
-	cfg := d.config()
+// Use only the captured board rows. A same-status edit after filtering can
+// change either membership or ordering as well as the full ticket revision.
+func pluginTicketRows(ctx context.Context, tickets []web.TicketInfo, selected bool) ([]pluginwire.TicketInfo, error) {
 	rows := make([]pluginwire.TicketInfo, len(tickets))
 	for i, row := range tickets {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		if row.Source == "" || row.Source == "primary" {
-			ts := d.tickets[row.ID]
-			if ts == nil || string(ts.ticket.Status) != row.Status {
-				return nil, &pluginwire.ResourceError{Code: "conflict", Message: "ticket list changed; restart from the first page"}
-			}
-			// Never pair an earlier projection with a later revision.
-			row = d.primaryBoardInfo(cfg, ts)
-			row.CanEdit = row.CanControl
-			row.Source, row.Revision = "primary", pluginTicketRevision(ts.ticket)
+			row.Source, row.Revision = "primary", row.SnapshotRevision
 		}
 		if row.Revision == "" {
 			return nil, errors.New("cannot compute ticket revision")
 		}
-		rows[i] = pluginTicketInfo(row)
+		rows[i] = pluginTicketRead(row, selected)
 	}
 	return rows, nil
 }
 
-func (d *Daemon) pluginQueryTickets(ctx context.Context, input json.RawMessage) (any, error) {
+func (h *pluginHost) pluginQueryTickets(ctx context.Context, input json.RawMessage) (any, error) {
+	d := h.d
 	opts := pluginwire.QueryTicketsRequest{Limit: 50}
 	if err := decodePluginRead(input, &opts); err != nil {
+		return nil, err
+	}
+	if err := h.checkFieldRead(ctx, opts.Source, opts.TicketFieldQuery); err != nil {
 		return nil, err
 	}
 	if opts.Source == "" {
@@ -246,6 +291,7 @@ func (d *Daemon) pluginQueryTickets(ctx context.Context, input json.RawMessage) 
 		return []web.BoardToken{{Value: value, Exact: true}}
 	}
 	q := web.BoardQueryRequest{View: "desktop", Source: opts.Source, Text: opts.Text, Column: opts.Column,
+		TicketFieldQuery: opts.TicketFieldQuery, PluginSnapshot: true,
 		Project: exact(opts.Project), Agent: exact(opts.Agent), Epic: exact(opts.Epic), Flags: opts.Flags,
 		Windows: []web.BoardWindow{{Column: ":results", Limit: opts.Limit, Continue: opts.Cursor}}}
 	if err := q.Validate(); err != nil {
@@ -255,15 +301,21 @@ func (d *Daemon) pluginQueryTickets(ctx context.Context, input json.RawMessage) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if err := h.checkFieldRead(ctx, opts.Source, opts.TicketFieldQuery); err != nil {
+		return nil, err
+	}
+	if res.FieldError != "" && !res.Stale {
+		return nil, invalidPluginRead(res.FieldError)
+	}
 	if res.Stale || len(res.Windows) != 1 {
 		return nil, &pluginwire.ResourceError{Code: "conflict", Message: "board results changed; restart from the first page"}
 	}
 	page := res.Windows[0]
-	rows, err := d.pluginTicketRows(ctx, page.Tickets)
+	rows, err := pluginTicketRows(ctx, page.Tickets, len(opts.Fields) != 0)
 	if err != nil {
 		return nil, err
 	}
-	return pluginwire.TicketPage{Tickets: rows, Total: page.Total, Cursor: page.Continue}, nil
+	return pluginwire.TicketPage{Tickets: rows, Total: page.Total, Cursor: page.Continue, SchemaRevision: res.SchemaRevision}, nil
 }
 
 func (d *Daemon) pluginReadRun(ctx context.Context, op string, input json.RawMessage) (any, error) {

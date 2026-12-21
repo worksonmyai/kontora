@@ -492,7 +492,7 @@ func TestSimulatePluginWaitPorts(t *testing.T) {
 	}
 	require.ElementsMatch(t, []GraphScenarioEvent{
 		{Node: "wait", Wait: "pass"}, {Node: "wait", Wait: "fail"}, {Node: "wait", Wait: "timeout"}, {Node: "wait", Wait: "ready, retry"},
-	}, preflightEvents(graph, simulationEntry(graph), nil))
+	}, preflightEvents(graph, simulationEntry(graph, nil), nil))
 	preflight := PreflightGraph(graph, nil, GraphPreflightLimit)
 	require.Empty(t, preflight.Diagnostics)
 	require.Equal(t, 5, preflight.Explored)
@@ -538,7 +538,7 @@ func TestGraphSimulationEntryStateVersion(t *testing.T) {
 			if tc.node.Type == "wait" {
 				graph.Edges = []config.WorkflowEdge{graphEdge("entry", "released", "end")}
 			}
-			a := simulationEntry(graph)
+			a := simulationEntry(graph, nil)
 			require.False(t, a.Rejected, a.Reason)
 			require.Equal(t, tc.want, a.State.Version)
 			if tc.node.Type == "wait" {

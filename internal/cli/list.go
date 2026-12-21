@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/charmbracelet/lipgloss/table"
 
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
 )
@@ -54,8 +56,9 @@ type ListItem struct {
 	// Ready and Blockers are derived from the whole set, not stored. Ready is
 	// meaningful only for a kontora ticket in todo; Blockers names the
 	// dependency ids that are not closed.
-	Ready    bool     `json:"ready"`
-	Blockers []string `json:"blockers"`
+	Ready    bool           `json:"ready"`
+	Blockers []string       `json:"blockers"`
+	Fields   map[string]any `json:"fields,omitzero"`
 }
 
 // ListOpts are the filters and the output mode `kontora ls` takes.
@@ -74,13 +77,14 @@ type ListOpts struct {
 	ShowArchived bool
 	Limit        int
 	JSON         bool
+	FieldQuery   pluginwire.TicketFieldQuery
 }
 
 // Filtering reports whether any filter or output flag was given. Any of them
 // makes the listing non-interactive: a filtered board is not the board.
 func (o ListOpts) Filtering() bool {
 	return o.Status != "" || o.Project != "" || o.Path != "" || o.Ready || o.Blocked ||
-		o.Attention || o.Limit > 0 || o.JSON
+		o.Attention || o.Limit > 0 || o.JSON || o.FieldQuery.Active()
 }
 
 // Validate uses explicitFlags to detect conflicts even when a flag has its default value.
@@ -157,8 +161,8 @@ type Listing struct {
 }
 
 // FilterList applies the filters, orders the result and cuts it to the limit.
-// Ready and blocked listings follow scheduler order, oldest first; every other
-// listing keeps the status-and-recency order the board uses.
+// Unless the daemon ordered by a typed field, ready and blocked listings follow
+// scheduler order, oldest first; other listings use status and recency.
 func FilterList(items []ListItem, opts ListOpts) Listing {
 	wantPath := config.NormalizeRepoPath(opts.Path)
 
@@ -196,15 +200,27 @@ func FilterList(items []ListItem, opts ListOpts) Listing {
 		out = append(out, it)
 	}
 
+	compare := compareListItems
 	if opts.Ready || opts.Blocked {
-		slices.SortFunc(out, func(a, b ListItem) int {
+		compare = func(a, b ListItem) int {
 			if c := derefTime(a.CreatedAt).Compare(derefTime(b.CreatedAt)); c != 0 {
 				return c
 			}
 			return strings.Compare(a.ID, b.ID)
-		})
+		}
+	}
+	if order := opts.FieldQuery.FieldSort; order != nil {
+		// The daemon orders field values. Preserve the CLI's usual order within each tie.
+		for start := 0; start < len(out); {
+			end := start + 1
+			for end < len(out) && reflect.DeepEqual(out[start].Fields[order.Key], out[end].Fields[order.Key]) {
+				end++
+			}
+			slices.SortFunc(out[start:end], compare)
+			start = end
+		}
 	} else {
-		slices.SortFunc(out, compareListItems)
+		slices.SortFunc(out, compare)
 	}
 
 	if opts.Limit > 0 && len(out) > opts.Limit {
@@ -268,7 +284,7 @@ func RenderList(l Listing, w io.Writer, opts ListOpts) error {
 		fmt.Fprintln(w, emptyListMessage(opts, l.HiddenClosed > 0))
 		return nil
 	}
-	fmt.Fprintln(w, renderListTable(items))
+	fmt.Fprintln(w, renderListTable(items, opts.FieldQuery.Fields))
 	return nil
 }
 
@@ -289,8 +305,10 @@ func emptyListMessage(opts ListOpts, hiddenClosed bool) string {
 	}
 }
 
-func renderListTable(items []ListItem) string {
-	headers := []string{"ID", "STATUS", "TITLE", "PROJECT", "STAGE", "AGENT", "BLOCKED BY", "MARKER"}
+func renderListTable(items []ListItem, fields []string) string {
+	headers := make([]string, 0, 8+len(fields))
+	headers = append(headers, "ID", "STATUS", "TITLE", "PROJECT", "STAGE", "AGENT", "BLOCKED BY", "MARKER")
+	headers = append(headers, fields...)
 	pad := lipgloss.NewStyle().PaddingRight(3)
 
 	tbl := table.New().
@@ -327,8 +345,13 @@ func renderListTable(items []ListItem) string {
 		if !it.Kontora {
 			marker = "not a kontora ticket"
 		}
-		tbl.Row(it.ID, it.Status, dashIfEmpty(it.Title), dashIfEmpty(it.Project),
+		row := make([]string, 0, len(headers))
+		row = append(row, it.ID, it.Status, dashIfEmpty(it.Title), dashIfEmpty(it.Project),
 			dashIfEmpty(it.Stage), dashIfEmpty(it.Agent), dashIfEmpty(strings.Join(it.Blockers, ", ")), marker)
+		for _, key := range fields {
+			row = append(row, displayTicketField(it.Fields[key]))
+		}
+		tbl.Row(row...)
 	}
 	return tbl.Render()
 }
@@ -438,6 +461,9 @@ func displayStage(t *ticket.Ticket) string {
 
 // List prints the ticket listing for `kontora ls` in local mode.
 func List(cfg *config.Config, w io.Writer, opts ListOpts) error {
+	if opts.FieldQuery.Active() {
+		return errors.New("ticket fields require the selected daemon")
+	}
 	if err := opts.Validate(); err != nil {
 		return err
 	}

@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/companion"
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/logfmt"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
 )
@@ -501,11 +503,47 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request, action fun
 	writeJSON(w, http.StatusOK, tkt)
 }
 
+func decodeCreationWithFields(w http.ResponseWriter, r *http.Request, dst any, fields *map[string]any, revision *string) error {
+	body := http.MaxBytesReader(w, r.Body, templateRequestLimit)
+	if err := jsonv2.UnmarshalRead(body, dst, jsonv2.RejectUnknownMembers(true), pluginwire.TicketFieldNumbers(rejectJSONNull)); err != nil {
+		return errors.New("invalid ticket creation request")
+	}
+	if len(*fields) == 0 || *revision == "" {
+		return errors.New("provide non-empty fields and schema_revision")
+	}
+	return nil
+}
+
+// Shadow field-aware parameters to reject even null values on legacy and
+// peer routes, while leaving unrelated extension keys alone.
+type legacyCreationParams struct {
+	CreateTicketRequest
+	Fields         json.RawMessage `json:"fields"`
+	SchemaRevision json.RawMessage `json:"schema_revision"`
+}
+
 func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {
 	var req CreateTicketRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
-		return
+	if strings.HasSuffix(r.Pattern, "/with-fields") {
+		if err := decodeCreationWithFields(w, r, &req, &req.Fields, &req.SchemaRevision); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if req.Template != "" {
+			writeJSONError(w, http.StatusBadRequest, "preview template tickets with /api/templates/preview/with-fields first")
+			return
+		}
+	} else {
+		var legacy legacyCreationParams
+		if err := json.NewDecoder(r.Body).Decode(&legacy); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
+			return
+		}
+		if legacy.Fields != nil || legacy.SchemaRevision != nil {
+			writeJSONError(w, http.StatusBadRequest, "ticket fields require direct creation with /with-fields")
+			return
+		}
+		req = legacy.CreateTicketRequest
 	}
 	if err := ValidateCreateTicketRequest(r.Context(), &req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -946,7 +984,13 @@ func (s *Server) handleGetStats(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "project and pipeline must be at most 128 characters"})
 		return
 	}
+	field := r.URL.Query().Get("field")
+	if field != "" && peerIdentity(r.Context()).Name != "" {
+		writeJSONError(w, http.StatusForbidden, "ticket fields require a direct connection")
+		return
+	}
 	info, err := s.svc.GetStats(StatsQuery{
+		Field:    field,
 		Days:     days,
 		Project:  project,
 		Pipeline: pipeline,
@@ -1010,13 +1054,17 @@ func (s *Server) handleGetChain(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, chain)
 }
 
-func (s *Server) handleConfig(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	// Capture the position before the read so a concurrent reload is replayed.
 	if s.broker != nil {
 		w.Header().Set("X-Kontora-Event-Cursor", s.broker.cursor())
 		w.Header().Set("Cache-Control", "private, no-store")
 	}
-	writeJSON(w, http.StatusOK, s.svc.GetConfig())
+	info := s.svc.GetConfig()
+	if peerIdentity(r.Context()).Name != "" {
+		info.TicketFields, info.TicketFieldRevision = nil, ""
+	}
+	writeJSON(w, http.StatusOK, info)
 }
 
 func (s *Server) handleGetRawConfig(w http.ResponseWriter, _ *http.Request) {

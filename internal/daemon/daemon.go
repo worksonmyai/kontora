@@ -124,11 +124,18 @@ func (d *Daemon) renderTicketPrompt(cfg *config.Config, tmpl string, t *ticket.T
 		ReviewsDir: expandTilde(cfg.Plannotator.ReviewsDir),
 		Logger:     d.log,
 	}
+	definition := cfg.Pipelines[t.Pipeline]
+	if err := config.ValidateWorkflowFields(definition.Graph, t.GraphState); err != nil {
+		return "", err
+	}
+	if definition.Graph != nil {
+		opts.TicketFieldKeys = definition.Graph.TicketFields
+	}
 	var wake *ticket.WakeContext
 	if t.GraphState != nil {
 		wake = t.GraphState.Wake
 	}
-	inputs := cfg.Pipelines[t.Pipeline].Inputs
+	inputs := definition.Inputs
 	inputIDs := make([]string, len(inputs))
 	for i, input := range inputs {
 		inputIDs[i] = input.ID
@@ -138,7 +145,8 @@ func (d *Daemon) renderTicketPrompt(cfg *config.Config, tmpl string, t *ticket.T
 		return "", err
 	}
 	rendered, err := prompt.RenderWithOptions(tmpl, prompt.Data{
-		Wake: wake,
+		Wake:         wake,
+		TicketFields: t.GraphState.SelectedFields(),
 		Ticket: prompt.TicketData{
 			ID:          t.ID,
 			Title:       t.Title(),
@@ -3054,7 +3062,11 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 			resumePrompt, err := d.buildResumePrompt(t, p)
 			if err != nil {
 				p.log.Error("render resume prompt failed", "stage", p.stageName, "err", err)
-				return agentAttempt{run: agentRun{Result: process.Result{Termination: process.TerminationNotStarted}}}
+				attempt := agentAttempt{run: agentRun{Result: process.Result{Termination: process.TerminationNotStarted}}}
+				if p.graphState != nil && (len(p.graphState.TicketFields) != 0 || errors.Is(err, prompt.ErrTicketField)) {
+					attempt.pauseReason = "render resume prompt: " + err.Error()
+				}
+				return attempt
 			}
 			rendered = resumePrompt
 		}

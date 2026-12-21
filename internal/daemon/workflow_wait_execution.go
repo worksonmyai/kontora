@@ -497,12 +497,8 @@ func (d *Daemon) reconcileRecoveredWorkflowProbeLocked(id string, t *ticket.Tick
 	w := workflowWait(t)
 	valid := decoded && workflowProbeMatches(t, path, j)
 	if w == nil {
-		if valid && workflowProbeMatchesRetiredWait(t, j) && (j.Phase == "not_started" || d.workflowProbeStopped(j)) {
-			if err := d.retireWorkflowProbeLocked(d.config(), id, j.PollID); err != nil {
-				d.ticketLog(id).Error("remove stopped workflow probe", "err", err)
-			}
-		} else if decoded {
-			d.retainRecoveredProbeLocked(id, j.Active.Wait, j.PollID)
+		if decoded {
+			d.reconcileProbeWithoutWaitLocked(id, t, j, valid)
 		}
 		return
 	}
@@ -557,6 +553,16 @@ func (d *Daemon) reconcileRecoveredWorkflowProbeLocked(id string, t *ticket.Tick
 	_ = next.SetField("last_error", "previous workflow probe did not finish; Retry checks whether it stopped")
 	if save(next) == nil {
 		*t = *next
+	}
+}
+
+func (d *Daemon) reconcileProbeWithoutWaitLocked(id string, t *ticket.Ticket, j *workflowProbeJournal, valid bool) {
+	if valid && workflowProbeMatchesRetiredWait(t, j) && (j.Phase == "not_started" || d.workflowProbeStopped(j)) {
+		if err := d.retireWorkflowProbeLocked(d.config(), id, j.PollID); err != nil {
+			d.ticketLog(id).Error("remove stopped workflow probe", "err", err)
+		}
+	} else {
+		d.retainRecoveredProbeLocked(id, j.Active.Wait, j.PollID)
 	}
 }
 

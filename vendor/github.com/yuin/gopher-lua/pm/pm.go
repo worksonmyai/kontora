@@ -2,7 +2,6 @@
 package pm
 
 import (
-	"context"
 	"fmt"
 )
 
@@ -86,15 +85,13 @@ type scannerState struct {
 }
 
 type scanner struct {
-	ctx   context.Context
 	src   []byte
 	State scannerState
 	saved scannerState
 }
 
-func newScanner(ctx context.Context, src []byte) *scanner {
+func newScanner(src []byte) *scanner {
 	return &scanner{
-		ctx: ctx,
 		src: src,
 		State: scannerState{
 			Pos:     0,
@@ -107,7 +104,6 @@ func newScanner(ctx context.Context, src []byte) *scanner {
 func (sc *scanner) Length() int { return len(sc.src) }
 
 func (sc *scanner) Next() int {
-	checkContext(sc.ctx)
 	if !sc.State.started {
 		sc.State.started = true
 		if len(sc.src) == 0 {
@@ -464,8 +460,7 @@ type iptr struct {
 	capture int
 }
 
-func compilePattern(ctx context.Context, p pattern, ps ...*iptr) []inst {
-	checkContext(ctx)
+func compilePattern(p pattern, ps ...*iptr) []inst {
 	var ptr *iptr
 	toplevel := false
 	if len(ps) == 0 {
@@ -479,7 +474,7 @@ func compilePattern(ctx context.Context, p pattern, ps ...*iptr) []inst {
 		ptr.insts = append(ptr.insts, inst{opChar, pat.Class, -1, -1})
 	case *seqPattern:
 		for _, cp := range pat.Patterns {
-			compilePattern(ctx, cp, ptr)
+			compilePattern(cp, ptr)
 		}
 	case *repeatPattern:
 		idx := len(ptr.insts)
@@ -510,7 +505,7 @@ func compilePattern(ctx context.Context, p pattern, ps ...*iptr) []inst {
 		c0, c1 := ptr.capture, ptr.capture+1
 		ptr.capture += 2
 		ptr.insts = append(ptr.insts, inst{opSave, nil, c0, -1})
-		compilePattern(ctx, pat.Pattern, ptr)
+		compilePattern(pat.Pattern, ptr)
 		ptr.insts = append(ptr.insts, inst{opSave, nil, c1, -1})
 	case *bracePattern:
 		ptr.insts = append(ptr.insts, inst{opBrace, nil, pat.Begin, pat.End})
@@ -532,7 +527,7 @@ func compilePattern(ctx context.Context, p pattern, ps ...*iptr) []inst {
 
 // Simple recursive virtual machine based on the
 // "Regular Expression Matching: the Virtual Machine Approach" (https://swtch.com/~rsc/regexp/regexp2.html)
-func recursiveVM(ctx context.Context, src []byte, insts []inst, pc, sp, recLevel int, ms ...*MatchData) (bool, int, *MatchData) {
+func recursiveVM(src []byte, insts []inst, pc, sp, recLevel int, ms ...*MatchData) (bool, int, *MatchData) {
 	recLevel++
 	if recLevel > maxRecursionLevel {
 		panic(newError(_UNKNOWN, "pattern/input too complex"))
@@ -544,7 +539,6 @@ func recursiveVM(ctx context.Context, src []byte, insts []inst, pc, sp, recLevel
 		m = ms[0]
 	}
 redo:
-	checkContext(ctx)
 	inst := insts[pc]
 	switch inst.OpCode {
 	case opChar:
@@ -562,14 +556,14 @@ redo:
 		pc = inst.Operand1
 		goto redo
 	case opSplit:
-		if ok, nsp, _ := recursiveVM(ctx, src, insts, inst.Operand1, sp, recLevel, m); ok {
+		if ok, nsp, _ := recursiveVM(src, insts, inst.Operand1, sp, recLevel, m); ok {
 			return true, nsp, m
 		}
 		pc = inst.Operand2
 		goto redo
 	case opSave:
 		s := m.setCapture(inst.Operand1, sp)
-		if ok, nsp, _ := recursiveVM(ctx, src, insts, pc+1, sp, recLevel, m); ok {
+		if ok, nsp, _ := recursiveVM(src, insts, pc+1, sp, recLevel, m); ok {
 			return true, nsp, m
 		}
 		m.restoreCapture(inst.Operand1, s)
@@ -584,7 +578,6 @@ redo:
 		}
 		count := 1
 		for sp = sp + 1; sp < len(src); sp++ {
-			checkContext(ctx)
 			if int(src[sp]) == inst.Operand2 {
 				count--
 			}
@@ -605,7 +598,6 @@ redo:
 		}
 		capture := src[m.Capture(idx):m.Capture(idx+1)]
 		for i := 0; i < len(capture); i++ {
-			checkContext(ctx)
 			if i+sp >= len(src) || capture[i] != src[i+sp] {
 				return false, sp, m
 			}
@@ -621,37 +613,21 @@ redo:
 
 /* API {{{ */
 
-type canceled struct{ error }
-
-func checkContext(ctx context.Context) {
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			panic(canceled{err})
-		}
-	}
-}
-
-func Find(p string, src []byte, offset, limit int) ([]*MatchData, error) {
-	return FindContext(nil, p, src, offset, limit)
-}
-
-func FindContext(ctx context.Context, p string, src []byte, offset, limit int) (matches []*MatchData, err error) {
+func Find(p string, src []byte, offset, limit int) (matches []*MatchData, err error) {
 	defer func() {
-		switch v := recover().(type) {
-		case nil:
-		case *Error:
-			err = v
-		case canceled:
-			err = v.error
-		default:
-			panic(v)
+		if v := recover(); v != nil {
+			if perr, ok := v.(*Error); ok {
+				err = perr
+			} else {
+				panic(v)
+			}
 		}
 	}()
-	pat := parsePattern(newScanner(ctx, []byte(p)), true)
-	insts := compilePattern(ctx, pat)
+	pat := parsePattern(newScanner([]byte(p)), true)
+	insts := compilePattern(pat)
 	matches = []*MatchData{}
 	for sp := offset; sp <= len(src); {
-		ok, nsp, ms := recursiveVM(ctx, src, insts, 0, sp, 0)
+		ok, nsp, ms := recursiveVM(src, insts, 0, sp, 0)
 		sp++
 		if ok {
 			if sp < nsp {

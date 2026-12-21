@@ -202,7 +202,7 @@ func (d *Daemon) RunPlugin(ctx context.Context, req pluginwire.CommandRequest) (
 	// The client may disconnect after admission. The registry still cancels work on shutdown.
 	name, _, _ := strings.CutLast(req.Command, "/")
 	callCtx, attempt := d.pluginHistory.Start(context.WithoutCancel(ctx), pluginwire.Trigger{
-		Plugin: name, Kind: "command", Callback: req.Command, TicketID: req.Ticket, RequestID: req.RequestID,
+		Plugin: name, Kind: "command", Callback: req.Command, TicketID: req.Ticket, RequestID: record.RequestID,
 	})
 	result, failure := d.executeCommand(callCtx, req, command, generation)
 	if err := store.Finish(namespace, record, result, failure); err == nil {

@@ -27,10 +27,10 @@ type PeerCatalog struct {
 	Views          []ViewDescriptor    `json:"views"`
 }
 
-// A feature names an optional component. The value indicates whether it executes a command.
+// A true value limits the feature to peers with command access.
 type ViewFeatures map[string]bool
 
-func PeerViewFeatures() ViewFeatures { return ViewFeatures{} }
+func PeerViewFeatures() ViewFeatures { return ViewFeatures{viewControls: false} }
 
 func (supported ViewFeatures) Negotiate(header string, commands bool) []string {
 	features := []string{}
@@ -71,6 +71,7 @@ func NewPeerCatalog(local PluginCatalog, commands bool, features []string) PeerC
 	}
 	for _, v := range local.Views {
 		if TicketView(v.Kind) {
+			v.Features = slices.DeleteFunc(slices.Clone(v.Features), func(name string) bool { return !slices.Contains(features, name) })
 			v.Commands = slices.DeleteFunc(slices.Clone(v.Commands), func(id string) bool { return !allowed[id] })
 			out.Views = append(out.Views, v)
 		}
@@ -95,6 +96,7 @@ func (catalog PeerCatalog) FilterView(desc ViewDescriptor, model ViewResponse) (
 		return ViewResponse{}, errors.New("unsupported peer view")
 	}
 	allowed := viewTicketCommands(view, catalog.Commands)
+	extended := slices.Contains(view.Features, viewControls)
 	var out ViewResponse
 	var filter func([]Component) ([]Component, error)
 	filter = func(items []Component) ([]Component, error) {
@@ -105,19 +107,19 @@ func (catalog PeerCatalog) FilterView(desc ViewDescriptor, model ViewResponse) (
 				if c.Command != "" {
 					return nil, errors.New("unexpected peer view command")
 				}
+			case "chart":
+				if !extended || c.Command != "" {
+					return nil, errors.New("unsupported peer chart")
+				}
 			case "button", "form":
+				if !extended && (c.Row != 0 || c.Preset != nil || c.Choices != nil || c.DisabledReason != "") {
+					continue
+				}
 				if c.Command == "" {
 					return nil, errors.New("missing peer view command")
 				}
 			default:
-				if !slices.Contains(catalog.Features, c.Type) {
-					// An unsupported control can be omitted with its subtree.
-					// Unknown display content may be essential to an action.
-					if c.Command == "" {
-						return nil, errors.New("unsupported peer view component")
-					}
-					continue
-				}
+				return nil, errors.New("unsupported peer view component")
 			}
 			if c.Command != "" {
 				if !allowed[c.Command] || !slices.Contains(desc.Commands, c.Command) {
@@ -137,7 +139,9 @@ func (catalog PeerCatalog) FilterView(desc ViewDescriptor, model ViewResponse) (
 				c.Rows[i] = slices.Clone(row)
 			}
 			c.Tickets = slices.Clone(c.Tickets)
-			if c.Actions != nil {
+			if !extended {
+				c.Actions, c.Searchable, c.Sortable, c.PageSize = nil, false, false, 0
+			} else if c.Actions != nil {
 				actions, err := filter(c.Actions)
 				if err != nil {
 					return nil, err

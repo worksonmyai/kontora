@@ -52,7 +52,7 @@
     ::-webkit-scrollbar-track { background: transparent; }
     ::-webkit-scrollbar-thumb { background: rgba(var(--surface-700), 1); border-radius: 3px; }
     ::-webkit-scrollbar-thumb:hover { background: rgba(var(--surface-600), 1); }
-    *:focus-visible { outline: 2px solid rgba(var(--accent), 0.6); outline-offset: 2px; }
+    *:focus-visible { outline: 2px solid rgb(var(--accent)); outline-offset: 2px; }
     input:focus-visible, select:focus-visible, textarea:focus-visible { outline: none; }
 
     @keyframes pulse-dot { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
@@ -287,12 +287,12 @@
     }
     [data-theme='light'] {
       --st-open:     221 70% 45%;
-      --st-progress: 35 75% 38%;
-      --st-paused:   23 80% 40%;
+      --st-progress: 35 88% 27%;
+      --st-paused:   23 80% 33%;
       --st-review:   261 60% 48%;
-      --st-done:     89 60% 30%;
-      --st-cancel:   349 70% 45%;
-      --st-error:    349 75% 42%;
+      --st-done:     92 65% 25%;
+      --st-cancel:   349 70% 40%;
+      --st-error:    347 66% 39%;
     }
 
     /* per-pipeline color hue, applied via [data-pipe-color="..."] on cards/tags */
@@ -304,10 +304,10 @@
     [data-pipe-color="mauve"]  { --pipe-h: 261 85% 79%; }
     [data-pipe-color="none"]   { --pipe-h: 240 10% 55%; }
     [data-theme='light'] [data-pipe-color="indigo"] { --pipe-h: 221 70% 45%; }
-    [data-theme='light'] [data-pipe-color="cyan"]   { --pipe-h: 202 80% 35%; }
-    [data-theme='light'] [data-pipe-color="amber"]  { --pipe-h: 35  75% 38%; }
-    [data-theme='light'] [data-pipe-color="green"]  { --pipe-h: 89 60% 30%; }
-    [data-theme='light'] [data-pipe-color="rose"]   { --pipe-h: 349 65% 45%; }
+    [data-theme='light'] [data-pipe-color="cyan"]   { --pipe-h: 202 80% 32%; }
+    [data-theme='light'] [data-pipe-color="amber"]  { --pipe-h: 35  88% 27%; }
+    [data-theme='light'] [data-pipe-color="green"]  { --pipe-h: 92 65% 25%; }
+    [data-theme='light'] [data-pipe-color="rose"]   { --pipe-h: 349 65% 41%; }
     [data-theme='light'] [data-pipe-color="mauve"]  { --pipe-h: 261 60% 48%; }
     [data-theme='light'] [data-pipe-color="none"]   { --pipe-h: 240 10% 35%; }
 

@@ -1505,7 +1505,7 @@ test('Machine identity distinguishes the board, remote ticket and tab at the com
     await expectTheme(page, 'system', 'dark');
     await cycleTheme(page).click();
     await expectTheme(page, 'light');
-    assert.match(await favicon(), /<rect .*fill='hsl\(202 80% 35%\)'/);
+    assert.match(await favicon(), /<rect .*fill='hsl\(202 80% 32%\)'/);
 
     await routeTo(page, `#/s/${source}/t/${remote.id}`);
     const crumb = page.locator('.desktop-header nav[aria-label="Breadcrumb"]');
@@ -3514,7 +3514,7 @@ async function polishCardGeometry(page) {
 
 const pipePalettes = {
   dark: ['221 89% 72%', '202 100% 75%', '35 66% 64%', '89 51% 61%', '349 89% 72%', '261 85% 79%', '240 10% 55%'],
-  light: ['221 70% 45%', '202 80% 35%', '35 75% 38%', '89 60% 30%', '349 65% 45%', '261 60% 48%', '240 10% 35%'],
+  light: ['221 70% 45%', '202 80% 32%', '35 88% 27%', '92 65% 25%', '349 65% 41%', '261 60% 48%', '240 10% 35%'],
 };
 async function fixedColor(locator, property, value) {
   const colors = await locator.evaluate((el, { property, value }) => {
@@ -4891,7 +4891,7 @@ describe('mobile desktop parity', () => {
         const code = stages.getByRole('button', { name: /^code:/ });
         const retired = stages.getByRole('button', { name: /^retired:/ });
         await readableStageLabel(stages.getByRole('button', { name: /^test:/ }));
-        const color = theme === 'dark' ? '35 66% 64%' : '35 75% 38%';
+        const color = theme === 'dark' ? '35 66% 64%' : '35 88% 27%';
         await fixedColor(code, 'color', `hsl(${color})`);
         await fixedColor(retired, 'color', `hsl(${pipePalettes[theme][3]})`);
         assert.match(await retired.getAttribute('aria-label'), /Recorded or earlier stage/);
@@ -4905,7 +4905,7 @@ describe('mobile desktop parity', () => {
         await visible(detail.getByText('kon-live retired fixture log revision 0', { exact: true }));
         if (captureDirectory) await mobileCapture(page, width, theme, 'parity-history-current-log');
         const record = fixture.records.get('primary/kon-live');
-        for (const [status, hue] of [['paused', theme === 'dark' ? '23 92% 70%' : '23 80% 40%'],
+        for (const [status, hue] of [['paused', theme === 'dark' ? '23 92% 70%' : '23 80% 33%'],
           ['human_review', theme === 'dark' ? '261 85% 79%' : '261 60% 48%']]) {
           record.status = status;
           await page.evaluate(record => window.__fixtureSSE.filter(stream => !stream.closed && stream.url === '/api/events').forEach(stream => stream.emit('ticket_updated', record)), record);

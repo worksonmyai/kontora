@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -98,46 +99,81 @@ func (ev sessionErrEntry) droppedStream() bool {
 }
 
 // The final assistant message since startedAt decides, matching Pi's text mode.
-func scanPiSessionError(path string, startedAt time.Time) (string, bool) {
+func scanPiSessionError(path string, startedAt time.Time) (string, agentErrorDisposition) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", false
+		return "", agentErrorNone
 	}
 	defer f.Close()
 
 	reader := bufio.NewReader(f)
 	var reason string
-	var found bool
+	var disposition agentErrorDisposition
 	for {
 		line, readErr := reader.ReadBytes('\n')
 		var ev struct {
-			Timestamp time.Time `json:"timestamp"`
+			Timestamp json.RawMessage `json:"timestamp"`
 			Message   struct {
-				Role         string `json:"role"`
-				StopReason   string `json:"stopReason"`
-				ErrorMessage string `json:"errorMessage"`
+				Role         string          `json:"role"`
+				StopReason   json.RawMessage `json:"stopReason"`
+				ErrorMessage json.RawMessage `json:"errorMessage"`
+				Content      json.RawMessage `json:"content"`
 			} `json:"message"`
 		}
-		if json.Unmarshal(line, &ev) == nil &&
-			ev.Message.Role == "assistant" &&
-			(startedAt.IsZero() || !ev.Timestamp.Before(startedAt)) {
-			switch ev.Message.StopReason {
-			case "error", "aborted":
-				found = true
-				reason = ev.Message.ErrorMessage
-				if reason == "" {
-					reason = fmt.Sprintf("the turn stopped: %s", ev.Message.StopReason)
+		if json.Unmarshal(line, &ev) == nil && ev.Message.Role == "assistant" {
+			var at time.Time
+			valid := json.Unmarshal(ev.Timestamp, &at) == nil && !at.IsZero()
+			var stop, message string
+			switch {
+			case valid && at.Before(startedAt):
+			case !valid || (ev.Message.StopReason != nil && json.Unmarshal(ev.Message.StopReason, &stop) != nil) ||
+				(ev.Message.ErrorMessage != nil && json.Unmarshal(ev.Message.ErrorMessage, &message) != nil):
+				if disposition == agentErrorStageFailure {
+					reason, disposition = "", agentErrorNone
 				}
+			case stop == "error" || stop == "aborted":
+				disposition = agentErrorPause
+				reason = message
+				if reason == "" {
+					reason = fmt.Sprintf("the turn stopped: %s", stop)
+				}
+			case stop == "length" && emptyPiContent(ev.Message.Content):
+				reason, disposition = "Pi reached the output limit without text or a tool call", agentErrorStageFailure
 			default:
-				found = false
-				reason = ""
+				reason, disposition = "", agentErrorNone
 			}
 		}
 		if readErr != nil {
 			break
 		}
 	}
-	return reason, found
+	return reason, disposition
+}
+
+func emptyPiContent(raw json.RawMessage) bool {
+	var blocks []struct {
+		Type     string  `json:"type"`
+		Text     *string `json:"text"`
+		Thinking *string `json:"thinking"`
+	}
+	if json.Unmarshal(raw, &blocks) != nil || blocks == nil {
+		return false
+	}
+	for _, block := range blocks {
+		switch block.Type {
+		case "thinking":
+			if block.Thinking == nil {
+				return false
+			}
+		case "text":
+			if block.Text == nil || strings.TrimSpace(*block.Text) != "" {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // errMessageText pulls the first text block out of a session message, tolerating

@@ -3213,6 +3213,48 @@ func TestPipelineClaudeDroppedStream(t *testing.T) {
 	}
 }
 
+func writePiLimitSession(t *testing.T, p RunnerParams, now time.Time) {
+	t.Helper()
+	require.NotEmpty(t, p.SessionDir)
+	require.NoError(t, os.MkdirAll(p.SessionDir, 0o700))
+	line := piLimit(now, `[]`)
+	require.NoError(t, os.WriteFile(filepath.Join(p.SessionDir, "session.jsonl"), []byte(line), 0o600))
+}
+
+func TestPipelinePiOutputLimit(t *testing.T) {
+	h := newHarness(t)
+	cfg := h.defaultConfig("pi", "pi")
+	steps := cfg.Pipelines["two-stage"].Legacy
+	steps[0].OnFailure, steps[0].MaxRetries = "retry", 1
+	var stages []string
+	d := h.newDaemon(cfg, WithRunner(func(_ context.Context, p RunnerParams) (process.Result, error) {
+		stages = append(stages, p.Env[config.StageEnvVar])
+		now := time.Now()
+		writePiLimitSession(t, p, now)
+		return process.Result{NormalExit: true, StartedAt: now, ExitedAt: now, Termination: process.TerminationWindowGone}, nil
+	}), WithFinalSummarySpawner(func(context.Context, FinalSummaryParams) (string, error) { return "summary", nil }))
+	h.writeTicket("tst-limit.md", h.taskMD("tst-limit", "todo", "two-stage"))
+	require.NoError(t, d.initialScan(h.tasksDir))
+	for range 2 {
+		require.Equal(t, []string{"tst-limit"}, d.queuedIDs())
+		d.mu.Lock()
+		d.removeQueuedLocked("tst-limit")
+		d.mu.Unlock()
+		d.runTicket(t.Context(), "tst-limit")
+	}
+	require.Empty(t, d.queuedIDs())
+	got := h.readTask("tst-limit.md")
+	assert.Equal(t, []string{"step1", "step1"}, stages)
+	assert.Equal(t, ticket.StatusPaused, got.Status)
+	assert.Equal(t, 1, got.Attempt)
+	require.Len(t, got.History, 2)
+	for _, entry := range got.History {
+		assert.Zero(t, entry.ExitCode)
+		assert.Equal(t, ticket.RunOutcomeFailed, entry.RunOutcome)
+		assert.Contains(t, entry.OutcomeReason, "output limit")
+	}
+}
+
 func TestPipelinePausesOnPiProviderError(t *testing.T) {
 	h := newHarness(t)
 	eventLog := filepath.Join(t.TempDir(), "events.log")

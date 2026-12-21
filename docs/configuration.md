@@ -857,6 +857,20 @@ system note, ticket views, and pause notifications.
 If a Pi run writes no session file, the daemon does not inspect an older file or
 apply patterns to raw output.
 
+### Pi output limits
+
+A Pi pipeline stage can fail even on exit `0`. The final assistant message must
+have a valid timestamp from this invocation and `stopReason: "length"`. Its
+`content` array must be empty or contain only thinking and blank text. Partial
+text, a `toolCall`, missing or malformed content, or a later successful reply
+rules out this failure.
+
+The same [stop and report checks](#claude-dropped-streams) apply as for Claude.
+A matching `failure_patterns` rule still pauses the ticket. Otherwise, eligible
+list steps apply `on_failure`. Graph agents follow `failed` or pause on the same
+visit if the edge is absent. This rule does not apply to nonzero exits, standalone
+runs, annotations, supervisor turns or automations.
+
 ### Claude dropped streams
 
 Kontora can apply the pipeline's failure policy when Claude loses its connection
@@ -1068,7 +1082,7 @@ within a live daemon; exactly-once telemetry across restarts is not promised.
 In a non-graph supervised run, a `blocked` report pauses the same stage. A clean
 exit with a missing or invalid required report also pauses it. These pauses do
 not spend a retry or enter `back`. A live child with no report can apply
-`on_failure` instead if it meets the [Claude dropped-stream checks](#claude-dropped-streams).
+`on_failure` instead for an eligible [Pi output limit](#pi-output-limits) or [Claude dropped stream](#claude-dropped-streams).
 See [Workflow graphs](#workflow-graphs) for graph routing. A complete report
 cannot turn an execution or provider failure into success.
 
@@ -1221,7 +1235,7 @@ only succeeds or fails, so a legacy review stage cannot send work back on a
 | Valid `blocked` result | Pauses a supervised run. | After runner checks pass, takes `blocked` if configured. Otherwise, pauses the same visit. |
 | Timeout | The step's `on_failure`. | The ticket pauses. |
 | Exit 0 without a result or provider error | Success, except for activated epic children. | The visit pauses by default. `completion: exit_code` can take `complete` after a confirmed normal stop and successful safety checks. |
-| [Eligible Claude dropped stream](#claude-dropped-streams) | The step's `on_failure`, even on exit 0. | Follows `failed` if configured. Otherwise, the same visit pauses. |
+| Eligible [Pi output limit](#pi-output-limits) or [Claude dropped stream](#claude-dropped-streams) | The step's `on_failure`, even on exit 0. | Follows `failed` if configured. Otherwise, the same visit pauses. |
 | Automatic retry | `on_failure: retry` with `max_retries`. | A `loop` node on the `failed` edge. |
 | Retry after a pause | `kontora retry` runs the step again. | `kontora retry` runs the same node again, but is refused at an `end` node. `kontora workflow-restart` starts at `entry` by default. Use `--from NODE` to start at a selected node. |
 | Route on a review verdict | No. | `verdicts` on the agent node and a `when` condition. |
@@ -1253,7 +1267,7 @@ pipelines:
 | `stage` | yes | — | Stage to run at this pipeline step. |
 | `agent` | yes | — | Agent to run the stage. |
 | `on_success` | yes | `next`, `done`, `human_review`, or a custom status | What to do when the stage succeeds. |
-| `on_failure` | yes | `retry`, `back`, `pause`, `human_review`, or a custom status | What to do on nonzero exit, stage timeout, or an [eligible Claude dropped stream](#claude-dropped-streams). |
+| `on_failure` | yes | `retry`, `back`, `pause`, `human_review`, or a custom status | What to do on nonzero exit, stage timeout, or an eligible [Pi output limit](#pi-output-limits) or [Claude dropped stream](#claude-dropped-streams). |
 | `max_retries` | no | integer (default `0`) | Maximum retry attempts (only relevant when `on_failure=retry`). |
 | `running_status` | no | `in_progress` (default) or a declared eligible custom status | Actual ticket status while the stage's agent runs. |
 | `final_outcome` | no | `false` (default) or `true` | Use the run's summary as the [final outcome](#final-outcomes) when the step ends the pipeline successfully. Cannot be used with `on_success: next`. |
@@ -1518,7 +1532,8 @@ requires `next_step`. Invalid, unreadable, or previously observed reports
 prevent exit-code fallback. So do timeouts, interruptions, infrastructure
 errors, and uncertain termination. Recovery does not infer a runner result.
 
-Kontora checks for provider errors even on exit zero. An [eligible Claude dropped stream](#claude-dropped-streams)
+Kontora checks for provider errors even on exit zero. An eligible
+[Pi output limit](#pi-output-limits) or [Claude dropped stream](#claude-dropped-streams)
 takes `failed` instead of `complete`. If `failed` leads to a loop, the loop uses
 a repeat when one is available and follows `exhausted` otherwise. Other
 provider errors pause the visit. See [result submission](cli.md#supervised-results) and
@@ -3393,7 +3408,7 @@ metrics off.
 means its result failed validation. `waiting` means a graph agent reported
 that it needs a wake. Once a graph executable is confirmed stopped, a timeout
 counts as `failure`, and cancellation counts as `cancelled`. An
-[eligible Claude dropped stream](#claude-dropped-streams) counts as `failure`
+eligible [Pi output limit](#pi-output-limits) or [Claude dropped stream](#claude-dropped-streams) counts as `failure`
 even when the recorded `exit_code` is `0`. The agent error kind remains
 `session_api_error`.
 

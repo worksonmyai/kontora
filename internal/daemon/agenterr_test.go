@@ -151,7 +151,7 @@ func TestBugHuntClaudeInvocationErrorsAndSummary(t *testing.T) {
 			require.NoError(t, os.WriteFile(path, []byte(tc.lines), 0o644))
 			params := RunnerParams{SessionID: "sess", Env: map[string]string{"CLAUDE_CONFIG_DIR": dir}}
 			agent := config.Agent{FailurePatterns: config.DefaultFailurePatterns}
-			reason, kind, disposition := (&Daemon{}).detectAgentError(agent, params, 0, startedAt, process.Result{})
+			reason, kind, disposition := (&Daemon{}).detectAgentError(agent, params, 0, startedAt, process.Result{}, false)
 			assert.Equal(t, tc.wantError != "", disposition != agentErrorNone)
 			assert.Equal(t, tc.wantError, reason)
 			if tc.wantError != "" {
@@ -162,14 +162,41 @@ func TestBugHuntClaudeInvocationErrorsAndSummary(t *testing.T) {
 	}
 }
 
+const piLimitReason = "Pi reached the output limit without text or a tool call"
+
+func piLimit(at time.Time, content string) string {
+	return fmt.Sprintf(`{"type":"message","timestamp":%q,"message":{"role":"assistant","stopReason":"length","content":%s}}`+"\n", at.UTC().Format(time.RFC3339Nano), content)
+}
+
 func TestScanPiSessionError(t *testing.T) {
 	startedAt := time.Date(2026, time.August, 11, 2, 7, 40, 0, time.UTC)
 	tests := []struct {
-		name       string
-		content    string
-		wantReason string
-		wantFound  bool
+		name        string
+		content     string
+		wantReason  string
+		wantFound   bool
+		wantFailure bool
 	}{
+		{name: "empty", content: piLimit(startedAt, `[]`), wantReason: piLimitReason, wantFailure: true},
+		{name: "thinking", content: piLimit(startedAt, `[{"type":"thinking","thinking":"plan"}]`), wantReason: piLimitReason, wantFailure: true},
+		{name: "whitespace", content: piLimit(startedAt, `[{"type":"text","text":" \n\t"}]`), wantReason: piLimitReason, wantFailure: true},
+		{name: "empty thinking", content: piLimit(startedAt, `[{"type":"thinking","thinking":""}]`), wantReason: piLimitReason, wantFailure: true},
+		{name: "missing thinking", content: piLimit(startedAt, `[{"type":"thinking"}]`)},
+		{name: "null thinking", content: piLimit(startedAt, `[{"type":"thinking","thinking":null}]`)},
+		{name: "non-string thinking", content: piLimit(startedAt, `[{"type":"thinking","thinking":42}]`)},
+		{name: "partial", content: piLimit(startedAt, `[{"type":"thinking","thinking":"plan"},{"type":"text","text":"start"}]`)},
+		{name: "tool", content: piLimit(startedAt, `[{"type":"toolCall","name":"bash"}]`)},
+		{name: "tool with malformed stop reason", content: piLimit(startedAt, `[]`) + `{"timestamp":"2026-08-11T02:07:45Z","message":{"role":"assistant","stopReason":42,"content":[{"type":"toolCall"}]}}`},
+		{name: "tool with malformed error message", content: piLimit(startedAt, `[]`) + `{"timestamp":"2026-08-11T02:07:45Z","message":{"role":"assistant","stopReason":"toolUse","errorMessage":{},"content":[{"type":"toolCall"}]}}`},
+		{name: "stale", content: piLimit(startedAt.Add(-time.Second), `[]`)},
+		{name: "recovery", content: piLimit(startedAt, `[]`) + `{"timestamp":"2026-08-11T02:07:45Z","message":{"role":"assistant","stopReason":"stop"}}`},
+		{name: "missing timestamp", content: `{"message":{"role":"assistant","stopReason":"length","content":[]}}`},
+		{name: "bad timestamp", content: strings.Replace(piLimit(startedAt, `[]`), startedAt.Format(time.RFC3339), "bad", 1)},
+		{name: "missing content", content: strings.Replace(piLimit(startedAt, `[]`), `,"content":[]`, "", 1)},
+		{name: "null", content: piLimit(startedAt, `null`)},
+		{name: "not array", content: piLimit(startedAt, `""`)},
+		{name: "bad block", content: piLimit(startedAt, `[null]`)},
+		{name: "missing text", content: piLimit(startedAt, `[{"type":"text"}]`)},
 		{
 			name:       "usage limit",
 			content:    `{"type":"message","timestamp":"2026-08-11T02:07:44.744Z","message":{"role":"assistant","stopReason":"error","errorMessage":"Codex error: The usage limit has been reached","diagnostic":{"stack":"private details"}}}`,
@@ -237,16 +264,17 @@ func TestScanPiSessionError(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "session.jsonl")
 			require.NoError(t, os.WriteFile(path, []byte(tt.content), 0o644))
 
-			reason, found := scanPiSessionError(path, startedAt)
-			assert.Equal(t, tt.wantFound, found)
+			reason, disposition := scanPiSessionError(path, startedAt)
+			assert.Equal(t, tt.wantFound, disposition == agentErrorPause)
+			assert.Equal(t, tt.wantFailure, disposition == agentErrorStageFailure)
 			assert.Equal(t, tt.wantReason, reason)
 		})
 	}
 }
 
 func TestScanPiSessionErrorMissingFile(t *testing.T) {
-	reason, found := scanPiSessionError(filepath.Join(t.TempDir(), "nope.jsonl"), time.Now())
-	assert.False(t, found)
+	reason, disposition := scanPiSessionError(filepath.Join(t.TempDir(), "nope.jsonl"), time.Now())
+	assert.Equal(t, agentErrorNone, disposition)
 	assert.Empty(t, reason)
 }
 
@@ -261,19 +289,31 @@ func TestDetectAgentError(t *testing.T) {
 	dropped := claudeDroppedStream(startedAt.Add(time.Second))
 
 	tests := []struct {
-		name       string
-		log        string
-		priorLog   string
-		session    string
-		patterns   []string
-		raw        bool
-		claude     bool
-		result     process.Result
-		wantReason string
-		wantKind   string
-		wantFound  bool
-		wantPolicy bool
+		name          string
+		log           string
+		priorLog      string
+		session       string
+		patterns      []string
+		raw           bool
+		claude        bool
+		pipelineStage bool
+		result        process.Result
+		wantReason    string
+		wantKind      string
+		wantFound     bool
+		wantPolicy    bool
 	}{
+		{name: "Pi outside pipeline", session: piLimit(startedAt, `[]`)},
+		{name: "Pi nonzero", pipelineStage: true, session: piLimit(startedAt, `[]`), result: process.Result{ExitCode: 1}},
+		{
+			name: "Pi pipeline limit", pipelineStage: true, session: piLimit(startedAt, `[]`),
+			wantReason: piLimitReason, wantKind: metrics.ErrorKindSessionAPI, wantFound: true, wantPolicy: true,
+		},
+		{
+			name: "Pi pattern takes precedence", pipelineStage: true, session: piLoginAssistantText + "\n" + piLimit(startedAt, `[]`),
+			patterns: []string{"Please run /login"}, wantReason: `output matched failure pattern "Please run /login"`,
+			wantKind: metrics.ErrorKindFailurePattern, wantFound: true,
+		},
 		{
 			name:     "old session is ignored",
 			log:      "all good\n",
@@ -397,6 +437,7 @@ func TestDetectAgentError(t *testing.T) {
 				int64(len(tt.priorLog)),
 				startedAt,
 				tt.result,
+				tt.pipelineStage,
 			)
 			assert.Equal(t, tt.wantFound, disposition != agentErrorNone)
 			assert.Equal(t, tt.wantPolicy, disposition == agentErrorStageFailure)
@@ -469,7 +510,7 @@ func TestDetectSessionFailurePatterns(t *testing.T) {
 					}
 					require.NoError(t, os.WriteFile(path, []byte(tt.jsonl), 0o644))
 					d := &Daemon{}
-					reason, kind, disposition := d.detectAgentError(config.Agent{Binary: agent.binary, FailurePatterns: tt.patterns}, params, 0, startedAt, process.Result{})
+					reason, kind, disposition := d.detectAgentError(config.Agent{Binary: agent.binary, FailurePatterns: tt.patterns}, params, 0, startedAt, process.Result{}, false)
 					if tt.want == "" {
 						assert.Equal(t, agentErrorNone, disposition)
 						assert.Empty(t, reason)

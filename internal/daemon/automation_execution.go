@@ -164,9 +164,9 @@ func (d *Daemon) completeAutomationRun(ctx context.Context, run automation.Run, 
 	materialized.LogFile = launch.Paths.Agent
 	d.materializeAutomationAgentLogs(materialized, launch.Paths.Events, run.StartedAt)
 	outcome, summary := automationResult(ctx, run, result, runnerErr)
-	reason, _, disposition := d.detectAgentError(launch.Agent.config(), materialized, 0, run.StartedAt, result)
+	reason, _, disposition := d.detectAgentError(launch.Agent.config(), materialized, 0, run.StartedAt, result, false)
 	if disposition == agentErrorNone && params.SessionID == "" && params.SessionDir == "" {
-		reason, _, disposition = d.detectAgentError(launch.Agent.config(), params, 0, run.StartedAt, result)
+		reason, _, disposition = d.detectAgentError(launch.Agent.config(), params, 0, run.StartedAt, result, false)
 	}
 	if disposition != agentErrorNone {
 		outcome, summary = "failed", reason

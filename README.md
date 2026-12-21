@@ -7,11 +7,17 @@ Kontora runs AI coding agents on tasks you write as Markdown tickets. You can qu
 
 Each ticket gets a branch and a separate checkout, called a Git worktree. Use one agent run per ticket, or a pipeline that implements, reviews, and fixes code in separate steps.
 
+[![Watch the 36-second Kontora demo: follow a sample ticket from the initial request to code review.](docs/kontora-preview.jpg)](https://worksonmyai.github.io/kontora/kontora.mp4)
+
+<details>
+<summary>Ticket board</summary>
+<br>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/light.png">
   <img alt="Kontora board showing Catalog API and Web SDK tickets in Open, In Progress, Human Review, and Done. An agent is working on the request logging ticket." src="docs/dark.png">
 </picture>
+</details>
 
 <details>
 <summary>Completed ticket summary</summary>

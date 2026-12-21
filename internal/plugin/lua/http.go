@@ -57,6 +57,9 @@ func (v *vm) httpModule(opts Options) *glua.LTable {
 	mod.RawSetString("request", v.callOnly("k.http.request", func(L *glua.LState) int {
 		options := L.CheckTable(1)
 		named := opts.PackageFiles != nil && options.RawGetString("provider") != glua.LNil
+		if v.isolatedKind == "job" && !named {
+			L.RaiseError("job steps require a named HTTP provider")
+		}
 		if named {
 			checkHostOptionKeys(L, options, "provider", "path", "method", "headers", "body", "timeout")
 		} else {

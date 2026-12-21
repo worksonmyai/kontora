@@ -37,32 +37,8 @@ func (d *declaration) describeTool(id string) (pluginwire.ToolDescriptor, error)
 }
 
 func (p *Plugin) invokeTool(ctx context.Context, id string, raw json.RawMessage) (json.RawMessage, error) {
-	ctx, cancel := context.WithTimeout(ctx, toolTimeout)
-	defer cancel()
-	if err := p.acquire(ctx); err != nil {
-		return nil, err
-	}
-	defer func() { <-p.lock }()
-	if p.opts.PackageFiles == nil {
-		return nil, errors.New("tools require API 2")
-	}
-	// A previous callback can leave settings or credentials in a Lua closure.
-	// Share only compiled code and the descriptor, never the running VM or host.
-	isolated := &Plugin{
-		path: p.path, chunk: p.chunk, modules: p.modules, descriptor: p.descriptor,
-		toolOnly: true, lock: make(chan struct{}, 1),
-		opts: Options{
-			Name: p.opts.Name, PackageFiles: p.opts.PackageFiles,
-			CallStackSize: p.opts.CallStackSize, RegistryMaxSize: p.opts.RegistryMaxSize,
-		},
-	}
-	defer isolated.discard()
 	var result pluginwire.ToolResult
-	err := isolated.call(ctx, "tool "+id, toolTimeout, func(v *vm) error {
-		handler, ok := v.callbacks[callbackKey{"tool", id}]
-		if !ok {
-			return fmt.Errorf("unknown tool callback %q", id)
-		}
+	err := p.callIsolated(ctx, callbackKey{"tool", id}, toolTimeout, func(v *vm, handler callback) error {
 		var input pluginwire.ToolInput
 		if err := jsonv2.Unmarshal(raw, &input, jsonv2.RejectUnknownMembers(true)); err != nil {
 			return fmt.Errorf("invalid tool input: %w", err)

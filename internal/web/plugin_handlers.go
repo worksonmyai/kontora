@@ -26,6 +26,12 @@ type InteractivePluginService interface {
 	PluginView(context.Context, pluginwire.ViewRequest) (pluginwire.ViewResponse, error)
 }
 
+type PluginJobService interface {
+	PluginJobs(context.Context) ([]pluginwire.JobStatus, error)
+	PluginJob(context.Context, string) (pluginwire.JobStatus, error)
+	CancelPluginJob(context.Context, string) (pluginwire.JobStatus, error)
+}
+
 type PluginDiagnosticService interface {
 	PluginDiagnostics(context.Context) (pluginwire.Diagnostics, error)
 }
@@ -49,6 +55,9 @@ func (s *Server) registerPluginRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/plugins/view", pluginHandler(s, false, handlePluginView))
 	mux.HandleFunc("POST /api/plugins/run", pluginHandler(s, true, handleRunPlugin))
 	mux.HandleFunc("GET /api/plugins/requests/{id}", pluginHandler(s, true, handlePluginRequest))
+	mux.HandleFunc("GET /api/plugins/jobs", pluginHandler(s, true, handlePluginJobs))
+	mux.HandleFunc("GET /api/plugins/jobs/{id}", pluginHandler(s, true, handlePluginJob))
+	mux.HandleFunc("POST /api/plugins/jobs/{id}/cancel", pluginHandler(s, true, handlePluginJob))
 	mux.HandleFunc("GET /api/plugins/diagnostics", pluginHandler(s, true, handlePluginDiagnostics))
 	mux.HandleFunc("GET /api/plugins/history", pluginHandler(s, true, handlePluginHistory))
 	mux.HandleFunc("GET /api/plugins/traces/{trace_id}", pluginHandler(s, true, handlePluginTrace))
@@ -87,13 +96,21 @@ func pluginQuery(r *http.Request, allowTicket bool) (string, bool) {
 	return id, allowTicket && len(q) == 1 && len(q["ticket"]) == 1 && validPluginTicket(id)
 }
 
+type pluginFeaturesKey struct{}
+
+func PluginFeatures(ctx context.Context) []string {
+	features, _ := ctx.Value(pluginFeaturesKey{}).([]string)
+	return features
+}
+
 func handlePluginCatalog(w http.ResponseWriter, r *http.Request, svc InteractivePluginService) {
 	ticket, ok := pluginQuery(r, true)
 	if !ok {
 		writeJSONError(w, http.StatusBadRequest, "expected at most one primary ticket ID")
 		return
 	}
-	catalog, err := svc.PluginCatalog(r.Context(), ticket)
+	features := strings.Split(r.Header.Get("X-Kontora-Plugin-Features"), ",")
+	catalog, err := svc.PluginCatalog(context.WithValue(r.Context(), pluginFeaturesKey{}, features), ticket)
 	writePluginResponse(w, catalog, err)
 }
 
@@ -104,6 +121,36 @@ func handlePluginRequest(w http.ResponseWriter, r *http.Request, svc Interactive
 		return
 	}
 	result, err := svc.PluginRequest(r.Context(), id)
+	writePluginResponse(w, result, err)
+}
+
+func handlePluginJobs(w http.ResponseWriter, r *http.Request, svc PluginJobService) {
+	if _, ok := pluginQuery(r, false); !ok {
+		writeJSONError(w, http.StatusBadRequest, "unexpected plugin jobs parameters")
+		return
+	}
+	rows, err := svc.PluginJobs(r.Context())
+	if rows == nil {
+		rows = []pluginwire.JobStatus{}
+	}
+	writePluginResponse(w, rows, err)
+}
+
+func handlePluginJob(w http.ResponseWriter, r *http.Request, svc PluginJobService) {
+	id := r.PathValue("id")
+	if _, ok := pluginQuery(r, false); !ok || !ValidPluginRequestID(id) {
+		writeJSONError(w, http.StatusBadRequest, "invalid plugin job request")
+		return
+	}
+	if r.Method == http.MethodPost {
+		if r.ContentLength != 0 && !decodePluginRequest(w, r, &struct{}{}) {
+			return
+		}
+		result, err := svc.CancelPluginJob(r.Context(), id)
+		writePluginResponse(w, result, err)
+		return
+	}
+	result, err := svc.PluginJob(r.Context(), id)
 	writePluginResponse(w, result, err)
 }
 
@@ -294,6 +341,15 @@ func decodePluginCommand(w http.ResponseWriter, r *http.Request) (pluginwire.Com
 		writeJSONError(w, http.StatusBadRequest, "ticket and target_revision must be supplied together")
 		return req, false
 	}
+	if i := req.Inspection; i != nil && i.Page != nil {
+		if !checkPluginPage(w, r, i.Tickets, i.ReportID, &i.Page.Query) {
+			return req, false
+		}
+		if !validPluginIdentity(i.Page.Snapshot) || i.Page.Total < 0 {
+			writeJSONError(w, http.StatusBadRequest, "invalid page inspection")
+			return req, false
+		}
+	}
 	if i := req.Inspection; i != nil && i.ReportID != "" {
 		if !checkPluginReport(w, r, i.ReportID, i.Tickets) {
 			return req, false
@@ -324,6 +380,9 @@ func decodePluginView(w http.ResponseWriter, r *http.Request) (pluginwire.ViewRe
 	if !decodePluginRequest(w, r, &req) || !checkPluginTarget(w, req.Board, req.Revision, req.Source, req.View) {
 		return req, false
 	}
+	if req.Query != nil && !checkPluginPage(w, r, req.Tickets, req.ReportID, req.Query) {
+		return req, false
+	}
 	if req.ReportID != "" && !checkPluginReport(w, r, req.ReportID, req.Tickets) {
 		return req, false
 	}
@@ -332,6 +391,24 @@ func decodePluginView(w http.ResponseWriter, r *http.Request) (pluginwire.ViewRe
 		return req, false
 	}
 	return req, true
+}
+
+func checkPluginPage(w http.ResponseWriter, r *http.Request, tickets []string, report string, q *pluginwire.PageQuery) bool {
+	if peerIdentity(r.Context()).Name != "" || r.PathValue("source") != "" {
+		writeJSONError(w, http.StatusForbidden, "page queries are local only")
+		return false
+	}
+	if len(tickets) != 0 || report != "" {
+		writeJSONError(w, http.StatusBadRequest, "page queries cannot target tickets or reports")
+		return false
+	}
+	for _, value := range []string{q.Text, q.Status, q.Project, q.Sort, q.Cursor} {
+		if len(value) > 1024 || strings.ContainsFunc(value, unicode.IsControl) {
+			writeJSONError(w, http.StatusBadRequest, "invalid page query")
+			return false
+		}
+	}
+	return true
 }
 
 func checkPluginReport(w http.ResponseWriter, r *http.Request, id string, tickets []string) bool {

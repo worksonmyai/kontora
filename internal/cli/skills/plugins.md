@@ -30,6 +30,7 @@ Check `kontora version`, `kontora plugin -h` and `kontora plugin schema` on the 
 | Branch on a review verdict | An `agent` with `verdicts`, then a `condition` on `verdict`. |
 | Poll an external service | A `wait` with a repeatable `probe`. A pending wait frees the worker slot. |
 | Perform a workflow step and choose an edge | An `action`. Handle retries of the same visit. |
+| Page tickets or resume a read-only scan | See `kontora skills show plugins 'Build an application'`. |
 | Let a person refresh data from a panel | A `command` to fetch and store data, a `view` to display it. |
 | Explain an accepted workflow result to Pi | A graph stage with `plugin_tools`. See `kontora skills show plugins 'Explain evidence in Pi'`. |
 | Show GitHub checks for a saved report | A local `review_report` view. See `kontora skills show plugins 'GitHub Review'`. |
@@ -51,7 +52,7 @@ kontora plugin lint ./report
 kontora plugin test ./report
 ```
 
-Choose `action`, `channel`, `command`, `hook`, `schedule`, `subscription`,
+Choose `action`, `application`, `channel`, `command`, `hook`, `schedule`, `subscription`,
 `view` or `wait`. Each template includes `plugin.lua` and a passing fixture.
 Before an upgrade, run `kontora plugin diff OLD NEW` with local package paths.
 The command fails on potentially incompatible changes, such as a removed
@@ -92,11 +93,12 @@ gets a fresh worker, so keep persistent data in `k.state`, not Lua globals.
   and the matching `credential:NAME` grant. Never put secrets in defaults,
   logs, outputs, state or errors.
 - In `commands`, declare `id`, `label`, `scope` (`board` or `ticket`), argument
-  `fields`, `result` fields and `run(input)`. Describe `effects`, `confirmation`
+  `fields`, `result` fields and `run(input)` for ordinary commands. For jobs, see
+  `kontora skills show plugins 'Build an application'`. Describe `effects`, `confirmation`
   and `timeout` as needed. Validate the target before writes. Use `input.args`
   and return an object matching `result`.
 - In `views`, declare `id`, `kind`, `label`, allowed local `commands` and
-  `render(input)`. Read `input.tickets` and granted state only. Return a
+  `render(input)`. Read the supplied snapshot and granted state only. Return a
   `components` array of host controls. Use `k.json.array({})` for an empty list.
   No HTML, escape sequences, live requests, secrets or writes. See the
   [view kinds and targets](https://worksonmyai.github.io/kontora/api/#plugin-views).
@@ -122,6 +124,53 @@ Use `kontora plugin schema --lua ./ci` for editor definitions that include
 this package's public fields. Keep generated files and archives outside the
 package. For a multi-file example with a command, wait and views, see
 [Forge CI](https://github.com/worksonmyai/kontora/tree/main/docs/examples/plugins/forge-ci).
+
+## Build an application
+
+Create a starter in a new directory outside the daemon's watched paths:
+
+```sh
+kontora plugin new --package ./my-app --template application
+kontora plugin lint ./my-app
+kontora plugin test ./my-app
+kontora plugin dev ./my-app
+```
+
+The read-only loopback preview runs fixtures without a live daemon or provider. From a Kontora checkout, run
+`kontora plugin test docs/examples/plugins/release-center` for the [Release Center example](https://github.com/worksonmyai/kontora/tree/main/docs/examples/plugins/release-center).
+The package name is `release-center`. The example config uses `releases` as the instance name.
+
+Use these API 2 features independently on the owning daemon:
+
+- Require `view_queries` and request `tickets.read` for a `page` with
+  `query = {filters = {"text","project","status"}, sort = {"title","created_at"}, page_size = 2}`.
+  Set `toolbar = true` for a shortcut. Lua gets only the selected `input.tickets` (1–100 per page, or none)
+  and `input.page` with `query`, `snapshot`, `total` and optional `next`.
+- Include `rich_views` in `required_features` and in a page or ticket tab's `features`.
+  Use `section`, `tabs` with `tab` children, `timeline` with `event` children, `code` or `diff`.
+  Use plain text without file paths, scripts or terminal escapes.
+- Require `jobs` and request `jobs.run`. Declare `jobs = {{name = "readiness", step = readiness}}`.
+  Set `job = "readiness"` instead of `run` on a board command with `confirmation`.
+  For each `step(input)`, use `input.args` and the last saved `input.checkpoint` if present.
+  Return a checkpoint object with optional `progress`, or a final plain text `result`.
+  Keep secrets and provider responses out of arguments, checkpoints and display text.
+
+A step can repeat. Never infer progress from `input.attempt`. Each invocation gets a fresh worker and at most 60 seconds.
+Only bodyless `GET` or `HEAD` calls to dedicated read-only providers are allowed. No state, ticket, exec or log calls.
+For `provider.http:readiness`, bind a GET-only origin. The scan reads `/checks/1` then `/checks/2`.
+Two `{"ready":true}` responses produce `Ready`. This does not approve or deploy a release.
+
+For version 2 fixtures, supply the selected rows and `input.page` to `method: "view"`.
+Copy the page into the next command's `input.inspection.page` alongside `view` and `control`.
+A confirmed launcher returns `job_id: "fixture-<request_id>"` without running the job.
+Use `method: "job"` with the local job name as `id` for each step. Supply `args`, positive `attempt`
+and any checkpoint in `input`. Grant `jobs.run` and the named provider. Script each `http.request`.
+See `tests/views.json`, `tests/readiness.json` and `tests/not-ready.json` in Release Center.
+
+For optional workflow definitions, add `app.yaml` with `version: 1` at the package root.
+Use local names for templates, graph pipelines and stages. Use `self/NAME` for plugin modes and tools.
+Use `prompt_file: prompts/review.md` instead of an inline prompt. Leave project and agent selection to the operator.
+See `kontora skills show plugins 'Manage installed packages'`.
 
 ## Preview a package and migrate state
 
@@ -254,6 +303,17 @@ Do not use the CLI to repeat it or look up its receipt.
    A `failed` receipt with `error.code: "refused"` gives the command's reason
    for declining before any possible effect. Inspect uncertain effects on the board and at the provider. Never generate
    another ID just to recover the result or reuse an ID with different input.
+
+For a job, connect directly to the owning daemon. For example, `kontora plugin run releases/scan`
+requires confirmation, no arguments and no ticket. If the page changed or you reconnected,
+refresh and inspect the control again. Stage agents cannot launch or cancel jobs.
+
+After a lost reply, look up the original request, even after a restart. A `complete` receipt
+means the owner accepted the job. Use `result.job_id` with `kontora plugin job JOB_ID`.
+Check **Plugin jobs** on the web board or `kontora plugin jobs` for retained results.
+If the job pauses, check the original instance, digest, settings, bindings and grants.
+Restore them only if trusted, or use `kontora plugin cancel-job JOB_ID`.
+Cancellation stops future steps. The provider might already have received the current request.
 
 ## GitHub Review
 
@@ -774,7 +834,26 @@ same run.
 
 Use `kontora plugin installed --config FILE --json` and `kontora plugin dependencies NAME --config FILE` for saved references. Repeat `--config` for shared stores. Check `plugin inspect` separately for the applied version. A missing version or provider declaration cannot be inferred without Lua.
 
-Only local operators can change the store. Stage agents cannot install, disable, uninstall, export or import. If you cannot identify and stop every consumer, inspect only. Older binaries ignore leases. Finish outstanding work and remove consumers before maintenance. Preview `plugin disable NAME --config FILE` before adding `--apply`. Save the reported backup. Preview `plugin uninstall DIGEST --plugins-dir DIR --config FILE` with every config before adding `--apply --exclusive --backup FILE`. Reinstall the outside-store backup with the original digest and restore config separately. Keep state and receipts.
+Installation and import leave the board config unchanged. To copy an application's definitions,
+stop the daemon and unset `KONTORA_URL`. Configure a digest-pinned instance first.
+For example, with instance `releases`, project `demo` and agent `worker`:
+
+```sh
+kontora plugin app releases --config scratch.yaml --prefix rel --project demo --agent worker
+```
+
+Review the package identity, requested capabilities, prompts, tools and executable steps.
+Check existing tickets for `rel-ship`. They can start when the daemon runs.
+`--automations` separately selects automations. Automatic starts are disabled, but manual and plugin starts remain possible.
+The CLI adds no grants, providers, hooks or board defaults. Assistant requires approval even for preview.
+
+After approval, repeat the same command with `--apply PREVIEW_DIGEST`, not the archive digest.
+If the config, package or selection changes, review again. The CLI backs up the config privately,
+adds the reviewed YAML and leaves the daemon stopped. The operator owns these copies.
+Upgrades and removal leave them alone. Check `plugin dependencies` for references and remove unwanted copies separately.
+Finish or cancel jobs before stopping the owner. Unresolved jobs can block disable and uninstall even after a manual edit.
+
+Only local operators can change the store. Stage agents cannot use `plugin app`, install, disable, uninstall, export or import. If you cannot identify and stop every consumer, inspect only. Older binaries ignore leases. Finish outstanding work and remove consumers before maintenance. Preview `plugin disable NAME --config FILE` before adding `--apply`. Save the reported backup. Preview `plugin uninstall DIGEST --plugins-dir DIR --config FILE` with every config before adding `--apply --exclusive --backup FILE`. Reinstall the outside-store backup with the original digest and restore config separately. Keep state and receipts.
 
 `plugin export --config FILE --output FILE` writes a selection. Transfer the manifest and digest-named archives. Use `plugin import FILE --archives-dir DIR --plugins-dir DIR --sha256 DIGEST` with an independently trusted manifest digest and a fresh unwatched store. Retry the same import after partial failure. Supply local sources, settings, credentials, grants and bindings separately.
 

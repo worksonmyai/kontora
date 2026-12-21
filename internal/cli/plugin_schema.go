@@ -91,6 +91,7 @@ type pluginType struct {
 	Required      []string      `json:"required,omitempty"`
 	Items         *pluginType   `json:"items,omitempty"`
 	OneOf         []*pluginType `json:"oneOf,omitempty"`
+	AnyOf         []*pluginType `json:"anyOf,omitempty"`
 	AllOf         []*pluginType `json:"allOf,omitempty"`
 	If            *pluginType   `json:"if,omitempty"`
 	Then          *pluginType   `json:"then,omitempty"`
@@ -186,7 +187,7 @@ func newPluginSchema() pluginSchema {
 	root := defs.wire(reflect.TypeFor[pluginwire.Descriptor]())
 	for _, v := range []any{pluginwire.ProbeInput{}, pluginwire.ActionInput{}, pluginwire.ActionResult{}, pluginwire.Channel{},
 		pluginwire.Event{}, event.Event{}, pluginwire.EmitRequest{}, pluginwire.EventAcceptance{},
-		pluginwire.ToolInput{}, pluginwire.ToolResult{},
+		pluginwire.ToolInput{}, pluginwire.ToolResult{}, pluginwire.JobInput{}, pluginwire.JobStep{},
 		pluginwire.DoctorRow{}, pluginwire.ViewModel{}, pluginwire.ResourceError{}, lua.ExecResult{}} {
 		defs.wire(reflect.TypeOf(v))
 	}
@@ -217,7 +218,8 @@ func (defs pluginDefs) declarations() {
 	p["channels"].Description = "Deliver a routed notification. Return no values on success, not even nil."
 	p["waits"].Description = "Return nil to keep polling. To finish, return a table with a declared port."
 	p["actions"].Description = "Return a table with one declared port. A retry can repeat an effect."
-	p["commands"].Description = "Run on request from a client. Return an object matching the command's result fields or return k.refuse(id) before any possible effect."
+	p["commands"].Description = "Supply run or name a job. A run callback returns declared result fields or k.refuse(id) before any possible effect."
+	p["jobs"].Description = "Request jobs and jobs.run. Steps may repeat. Only read-only GET and HEAD requests to named providers are allowed."
 	p["tools"].Description = "Request plugin_tools. A tool gets only the frozen snapshot and arguments. Host calls are forbidden. Return up to 8 KiB of plain text."
 	p["views"].Description = "Render components from a ticket snapshot and granted state. No live requests or writes."
 	p["hooks"].Description = "Make a synchronous decision. Return true or nil to allow, false to refuse."
@@ -273,9 +275,11 @@ func (defs pluginDefs) declarations() {
 	defs.viewDeclarations()
 	root.AllOf = []*pluginType{
 		requireSchemaFeature(schemaProperty("tools", &pluginType{MinItems: new(1)}), "plugin_tools"),
-		requireSchemaFeature(schemaProperty("views", &pluginType{Contains: viewFeature("view_controls")}), "view_controls"),
-		requireSchemaFeature(schemaProperty("views", &pluginType{Contains: viewFeature("review_report")}), "review_report"),
+		requireSchemaFeature(schemaProperty("jobs", &pluginType{MinItems: new(1)}), "jobs"),
 		requireSchemaFeature(schemaProperty("state_version", &pluginType{Min: new(1)}), "state_store"),
+	}
+	for _, feature := range defs["ViewDescriptor"].Properties["features"].Items.Enum {
+		root.AllOf = append(root.AllOf, requireSchemaFeature(schemaProperty("views", &pluginType{Contains: viewFeature(feature)}), feature))
 	}
 	defs["HookDescriptor"].Properties["event"].Enum = []string{"worktree_created", "stage_start", "stage_end"}
 	defs["HookDescriptor"].Properties["on_failure"].Enum = []string{"warn", "pause"}
@@ -365,7 +369,8 @@ func (defs pluginDefs) callbacks() {
 	callback("WaitMode", "probe", "fun(input: Kontora.ProbeInput): Kontora.ProbeResult?", "mode", "default_poll")
 	callback("Action", "run", "fun(input: Kontora.ActionInput): Kontora.ActionResult", "name", "ports")
 	callback("ChannelType", "deliver", "fun(channel: Kontora.Channel, event: Kontora.Event)", "type")
-	callback("Command", "run", "fun(input: Kontora.CommandInput): table|userdata", "id", "label", "scope")
+	callback("Job", "step", "fun(input: Kontora.JobInput): Kontora.JobStep", "name")
+	defs.jobDeclarations()
 	callback("Tool", "run", "fun(input: Kontora.ToolInput): string", "id", "label", "description", "snapshot")
 	callback("View", "render", "fun(input: Kontora.ViewInput): Kontora.ViewModel", "id", "label", "kind")
 	callback("Hook", "run", "fun(input: Kontora.HookInput): boolean?", "id", "event")
@@ -417,6 +422,8 @@ func (defs pluginDefs) callbacks() {
 	hook["automation_id"] = &pluginType{Type: "string"}
 	hook["run_number"], hook["exit_code"] = &pluginType{Type: "integer"}, &pluginType{Type: "integer"}
 	defs["ViewInput"] = schemaObject("tickets")
+	defs["ViewInput"].Properties["page"] = defs.wire(reflect.TypeFor[pluginwire.ViewPage]())
+	defs.pageDeclarations()
 	defs["ViewInput"].Properties["tickets"] = &pluginType{Type: "array", Items: schemaRef("ViewTicket")}
 	row := schemaObject("id", "source", "title", "status", "stage", "pipeline")
 	row.Properties["branch"], row.Properties["revision"] = &pluginType{Type: "string"}, &pluginType{Type: "string"}

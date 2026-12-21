@@ -35,7 +35,9 @@ func (d Descriptor) ValidateFieldSchemas() error {
 		}
 	}
 	for _, c := range d.Commands {
-		if err := ValidateFieldSchema(c.Fields, d.APIVersion); err != nil {
+		v := newFieldValidator()
+		v.publicOnly = c.Job != "" // Job arguments survive the launching request.
+		if err := v.schema(c.Fields, d.APIVersion, 1); err != nil {
 			return fmt.Errorf("command %q fields: %w", c.ID, err)
 		}
 		if err := ValidateFieldSchema(c.Result, d.APIVersion); err != nil {

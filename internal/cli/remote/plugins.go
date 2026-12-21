@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/pluginwire"
@@ -17,9 +19,17 @@ import (
 )
 
 func (c *Client) PluginCatalog(ticket string) (pluginwire.PluginCatalog, error) {
+	return c.PluginCatalogWithFeatures(ticket, nil)
+}
+
+// PluginCatalogWithFeatures opts a renderer into extensions it can inspect.
+func (c *Client) PluginCatalogWithFeatures(ticket string, features []string) (pluginwire.PluginCatalog, error) {
 	path := "/api/plugins/catalog"
 	if ticket != "" {
 		path += "?ticket=" + url.QueryEscape(ticket)
+	}
+	if len(features) > 0 {
+		return pluginResource[pluginwire.PluginCatalog](c, http.MethodGet, path, features)
 	}
 	var catalog pluginwire.PluginCatalog
 	err := c.doJSON(http.MethodGet, path, nil, &catalog)
@@ -99,17 +109,60 @@ func (c *Client) PluginTrace(id string) (pluginwire.Trace, error) {
 	return trace, err
 }
 
+func (c *Client) PluginJobs() ([]pluginwire.JobStatus, error) {
+	return pluginRead[[]pluginwire.JobStatus](c, "/api/plugins/jobs")
+}
+
+func (c *Client) PluginJob(id string) (pluginwire.JobStatus, error) {
+	return c.pluginJob(http.MethodGet, id)
+}
+
+func (c *Client) CancelPluginJob(id string) (pluginwire.JobStatus, error) {
+	return c.pluginJob(http.MethodPost, id)
+}
+
+func (c *Client) pluginJob(method, id string) (pluginwire.JobStatus, error) {
+	if !web.ValidPluginRequestID(id) {
+		return pluginwire.JobStatus{}, fmt.Errorf("invalid plugin job ID")
+	}
+	path := "/api/plugins/jobs/" + url.PathEscape(id)
+	if method == http.MethodPost {
+		path += "/cancel"
+	}
+	job, err := pluginResource[pluginwire.JobStatus](c, method, path, nil)
+	if err == nil && job.ID != id {
+		err = fmt.Errorf("daemon did not return the requested plugin job")
+	}
+	if err == nil {
+		return job, nil
+	}
+	if method == http.MethodPost {
+		status, ok := errors.AsType[*httpError](err)
+		if !ok || status.status < 400 || status.status >= 500 || status.status == http.StatusRequestTimeout {
+			err = fmt.Errorf("plugin job cancellation outcome unknown; inspect kontora plugin job -- %s before retrying: %w", id, err)
+		}
+	}
+	return pluginwire.JobStatus{}, err
+}
+
 func (c *Client) PluginDeliveries() ([]pluginwire.DeliveryStatus, error) {
 	return pluginRead[[]pluginwire.DeliveryStatus](c, "/api/plugins/deliveries")
 }
 
 func pluginRead[T any](c *Client, path string) (T, error) {
+	return pluginResource[T](c, http.MethodGet, path, nil)
+}
+
+func pluginResource[T any](c *Client, method, path string, features []string) (T, error) {
 	var empty, out T
 	ctx, cancel := context.WithTimeout(context.Background(), unaryRequestTimeout)
 	defer cancel()
-	r, err := c.newRequest(ctx, http.MethodGet, path, nil)
+	r, err := c.newRequest(ctx, method, path, nil)
 	if err != nil {
 		return empty, err
+	}
+	if len(features) > 0 {
+		r.Header.Set("X-Kontora-Plugin-Features", strings.Join(features, ","))
 	}
 	resp, err := doPluginRequest(c.hc, r)
 	if err != nil {

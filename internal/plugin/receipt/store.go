@@ -16,7 +16,11 @@ import (
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
-type Store struct{ Dir string }
+type Store struct {
+	Dir string
+	// BeforePublish may guard the atomic link without holding a lock during fsync.
+	BeforePublish func() (release func(), err error)
+}
 
 type Record struct {
 	RequestID   string                    `json:"request_id"`
@@ -45,15 +49,32 @@ func (s Store) Lookup(namespace, id string) (Record, error) {
 }
 
 func (s Store) Begin(namespace, id, operation string, input json.RawMessage) (Record, bool, error) {
+	return s.create(namespace, id, operation, input, nil)
+}
+
+// Admit publishes the winning job ID and request fingerprint together. A replay
+// returns that ID even if the caller prepared a different candidate.
+func (s Store) Admit(namespace, id, operation string, input, result json.RawMessage) (Record, bool, error) {
+	if result.Kind() != '{' || !result.IsValid() {
+		return Record{}, false, errors.New("invalid job admission result")
+	}
+	return s.create(namespace, id, operation, input, result)
+}
+
+func (s Store) create(namespace, id, operation string, input, result json.RawMessage) (Record, bool, error) {
 	if err := pluginwire.ValidateRequestID(id); err != nil {
 		return Record{}, false, err
 	}
-	normalized := input.Clone()
-	if err := normalized.Canonicalize(jsontext.CanonicalizeRawInts(false), jsontext.CanonicalizeRawFloats(false)); err != nil {
+	fingerprint, err := Fingerprint(input)
+	if err != nil {
 		return Record{}, false, err
 	}
-	record := Record{RequestID: id, Operation: operation, Fingerprint: fmt.Sprintf("%x", sha256.Sum256(normalized)), Started: time.Now().UTC()}
-	err := s.save(namespace, record, true)
+	record := Record{RequestID: id, Operation: operation, Fingerprint: fingerprint, Started: time.Now().UTC()}
+	if result != nil {
+		record.Result = result.Clone()
+		record.Finished = record.Started
+	}
+	err = s.save(namespace, record, true)
 	if !errors.Is(err, fs.ErrExist) {
 		return record, err == nil, err
 	}
@@ -65,6 +86,14 @@ func (s Store) Begin(namespace, id, operation string, input json.RawMessage) (Re
 		return Record{}, false, &pluginwire.ResourceError{Code: "conflict", Message: "request_id already used with different input"}
 	}
 	return prior, false, nil
+}
+
+func Fingerprint(input json.RawMessage) (string, error) {
+	normalized := input.Clone()
+	if err := normalized.Canonicalize(jsontext.CanonicalizeRawInts(false), jsontext.CanonicalizeRawFloats(false)); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(normalized)), nil
 }
 
 func (s Store) Finish(namespace string, record Record, result json.RawMessage, failure *pluginwire.ResourceError) error {
@@ -101,7 +130,17 @@ func (s Store) save(namespace string, record Record, create bool) error {
 	path := s.path(namespace, record.RequestID)
 	if create {
 		// Only one contender may publish the initial intent. Never replace a receipt here.
+		var release func()
+		if s.BeforePublish != nil {
+			release, err = s.BeforePublish()
+			if err != nil {
+				return err
+			}
+		}
 		err = os.Link(file.Name(), path)
+		if release != nil {
+			release()
+		}
 	} else {
 		err = os.Rename(file.Name(), path)
 	}

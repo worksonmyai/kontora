@@ -8,6 +8,7 @@ import { kontoraPlugins } from '../ui/plugins.js';
 import { kontoraSources } from '../ui/sources.js';
 import { releaseControls } from './plugin_controls.mjs';
 
+const features = ['view_queries', 'rich_views', 'jobs'];
 const ticket = { id: 'check-1', source: 'primary' };
 const command = { id: 'sample/refresh', label: 'Refresh checks', scope: 'ticket', confirmation: 'Update the check?',
   fields: [{ name: 'tries', type: 'int', default: 2 }, { name: 'publish', type: 'bool', default: false },
@@ -93,6 +94,83 @@ function mockSessionStorage(t, setItem) {
   Object.defineProperty(globalThis, 'sessionStorage', { configurable: true,
     value: { getItem: key => values.get(key) ?? null, setItem: setItem || values.set.bind(values) } });
 }
+
+test('a job launch requires durable request recovery and never saves arguments', async t => {
+  const command = { ...boardCommand, job: 'scan', confirmation: 'Scan?', fields: [{ name: 'project', type: 'string' }] };
+  const app = state();
+  app.pluginCatalog.commands = [command];
+  const saved = [];
+  mockSessionStorage(t, (key, value) => { saved.push([key, value]); throw new Error('Storage disabled'); });
+  const send = t.mock.method(globalThis, 'fetch', async () => ok({}));
+  await app.pluginOpenCommand(command.id);
+  app.pluginDialog.fields[0].input = 'project-name';
+  app.pluginDialog.confirmed = true;
+  await app.pluginRunCommand();
+  assert.match(app.pluginDialog.error, /not sent/i);
+  assert.equal(send.mock.callCount(), 0);
+  assert.equal(saved.length, 1);
+  assert.doesNotMatch(JSON.stringify(saved), /project-name/);
+  app.pluginCloseCommand();
+  await app.pluginOpenCommand(command.id);
+  assert.equal(app.pluginDialog.status, 'ready');
+});
+
+for (const recover of [false, true]) {
+  test(`an idle Jobs page refreshes after ${recover ? 'request recovery' : 'launch'}`, async t => {
+    mockSessionStorage(t);
+    const launcher = { ...boardCommand, job: 'scan' };
+    const app = state([], { currentView: 'plugin', pluginPage: 'jobs', daemonConnected: true,
+      pluginCatalog: { ...catalog, commands: [launcher] } });
+    const calls = [];
+    let request;
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+      calls.push(url);
+      if (url.endsWith('/jobs')) return ok(request ? [{ id: 'scan-1', status: 'complete' }] : []);
+      if (init.body) {
+        request = JSON.parse(init.body);
+        if (recover) throw new Error('Connection lost');
+      }
+      return ok({ request_id: request.request_id, status: 'complete', result: { job_id: 'scan-1' } });
+    });
+    await app.pluginReadJobs();
+    await app.pluginOpenCommand(launcher.id);
+    await app.pluginRunCommand();
+    if (recover) await app.pluginCheckCommand();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(request.features, ['jobs']);
+    assert.equal(app.pluginDialog.jobID, 'scan-1');
+    assert.deepEqual(app.pluginJobRows, [{ id: 'scan-1', status: 'complete' }]);
+    assert.equal(calls.filter(url => url.endsWith('/jobs')).length, 2);
+  });
+}
+
+test('jobs ignore retired responses, clear on auth loss and never cancel with a stale confirmation', async t => {
+  const app = state([], { currentView: 'plugin', pluginPage: 'jobs', daemonConnected: true });
+  const old = Promise.withResolvers();
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    calls.push([url, init.method || 'GET']);
+    if (calls.length === 1) return old.promise;
+    if (calls.length === 2) return ok([{ id: 'new', status: 'paused', progress: 'Waiting' }]);
+    return Response.json({ error: 'Authorization expired' }, { status: 401 });
+  });
+  const pending = app.pluginReadJobs();
+  app.pluginClearJobs();
+  app.pluginCatalog.board = 'new-board';
+  await app.pluginReadJobs();
+  old.resolve(ok([{ id: 'old', status: 'complete' }]));
+  await pending;
+  assert.equal(app.pluginJobRows[0].id, 'new');
+  app.pluginJobConfirm = 'old';
+  await app.pluginReadJobs('old');
+  assert.equal(calls.length, 2);
+  await app.pluginReadJobs();
+  assert.deepEqual(app.pluginJobRows, []);
+  assert.match(app.pluginJobError, /Authorization expired/);
+  app.currentView = 'board';
+  await app.pluginReadJobs();
+  assert.deepEqual(calls, Array(3).fill(['/api/plugins/jobs', 'GET']));
+});
 
 test('a remote command stays unsent if the browser cannot save the recovery ID', async t => {
   mockSessionStorage(t, () => { throw new Error('Storage full'); });
@@ -364,6 +442,206 @@ function clickView(app, pluginView, dataset, snapshot = app.pluginModels[pluginV
   const button = { dataset, closest: () => section };
   return app.pluginViewClick({ target: { closest: () => button } });
 }
+
+const paged = { ...view('page'), query: { filters: ['text'], page_size: 1 }, toolbar: true, features: ['rich_views', 'view_queries'] };
+const pageResult = (query, ...components) => ({ components, page: { query, total: 2, snapshot: 'v1', ...(!query.cursor && { next: 'more' }) } });
+
+test('plugin feature negotiation is local, including ticket inspection', async t => {
+  const app = state([], { pluginPeers: { 'server-a': { pluginBadges: {} } } });
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    calls.push([url, init.headers['X-Kontora-Plugin-Features']]);
+    return ok({ ...catalog, protocol: 1, connected: true, operations: ['catalog', 'view', 'events'] });
+  });
+  await app.pluginLoadCatalog();
+  await app.pluginLoadCatalog(false, 'server-a');
+  await app.pluginOpenCommand(command.id, ticket);
+  assert.deepEqual(calls, [['/api/plugins/catalog', features.join(',')], ['/api/servers/server-a/plugins/catalog', undefined],
+    ['/api/plugins/catalog?ticket=' + ticket.id, features.join(',')]]);
+  assert.equal(supportedView(paged, 'server-a'), false);
+  assert.equal(supportedView({ ...view('ticket_tab'), features: ['rich_views'] }, 'server-a'), false);
+});
+
+test('same-revision reconnect restarts every cursor while retaining filters and sort', async t => {
+  const page = { ...paged, query: { ...paged.query, sort: ['title'] } };
+  const other = { ...page, id: 'other/page' };
+  const app = state([], { currentView: 'plugin', pluginPage: page.id, pluginCatalog: { ...catalog, views: [page, other] } });
+  const query = { text: 'open', sort: 'title' };
+  for (const { id } of [page, other]) app.pluginPaging[id] = { query: { ...query, cursor: 'old' }, previous: [''], snapshot: 'v1' };
+  const reads = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (url.endsWith('/catalog')) return ok(app.pluginCatalog);
+    const request = JSON.parse(init.body);
+    reads.push(request.query);
+    return ok(pageResult(request.query));
+  });
+  app.pluginCatalogStale();
+  await app.pluginLoadCatalog(true);
+  assert.deepEqual(reads, [query]);
+  for (const { id } of [page, other]) assert.deepEqual(app.pluginPaging[id], { query, previous: [] });
+});
+
+test('late continuations cannot replace another page or move its selected tab', async t => {
+  const other = { ...paged, id: 'other/page', toolbar: false };
+  const app = state([], { currentView: 'plugin', pluginPage: paged.id, pluginCatalog: { ...catalog, views: [paged, other] } });
+  const held = Promise.withResolvers();
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (_, init) => {
+    const { query } = JSON.parse(init.body);
+    calls.push(query);
+    if (calls.length === 2) return held.promise;
+    return ok(pageResult(query, { type: 'tabs', children: ['First', 'Second'].map(label => ({ type: 'tab', label, children: [text('Selected ' + label)] })) }));
+  });
+  await app.pluginSync();
+  assert.deepEqual(app.pluginToolbar(), [paged]);
+  clickView(app, paged.id, { pluginTabs: '0', pluginTab: '1' });
+  assert.match(app.pluginMarkup('page'), /Selected Second/);
+  const old = clickView(app, paged.id, { pluginStep: 'next' });
+  app.pluginPage = other.id;
+  await app.pluginSync();
+  held.resolve(ok(pageResult({ cursor: 'more' }, text('late'))));
+  await old;
+  assert.match(app.pluginMarkup('page'), /Selected First/);
+  assert.equal(app.pluginModels[paged.id], undefined);
+  app.pluginPage = paged.id;
+  await app.pluginSync();
+  assert.match(app.pluginMarkup('page'), /Selected Second/);
+  assert.deepEqual(calls, [{}, { cursor: 'more' }, {}, { cursor: 'more' }]);
+});
+
+test('retrying a failed view leaves an unrelated command draft and sibling projection alone', async t => {
+  const failed = { ...view('ticket_panel'), id: 'sample/failing' };
+  const sibling = view('ticket_panel');
+  const app = state([], { selectedTicket: ticket, pluginCatalog: { ...catalog, views: [failed, sibling] } });
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (_, init) => {
+    calls.push(JSON.parse(init.body).view);
+    if (calls.length === 1) return Response.json({ error: 'Unavailable' }, { status: 503 });
+    return ok(model(text('Ready')));
+  });
+  await app.pluginSync();
+  await app.pluginOpenCommand(boardCommand.id);
+  assert.match(app.pluginMarkup('ticket'), /Unavailable/);
+  const before = app.pluginModels[sibling.id];
+  await clickView(app, failed.id, { pluginRetry: '' });
+  assert.equal(app.pluginDialog.status, 'ready');
+  assert.equal(app.pluginModels[sibling.id], before);
+  assert.deepEqual(calls, [failed.id, sibling.id, failed.id]);
+  assert.doesNotMatch(app.pluginMarkup('ticket'), /Unavailable/);
+});
+
+test('an unrelated ticket edit preserves the paged draft while submit reinspects the page', async t => {
+  const action = { type: 'button', command: command.id, ticket: ticket.id };
+  const app = state([], { currentView: 'plugin', pluginPage: paged.id,
+    pluginCatalog: { ...catalog, views: [paged], commands: [{ ...command, fields: [command.fields[0]] }] } });
+  t.after(() => app.pluginDispose());
+  const reads = [], runs = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (url.includes('/catalog')) return ok(app.pluginCatalog);
+    const request = JSON.parse(init.body);
+    if (url.endsWith('/run')) { runs.push(request); return ok({ request_id: request.request_id, status: 'complete' }); }
+    reads.push(request);
+    return ok({ ...pageResult(request.query, action), target_revisions: { [ticket.id]: catalog.target_revision } });
+  });
+  await app.pluginSync();
+  await clickView(app, paged.id, { pluginControl: '0', pluginCommand: command.id, target: ticket.id });
+  app.pluginDialog.fields[0].input = '7';
+  app.pluginDialog.confirmed = true;
+  app.pluginTicketChanged('unrelated');
+  await app.pluginSync();
+  assert.equal(app.pluginDialog.status, 'ready');
+  assert.equal(app.pluginDialog.fields[0].input, '7');
+  app.pluginTicketChanged('another');
+  await app.pluginRunCommand();
+  assert.equal(reads.length, 3);
+  assert.deepEqual(reads[2], reads[0]);
+  assert.deepEqual(runs[0].features, ['view_queries', 'rich_views']);
+  assert.deepEqual(runs[0].args, { tries: 7 });
+  assert.deepEqual(runs[0].inspection.page, pageResult({}).page);
+});
+
+test('a changed page blocks a plain button even with the same control and ticket revision', async t => {
+  const app = state([], { currentView: 'plugin', pluginPage: paged.id,
+    pluginCatalog: { ...catalog, views: [paged], commands: [{ ...command, fields: [] }] } });
+  const reads = [], runs = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (url.includes('/catalog')) return ok(app.pluginCatalog);
+    const request = JSON.parse(init.body);
+    if (url.endsWith('/run')) { runs.push(request); return ok({ request_id: request.request_id, status: 'complete' }); }
+    reads.push(request);
+    const result = pageResult(request.query, { type: 'button', command: command.id, ticket: ticket.id });
+    if (reads.length > 1) result.page.snapshot = 'replacement';
+    return ok({ ...result, target_revisions: { [ticket.id]: catalog.target_revision } });
+  });
+  await app.pluginSync();
+  await clickView(app, paged.id, { pluginControl: '0', pluginCommand: command.id, target: ticket.id });
+  assert.equal(app.pluginDialog.status, 'ready');
+  app.pluginDialog.confirmed = true;
+  app.pluginTicketChanged('another');
+  await app.pluginRunCommand();
+  assert.deepEqual(reads[1], reads[0]);
+  assert.equal(app.pluginDialog.status, 'failed');
+  assert.equal(app.pluginDialog.confirmed, false);
+  assert.deepEqual(runs, []);
+});
+
+test('a rich view declaring a launcher needs jobs even when inspecting an ordinary command', async t => {
+  const launcher = { ...boardCommand, id: 'sample/scan', job: 'scan' };
+  const rich = { ...view('page'), features: ['rich_views'], commands: [boardCommand.id, launcher.id] };
+  const app = state([], { currentView: 'plugin', pluginPage: rich.id,
+    pluginCatalog: { ...catalog, views: [rich], commands: [boardCommand, launcher] } });
+  t.after(() => app.pluginDispose());
+  const control = { type: 'button', command: boardCommand.id };
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const request = JSON.parse(init.body);
+    requests.push(request);
+    return ok(url.endsWith('/run') ? { request_id: request.request_id, status: 'complete' } : model(control));
+  });
+  await app.pluginSync();
+  await clickView(app, rich.id, { pluginControl: '0', pluginCommand: boardCommand.id, target: '' });
+  await app.pluginRunCommand();
+  assert.deepEqual(requests.map(r => r.features), Array(3).fill(['rich_views', 'jobs']));
+  assert.deepEqual(requests[2].inspection, { view: rich.id, control });
+});
+
+test('rich-only controls require their index and cannot run after removal', async t => {
+  const rich = { ...view('page'), features: ['rich_views'], commands: [boardCommand.id] };
+  const app = state([], { currentView: 'plugin', pluginPage: rich.id, pluginCatalog: { ...catalog, views: [rich] } });
+  const button = { type: 'button', label: 'Refresh', command: boardCommand.id };
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    calls.push([url, JSON.parse(init.body)]);
+    return ok(calls.length === 1 ? model({ type: 'section', label: 'Section', children: [button] }) : model(text('Removed')));
+  });
+  await app.pluginSync();
+  assert.match(app.pluginMarkup('page'), /data-plugin-control="0"/);
+  assert.equal(viewCommand(app, rich, app.pluginModels[rich.id], boardCommand.id, ''), null);
+  await clickView(app, rich.id, { pluginControl: '0', pluginCommand: boardCommand.id, target: '' });
+  await app.pluginRunCommand();
+  assert.equal(app.pluginDialog.status, 'failed');
+  assert.deepEqual(calls[0][1].features, ['rich_views']);
+  assert.deepEqual(calls[1], calls[0]);
+  assert.ok(calls.every(([url]) => url.endsWith('/view')));
+});
+
+test('rich ticket tabs render escaped code and reject unsafe text, paths and invalid component trees', () => {
+  const tab = { ...view('ticket_tab'), features: ['rich_views'] };
+  const code = { type: 'code', text: 'a < b\n\t&& b > c' };
+  assert.match(projectionMarkup(state(), tab, pluginProjection(tab, model(code))), /a &lt; b\n\t&amp;&amp; b &gt; c/);
+  assert.throws(() => pluginProjection(view('ticket_tab'), model(code)));
+  for (const bad of ['<script>', 'javascript:alert(1)', '\u001b[0m', '/etc/passwd', '../secrets', 'C:\\private', 'file:///tmp/x']) {
+    assert.throws(() => pluginProjection(tab, model({ ...code, text: bad })));
+    assert.throws(() => pluginProjection(tab, model({ type: 'diff', lines: [{ kind: 'add', text: bad }] })));
+  }
+  for (const bad of [{ ...code, path: '/tmp/build' }, { ...code, script: 'alert(1)' },
+    { type: 'diff', lines: [{ kind: 'add', text: 'ok', path: 'file' }] }, { type: 'tab', label: 'Tab', children: [code] }, { type: 'timeline', children: [code] },
+    { type: 'tabs', children: [code] }, { type: 'section', children: [] }, { type: 'diff', lines: [{ kind: 'html', text: '' }] }]) {
+    assert.throws(() => pluginProjection(tab, model(bad)));
+  }
+  assert.throws(() => pluginProjection(paged, model(code)));
+  assert.throws(() => pluginProjection(tab, pageResult({}, code)));
+});
 
 async function releaseApp(t, kind, isMobile = false) {
   const { command, view, model, table } = releaseControls(ticket.id, kind);

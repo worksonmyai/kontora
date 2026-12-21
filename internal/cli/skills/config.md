@@ -545,6 +545,14 @@ The parent attaches the bearer token. For `provider.exec:checks`, set
 Replacing a binding changes the package identity. Finish workflows that use
 that package's result bindings before replacing it.
 
+For Release Center, configure `plugins.releases.package` with the installed `packages/<sha256>` path.
+Set `grants: [tickets.read, jobs.run]`. Bind `providers.http.readiness` to a test origin with `methods: [GET]`.
+A job can repeat a step after a crash. Use a provider that allows only repeatable `GET` or `HEAD` reads.
+A mixed read/write binding blocks jobs. Finish or cancel jobs before changing the instance.
+
+`app.yaml` belongs in the package. Do not add it as a config key. Use `plugin app` offline to review
+and copy definitions into ordinary YAML. See `kontora skills show plugins 'Manage installed packages'`.
+
 Put each use's settings in its own `with`: plugin, channel, action or wait.
 Set required fields even when they have defaults. For a credential, supply the
 name, never its value. Web Settings uses the applied API 2 declarations. On a
@@ -742,7 +750,7 @@ The daemon's dashboard and HTTP API.
 
 In legacy shared-token mode, the daemon token protects `/api/*` and `/ws/*`.
 Without a token in that mode most routes need no credentials. Plugin command
-invocation, request lookup, diagnostics, delivery inspection, redelivery and resolution
+invocation, request lookup, job inspection and cancellation, diagnostics, delivery inspection, redelivery and resolution
 still require authentication. With native Pocket ID, the HTTPS board requires
 a browser session even if no token is set.
 

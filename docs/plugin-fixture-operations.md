@@ -31,6 +31,7 @@ Set `version` to `2` and supply `steps` (1 to 256). Optional fields are `plugin_
 | `probe`, `action`, `deliver`, `doctor`, `event` | Use the same [input as for one call](plugin-development.md#test-a-callback-offline). Select with `input.mode` or `input.channel.type`, never a step `id`. Supply `with` for probe, action or delivery settings. |
 | `command` | Set `id` to the local command ID. Put `request_id`, `args` and, for ticket commands, `ticket_id` and `revision` inside `input`. Set `input.confirmed` if required. See the [command and panel fixture](plugin-development.md#test-the-command-and-panel-together). |
 | `view` | Give the view `id` and `input.tickets` snapshot. Use one primary ticket for a panel or tab. Supply only evidence permitted by the grants. |
+| `job` | Set `id` to the local job name. Supply `input.args`, a positive `input.attempt` and an optional `input.checkpoint` object. See [job fixtures](#test-a-page-and-a-job). |
 | `tool` | Set `id` to the local tool name. Supply `input.snapshot` and `input.args` as objects. Check `result.text`. No host calls are allowed. See [Forge CI](examples/plugins/forge-ci/tests/explain.json). |
 | `hook`, `schedule` | Set `id` to a declared callback. Supply hook context in `input`. The schedule uses the fixture clock. |
 | `subscription` | Set the step `id` to the local subscription ID. Put the event fields directly in `input`, including `input.id` for the event ID. Lua receives `input.event`. |
@@ -39,6 +40,44 @@ Set `version` to `2` and supply `steps` (1 to 256). Optional fields are `plugin_
 Give each step its own ordered `expect` array. Use `result` for an exact JSON comparison or `error` for an expected callback failure, for example `{"contains":"retry later","retry_after":"5s","permanent":false}`. A transcript mismatch still fails the test. For a declared command refusal, match `"error": {"contains": "refused: This ticket has no reported CI commit"}`. The runner uses the declared public message only if the command returned before any possible effect. Use `state` to check selected keys after the callback and `absent` to check deleted keys. The runner reports the failing step without printing actual host arguments.
 
 API 2 resource operations such as `tickets.query`, `runs.outputs` and `workflows.history` take the Lua options object directly as `request`. Supply the JSON value returned by the host or a structured error, for example `{"code":"conflict","message":"revision changed"}`. See `kontora plugin schema` for the operations and fields. For `tickets.create`, omit `request_id` from the expectation if Lua also omits it. The fixture generates `fixture-N`, where `N` is the expectation number across all steps, starting at 1. The live daemon uses random IDs.
+
+### Test a page and a job
+
+From the Kontora checkout, run the [Release Center](examples/plugins/release-center/plugin.lua) fixtures:
+
+```sh
+pkg=docs/examples/plugins/release-center
+kontora plugin test "$pkg" "$pkg/tests/views.json"
+kontora plugin test "$pkg" "$pkg/tests/readiness.json"
+kontora plugin test "$pkg" "$pkg/tests/not-ready.json"
+kontora plugin dev "$pkg"
+```
+
+The [view fixture](examples/plugins/release-center/tests/views.json) supplies two pages and checks a launch from the second page. Grant `tickets.read`. Supply only the selected `input.tickets`, up to the view's `page_size`. The runner does not select rows from a board. Include `input.page` in the expected view result as `page`:
+
+```json
+{"query":{"text":"release","project":"demo","status":"open","sort":"title"},"snapshot":"board-1","total":3,"next":"next-page"}
+```
+
+For the next step, copy `next` to `query.cursor`. Use a synthetic snapshot and cursor. For a command, copy the last page and bound control into `input.inspection`. Use the fixture package name in qualified IDs, such as `release-center/list`. With `jobs.run` and confirmation, `scan` returns `{"job_id":"fixture-scan-1"}` for `request_id: "scan-1"`. The runner simulates the receipt only. It never schedules a job.
+
+Test each invocation separately with `method: "job"`. Grant `jobs.run` and `provider.http:readiness`. The only allowed expectations are bodyless `GET` or `HEAD` calls to granted providers. For example, the [readiness fixture](examples/plugins/release-center/tests/readiness.json) starts with this step:
+
+```json
+{
+  "method":"job", "id":"readiness", "input":{"args":{},"attempt":1},
+  "expect":[{
+    "op":"http.request",
+    "request":{"provider":"readiness","method":"GET","path":"/checks/1","headers":{},"body":""},
+    "result":{"status":200,"headers":{},"body":"{\"ready\":true}"}
+  }],
+  "result":{"checkpoint":{"first_ready":true},"progress":"Checked 1 of 2"}
+}
+```
+
+Copy the checkpoint into the next step's `input.checkpoint`. Set `attempt` to 2, expect `/checks/2` and assert `"result":{"result":"Ready"}`. To simulate a retry, increase `attempt` without advancing the checkpoint. The [negative case](examples/plugins/release-center/tests/not-ready.json) checks `Not ready`.
+
+`plugin dev` renders the fixture pages and asserted job progress and results on loopback. The preview is read-only. It does not expose checkpoints or contact the configured service.
 
 ### Test a row action and expiry
 

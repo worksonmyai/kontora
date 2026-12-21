@@ -37,6 +37,7 @@ type Options struct {
 	Credential      func(string) (string, error)
 	Providers       pluginwire.ProviderPolicy
 	ProviderHTTP    func(context.Context, pluginwire.ProviderHTTPRequest) (HTTPResult, error)
+	JobHTTP         func(context.Context, pluginwire.ProviderHTTPRequest) (HTTPResult, error) // worker bridge only; enforces the job allowlist in the parent
 	ProviderExec    func(context.Context, pluginwire.ProviderExecRequest) (ExecResult, error)
 	HTTPClient      *http.Client
 	HTTPRequest     func(*http.Request) (HTTPResult, error)
@@ -57,32 +58,32 @@ type Plugin struct {
 	hash    [sha256.Size]byte
 	onReset func()
 	// VM resets reuse the compiled entry point and modules.
-	chunk       *glua.FunctionProto
-	modules     map[string]*glua.FunctionProto
-	descriptor  []byte
-	publishable map[string]pluginwire.Contract
-	logSlot     chan struct{}
-	lock        chan struct{}
-	vm          *vm
-	toolOnly    bool
+	chunk        *glua.FunctionProto
+	modules      map[string]*glua.FunctionProto
+	descriptor   []byte
+	publishable  map[string]pluginwire.Contract
+	logSlot      chan struct{}
+	lock         chan struct{}
+	vm           *vm
+	isolatedKind string
 }
 
 type vm struct {
-	L           *glua.LState
-	logger      *slog.Logger
-	logSlot     chan struct{}
-	inCall      bool
-	toolOnly    bool
-	panicked    error
-	waits       map[string]portHandler
-	actions     map[string]portHandler
-	events      map[event.Kind]*glua.LFunction
-	channels    map[string]*glua.LFunction
-	doctor      *glua.LFunction
-	callbacks   map[callbackKey]callback
-	emitTopics  map[string]pluginwire.Contract
-	credentials map[string]bool
-	json        jsonValues
+	L            *glua.LState
+	logger       *slog.Logger
+	logSlot      chan struct{}
+	inCall       bool
+	isolatedKind string
+	panicked     error
+	waits        map[string]portHandler
+	actions      map[string]portHandler
+	events       map[event.Kind]*glua.LFunction
+	channels     map[string]*glua.LFunction
+	doctor       *glua.LFunction
+	callbacks    map[callbackKey]callback
+	emitTopics   map[string]pluginwire.Contract
+	credentials  map[string]bool
+	json         jsonValues
 }
 
 type portHandler struct {
@@ -243,7 +244,7 @@ func (r contextReader) Read(b []byte) (int, error) {
 func (p *Plugin) start(ctx context.Context) (_ *vm, desc pluginwire.Descriptor, err error) {
 	v := newVM(p.opts)
 	v.logSlot = p.logSlot
-	v.toolOnly = p.toolOnly
+	v.isolatedKind = p.isolatedKind
 	defer func() {
 		if failure := recover(); failure != nil {
 			err = fmt.Errorf("recovered Go panic: %v", failure)
@@ -374,17 +375,17 @@ func (v *vm) openLibraries(opts *Options) *glua.LTable {
 		switch name {
 		case glua.LString("time"), glua.LString("date"), glua.LString("clock"), glua.LString("difftime"):
 			// Package code can save a clock function in a local before the callback starts.
-			if v.toolOnly {
-				osLib.RawSet(name, v.deniedToolCall("os."+name.String()))
+			if v.isolatedKind != "" {
+				osLib.RawSet(name, v.deniedHostCall("os."+name.String()))
 			}
 		default:
 			osLib.RawSet(name, glua.LNil)
 		}
 	})
-	if v.toolOnly {
+	if v.isolatedKind != "" {
 		mathLib := L.GetGlobal("math").(*glua.LTable)
 		for _, name := range []string{"random", "randomseed"} {
-			mathLib.RawSetString(name, v.deniedToolCall("math."+name))
+			mathLib.RawSetString(name, v.deniedHostCall("math."+name))
 		}
 	} else if opts.FixtureClock != nil {
 		opts.FixtureClock.install(L, osLib)
@@ -475,16 +476,24 @@ func livePluginEnv(key string) string {
 	return ""
 }
 
-func (v *vm) deniedToolCall(name string) *glua.LFunction {
+func (v *vm) deniedHostCall(name string) *glua.LFunction {
 	return v.L.NewFunction(func(L *glua.LState) int {
-		L.RaiseError("%s is denied in plugin tools", name)
+		L.RaiseError("%s is denied in plugin tools and job steps", name)
 		return 0
 	})
 }
 
 func (v *vm) callOnly(name string, fn glua.LGFunction) *glua.LFunction {
-	if v.toolOnly {
-		return v.deniedToolCall(name)
+	// Jobs can parse provider JSON and use only the named HTTP bridge.
+	if v.isolatedKind != "" {
+		if v.isolatedKind != "job" {
+			return v.deniedHostCall(name)
+		}
+		switch name {
+		case "k.http.request", "k.json.array", "k.json.encode", "k.json.decode":
+		default:
+			return v.deniedHostCall(name)
+		}
 	}
 	return v.L.NewFunction(func(L *glua.LState) int {
 		if !v.inCall {

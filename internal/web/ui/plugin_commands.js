@@ -1,10 +1,21 @@
 import { pluginProjection, reviewReportID, reviewView, validTargetRevision, viewCommand } from './plugin_views.js';
 
+const features = ['view_queries', 'rich_views', 'jobs'];
 const structured = field => ['object', 'list', 'string_list'].includes(field.type);
 const sensitive = field => field.sensitive || field.fields?.some(sensitive) || (field.items && sensitive(field.items));
 const requestID = () => crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
 
-export async function pluginRequest(path, { body, signal, owner = 'primary' } = {}) {
+// Older daemons reject unknown JSON fields. A view also needs jobs when any
+// launcher it declares would otherwise hide the whole view from the catalog.
+export function pluginFeatures(catalog, view, command) {
+  const needed = [];
+  if (view?.query) needed.push('view_queries');
+  if (view?.features?.includes('rich_views')) needed.push('rich_views');
+  if (command?.job || (view?.commands && catalog.commands?.some(c => c.job && view.commands.includes(c.id)))) needed.push('jobs');
+  return needed;
+}
+
+export async function pluginRequest(path, { body, signal, owner = 'primary', needed } = {}) {
   const base = owner === 'primary' ? '/api' : '/api/servers/' + encodeURIComponent(owner);
   const controller = new AbortController();
   const stop = () => controller.abort(signal.reason);
@@ -12,8 +23,14 @@ export async function pluginRequest(path, { body, signal, owner = 'primary' } = 
   signal?.addEventListener('abort', stop, { once: true });
   const timer = setTimeout(() => controller.abort(new Error('Plugin request timed out.')), path === 'run' ? (owner === 'primary' ? 60000 : 85000) : 10000);
   try {
-    const response = await fetch(base + '/plugins/' + path, { signal: controller.signal, cache: 'no-store', ...(body && {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    const headers = {};
+    if (owner === 'primary') {
+      if (path.split('?')[0] === 'catalog') headers['X-Kontora-Plugin-Features'] = features.join(',');
+      if (needed?.length) body = { ...body, features: needed };
+    }
+    if (body) headers['Content-Type'] = 'application/json';
+    const response = await fetch(base + '/plugins/' + path, { signal: controller.signal, cache: 'no-store', headers, ...(body && {
+      method: 'POST', body: JSON.stringify(body),
     }) });
     const data = await response.json().catch(() => null);
     controller.signal.throwIfAborted();
@@ -171,7 +188,9 @@ const dialogMarkup = `
       </form>
       <p role="status" x-show="pluginDialog.status === 'running'" class="text-tx-2">Waiting for the command result…</p>
       <p x-show="pluginDialog.request" class="text-xs font-mono text-tx-3 select-all" x-text="'Request ' + pluginDialog.request"></p>
-      <p role="status" x-show="pluginDialog.status === 'complete'" class="text-ok">Command complete.</p>
+      <p role="status" x-show="pluginDialog.status === 'complete'" class="text-ok" x-text="pluginDialog.jobID ? 'Started job ' + pluginDialog.jobID : 'Command complete.'"></p>
+      <button type="button" class="btn-outline min-h-11" x-show="pluginDialog.jobID || (pluginDialog.command.job && pluginDialog.status === 'uncertain')"
+              @click="pluginCloseCommand(); navigateDestination({ view: 'plugin', pluginPage: 'jobs' })">View jobs</button>
       <p role="alert" x-show="pluginDialog.error" class="text-err" x-text="pluginDialog.error"></p>
       <pre x-show="pluginDialog.result" class="whitespace-pre-wrap text-tx-2 font-mono text-xs" x-text="pluginDialog.result"></pre>
       <div x-show="pluginDialog.status === 'uncertain'" class="space-y-2">
@@ -194,6 +213,9 @@ function viewTargetCurrent(app, session, model) {
   const { view, id, target, targetRevision, inspection } = session;
   if (!view) return true;
   model ??= app.pluginState(session.source)?.pluginModels[view.id];
+  // Ticket events temporarily remove the displayed page. The mandatory fresh
+  // projection at submit still has to match the original inspection exactly.
+  if (!model && inspection?.page && app.currentView === 'plugin' && app.pluginPage === view.id) return true;
   const matches = index => {
     const binding = viewCommand(app, view, model, id, target, index);
     return binding && (binding.target?.id || '') === target && (!target || binding.targetRevision === targetRevision) &&
@@ -250,10 +272,12 @@ export function kontoraPluginCommands() {
       app.pluginPending = remaining;
       return true;
     }
-    if (id) receipts.set(key, id); else receipts.delete(key);
+    const requireStorage = id && app.pluginDialog?.command.job;
     try {
       if (id) sessionStorage.setItem(key, id); else sessionStorage.removeItem(key);
-    } catch {}
+      if (requireStorage && sessionStorage.getItem(key) !== id) return false;
+    } catch { if (requireStorage) return false; }
+    if (id) receipts.set(key, id); else receipts.delete(key);
     return true;
   };
   const recall = key => {
@@ -326,11 +350,12 @@ export function kontoraPluginCommands() {
       this.pluginDialog = null;
     },
 
-    pluginStaleCommand({ source, instance, ticketID, viewsOnly } = {}) {
+    pluginStaleCommand({ source, instance, view, ticketID, viewsOnly } = {}) {
       if (source && source !== (owner?.source || 'primary')) return;
       const dialog = this.pluginDialog;
       if (!owner || !['loading', 'ready'].includes(dialog?.status)) return;
       if (instance && owner.id.split('/')[0] !== instance) return;
+      if (view && owner.view?.id !== view) return;
       if (ticketID && owner.target !== ticketID) return;
       if (viewsOnly && !owner.view) return;
       owner.lookup.abort();
@@ -345,12 +370,14 @@ export function kontoraPluginCommands() {
       const command = this.pluginCommands(ticket, binding).find(c => c.id === id);
       if (!command || (ticket && !ticket.id)) return;
       const source = ticket?.source || 'primary';
-      const { board, revision } = this.pluginState(source).pluginCatalog;
+      const { pluginCatalog } = this.pluginState(source);
+      const { board, revision } = pluginCatalog;
       const target = ticket?.id || '';
       const reportID = binding?.inspection?.report_id;
       const reviewScope = reportID && this.selectedReviewScope;
       const session = owner = { source, board, revision, id, target, reviewScope, view: binding?.view, targetRevision: binding?.targetRevision,
         inspection: binding?.inspection && JSON.parse(JSON.stringify(binding.inspection)),
+        needed: pluginFeatures(pluginCatalog, binding?.inspection && binding.view, command),
         navigation: this._navigationSeq, lookup: new AbortController(),
         key: 'kontora-plugin:' + JSON.stringify([board, id, target, ...(reportID ? [ticket.created_at, reportID] : [])]) };
       const saved = source === 'primary' ? recall(session.key) : this.pluginPendingFor(ticket).find(r => r.id === id && r.board === board)?.request;
@@ -396,8 +423,9 @@ export function kontoraPluginCommands() {
         dialog.status = 'loading';
         dialog.error = '';
         try {
-          const { view, tickets, report_id } = inspection;
-          const data = await pluginRequest('view', { owner: session.source, signal: session.lookup.signal, body: { board, revision, source: 'primary', view, tickets, report_id } });
+          const { view, tickets, report_id, page } = inspection;
+          const data = await pluginRequest('view', { owner: session.source, signal: session.lookup.signal, needed: session.needed,
+            body: { board, revision, source: 'primary', view, tickets, report_id, query: page?.query } });
           if (!current(this, session)) return;
           if (this.daemonConnected === false || !this.pluginCommandReady(session.source)) return staleView(this);
           const fresh = pluginProjection(session.view, data, tickets, report_id, session.reviewScope);
@@ -441,7 +469,9 @@ export function kontoraPluginCommands() {
       dialog.status = 'running';
       dialog.error = '';
       try {
-        const response = await pluginRequest(path, { body, owner: session.source });
+        const response = await pluginRequest(path, { body, owner: session.source, needed: body && session.needed });
+        if (dialog.command.job && response.request_id === dialog.request && response.status === 'complete' &&
+            this.pluginJobScope() === session.board) void this.pluginReadJobs();
         if (!current(this, session)) {
           if (this.pluginState(session.source)?.pluginCatalog?.board === session.board && response.request_id === dialog.request) refreshCommand(this, session);
           return;
@@ -449,11 +479,15 @@ export function kontoraPluginCommands() {
         if (response.request_id !== dialog.request || !['complete', 'failed', 'uncertain'].includes(response.status)) {
           throw new Error('The daemon did not confirm this request.');
         }
+        if (dialog.command.job && response.status === 'complete') {
+          if (!validRequest(response.result?.job_id)) throw new Error('The daemon did not confirm the job ID.');
+          dialog.jobID = response.result.job_id;
+        }
         dialog.status = response.status;
         if (dialog.status !== 'uncertain') remember(this, session, null);
         if (session.view && dialog.status === 'failed' && response.error?.code === 'conflict') return staleView(this);
         dialog.error = response.error?.message || (dialog.status === 'failed' ? 'Command failed.' : '');
-        if (response.result != null) dialog.result = JSON.stringify(response.result, null, 2);
+        if (!dialog.jobID && response.result != null) dialog.result = JSON.stringify(response.result, null, 2);
       } catch (error) {
         if (!current(this, session)) return;
         const rejected = body && error.rejected;

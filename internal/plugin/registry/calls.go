@@ -220,8 +220,8 @@ func callQueued[T any](ctx context.Context, r *Registry, start time.Time, name, 
 	switch method {
 	case "subscription", "schedule":
 		slot.group = "background"
-	case "tool":
-		slot.group = "tool"
+	case "tool", "job":
+		slot.group = method
 	}
 	e, counts, err := r.dispatch(ctx, slot, route, expected)
 	if counts != nil {
@@ -260,7 +260,7 @@ func callQueued[T any](ctx context.Context, r *Registry, start time.Time, name, 
 		return result, context.Canceled
 	}
 	ctx = e.trackHandlerEntry(ctx, c, execution, &attempted)
-	if method == "tool" {
+	if method == "tool" || method == "job" {
 		return invoke(ctx, e, pluginwire.PluginContext{})
 	}
 	settings, err := e.settings(e.With, e.Descriptor.Settings)

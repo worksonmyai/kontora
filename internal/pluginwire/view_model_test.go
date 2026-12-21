@@ -229,6 +229,94 @@ func TestDecodeViewLimits(t *testing.T) {
 	require.ErrorContains(t, err, "entries")
 }
 
+func TestDecodeRichView(t *testing.T) {
+	desc := ViewDescriptor{ID: "ci/releases", Kind: "page", Features: []string{"rich_views"}}
+	data := json.RawMessage(`{"components":[
+		{"type":"section","label":"Checks","children":[
+			{"type":"tabs","children":[
+				{"type":"tab","label":"Source","children":[{"text":"if x < 3 then\n\treturn true\nend","type":"code"}]},
+				{"type":"tab","label":"Changes","children":[{"type":"diff","lines":[
+					{"kind":"context","text":""},{"kind":"remove","text":"x = 1"},{"kind":"add","text":"x = 2"}]}]}]}]},
+		{"type":"timeline","children":[{"type":"event","label":"Built","children":[{"type":"badge","text":"Passed"}]}]}
+	]}`)
+	model, err := DecodeView(data, desc, nil)
+	require.NoError(t, err)
+	tabs := model.Components[0].Children[0].Children
+	require.Equal(t, "if x < 3 then\n\treturn true\nend", tabs[0].Children[0].Text)
+	require.Equal(t, []DiffLine{{Kind: "context"}, {Kind: "remove", Text: "x = 1"}, {Kind: "add", Text: "x = 2"}}, tabs[1].Children[0].Lines)
+	encoded, err := json.Marshal(model)
+	require.NoError(t, err)
+	require.JSONEq(t, string(data), string(encoded))
+	for _, features := range [][]string{nil, {"view_controls"}} {
+		desc.Features = features
+		_, err := DecodeView(data, desc, nil)
+		require.ErrorContains(t, err, "rich_views")
+	}
+}
+
+func TestDecodeRichViewRejectsInvalidContent(t *testing.T) {
+	desc := ViewDescriptor{ID: "ci/releases", Kind: "page", Features: []string{"rich_views"}}
+	for _, component := range []string{
+		`{"type":"section","label":" " ,"children":[{"type":"text","text":"ok"}]}`,
+		`{"type":"section","label":"Checks","children":[]}`,
+		`{"type":"tab","label":"Builds","children":[{"type":"text","text":"ok"}]}`,
+		`{"type":"event","label":"Builds","children":[{"type":"text","text":"ok"}]}`,
+		`{"type":"tabs","children":[{"type":"text","text":"ok"}]}`,
+		`{"type":"timeline","children":[{"type":"text","text":"ok"}]}`,
+		`{"type":"tabs","children":[]}`,
+		`{"type":"code","text":" "}`,
+		`{"type":"code","text":"ok","children":[{"type":"text","text":"ok"}]}`,
+		`{"type":"code","text":"ok","script":"alert(1)"}`,
+		`{"type":"code","text":"<script>alert(1)</script>"}`,
+		`{"type":"code","text":"JaVaScript\n:alert(1)"}`,
+		`{"type":"code","text":"ok\rhidden"}`,
+		`{"type":"code","text":"\u001b[2J"}`,
+		`{"type":"code","text":"ok","path":"/tmp/build"}`,
+		`{"type":"code","text":"cat /etc/passwd"}`,
+		`{"type":"code","text":"C:\\private\\file"}`,
+		`{"type":"code","text":"file:///tmp/build"}`,
+		`{"type":"code","label":"../secret","text":"ok"}`,
+		`{"type":"text","text":"ok\nnext"}`,
+		`{"type":"text","text":"ok","lines":[]}`,
+		`{"type":"diff","lines":[]}`,
+		`{"type":"diff","lines":[{"kind":"patch","text":"ok"}]}`,
+		`{"type":"diff","lines":[{"kind":"add"}]}`,
+		`{"type":"diff","lines":[{"kind":"add","text":"ok","path":"foo"}]}`,
+		`{"type":"diff","lines":[{"kind":"context","text":"line\nline"}]}`,
+		`{"type":"diff","lines":[{"kind":"remove","text":"\u009b31m"}]}`,
+		`{"type":"diff","lines":[{"kind":"add","text":"<b>unsafe</b>"}]}`,
+		`{"type":"diff","lines":[{"kind":"add","text":"../../private"}]}`,
+	} {
+		got, err := DecodeView(json.RawMessage(`{"components":[`+component+`]}`), desc, nil)
+		require.Error(t, err, component)
+		require.Zero(t, got)
+	}
+}
+
+func TestRichViewLimits(t *testing.T) {
+	desc := ViewDescriptor{ID: "ci/releases", Kind: "page", Features: []string{"rich_views"}}
+	diff := Component{Type: "diff"}
+	for range maxViewRows {
+		diff.Lines = append(diff.Lines, DiffLine{Kind: "add", Text: "x"})
+	}
+	decode := func(components ...Component) error {
+		raw, err := json.Marshal(ViewModel{Components: components})
+		require.NoError(t, err)
+		_, err = DecodeView(raw, desc, nil)
+		return err
+	}
+	require.NoError(t, decode(diff, diff), "lines are not components")
+	diff.Lines = append(diff.Lines, DiffLine{Kind: "context"})
+	require.ErrorContains(t, decode(diff), "lines")
+	code := Component{Type: "code", Text: strings.Repeat("x", maxViewTextBytes+1)}
+	require.ErrorContains(t, decode(code), "bytes")
+	code.Text = "ok"
+	for range maxViewDepth {
+		code = Component{Type: "section", Label: "More", Children: []Component{code}}
+	}
+	require.ErrorContains(t, decode(code), "levels")
+}
+
 func TestValidateDisplayJSON(t *testing.T) {
 	require.NoError(t, ValidateDisplayJSON(json.RawMessage(`{"summary":"Tests < 3s ✓","data":[1,true,{"name":"Build & test"}]}`)))
 	for _, data := range []string{

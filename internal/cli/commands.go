@@ -244,6 +244,9 @@ var Commands = []Command{
 			{Name: "request-id", Desc: "Request ID (generated if omitted). Reuse only for the same request.", Value: "id"},
 		}},
 		{Name: "request", Desc: "Print a saved command result as JSON without running the command again", Args: "REQUEST_ID", Config: true, Remote: true},
+		{Name: "jobs", Desc: "List retained plugin jobs on the owning daemon as JSON", Config: true, Remote: true},
+		{Name: "job", Desc: "Print job progress and result as JSON", Args: "JOB_ID", Config: true, Remote: true},
+		{Name: "cancel-job", Desc: "Cancel a plugin job and print its status as JSON", Args: "JOB_ID", Config: true, Remote: true},
 		{Name: "deliveries", Desc: "Print durable delivery status, stored identities, failures and resolutions as JSON", Config: true, Remote: true},
 		{Name: "redeliver", Desc: "Requeue one exhausted event for the same subscription. This can repeat external effects.", Args: "PLUGIN/SUBSCRIPTION EVENT_ID", Config: true, Remote: true},
 		{Name: "resolve-delivery", Desc: "Cancel one quarantined delivery without replay after checking the ticket and any external effects.", Args: "PLUGIN/SUBSCRIPTION EVENT_ID --identity ID --confirm", Config: true, Remote: true, Flags: []Flag{
@@ -273,6 +276,13 @@ var Commands = []Command{
 		{Name: "check", Desc: "Check a Lua script or package (use package:PATH for a single-file package)", Args: "PATH"},
 		{Name: "installed", Desc: "Inspect the local store and saved references without executing Lua", Config: true, Flags: []Flag{{Name: "plugins-dir", Value: "directory", Desc: "Absolute plugin store path"}, {Name: "json", Desc: "Print JSON"}}},
 		{Name: "dependencies", Args: "NAME", Desc: "Show saved bindings, packaged libraries and consumers", Config: true, Flags: []Flag{{Name: "json", Desc: "Print JSON"}}},
+		{Name: "app", Args: "INSTANCE --config FILE --prefix PREFIX --project PROJECT --agent AGENT", Desc: "Preview definitions from a pinned API 2 package. Stop the daemon before applying the reviewed digest.", Config: true, Flags: []Flag{
+			{Name: "prefix", Value: "text", Desc: "Local name prefix (required)"},
+			{Name: "project", Value: "project", Desc: "Configured project (required)"},
+			{Name: "agent", Value: "agent", Desc: "Configured agent (required)"},
+			{Name: "automations", Desc: "Include automations, disabled for automatic starts"},
+			{Name: "apply", Value: "digest", Desc: "Apply the reviewed preview digest after backing up the config"},
+		}},
 		{Name: "disable", Args: "NAME", Desc: "Preview removal from the first supplied config. Repeat --config for other consumers", Config: true, Flags: []Flag{{Name: "apply", Desc: "Back up and remove the instance"}}},
 		{Name: "uninstall", Args: "DIGEST", Desc: "Preview archive removal. Supply every config sharing the offline store", Config: true, Flags: []Flag{{Name: "plugins-dir", Value: "directory", Desc: "Absolute plugin store path"}, {Name: "apply", Desc: "Remove after backup"}, {Name: "exclusive", Desc: "Confirm exclusive maintenance"}, {Name: "backup", Value: "file", Desc: "New archive backup outside the store"}}},
 		{Name: "export", Desc: "Export a verified package selection without settings or grants. Requires one --config and --output.", Config: true, Flags: []Flag{{Name: "output", Value: "file", Desc: "New installation manifest"}}},

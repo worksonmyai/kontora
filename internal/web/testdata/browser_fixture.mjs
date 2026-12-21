@@ -657,6 +657,18 @@ export function fixtures({ base, assets, engine }, options = {}) {
       return readResponse(route, path, { board: 'fixture', revision: 'generation-1', commands: [], views: [], forms: [],
         ...options.pluginCatalog, ...(target && { target_revision: 'ticket-' + target }) });
     }
+    if (method === 'GET' && path === '/api/plugins/jobs' && options.pluginJobs) {
+      return readResponse(route, path, options.pluginJobs());
+    }
+    const cancelJob = path.match(/^\/api\/plugins\/jobs\/([\w-]+)\/cancel$/);
+    if (method === 'POST' && cancelJob && options.pluginCancelJob) {
+      assert.deepEqual(request.postDataJSON(), {});
+      return readResponse(route, path, options.pluginCancelJob(cancelJob[1]));
+    }
+    const receipt = path.match(/^\/api\/plugins\/requests\/([\w-]+)$/);
+    if (method === 'GET' && receipt && options.pluginRequest) {
+      return readResponse(route, path, options.pluginRequest(receipt[1]));
+    }
     if (method === 'GET' && path === '/api/plugins/diagnostics' && options.pluginDiagnostics) {
       return readResponse(route, path, options.pluginDiagnostics);
     }

@@ -14,13 +14,39 @@ func viewFeature(name string) *pluginType {
 	return schemaProperty("features", &pluginType{Contains: &pluginType{Enum: []string{name}}})
 }
 
+func (defs pluginDefs) pageDeclarations() {
+	view := defs["ViewDescriptor"]
+	view.Properties["toolbar"].Description = "Offer a shortcut to this page on the board toolbar."
+	view.Properties["query"].Description = "Request view_queries and tickets.read to receive a page of primary tickets."
+	page := schemaProperty("kind", &pluginType{Enum: []string{"page"}})
+	query := &pluginType{Required: []string{"query"}}
+	view.AllOf = append(view.AllOf,
+		&pluginType{If: query, Then: page},
+		&pluginType{If: schemaProperty("toolbar", &pluginType{Not: map[string]bool{"const": false}}), Then: page},
+		&pluginType{If: viewFeature("view_queries"), Then: query},
+		&pluginType{If: viewFeature("rich_views"), Then: schemaProperty("kind", &pluginType{Enum: []string{"page", "ticket_tab"}})},
+	)
+	paged := schemaProperty("views", &pluginType{Contains: query})
+	root := defs["Descriptor"]
+	root.AllOf = append(root.AllOf, requireSchemaFeature(paged, "view_queries"),
+		&pluginType{If: paged, Then: schemaProperty("permissions", &pluginType{Contains: &pluginType{Enum: []string{"tickets.read"}}})})
+	q := defs["ViewQuery"].Properties
+	q["filters"].UniqueItems, q["sort"].UniqueItems = true, true
+	q["filters"].Items.Enum = []string{"text", "project", "status"}
+	q["sort"].Items.Enum = []string{"title", "created_at"}
+	q["page_size"].Min, q["page_size"].Max = new(1), new(pluginwire.MaxViewPageSize)
+	defs["PageQuery"].Properties["sort"].Enum = q["sort"].Items.Enum
+	defs["ViewPage"].Properties["total"].Min = new(0)
+	defs["ViewPage"].Properties["snapshot"].MinLength = new(1)
+}
+
 func (defs pluginDefs) viewDeclarations() {
 	view := defs["ViewDescriptor"]
 	view.Properties["kind"].Enum = []string{"page", "board_filter", "queue", "card_badge", "ticket_panel", "ticket_tab", "workflow_evidence", "today_widget", "settings", "command_menu"}
 	features := view.Properties["features"]
-	features.Items.Enum = []string{"view_controls", "review_report"}
+	features.Items.Enum = []string{"view_controls", "review_report", "view_queries", "rich_views"}
 	features.UniqueItems = true
-	features.Description = "List each feature here and in required_features. Use view_controls for interactive controls or charts. Add review_report on workflow_evidence for the selected report."
+	features.Description = "List each feature here and in required_features. Use view_controls for interactive controls or charts. Add review_report on workflow_evidence for the selected report, view_queries for paging or rich_views for structured content."
 	view.AllOf = []*pluginType{{If: viewFeature("review_report"), Then: &pluginType{AllOf: []*pluginType{
 		schemaProperty("kind", &pluginType{Enum: []string{"workflow_evidence"}}), viewFeature("view_controls"),
 	}}}}
@@ -37,7 +63,7 @@ func (defs pluginDefs) viewDeclarations() {
 	component := defs["Component"]
 	p := component.Properties
 	delete(p, "report_binding") // Only the host can bind a rendered control.
-	p["type"].Enum = []string{"text", "badge", "stat", "table", "ticket_list", "key_value", "progress", "link", "button", "form", "chart"}
+	p["type"].Enum = []string{"text", "badge", "stat", "table", "ticket_list", "key_value", "progress", "link", "button", "form", "chart", "section", "tabs", "tab", "timeline", "event", "code", "diff"}
 	p["tone"].Enum = []string{"ok", "warn", "error", "neutral"}
 	p["columns"].MinItems, p["columns"].MaxItems = new(1), new(16)
 	p["columns"].Items.Pattern = `\S`
@@ -80,4 +106,32 @@ func (defs pluginDefs) viewDeclarations() {
 	restrict([]string{"table"}, "actions", "searchable", "sortable", "page_size")
 	restrict([]string{"table", "chart"}, "columns", "rows")
 	restrict(action.Properties["type"].Enum, "command", "preset", "choices", "disabled_reason")
+	restrict([]string{"diff"}, "lines")
+	defs.richComponents()
+}
+
+func (defs pluginDefs) richComponents() {
+	component := defs["Component"]
+	p := component.Properties
+	p["lines"].MinItems, p["lines"].MaxItems = new(1), new(200)
+	defs["DiffLine"].Properties["kind"].Enum = []string{"context", "add", "remove"}
+	defs["DiffLine"].Properties["text"].Not = &pluginType{Pattern: pluginwire.DisplayMarkupPattern()}
+	component.Description = "Use rich_views for section, tabs, tab, timeline, event, code and diff. Supply plain text, never markup or file paths."
+	when := func(kinds []string, rule *pluginType) {
+		component.AllOf = append(component.AllOf, &pluginType{If: schemaProperty("type", &pluginType{Enum: kinds}), Then: rule})
+	}
+	when([]string{"code"}, schemaProperty("text", &pluginType{Pattern: `\S`, Not: &pluginType{Pattern: pluginwire.DisplayMarkupPattern()}}))
+	when([]string{"diff"}, &pluginType{Required: []string{"lines"}})
+	when([]string{"code", "diff"}, &pluginType{Not: &pluginType{Required: []string{"children"}}})
+	when([]string{"section", "tab", "event"}, schemaProperty("label", &pluginType{Pattern: `\S`}))
+	when([]string{"section", "tabs", "tab", "timeline", "event"}, schemaProperty("children", &pluginType{MinItems: new(1)}))
+	// A tab or event must be directly inside its matching container.
+	defs["ViewModel"].Properties["components"].Items.Not = schemaProperty("type", &pluginType{Enum: []string{"tab", "event"}})
+	for _, pair := range [][2]string{{"tabs", "tab"}, {"timeline", "event"}} {
+		parent, child := pair[0], schemaProperty("type", &pluginType{Enum: []string{pair[1]}})
+		when([]string{parent}, schemaProperty("children", &pluginType{Items: child}))
+		component.AllOf = append(component.AllOf, &pluginType{
+			If: schemaProperty("children", &pluginType{Contains: child}), Then: schemaProperty("type", &pluginType{Enum: []string{parent}}),
+		})
+	}
 }

@@ -14,7 +14,7 @@ import (
 //go:embed plugin_template/package
 var packageStarters embed.FS
 
-var PluginTemplates = []string{"action", "channel", "command", "hook", "schedule", "subscription", "view", "wait"}
+var PluginTemplates = []string{"action", "application", "channel", "command", "hook", "schedule", "subscription", "view", "wait"}
 
 func NewPluginPackage(dir, kind string) error {
 	if !slices.Contains(PluginTemplates, kind) {

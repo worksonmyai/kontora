@@ -20,10 +20,10 @@ var pluginHelpGroups = []struct {
 }{
 	{"Develop and test locally", "Build an API 2 package", []string{"new", "schema", "check", "describe", "lint", "test", "dev", "diff", "call"}},
 	{"Inspect and reload the daemon", "Validate and enable", []string{"list", "catalog", "inspect", "permissions", "logs", "reload"}},
-	{"Run commands", "Run a command", []string{"run", "request"}},
+	{"Run commands", "Run a command", []string{"run", "request", "jobs", "job", "cancel-job"}},
 	{"Diagnose attempts", "Inspect plugin attempts", []string{"history", "failures", "trace", "explain"}},
 	{"Recover deliveries", "Recover event delivery", []string{"deliveries", "redeliver", "resolve-delivery"}},
-	{"Manage local packages", "Manage installed packages", []string{"pack", "verify", "install", "installed", "dependencies", "disable", "uninstall", "export", "import", "rollback"}},
+	{"Manage local packages", "Manage installed packages", []string{"pack", "verify", "install", "installed", "app", "dependencies", "disable", "uninstall", "export", "import", "rollback"}},
 	{"Manage offline state", "Preview a package and migrate state", []string{"state"}},
 }
 
@@ -136,7 +136,7 @@ func WriteUsage(fs *flag.FlagSet) {
 		fmt.Fprintln(w, "\nFor ordinary tickets, local init asks for status. Remote init defaults to todo and clears any schedule. Use --status open to keep a draft.")
 	case "plugin", "plugin new", "plugin check", "plugin describe", "plugin schema", "plugin test":
 		fmt.Fprintln(w, "\nOffline example: kontora skills show plugins 'Test a workflow action'")
-	case "plugin install", "plugin installed", "plugin dependencies", "plugin disable", "plugin uninstall", "plugin export", "plugin import", "plugin rollback", "plugin state":
+	case "plugin app", "plugin install", "plugin installed", "plugin dependencies", "plugin disable", "plugin uninstall", "plugin export", "plugin import", "plugin rollback", "plugin state":
 		fmt.Fprintln(w, "\nLocal operation only. Kontora refuses this command when KONTORA_URL is set.")
 	case "plugin call":
 		fmt.Fprintln(w, "\nUse package:PATH for a single API 2 file. For commands and views, use plugin test instead.")
@@ -152,7 +152,7 @@ func WriteUsage(fs *flag.FlagSet) {
 		refuseOwnTicket = true
 	case "release":
 		fmt.Fprintln(w, "\nA stage agent cannot release its own wait or publish deployment receipts.")
-	case "archive", "plugin run", "plugin redeliver", "plugin resolve-delivery", "plugin install", "plugin disable", "plugin uninstall", "plugin export", "plugin import":
+	case "archive", "plugin run", "plugin cancel-job", "plugin redeliver", "plugin resolve-delivery", "plugin app", "plugin install", "plugin disable", "plugin uninstall", "plugin export", "plugin import":
 		fmt.Fprintln(w, "\nThis command is not available to stage agents.")
 	}
 	if refuseOwnTicket {

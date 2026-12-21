@@ -202,9 +202,13 @@ func (t *pluginType) luaType() string {
 	switch {
 	case t.Lua != "":
 		return t.Lua
-	case len(t.OneOf) > 0:
-		types := make([]string, len(t.OneOf))
-		for i, variant := range t.OneOf {
+	case len(t.OneOf) > 0 || len(t.AnyOf) > 0:
+		variants := t.OneOf
+		if len(variants) == 0 {
+			variants = t.AnyOf
+		}
+		types := make([]string, len(variants))
+		for i, variant := range variants {
 			types[i] = variant.luaType()
 		}
 		return strings.Join(types, "|")

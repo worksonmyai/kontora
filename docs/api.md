@@ -4,7 +4,7 @@ In legacy shared-token mode, `/api/*` and `/ws/*` require the daemon token
 when one is configured. Send it in `Authorization: Bearer`. Browser clients
 can use the `kontora_token` cookie or `token` query parameter. Without a token
 in legacy mode, most routes require no credentials. Plugin diagnostics,
-[commands](#plugin-commands) and [durable deliveries](#plugin-deliveries),
+[commands](#plugin-commands), [jobs](#plugin-jobs) and [durable deliveries](#plugin-deliveries),
 including their status reads, require authentication even on loopback.
 
 With native Pocket ID, the HTTPS board hostname requires a browser session.
@@ -70,6 +70,9 @@ When the web server is enabled, the following endpoints are exposed:
 | `POST /api/plugins/view` | Render a [read-only view](#plugin-views) over a primary board snapshot. |
 | `POST /api/plugins/run` | Invoke a [plugin command](#plugin-commands). Requires authentication. |
 | `GET /api/plugins/requests/{id}` | Read a [command receipt](#plugin-commands) without repeating the command. Requires authentication. |
+| `GET /api/plugins/jobs` | List retained [plugin jobs](#plugin-jobs). Requires authentication. |
+| `GET /api/plugins/jobs/{id}` | Read one job's status, progress and result. Requires authentication. |
+| `POST /api/plugins/jobs/{id}/cancel` | Cancel an unfinished job. Requires authentication. |
 | `GET /api/plugins/diagnostics` | Inspect [applied runtimes, grants and queues](#plugin-diagnostics). Requires authentication. |
 | `GET /api/plugins/history` | List [recent plugin attempts](#plugin-attempts). Requires authentication. |
 | `GET /api/plugins/traces/{trace_id}` | Inspect [one attempt](#plugin-attempts), including timings and host operations. Requires authentication. |
@@ -281,6 +284,10 @@ contents of a draft config. The response has opaque strings `board` and
 | `views` | `id`, `label`, `kind` and optional `commands` (allowed command IDs). |
 | `forms` | `kind` (`plugin`, `channel`, `action` or `wait`), `id` and `fields` for a `with` map. Only declarations with settings have forms. |
 
+On the owning daemon, advertise only the features your client supports. For example, send `X-Kontora-Plugin-Features: view_queries,rich_views,jobs` on the catalog request. Include the same names in the JSON `features` array on `view` and `run`. The daemon omits unsupported pages, rich views, job commands and views that need those commands. Peer access does not include these features.
+
+A page can declare `toolbar: true` and a `query` with `filters`, `sort` and `page_size`. A view with `rich_views` in `features` can return [structured components](plugin-development.md#build-an-application). A command with `job` names a local job. Use the command's qualified `id` to launch it.
+
 IDs use the configured key, for example `ci/refresh`. A `plugin` form uses the
 key alone. Match other forms by channel `type` or node `mode`, not the channel
 name or node ID. Fields have `name`, `type` and optional `doc`, `required`,
@@ -295,7 +302,7 @@ identifiers unchanged into requests. Refetch the catalog after a reload or
 reconnect. A rejected reload leaves the previous catalog active.
 
 The catalog and view routes follow normal board access rules. Command,
-receipt, diagnostic, history, trace and delivery routes require operator
+receipt, job, diagnostic, history, trace and delivery routes require operator
 authentication. They return `401` on a legacy board with no token. Bot,
 supervisor and worker credentials do not grant operator access. With Pocket ID,
 browser POSTs need the board's exact `Origin`.
@@ -413,6 +420,20 @@ that board (`404` if no receipt exists). Repeating the identical request returns
 the stored outcome, even after a ticket edit or plugin removal. Reusing the ID
 with changed input returns `409`. Never issue a new ID just to recover a response.
 
+#### Plugin jobs
+
+Launch a job through its confirmed board command. A `complete` command receipt with `result.job_id` means the daemon accepted the job. The job can still fail. After a lost reply, look up the original `request_id` on the owning daemon. Use `result.job_id` for subsequent job requests.
+
+`GET /api/plugins/jobs` returns an array, newest first. `GET /api/plugins/jobs/{id}` returns one entry. For example:
+
+```json
+{"id":"<job ID>","request_id":"scan-42","plugin":"releases","job":"readiness","status":"complete","attempt":2,"result":"Ready"}
+```
+
+`attempt` counts step invocations, including retries. `progress` and `result` are optional plain text. The response omits arguments and checkpoints. Expect `prepared`, `queued`, `running` or `paused` before a terminal status of `complete`, `failed` or `cancelled`.
+
+Send `POST /api/plugins/jobs/{id}/cancel` without a body. The response shows the resulting status. Cancellation leaves terminal jobs unchanged. None of these routes accept query parameters. After the daemon prunes a finished job, lookup returns `404`. The original receipt still identifies that job. See [job recovery](plugins.md#recover-a-job).
+
 #### Plugin views
 
 `POST /api/plugins/view` takes the catalog identity and a qualified view ID:
@@ -426,6 +447,20 @@ with changed input returns `409`. Never issue a new ID just to recover a respons
 | `card_badge` | Batch 1–100 distinct visible primary ticket IDs. Match components by `ticket`, not position. |
 | `ticket_panel`, `ticket_tab`, `workflow_evidence` | Exactly one primary ticket ID. |
 | `page`, `board_filter`, `queue`, `today_widget`, `settings`, `command_menu` | Omit. |
+
+For a page with a declared `query`, send only supported filters and sort keys. For example:
+
+```json
+{
+  "board":"<board>","revision":"<catalog revision>","source":"primary",
+  "view":"releases/list","features":["view_queries","rich_views","jobs"],
+  "query":{"text":"release","project":"demo","status":"todo","sort":"title"}
+}
+```
+
+The response adds `page` with the normalized `query`, opaque `snapshot`, matching `total` and optional `next`. For the next page, copy `page.query` and set `query.cursor` to `page.next`. Omit the cursor after changing filters or sort. Never combine snapshots. On `409` or reconnect, discard the cursor and pending confirmation. Fetch the catalog and start from the first page.
+
+For an action on a paged view, copy the complete `page` into `inspection.page` alongside `view` and `control`. The daemon rechecks the page before dispatch. Even a title edit can move a ticket off the page without changing its status.
 
 For a `workflow_evidence` view with the `review_report` feature, also send `"report_id":"<history[].review.id>"`. Omit it for other views. This placement is local only. For a returned control, copy the same ID into `inspection.report_id` alongside the original `view`, `tickets` and `control`. Keep the opaque `control.report_binding` from that response. If the view returns `expires_at` (Unix seconds), mark the snapshot stale at that time, even while the pane stays open. The daemon rechecks the primary ticket, revision, report and project at dispatch. Never supply a repository or URL as the target. Discard responses after switching reports, even on the same ticket.
 

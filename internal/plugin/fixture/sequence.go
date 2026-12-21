@@ -127,8 +127,19 @@ func (s *Sequence) Begin(step Step) error {
 	if err != nil {
 		return err
 	}
-	if step.Method == "tool" && len(expect) != 0 {
-		return errors.New("tool fixtures cannot expect host calls")
+	switch step.Method {
+	case "tool":
+		if len(expect) != 0 {
+			return errors.New("tool fixtures cannot expect host calls")
+		}
+	case "job":
+		if err := step.validateJob(s.Grants, expect); err != nil {
+			return err
+		}
+	case "view":
+		if err := step.validateView(s.Grants); err != nil {
+			return err
+		}
 	}
 	s.clock.Now = s.clock.Now.Add(step.Advance)
 	s.clock.Elapsed += step.Advance

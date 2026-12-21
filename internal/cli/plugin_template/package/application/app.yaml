@@ -1,0 +1,18 @@
+version: 1
+templates:
+  draft:
+    name: Release draft
+    title: Review release readiness
+    pipeline: ship
+stages:
+  review:
+    prompt_file: prompts/review.md
+pipelines:
+  ship:
+    version: 2
+    entry: inspect
+    nodes:
+      - {id: inspect, type: agent, stage: review}
+      - {id: finish, type: end, status: done}
+    edges:
+      - {from: {node: inspect, port: complete}, to: finish}

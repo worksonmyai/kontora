@@ -16,6 +16,17 @@ func discardLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
+func TestValidate(t *testing.T) {
+	const source = `{{file "missing.md"}} {{fileOptional "notes.md"}}
+{{plannotatorReview}} {{plannotatorAnnotations}} {{.Ticket.Title}}`
+	require.NoError(t, Validate(source))
+	_, err := Render(source, Data{}, t.TempDir())
+	require.ErrorContains(t, err, "missing.md")
+
+	require.Error(t, Validate(`{{if .Ticket.ID}}`))
+	require.ErrorContains(t, Validate(`{{unknownHelper}}`), "unknownHelper")
+}
+
 func TestRender(t *testing.T) {
 	tmpDir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "PLAN.md"), []byte("the plan"), 0o644))

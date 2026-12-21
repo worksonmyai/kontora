@@ -148,7 +148,13 @@ func (d *Daemon) reloadConfigLocked() (_ *config.Config, err error) {
 	// Plugin wait probes must select and validate against the same published config and runtime.
 	workflowEventsMu.Lock()
 	err = d.publishReloadConfig(next, specs, func() {
+		// Linearize generation replacement with job claims and checkpoint commits.
+		d.pluginJobs.mu.Lock()
 		pluginsChanged = d.applyNotifications(next, specs)
+		if pluginsChanged {
+			d.pluginJobs.signal()
+		}
+		d.pluginJobs.mu.Unlock()
 		d.pluginSubscriptions.Store(d.installedSubscriptions())
 		d.applyEventConsumers(next)
 		d.scriptPaths = scriptPaths(plugins)
@@ -287,7 +293,9 @@ func (d *Daemon) publishReloadConfig(next *config.Config, specs map[string]regis
 	if installPlugins != nil {
 		installPlugins()
 	}
+	d.pluginViews.publication.Lock()
 	d.cfg.Store(next)
+	d.pluginViews.publication.Unlock()
 	d.retirePluginTools()
 	for _, ts := range d.tickets {
 		t := ts.ticket

@@ -32,6 +32,7 @@ func TestClassifyShell(t *testing.T) {
 		{"plugin discovery", `kontora plugin catalog --ticket kon-1`, DecisionRead},
 		{"plugin inventory", `kontora plugin installed --plugins-dir /store --json`, DecisionRead},
 		{"plugin dependencies", `kontora plugin dependencies ci --config local.yaml`, DecisionRead},
+		{"plugin app help", `kontora plugin app --help`, DecisionRead},
 		{"plugin removal", `kontora plugin uninstall abc --apply --exclusive`, DecisionUnknown},
 		{"plugin status", `kontora plugin list`, DecisionRead},
 		{"plugin diagnostics", `kontora plugin inspect`, DecisionRead},
@@ -136,12 +137,14 @@ func TestClassifyShell(t *testing.T) {
 	}
 }
 
-func TestPluginDeliveryResolutionRequiresApproval(t *testing.T) {
+func TestPluginResolutionAndMaintenanceRequireApproval(t *testing.T) {
 	const resolve = `kontora plugin resolve-delivery ci/index evt-1 --identity old-v1 --confirm`
 	for _, command := range []string{
 		resolve,
 		`kontora plugin uninstall abc --apply --exclusive --backup archive --config cfg --plugins-dir /store`,
 		`kontora plugin disable ci --apply --config cfg`,
+		`kontora plugin app ci --config cfg --prefix ci --project repo --agent worker`,
+		`kontora plugin app ci --config cfg --prefix ci --project repo --agent worker --automations --apply=abc`,
 		`kontora plugin deliveries && ` + resolve,
 		`kontora plugin 'resolve-delivery' ci/index evt-1 --identity=old-v1 --confirm > out`,
 		resolve + `; kontora plugin redeliver ci/index evt-2`,

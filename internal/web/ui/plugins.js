@@ -1,19 +1,33 @@
-import { pluginRequest } from './plugin_commands.js';
+import { pluginFeatures, pluginRequest } from './plugin_commands.js';
 import { badgeMarkup, changeTable, currentReview, pluginProjection, projectionMarkup, reviewReportID, reviewView, supportedView, ticketKinds, viewCommand } from './plugin_views.js';
 
 const pages = ['page', 'queue', 'board_filter', 'command_menu'];
 const ownerOf = ticket => ticket?.source || 'primary';
-const viewKey = job => JSON.stringify([job.owner, job.board, job.revision, job.view.id, job.tickets, job.reportID, job.reviewScope]);
+const viewKey = job => JSON.stringify([job.owner, job.board, job.revision, job.view.id, job.tickets, job.reportID, job.reviewScope, job.query]);
 const state = () => ({
   pluginCatalog: null, pluginCatalogPending: false, pluginCatalogError: '',
+  pluginTabChoices: Object.create(null), pluginPaging: Object.create(null),
   pluginModels: Object.create(null), pluginBadges: Object.create(null), pluginBadgeError: '',
 });
+
+function restartPage(target, id) {
+  const query = { ...target.pluginPaging[id]?.query };
+  delete query.cursor;
+  target.pluginPaging[id] = { query, previous: [] };
+}
 
 export function kontoraPlugins() {
   const readers = new Map();
   const selections = new Map();
   let snapshot = 0;
   let catalogFrame;
+  let jobRequest, jobTimer;
+
+  function stopJobs() {
+    clearTimeout(jobTimer);
+    jobRequest?.abort();
+    jobRequest = null;
+  }
 
   function reader(owner) {
     if (!readers.has(owner)) readers.set(owner, { owner, cache: new Map(), active: new Map() });
@@ -92,11 +106,15 @@ export function kontoraPlugins() {
     const controller = job.controller = new AbortController();
     const current = () => read.active.get(id) === job && !job.dirty && !app._appDestroyed && !app.needsAuth;
     try {
-      const data = await pluginRequest('view', { owner, signal: controller.signal, body: {
-        board, revision, source: 'primary', view: view.id, ...(tickets.length && { tickets }), ...(reportID && { report_id: reportID }),
+      const needed = pluginFeatures(app.pluginState(owner).pluginCatalog, view);
+      const data = await pluginRequest('view', { owner, signal: controller.signal, needed, body: {
+        board, revision, source: 'primary', view: view.id, query: job.query, ...(tickets.length && { tickets }), ...(reportID && { report_id: reportID }),
       } });
       if (!current()) return;
       const model = pluginProjection(view, data, tickets, reportID, job.reviewScope);
+      if (job.query?.cursor && (model.page.query.cursor !== job.query.cursor || model.page.snapshot !== job.pageSnapshot)) {
+        throw Object.assign(new Error('The ticket list changed.'), { status: 409 });
+      }
       model.owner = owner;
       for (let i = 0; i < model.tickets.length; i += 64) {
         const refs = await app.ticketLookupRefs(model.tickets.slice(i, i + 64).map(id => ({ id, source: owner })), { current, controller });
@@ -105,11 +123,13 @@ export function kontoraPlugins() {
       }
       model.snapshot = ++snapshot;
       job.model = model;
-      // Re-entering Changes must read the package's current snapshot, not an old browser copy.
-      if (!reportID) read.cache.set(id, job);
+      // Re-entering Changes or a paged view must inspect the current snapshot.
+      if (!reportID && !job.query) read.cache.set(id, job);
       if (read.cache.size > 64) read.cache.delete(read.cache.keys().next().value);
     } catch (error) {
-      if (current()) job.model = { error: error.message, reportID, reviewScope: job.reviewScope, requestTickets: tickets };
+      if (current()) job.model = { error: error.message || 'The view could not be loaded.', stale: !!job.query && error.status === 409,
+        reloadCatalog: error.status === 404 || (!job.query?.cursor && error.status === 409),
+        snapshot: ++snapshot, reportID, reviewScope: job.reviewScope, requestTickets: tickets };
     } finally {
       job.pending = job.controller = null;
       if (job.dirty && read.active.get(id) === job) scheduleSync(app, read);
@@ -121,6 +141,65 @@ export function kontoraPlugins() {
     pluginPeers: Object.create(null),
     pluginPage: '',
     pluginQueueID: '',
+    pluginJobRows: [],
+    pluginJobError: '',
+    pluginJobBusy: false,
+    pluginJobConfirm: '',
+
+    // Host page, not a Lua view. Never read authenticated jobs in the background
+    // for a board, a peer catalog or a plugin-provided page.
+    pluginJobScope() {
+      if (this.currentView !== 'plugin' || this.pluginPage !== 'jobs' || this.loading || this.needsAuth ||
+          this._appDestroyed || !this.daemonConnected || this.pluginCatalogPending) return '';
+      return this.pluginCatalog?.board || 'primary';
+    },
+
+    pluginClearJobs() {
+      stopJobs();
+      this.pluginJobRows = [];
+      this.pluginJobError = this.pluginJobConfirm = '';
+      this.pluginJobBusy = false;
+    },
+
+    pluginJobActive(job) {
+      return ['prepared', 'running', 'queued', 'paused'].includes(job.status);
+    },
+
+    async pluginReadJobs(cancel = '') {
+      const scope = this.pluginJobScope();
+      if (!scope || this.pluginJobBusy) return;
+      if (cancel && (cancel !== this.pluginJobConfirm || !this.pluginJobRows.some(j => j.id === cancel && this.pluginJobActive(j)))) return;
+      stopJobs();
+      const request = jobRequest = new AbortController();
+      const current = () => jobRequest === request && scope === this.pluginJobScope();
+      this.pluginJobBusy = true;
+      this.pluginJobError = '';
+      try {
+        if (cancel) {
+          this.pluginJobConfirm = '';
+          const job = await pluginRequest('jobs/' + encodeURIComponent(cancel) + '/cancel', { body: {}, signal: request.signal });
+          if (!current()) return;
+          if (job.id !== cancel) throw new Error('The daemon did not confirm cancellation.');
+          this.pluginJobRows = this.pluginJobRows.map(row => row.id === cancel ? job : row);
+        } else {
+          const rows = await pluginRequest('jobs', { signal: request.signal });
+          if (!current()) return;
+          if (!Array.isArray(rows)) throw new Error('Invalid job list.');
+          this.pluginJobRows = rows;
+          if (!rows.some(row => row.id === this.pluginJobConfirm && this.pluginJobActive(row))) this.pluginJobConfirm = '';
+        }
+        if (this.pluginJobRows.some(row => ['prepared', 'queued', 'running'].includes(row.status))) {
+          jobTimer = setTimeout(() => this.pluginReadJobs(), 3000);
+        }
+      } catch (error) {
+        if (!current()) return;
+        this.pluginJobConfirm = '';
+        if ([401, 403].includes(error.status)) this.pluginJobRows = [];
+        this.pluginJobError = error.message + ' Refresh to check the latest job status.';
+      } finally {
+        if (current()) this.pluginJobBusy = false;
+      }
+    },
 
     pluginState(owner = 'primary') {
       return owner === 'primary' ? this : this.pluginPeers[owner];
@@ -128,6 +207,11 @@ export function kontoraPlugins() {
 
     pluginInit() {
       this.$watch('pluginViewKey()', () => this.pluginSync());
+      this.$watch('pluginJobScope()', () => {
+        this.pluginClearJobs();
+        void this.pluginReadJobs();
+      });
+      void this.pluginReadJobs();
       this.$watch('_navigationSeq', () => this.pluginCloseCommand());
       this.$watch('needsAuth', () => { if (this.needsAuth) this.pluginDispose(); });
       this.$watch('pluginSourceKey()', () => this.pluginSourcesChanged());
@@ -166,6 +250,7 @@ export function kontoraPlugins() {
     },
 
     pluginDispose() {
+      this.pluginClearJobs();
       if (catalogFrame != null) cancelAnimationFrame(catalogFrame);
       catalogFrame = null;
       for (const read of readers.values()) stop(read);
@@ -241,9 +326,14 @@ export function kontoraPlugins() {
         }
         const changed = target.pluginCatalog?.board !== catalog.board || target.pluginCatalog.revision !== catalog.revision;
         if (changed) {
+          target.pluginPaging = Object.create(null);
+          target.pluginTabChoices = Object.create(null);
           const dialog = this.pluginDialog;
           if (dialog && ownerOf(dialog) === owner && (owner === 'primary' || !dialog.request)) this.pluginCloseCommand();
           if (owner === 'primary') { selections.clear(); this.pluginQueueID = ''; }
+        } else if (owner === 'primary') {
+          // Cursors are daemon-local even when a reconnect returns the same revision.
+          for (const id of Object.keys(target.pluginPaging)) restartPage(target, id);
         }
         cancelViews(read);
         target.pluginCatalog = catalog;
@@ -265,7 +355,7 @@ export function kontoraPlugins() {
 
     pluginViews(...kinds) {
       const owner = kinds.some(kind => ticketKinds.includes(kind)) ? ownerOf(this.selectedTicket) : 'primary';
-      return (this.pluginState(owner)?.pluginCatalog?.views || []).filter(view => kinds.includes(view.kind) && supportedView(view));
+      return (this.pluginState(owner)?.pluginCatalog?.views || []).filter(view => kinds.includes(view.kind) && supportedView(view, owner));
     },
 
     pluginBoardErrors() {
@@ -301,6 +391,63 @@ export function kontoraPlugins() {
       return this.pluginViews(...pages).find(view => view.id === this.pluginPage);
     },
 
+    pluginToolbar() {
+      return this.pluginViews('page').filter(view => view.toolbar === true);
+    },
+
+    pluginPageQuery() {
+      return this.pluginPaging[this.pluginPage]?.query || {};
+    },
+
+    pluginApplyQuery(form) {
+      const view = this.pluginPageView();
+      if (!view?.query) return;
+      const query = {};
+      if (form) {
+        const values = new FormData(form);
+        for (const key of view.query.filters || []) {
+          const value = values.get(key)?.trim();
+          if (value) query[key] = value;
+        }
+        if (view.query.sort?.includes(values.get('sort'))) query.sort = values.get('sort');
+      }
+      this.pluginPaging[view.id] = { query, previous: [] };
+      return this.pluginReloadView('primary', view);
+    },
+
+    pluginPageStep(direction, model) {
+      const view = this.pluginPageView();
+      if (!view?.query || !model.page || model.snapshot !== this.pluginModels[view.id]?.snapshot) return;
+      const { query, next, snapshot } = model.page;
+      const previous = [...(this.pluginPaging[view.id]?.previous || [])];
+      let cursor;
+      if (direction === 'next' && next) {
+        previous.push(query.cursor || '');
+        cursor = next;
+      } else if (direction === 'previous' && previous.length) cursor = previous.pop();
+      else return;
+      this.pluginPaging[view.id] = { query: { ...query, cursor: cursor || undefined }, previous, snapshot };
+      return this.pluginReloadView('primary', view);
+    },
+
+    pluginReloadView(owner, view, restart = false) {
+      if (!view) return this.pluginLoadCatalog(false, owner);
+      const target = this.pluginState(owner);
+      if (!target || target.pluginCatalogPending) return;
+      if (restart && view.query) restartPage(target, view.id);
+      this.pluginStaleCommand?.({ source: owner, view: view.id });
+      const read = reader(owner);
+      for (const [id, job] of read.active) {
+        if (job.view.id !== view.id) continue;
+        retire(job);
+        read.active.delete(id);
+        read.cache.delete(id);
+      }
+      delete target.pluginModels[view.id];
+      read.lastKey = null;
+      return this.pluginSync(owner);
+    },
+
     pluginMenu(ticket, query = '') {
       const rows = [];
       const add = (item, kind) => {
@@ -308,7 +455,10 @@ export function kontoraPlugins() {
         rows.push({ kind, id: kind + ':' + (this.ticketKey(ticket) || '') + ':' + item.id, pluginID: item.id, title: item.label, sub: item.id,
           meta: ticket?.id || '', ticket, glyph: kind === 'plugin-view' ? '›' : '▸' });
       };
-      if (!ticket) for (const view of this.pluginViews(...pages)) add(view, 'plugin-view');
+      if (!ticket) {
+        for (const view of this.pluginViews(...pages)) add(view, 'plugin-view');
+        if (this.pluginCatalog?.commands?.some(c => c.job)) add({ id: 'jobs', label: 'Plugin jobs' }, 'plugin-view');
+      }
       for (const command of this.pluginCommands(ticket)) add(command, 'plugin-command');
       return rows;
     },
@@ -337,7 +487,9 @@ export function kontoraPlugins() {
       const catalog = this.pluginState(owner)?.pluginCatalog;
       if (this.needsAuth || this._appDestroyed || !catalog?.views?.length) return jobs;
       const add = (view, tickets = [], reportID) => jobs.push({ owner, board: catalog.board, revision: catalog.revision, view, tickets, reportID,
-        reviewScope: reportID && this.selectedReviewScope });
+        reviewScope: reportID && this.selectedReviewScope,
+        ...(view.query && { query: this.pluginPageQuery(), pageSnapshot: this.pluginPaging[view.id]?.snapshot }),
+      });
       if (this.currentView === 'board') {
         const ticket = this.selectedTicket;
         if (ticket && ownerOf(ticket) === owner) for (const view of this.pluginViews(...ticketKinds)) {
@@ -376,7 +528,7 @@ export function kontoraPlugins() {
       if (target.pluginCatalogError) return this.pluginLoadCatalog(false, owner);
       if (!target.pluginCatalog?.views?.length) return;
       const read = reader(owner);
-      for (const job of read.active.values()) if (job.reportID) delete target.pluginModels[job.view.id];
+      for (const job of read.active.values()) if (job.reportID || job.query) delete target.pluginModels[job.view.id];
       cancelViews(read);
       if (!delay) return this.pluginSync(owner);
       scheduleSync(this, read, delay);
@@ -473,6 +625,7 @@ export function kontoraPlugins() {
         const loaded = this.pluginState(owner).pluginModels[view.id];
         const model = slot === 'review' && !currentReview(this, loaded) ? null : loaded;
         const content = !model ? '<p role="status" class="text-tx-3">Loading…</p>'
+          : model.stale ? '<p role="alert" class="text-warn">This page is stale. Reload from the first page to see current tickets.</p><button type="button" class="min-h-11 text-accent" data-plugin-retry>Reload first page</button>'
           : model.error ? `<p role="alert" class="text-err">${esc(model.error)}</p><button type="button" class="min-h-11 text-accent" data-plugin-retry>Try again</button>`
           : projectionMarkup(this, view, model);
         const heading = slot === 'page' ? '' : `<h2 class="font-semibold text-tx-hi">${esc(view.label)}</h2>`;
@@ -491,9 +644,30 @@ export function kontoraPlugins() {
       if (!view || !model || !button || (ticketKinds.includes(view.kind) && ownerOf(this.selectedTicket) !== owner)) return;
       if (reviewView(view) && (owner !== 'primary' || !currentReview(this, model))) return;
       const data = button.dataset;
-      if ('pluginRetry' in data) return this.pluginLoadCatalog(false, owner);
       // Alpine can still show the old controls while it applies a refreshed view.
-      if (model.error || section.dataset.pluginSnapshot !== String(model.snapshot)) return;
+      if (section.dataset.pluginSnapshot !== String(model.snapshot)) return;
+      if ('pluginRetry' in data && model.error) {
+        if (model.reloadCatalog) return this.pluginLoadCatalog(false, owner);
+        return this.pluginReloadView(owner, view, model.stale);
+      }
+      if (model.error || button.disabled) return;
+      if (data.pluginStep) {
+        const result = this.pluginPageStep(data.pluginStep, model);
+        // A long page can leave the reader at the bottom of its replacement.
+        section.parentElement?.focus();
+        section.parentElement?.scrollIntoView({ block: 'start' });
+        return result;
+      }
+      if (data.pluginTabs !== undefined) {
+        const tabs = model.rows[data.pluginTabs];
+        if (tabs?.type !== 'tabs' || !Number.isInteger(tabs.childRows[data.pluginTab])) return;
+        target.pluginTabChoices[id] = { ...target.pluginTabChoices[id], [tabs.path]: Number(data.pluginTab) };
+        const container = section.parentElement;
+        this.$nextTick?.(() => [...container.querySelectorAll('[data-plugin-tabs]')].find(el =>
+          el.dataset.pluginTabs === data.pluginTabs && el.dataset.pluginTab === data.pluginTab &&
+          el.closest('[data-plugin-view]').dataset.pluginSnapshot === String(model.snapshot))?.focus({ preventScroll: true }));
+        return;
+      }
       if (data.tableAction) {
         if (event.isComposing || button.disabled) return;
         const container = section.parentElement;

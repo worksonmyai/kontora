@@ -51,6 +51,14 @@ func TicketView(kind string) bool {
 	return false
 }
 
+// Owner-only features must not be stripped to make a view look compatible.
+func peerView(v ViewDescriptor) bool {
+	return TicketView(v.Kind) && v.Query == nil && !v.Toolbar &&
+		!slices.Contains(v.Features, "review_report") &&
+		!slices.Contains(v.Features, "rich_views") &&
+		!slices.Contains(v.Features, "view_queries")
+}
+
 func NewPeerCatalog(local PluginCatalog, commands bool, features []string) PeerCatalog {
 	out := PeerCatalog{
 		Protocol: PeerPluginProtocol, Operations: []string{"catalog", "view", "events"},
@@ -60,6 +68,9 @@ func NewPeerCatalog(local PluginCatalog, commands bool, features []string) PeerC
 	}
 	// Peer protocol 1 has no local report selection or inspection binding.
 	reportCommands := make(map[string]bool)
+	for _, id := range local.ReportCommands {
+		reportCommands[id] = true
+	}
 	for _, v := range local.Views {
 		if slices.Contains(v.Features, "review_report") {
 			for _, id := range v.Commands {
@@ -67,19 +78,22 @@ func NewPeerCatalog(local PluginCatalog, commands bool, features []string) PeerC
 			}
 		}
 	}
-	allowed := make(map[string]bool)
 	if commands {
 		out.Operations = append(out.Operations, "run", "requests")
 		out.TargetRevision = local.TargetRevision
-		for _, c := range local.Commands {
-			if c.Scope == "ticket" && !reportCommands[c.ID] {
-				allowed[c.ID] = true
-				out.Commands = append(out.Commands, c)
-			}
+	}
+	launchers := make(map[string]bool)
+	allowed := make(map[string]bool)
+	for _, c := range local.Commands {
+		if c.Job != "" {
+			launchers[c.ID] = true
+		} else if commands && c.Scope == "ticket" && !reportCommands[c.ID] {
+			allowed[c.ID] = true
+			out.Commands = append(out.Commands, c)
 		}
 	}
 	for _, v := range local.Views {
-		if TicketView(v.Kind) && !slices.Contains(v.Features, "review_report") {
+		if peerView(v) && !slices.ContainsFunc(v.Commands, func(id string) bool { return launchers[id] }) {
 			v.Features = slices.DeleteFunc(slices.Clone(v.Features), func(name string) bool { return !slices.Contains(features, name) })
 			v.Commands = slices.DeleteFunc(slices.Clone(v.Commands), func(id string) bool { return !allowed[id] })
 			out.Views = append(out.Views, v)
@@ -90,7 +104,7 @@ func NewPeerCatalog(local PluginCatalog, commands bool, features []string) PeerC
 
 func (catalog PeerCatalog) View(id string) (ViewDescriptor, bool) {
 	for _, v := range catalog.Views {
-		if v.ID == id && TicketView(v.Kind) && !slices.Contains(v.Features, "review_report") {
+		if v.ID == id && peerView(v) {
 			return v, true
 		}
 	}
@@ -101,7 +115,7 @@ func (catalog PeerCatalog) View(id string) (ViewDescriptor, bool) {
 // from the remaining tree or substitute a newer revision from the catalog.
 func (catalog PeerCatalog) FilterView(desc ViewDescriptor, model ViewResponse) (ViewResponse, error) {
 	view, ok := catalog.View(desc.ID)
-	if !ok || view.Kind != desc.Kind {
+	if !ok || view.Kind != desc.Kind || model.Page != nil {
 		return ViewResponse{}, errors.New("unsupported peer view")
 	}
 	allowed := viewTicketCommands(view, catalog.Commands)

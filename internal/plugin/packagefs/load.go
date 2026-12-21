@@ -140,9 +140,9 @@ func (b *builder) addFile(name string, file *os.File, info fs.FileInfo) error {
 	if !info.Mode().IsRegular() {
 		return errors.New("expected a regular file")
 	}
-	if name == manifestName || strings.HasPrefix(name, "deps/") {
+	if name == manifestName || strings.HasPrefix(name, "deps/") || name == "app.yaml" || strings.HasPrefix(name, "prompts/") {
 		if stat, ok := info.Sys().(*syscall.Stat_t); !ok || stat.Nlink != 1 {
-			return errors.New("dependency files must not be hard links")
+			return errors.New("dependency and application files must not be hard links")
 		}
 	}
 	return b.add(name, info.Size(), file)
@@ -154,14 +154,19 @@ func validName(name string, dir bool) bool {
 	if len(name) > 100 || !portableName.MatchString(name) {
 		return false
 	}
-	root, _, nested := strings.Cut(name, "/")
+	root, rest, nested := strings.Cut(name, "/")
 	switch root {
 	case "lib", "deps":
 		return dir || nested && strings.HasSuffix(name, ".lua")
 	case "tests":
 		return dir || nested
+	case "prompts":
+		if dir {
+			return !nested
+		}
+		return !strings.Contains(rest, "/") && strings.HasSuffix(rest, ".md")
 	default:
-		return !dir && (name == entry || name == manifestName)
+		return !dir && (name == entry || name == manifestName || name == "app.yaml")
 	}
 }
 
@@ -177,7 +182,7 @@ func (b *builder) reserve(name string) error {
 
 func (b *builder) add(name string, size int64, src io.Reader) error {
 	if !validName(name, false) {
-		return fmt.Errorf("invalid package path %q: expected plugin.lua, lib/**/*.lua, tests/**, dependencies.json or deps/**/*.lua", name)
+		return fmt.Errorf("invalid package path %q: expected plugin.lua, lib/**/*.lua, tests/**, dependencies.json, deps/**/*.lua, app.yaml or prompts/*.md", name)
 	}
 	if len(b.files) >= maxFiles {
 		return fmt.Errorf("package exceeds %d files", maxFiles)

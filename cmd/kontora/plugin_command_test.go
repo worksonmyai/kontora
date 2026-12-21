@@ -388,6 +388,12 @@ func TestPluginCommandGuards(t *testing.T) {
 		env, args []string
 		want      string
 	}{
+		{assistant, []string{"plugin", "jobs", "--url="}, "cannot override"},
+		{assistant, []string{"plugin", "job", "../id"}, "invalid plugin job ID"},
+		{assistant, []string{"plugin", "cancel-job", "id", "--token=other"}, "cannot override"},
+		{assistant, []string{"plugin", "cancel-job"}, "JOB_ID"},
+		{assistant, []string{"plugin", "jobs", "other"}, "unexpected argument"},
+		{stage, []string{"plugin", "cancel-job", "id"}, "stage agent"},
 		{assistant, []string{"plugin", "deliveries", "--url="}, "cannot override"},
 		{assistant, []string{"plugin", "redeliver", "ci/index", "evt-1", "--token=other"}, "cannot override"},
 		{assistant, []string{"plugin", "redeliver", "index", "evt-1"}, "PLUGIN/SUBSCRIPTION"},
@@ -473,6 +479,9 @@ func TestPluginCommandLocalRouting(t *testing.T) {
 	require.Error(t, err, out)
 	assert.Contains(t, out, "board authority is active")
 	out, err = runCLI(t, nil, resolve...)
+	require.Error(t, err, out)
+	assert.Contains(t, out, "board authority is active")
+	out, err = runCLI(t, nil, "plugin", "cancel-job", "J-1", "--config", path)
 	require.Error(t, err, out)
 	assert.Contains(t, out, "board authority is active")
 	assert.EqualValues(t, 2, posts.Load())

@@ -40,6 +40,7 @@ type request struct {
 	Plugin   *pluginwire.PluginContext `json:",omitempty"`
 	Channel  *pluginwire.Channel       `json:",omitempty"`
 	Delivery *pluginwire.Event         `json:",omitempty"`
+	Job      *pluginwire.JobInput      `json:",omitempty"`
 	Kind, ID string
 	Input    json.RawMessage `json:",omitempty"`
 }
@@ -103,6 +104,9 @@ func refusalResult(id string, possibleEffect bool) message {
 
 func (m message) callbackResult(req request, entered, possibleEffect bool) (message, error) {
 	if m.Refusal == "" {
+		if req.Method == "job" && m.Code == "" && (!entered || m.Reset || m.Error != "" || m.Resource != nil) {
+			return message{}, errors.New("unexpected worker job result")
+		}
 		if req.Method == "invoke" && req.Kind == "tool" && m.Code == "" && m.Resource == nil {
 			if !entered || m.Reset || m.Error != "" {
 				return message{}, errors.New("unexpected worker tool result")

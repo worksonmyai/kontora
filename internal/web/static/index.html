@@ -2925,6 +2925,15 @@
     <div :inert="!!selectedTicket || !!selectedEpic" :class="ticketsLastLoaded === null && ticketsLoadError ? 'board-list-unavailable' : ''"
          class="relative flex flex-col flex-1 min-w-0 min-h-0 bg-surface-frame">
 
+    <template x-if="pluginToolbar().length">
+      <nav aria-label="Board shortcuts" class="flex flex-wrap gap-2 px-4 pt-3">
+        <template x-for="view in pluginToolbar()" :key="view.id">
+          <button type="button" class="btn-outline max-w-full truncate" :title="view.id" x-text="view.label"
+                  @click="navigateDestination({ view: 'plugin', pluginPage: view.id })"></button>
+        </template>
+      </nav>
+    </template>
+
     <div id="board-filter-bar" x-show="boardFilterBarOpen" x-cloak role="group" aria-label="Board filters"
          class="relative z-20 flex items-center gap-2 flex-wrap px-4 pt-3"
          @click.outside.capture="boardFilterCloseMenu()">
@@ -5248,11 +5257,65 @@
         <div class="max-w-3xl mx-auto space-y-4">
           <header class="flex flex-wrap gap-3 items-center justify-between">
             <button type="button" class="text-sm min-h-11 text-accent" @click="navigateDestination({ view: 'board' })">‹ Board</button>
-            <h1 class="text-lg font-semibold text-tx-hi [overflow-wrap:anywhere]" x-text="pluginPageView()?.label || 'Plugin view'"></h1>
-            <button type="button" class="btn-outline min-h-11" @click="pluginLoadCatalog()">Refresh</button>
+            <h1 class="text-lg font-semibold text-tx-hi [overflow-wrap:anywhere]" x-text="pluginPage === 'jobs' ? 'Plugin jobs' : pluginPageView()?.label || 'Plugin view'"></h1>
+            <button type="button" class="btn-outline min-h-11 disabled:opacity-50" :disabled="pluginPage === 'jobs' && (!pluginJobScope() || pluginJobBusy)"
+                    @click="pluginPage === 'jobs' ? pluginReadJobs() : pluginReloadView('primary', pluginPageView())">Refresh</button>
           </header>
-          <p role="status" x-show="!pluginPageView()" class="text-sm text-tx-3" x-text="pluginCatalogError || (pluginCatalog ? 'This view is no longer available.' : 'Loading plugins…')"></p>
-          <div x-html="pluginMarkup('page')" @click="pluginViewClick($event)"></div>
+          <template x-if="pluginPage === 'jobs'">
+            <section aria-label="Plugin jobs" class="space-y-3 text-sm text-tx-2 [overflow-wrap:anywhere]">
+              <p role="status" x-show="!daemonConnected">Disconnected. Jobs will refresh on reconnect.</p>
+              <p role="status" x-show="daemonConnected && !pluginJobRows.length && !pluginJobError" x-text="!pluginJobScope() || pluginJobBusy ? 'Loading jobs…' : 'No jobs on this board.'"></p>
+              <p role="alert" class="text-warn" x-show="pluginJobError" x-text="pluginJobError"></p>
+              <template x-for="job in pluginJobRows" :key="job.id">
+                <article class="space-y-1 py-3 border-b border-edge-card">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <h2 class="font-semibold text-tx-hi" x-text="job.plugin + '/' + job.job"></h2>
+                    <span role="status" :class="['paused', 'failed'].includes(job.status) && 'text-warn'" x-text="job.status + ' · Attempt ' + job.attempt"></span>
+                  </div>
+                  <p class="font-mono text-xs text-tx-3 select-all" x-text="'Job ' + job.id + ' · Request ' + job.request_id"></p>
+                  <p x-show="job.progress" x-text="job.progress"></p>
+                  <p class="whitespace-pre-wrap" x-show="job.result" x-text="job.result"></p>
+                  <template x-if="pluginJobActive(job) && !pluginJobError">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <button type="button" class="min-h-11 text-accent" x-show="pluginJobConfirm !== job.id" :disabled="pluginJobBusy" @click="pluginJobConfirm = job.id">Cancel job</button>
+                      <template x-if="pluginJobConfirm === job.id">
+                        <div class="flex flex-wrap items-center gap-2">
+                          <span>Stop this job permanently?</span>
+                          <button type="button" class="btn-outline min-h-11 text-warn" :disabled="pluginJobBusy" @click="pluginReadJobs(job.id)">Confirm cancellation</button>
+                          <button type="button" class="min-h-11 text-accent" @click="pluginJobConfirm = ''">Keep job</button>
+                        </div>
+                      </template>
+                    </div>
+                  </template>
+                </article>
+              </template>
+            </section>
+          </template>
+          <p role="status" x-show="pluginPage !== 'jobs' && !pluginPageView()" class="text-sm text-tx-3" x-text="pluginCatalogError || (pluginCatalog ? 'This view is no longer available.' : 'Loading plugins…')"></p>
+          <template x-for="view in pluginPageView()?.query ? [pluginPageView()] : []" :key="view.id">
+            <form x-show="view.query.filters?.length || view.query.sort?.length" @submit.prevent="pluginApplyQuery($el)"
+                  class="flex flex-wrap items-end gap-2 text-sm text-tx-2" role="search" autocomplete="off">
+              <template x-for="key in view.query.filters || []" :key="key">
+                <label class="flex-1 min-w-[136px] space-y-1">
+                  <span x-text="key === 'text' ? 'Search tickets' : key === 'project' ? 'Project' : 'Status'"></span>
+                  <input :type="key === 'text' ? 'search' : 'text'" :name="key" :value="pluginPageQuery()[key] || ''"
+                         class="w-full min-h-11 rounded-md px-2 bg-surface-950 text-base border border-edge-input">
+                </label>
+              </template>
+              <template x-if="view.query.sort?.length">
+                <label class="flex-1 min-w-[136px] space-y-1">Sort by
+                  <select name="sort" class="w-full min-h-11 rounded-md px-2 bg-surface-950 text-base border border-edge-input">
+                    <template x-for="key in view.query.sort" :key="key">
+                      <option :value="key" :selected="key === (pluginPageQuery().sort || view.query.sort[0])" x-text="key === 'title' ? 'Title' : 'Created'"></option>
+                    </template>
+                  </select>
+                </label>
+              </template>
+              <button type="submit" class="btn-outline min-h-11">Apply</button>
+              <button type="button" class="min-h-11 px-2 text-accent" @click="pluginApplyQuery()">Reset</button>
+            </form>
+          </template>
+          <div tabindex="-1" x-html="pluginMarkup('page')" @click="pluginViewClick($event)"></div>
         </div>
       </section>
     </template>
@@ -5394,6 +5457,7 @@
         <section id="plugin-diagnostics" class="flex flex-col gap-3 text-sm text-tx-2 [overflow-wrap:anywhere]" aria-label="Plugin diagnostics">
           <div class="flex items-center justify-between gap-2 flex-wrap">
             <button type="button" class="btn-outline min-h-11" @click="openStats()">Back to Stats</button>
+            <button type="button" class="btn-outline min-h-11" @click="navigateDestination({ view: 'plugin', pluginPage: 'jobs' })">Plugin jobs</button>
             <button type="button" class="btn-outline min-h-11" @click="readStatsPlugins()" :disabled="statsPluginBusy">Refresh</button>
           </div>
           <h1 class="text-xl font-semibold text-tx-hi">Plugins</h1>
@@ -8339,6 +8403,14 @@
             <span aria-hidden="true" x-html="mobileListIcon('search')"></span>
             <input type="search" x-model="searchQuery" placeholder="Search tickets" aria-label="Search tickets" class="mobile-ticket-search"/>
           </label>
+          <template x-if="pluginToolbar().length">
+            <nav aria-label="Board shortcuts" class="flex flex-wrap gap-2">
+              <template x-for="view in pluginToolbar()" :key="view.id">
+                <button type="button" class="mobile-control max-w-full min-h-11 truncate" x-text="view.label"
+                        @click="navigateDestination({ view: 'plugin', pluginPage: view.id })"></button>
+              </template>
+            </nav>
+          </template>
           <div class="mobile-filter-tools" x-show="mobileHomeFiltered() || mobileProjectFilter || mobileAgentFilter || sourceFilter || mobileIncompleteCount() || mobileBoardEmpty()">
             <span x-text="mobileFilterSummary()" class="mobile-filter-summary"></span>
             <span role="status" x-show="mobileTicketCountKnown()" x-text="mobileIncompleteCount() || mobileHomeTotal() + ' tickets'"></span>

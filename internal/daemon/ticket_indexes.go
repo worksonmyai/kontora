@@ -29,6 +29,7 @@ func (d *Daemon) installTicketLocked(id string, ts *ticketState) {
 	if d.tickets == nil {
 		d.tickets = make(map[string]*ticketState)
 	}
+	d.pluginViews.changingBoard()
 	d.tickets[id] = ts
 	t := ts.ticket
 	x := &d.ticketIndexes
@@ -64,6 +65,7 @@ func (d *Daemon) installTicketLocked(id string, ts *ticketState) {
 // incoming edges so a missing primary can be resolved again or fall back to a
 // secondary prerequisite. Callers hold d.mu.
 func (d *Daemon) removeTicketLocked(id string) {
+	d.pluginViews.changingBoard()
 	delete(d.tickets, id)
 	x := &d.ticketIndexes
 	x.setEdges(id, nil, "")

@@ -96,6 +96,67 @@ func TestPackageLifecycle(t *testing.T) {
 	require.ErrorContains(t, err, "SHA-256 mismatch")
 }
 
+func TestApplicationSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "source")
+	plugins := filepath.Join(dir, "plugins")
+	put(t, source, "plugin.lua", "return {}")
+	put(t, source, "app.yaml", "version: 1\n")
+	put(t, source, "prompts/review.md", "Review {{.Title}}\n")
+	archive := filepath.Join(dir, "app.tar")
+	digest, err := Pack(source, archive)
+	require.NoError(t, err)
+	path, err := Install(archive, digest, plugins)
+	require.NoError(t, err)
+	installed := filepath.Join(plugins, path)
+	snapshot, err := Load(installed)
+	require.NoError(t, err)
+	require.Equal(t, digest, fmt.Sprintf("%x", snapshot.Digest))
+	require.Equal(t, "version: 1\n", string(snapshot.Files["app.yaml"]))
+	require.Equal(t, "Review {{.Title}}\n", string(snapshot.Files["prompts/review.md"]))
+
+	for _, name := range []string{"app.yaml", "prompts/review.md"} {
+		t.Run(name, func(t *testing.T) {
+			put(t, source, name, "changed")
+			defer put(t, source, name, string(snapshot.Files[name]))
+			replacement := filepath.Join(t.TempDir(), "changed.tar")
+			changed, err := Pack(source, replacement)
+			require.NoError(t, err)
+			require.NotEqual(t, digest, changed)
+			require.NoError(t, os.Rename(replacement, installed))
+			_, err = Load(installed)
+			require.ErrorContains(t, err, "SHA-256 mismatch")
+		})
+	}
+}
+
+func TestApplicationPaths(t *testing.T) {
+	for _, name := range []string{
+		"app.yml", "app.yaml/file", "APP.yaml", "review.md", "prompts", "prompts/review.txt",
+		"prompts/review.MD", "prompts/.hidden.md", "prompts/nested/review.md", `prompts/sub\review.md`,
+	} {
+		source := t.TempDir()
+		put(t, source, "plugin.lua", "return {}")
+		put(t, source, name, "unexpected")
+		_, err := Load(source)
+		require.Error(t, err, name)
+	}
+	for _, name := range []string{"app.yaml", "prompts/review.md"} {
+		source := t.TempDir()
+		put(t, source, "plugin.lua", "return {}")
+		outside := put(t, t.TempDir(), "outside", "private")
+		link := filepath.Join(source, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(link), 0o700))
+		require.NoError(t, os.Symlink(outside, link))
+		_, err := Load(source)
+		require.ErrorContains(t, err, "symlink")
+		require.NoError(t, os.Remove(link))
+		require.NoError(t, os.Link(outside, link))
+		_, err = Load(source)
+		require.ErrorContains(t, err, "hard link")
+	}
+}
+
 func TestSingleScriptAndConcurrentInstall(t *testing.T) {
 	dir := t.TempDir()
 	file := put(t, dir, "example.lua", "return {}")
@@ -311,6 +372,10 @@ func TestInvalidArchives(t *testing.T) {
 	}{
 		{"traversal", []string{"lib/../../pwn.lua"}, tar.TypeReg},
 		{"absolute", []string{"/lib/pwn.lua"}, tar.TypeReg},
+		{"prompt traversal", []string{"prompts/../outside.md"}, tar.TypeReg},
+		{"prompt subdirectory", []string{"prompts/sub/file.md"}, tar.TypeReg},
+		{"prompt case alias", []string{"prompts/A.md", "prompts/a.md"}, tar.TypeReg},
+		{"prompt symlink", []string{"prompts/file.md"}, tar.TypeSymlink},
 		{"backslash", []string{`lib/..\pwn.lua`}, tar.TypeReg},
 		{"symlink", []string{"lib/a.lua"}, tar.TypeSymlink},
 		{"hardlink", []string{"lib/a.lua"}, tar.TypeLink},

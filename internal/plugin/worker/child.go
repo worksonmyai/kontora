@@ -109,6 +109,8 @@ func (r request) invoke(ctx context.Context, p *lua.Plugin) (any, error) {
 		return nil, p.Deliver(ctx, *r.Channel, *r.Delivery)
 	case "doctor":
 		return p.Doctor(ctx, *r.Plugin)
+	case "job":
+		return p.JobStep(ctx, r.ID, *r.Job)
 	case "invoke":
 		return p.Invoke(ctx, r.Kind, r.ID, r.Input)
 	default:

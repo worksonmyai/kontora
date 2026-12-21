@@ -23,6 +23,7 @@ type Descriptor struct {
 	Events           []string                 `json:"events,omitempty"`
 	Topics           map[string]Contract      `json:"topics,omitempty"`
 	Commands         []CommandDescriptor      `json:"commands,omitempty"`
+	Jobs             []JobDescriptor          `json:"jobs,omitempty"`
 	Tools            []ToolDescriptor         `json:"tools,omitempty"`
 	Views            []ViewDescriptor         `json:"views,omitempty"`
 	Hooks            []HookDescriptor         `json:"hooks,omitempty"`

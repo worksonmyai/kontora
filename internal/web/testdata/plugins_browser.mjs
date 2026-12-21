@@ -5,6 +5,7 @@ import { releaseControls } from './plugin_controls.mjs';
 
 const button = (parent, name) => parent.getByRole('button', { name, exact: true });
 
+const pageFeatures = ['view_queries', 'rich_views'];
 const studio = 'server-studio';
 const shared = 'kon-shared';
 const remote = `${studio}/${shared}`;
@@ -500,6 +501,176 @@ export function registerPluginTests(test, withPage) {
       }, inspection);
     });
 
+    test(`plugin jobs on ${platform} recover the original request, reconnect and cancel only the selected job`, async t => {
+      const command = { id: 'release/start', label: 'Scan release', job: 'scan', scope: 'board', confirmation: 'Start a scan?' };
+      const runs = [], checks = [], cancellations = [];
+      const job = { id: 'scan-1', plugin: 'release', job: 'scan', status: 'running', progress: 'Checking 2 of 8', attempt: 1 };
+      const other = { ...job, id: 'scan-2', request_id: 'other', status: 'paused', progress: 'Grant changed' };
+      const result = () => ({ request_id: job.request_id, status: 'complete', result: { job_id: job.id } });
+      await withPage(t, width, 'light', async (page, fixture) => {
+        const menu = async label => {
+          if (platform === 'phone') await button(page.getByRole('navigation', { name: 'Main navigation' }), 'More').click();
+          await button(page, label).click();
+        };
+        const dialog = page.getByRole('dialog', { name: command.label });
+        await menu(command.label);
+        const lost = fixture.holdRead('/api/plugins/run', { method: 'POST' });
+        await dialog.getByRole('checkbox').check();
+        await button(dialog, 'Run command').click();
+        lost.release({ failure: 'network' });
+        await expect(button(dialog, 'Check status')).toBeVisible();
+        await page.reload();
+        await ready(page);
+        await menu(command.label);
+        await expect(button(dialog, 'Run command')).toBeHidden();
+        await button(dialog, 'Check status').click();
+        await expect(dialog).toContainText('Started job scan-1');
+        assert.equal(runs.length, 1);
+        assert.deepEqual(checks, [runs[0].request_id]);
+        assert.ok(!fixture.requests.includes('GET /api/plugins/jobs'));
+        await button(dialog, 'View jobs').click();
+        const panel = page.getByRole('region', { name: 'Plugin jobs' });
+        const first = panel.getByRole('article').filter({ hasText: 'scan-1' });
+        const second = panel.getByRole('article').filter({ hasText: 'scan-2' });
+        await expect(first).toContainText(job.progress);
+        await expect(first).toContainText(job.request_id);
+        await expect(second).toContainText('paused');
+        await button(second, 'Cancel job').click();
+        await button(second, 'Keep job').click();
+        await button(second, 'Cancel job').click();
+        assert.deepEqual(cancellations, []);
+        await button(second, 'Confirm cancellation').click();
+        await expect(second).toContainText('cancelled');
+        assert.deepEqual(cancellations, [other.id]);
+        await button(first, 'Cancel job').click();
+        job.status = 'complete';
+        job.result = 'Ready <img src=x onerror=alert(1)>\n' + 'a'.repeat(150);
+        await page.evaluate(() => Alpine.$data(document.body).connectSSE());
+        await expect(first).toContainText(job.result);
+        await expect(first.locator('img')).toHaveCount(0);
+        await expect(panel.getByRole('button')).toHaveCount(0);
+        assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
+        await button(page, '‹ Board').click();
+        await menu('Plugin jobs');
+        await expect(first).toContainText(job.result);
+        assert.equal(runs.length, 1);
+      }, {
+        sidebar: true, pluginCatalog: { commands: [command] },
+        pluginRun(request) { runs.push(request); job.request_id = request.request_id; return result(); },
+        pluginRequest(id) { checks.push(id); return result(); },
+        pluginJobs: () => [job, other],
+        pluginCancelJob(id) { cancellations.push(id); other.status = 'cancelled'; return other; },
+      });
+    });
+
+    test(`plugin Release Center on ${platform} filters and pages on the owner and reinspects after reconnect`, async t => {
+      const command = { id: 'release/check', scope: 'ticket', label: 'Check release', confirmation: 'Check this ticket?' };
+      const view = { id: 'release/list', label: 'Release Center', toolbar: true, kind: 'page', commands: [command.id],
+        features: ['view_queries', 'view_controls', 'rich_views'], query: { filters: ['text', 'project', 'status'], sort: ['title', 'created_at'], page_size: 1 } };
+      const records = [ticket('kon-alpha', 'Alpha'), ticket('kon-beta', 'Beta')];
+      const reads = [], runs = [];
+      const query = { text: 'ship', project: 'demo', status: 'open', sort: 'created_at' };
+      const second = { query: { ...query, cursor: 'next' }, snapshot: 'release-v1', total: 2 };
+      const pluginView = request => {
+        reads.push(request);
+        assert.deepEqual(request.features, pageFeatures);
+        assert.equal(request.view, view.id);
+        assert.ok(request.query);
+        if (request.query.text === 'missing') return { page: { query: request.query, total: 0, snapshot: 'none' }, components: [] };
+        const row = records[request.query.cursor ? 1 : 0];
+        return {
+          page: { query: request.query, total: 2, snapshot: second.snapshot, ...(!request.query.cursor && { next: 'next' }) },
+          target_revisions: { [row.id]: 'ticket-' + row.id }, components: [
+            { type: 'section', label: row.title, children: [{ type: 'code', label: 'Build', text: 'status = ready\ncount < 3' }] },
+            { type: 'timeline', children: [{ type: 'event', label: 'Reviewed', children: [{ type: 'text', text: 'Checks passed' }] }] },
+            { type: 'tabs', children: [
+              { type: 'tab', label: 'History', children: [{ type: 'text', text: 'Initial build' }] },
+              { type: 'tab', label: 'Compare', children: [
+                { type: 'diff', lines: [{ kind: 'context', text: 'release' }, { kind: 'remove', text: 'draft' }, { kind: 'add', text: 'ready' }] },
+                { type: 'table', columns: ['Ticket'], rows: [[row.id]], actions: [{ type: 'button', command: command.id, ticket: row.id, row: 1 }] },
+              ] },
+            ] },
+          ],
+        };
+      };
+      await withPage(t, width, 'light', async (page, fixture) => {
+        const shortcut = button(page.getByRole('navigation', { name: 'Board shortcuts' }), view.label);
+        const panel = page.locator('[data-plugin-view="release/list"]');
+        const search = page.getByRole('searchbox', { name: 'Search tickets' });
+        const next = button(panel, 'Next page');
+        const check = button(panel, command.label);
+        const dialog = page.getByRole('dialog', { name: command.label });
+        const confirm = dialog.getByRole('checkbox');
+        const run = button(dialog, 'Run command');
+        await shortcut.click();
+        await expect(panel).toContainText('Checks passed');
+        await expect(panel.locator('code')).toHaveText('status = ready\ncount < 3');
+        assert.deepEqual(reads[0].query, {});
+        await search.fill('missing');
+        await button(page, 'Apply').click();
+        await expect(panel).toContainText('No matching tickets.');
+        await search.fill(query.text);
+        await page.getByRole('textbox', { name: 'Project', exact: true }).fill(query.project);
+        await page.getByRole('textbox', { name: 'Status', exact: true }).fill(query.status);
+        await page.getByRole('combobox', { name: 'Sort by' }).selectOption(query.sort);
+        await button(page, 'Apply').click();
+        await expect(panel).toContainText('Alpha');
+        assert.deepEqual(reads.at(-1).query, query);
+        await button(panel, 'Compare').click();
+        await expect(panel).toContainText('- draft');
+        await expect(panel).toContainText('+ ready');
+        await expect(panel).not.toContainText('Initial build');
+        const stale = fixture.holdRead('/api/plugins/view', { method: 'POST' });
+        await next.click();
+        await expect(panel).toContainText('Loading');
+        stale.release({ status: 409, value: { error: 'stale page' } });
+        await button(panel, 'Reload first page').click();
+        await expect(check).toHaveAttribute('data-target', records[0].id);
+        assert.deepEqual(reads.at(-1).query, query);
+        await next.click();
+        await expect(check).toHaveAttribute('data-target', records[1].id);
+        await button(panel, 'Previous page').click();
+        await expect(check).toHaveAttribute('data-target', records[0].id);
+        await next.click();
+        await expect(panel).toContainText('Page 2');
+        const refresh = fixture.holdRead('/api/plugins/view', { method: 'POST' });
+        await button(page, 'Refresh').click();
+        await expect(panel).toContainText('Loading');
+        refresh.release({ failure: 'http', error: 'Temporarily unavailable' });
+        await expect(panel).toContainText('Temporarily unavailable');
+        await button(panel, 'Try again').click();
+        await expect(panel).toContainText('Page 2');
+        await button(page, '‹ Board').click();
+        await shortcut.click();
+        await expect(check).toHaveAttribute('data-target', records[1].id);
+        await expect(search).toHaveValue(query.text);
+        assert.deepEqual(reads.at(-1).query, second.query);
+        await check.click();
+        await confirm.check();
+        const before = reads.length;
+        await page.evaluate(() => Alpine.$data(document.body).connectSSE());
+        await expect(dialog.getByRole('alert')).toContainText('out of date');
+        await expect(run).toBeHidden();
+        await button(dialog, 'Close').click();
+        await expect.poll(() => reads.length).toBeGreaterThan(before);
+        await expect(check).toHaveAttribute('data-target', records[0].id);
+        assert.deepEqual(reads.at(-1).query, query);
+        await check.click();
+        await expect(confirm).not.toBeChecked();
+        await expect(run).toBeDisabled();
+        assert.equal(runs.length, 0);
+        await confirm.check();
+        await run.click();
+        await expect(dialog.getByText('Command complete.')).toBeVisible();
+        assert.equal(runs.length, 1);
+        assert.deepEqual(runs[0].features, pageFeatures);
+        assert.deepEqual(runs[0].inspection.page, { ...second, query, next: 'next' });
+        assert.equal(runs[0].ticket, records[0].id);
+        assert.equal(runs[0].target_revision, 'ticket-' + records[0].id);
+      }, { onlyRecords: true, records, pluginCatalog: { views: [view], commands: [command] }, pluginView,
+        pluginRun(request) { runs.push(request); return { request_id: request.request_id, status: 'complete' }; } });
+    });
+
     test(`plugin table controls on ${platform} require a fresh confirmation for a changed preset`, async t => {
       const record = ticket('kon-alpha', 'Alpha');
       const { view, command, table, model } = releaseControls(record.id);
@@ -621,7 +792,7 @@ export function registerPluginTests(test, withPage) {
         { id: 'example/summary', kind: 'card_badge', label: 'Summary' },
         { id: 'example/failures', kind: 'queue', label: 'Failed checks', commands: [command.id] },
         { id: 'example/checks', kind: 'ticket_panel', label: 'Checks', commands: [command.id] },
-        { id: 'example/report', kind: 'ticket_tab', label: 'Report' },
+        { id: 'example/report', kind: 'ticket_tab', label: 'Report', features: ['rich_views', 'view_controls'], commands: [command.id] },
       ] };
       const views = [], runs = [];
       let panelRevision = 'old';
@@ -636,7 +807,12 @@ export function registerPluginTests(test, withPage) {
           case 'example/checks': return { target_revisions: { [first.id]: panelRevision }, components: [
             { type: 'text', text: panelRevision === 'old' ? 'lint failed at def456' : check(), children: [{ type: 'form', command: command.id }] },
           ] };
-          case 'example/report': return { components: [{ type: 'stat', label: 'Jobs', value: '12' }] };
+          case 'example/report': return { target_revisions: { [first.id]: 'ticket-' + first.id }, components: [
+            { type: 'tabs', children: [
+              { type: 'tab', label: 'Summary', children: [{ type: 'stat', label: 'Jobs', value: '12' }] },
+              { type: 'tab', label: 'Actions', children: [{ type: 'form', command: command.id }] },
+            ] },
+          ] };
           default: assert.fail(request.view);
         }
       };
@@ -679,7 +855,13 @@ export function registerPluginTests(test, withPage) {
         await button(dialog, 'Close').click();
         await expect(panel).toContainText(check());
         await button(page, 'Report').click();
-        await expect(page.locator('[data-plugin-view="example/report"]')).toContainText('Jobs');
+        const report = page.locator('[data-plugin-view="example/report"]');
+        await expect(report).toContainText('Jobs');
+        await button(report, 'Actions').click();
+        await expect(button(report, command.label)).toHaveAttribute('data-target', first.id);
+        await button(report, command.label).click();
+        await expect(dialog.getByRole('textbox')).toBeVisible();
+        await button(dialog, 'Close').click();
         pluginCatalog.views = [];
         pluginCatalog.commands = [];
         await page.evaluate(() => window.__fixtureSSE.findLast(s => s.url === '/api/events' && !s.closed).emit('config_reloaded'));

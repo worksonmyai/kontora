@@ -43,11 +43,16 @@ const base = process.env.KONTORA_BROWSER_URL;
 assert.ok(base, 'Run make test-browser (the Go test provides embedded loopback assets)');
 assert.equal(new URL(base).hostname, '127.0.0.1');
 const assets = new Set(JSON.parse(process.env.KONTORA_BROWSER_ASSETS));
-// The embedded Go runner cannot pass Node CLI filters.
-const browserFilter = process.env.KONTORA_BROWSER_TEST_FILTER;
+const browserFilter = process.env.KONTORA_BROWSER_TEST_FILTER && new RegExp(process.env.KONTORA_BROWSER_TEST_FILTER);
+const shard = Number(process.env.KONTORA_BROWSER_SHARD);
+const shards = Number(process.env.KONTORA_BROWSER_SHARDS);
+assert.ok(Number.isInteger(shard) && Number.isInteger(shards) && shard >= 1 && shard <= shards);
+let registered = 0;
 function test(name, options, run) {
+  // Assign before filtering so a focused rerun uses the same shard. Nested t.test cases share their parent's page.
+  if (registered++ % shards !== shard - 1) return;
   if (typeof options === 'function') { run = options; options = {}; }
-  return nodeTest(name, { ...options, skip: options?.skip || (browserFilter && !new RegExp(browserFilter).test(name)) }, run);
+  return nodeTest(name, { ...options, skip: options?.skip || (browserFilter && !browserFilter.test(name)) }, run);
 }
 const widths = [320, 390, 767, 768, 769, 1023, 1024, 1280];
 // Targeted phase matrix, deliberately not a width × theme × scenario product.
@@ -7868,7 +7873,8 @@ describe('phone ticket navigation and recovery', () => {
   });
 });
 
-describe('embedded responsive browser UI', { concurrency: 4 }, () => {
+// Four simultaneous terminal pages per worker can stall rendering when the workers run together.
+describe('embedded responsive browser UI', { concurrency: shards === 1 ? 4 : 2 }, () => {
   for (const width of [320, 390]) for (const theme of themes) {
     test(`board chrome and status navigation ${width}px / ${theme}`, async t => {
       await withPage(t, width, theme, async (page, fixture) => {

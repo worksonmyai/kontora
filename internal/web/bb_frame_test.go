@@ -173,6 +173,9 @@ func TestBBFrameBrowser(t *testing.T) {
 	if os.Getenv("KONTORA_TEST_BROWSER") != "1" {
 		t.Skip("set KONTORA_TEST_BROWSER=1 to run the Playwright browser suite")
 	}
+	if shard := os.Getenv("KONTORA_BROWSER_SHARD"); shard != "" && shard != "1" {
+		t.Skip("frame tests run on the first shard")
+	}
 	t.Setenv("KONTORA_WEB_DIR", "")
 	parent := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "<!doctype html><title>Frame host</title>")

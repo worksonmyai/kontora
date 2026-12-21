@@ -89,29 +89,56 @@ func TestMobileBrowserJS(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Fatal("Browser tests require Node.js 20 or later on PATH. Install Node.js, then run make test-browser-install.")
 	}
-	assets := serveBrowserAssets(t)
-	_, thisFile, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("runtime.Caller failed")
+	// Some suites already open four pages concurrently in one browser.
+	shards := min(3, max(1, runtime.GOMAXPROCS(0)/4))
+	if raw := os.Getenv("KONTORA_BROWSER_SHARDS"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 16 {
+			t.Fatalf("KONTORA_BROWSER_SHARDS must be between 1 and 16, got %q", raw)
+		}
+		shards = n
+	} else if os.Getenv("KONTORA_MOBILE_CAPTURE_DIR") != "" || os.Getenv("KONTORA_MOBILE_VIDEO_DIR") != "" {
+		shards = 1
 	}
+	first, last := 1, shards
+	if raw := os.Getenv("KONTORA_BROWSER_SHARD"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > shards {
+			t.Fatalf("KONTORA_BROWSER_SHARD must be between 1 and %d, got %q", shards, raw)
+		}
+		first, last = n, n
+	}
+	assets := serveBrowserAssets(t)
 	for _, engine := range []string{"chromium", "webkit"} {
 		t.Run(engine, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Minute)
-			defer cancel()
-			cmd := exec.CommandContext(ctx, "node", "--test",
-				filepath.Join(filepath.Dir(thisFile), "testdata", "mobile_browser.test.mjs"),
-				filepath.Join(filepath.Dir(thisFile), "testdata", "tooltips_browser.test.mjs"))
-			cmd.Env = append(cmd.Environ(), assets.env(engine)...)
-			out, runErr := cmd.CombinedOutput()
-			if runErr != nil {
-				if ctx.Err() != nil {
-					t.Fatalf("browser tests stopped (%v):\n%s", ctx.Err(), out)
-				}
-				t.Fatalf("browser tests failed (%v):\n%s", runErr, out)
+			for shard := first; shard <= last; shard++ {
+				t.Run("shard-"+strconv.Itoa(shard), func(t *testing.T) {
+					t.Parallel()
+					runBrowserShard(t, assets, engine, shard, shards)
+				})
 			}
-			t.Logf("%s", out)
 		})
 	}
+}
+
+func runBrowserShard(t *testing.T, assets browserAssets, engine string, shard, shards int) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Minute)
+	defer cancel()
+	args := []string{"--test", "testdata/mobile_browser.test.mjs"}
+	if shard == 1 {
+		args = append(args, "testdata/tooltips_browser.test.mjs")
+	}
+	cmd := exec.CommandContext(ctx, "node", args...)
+	cmd.Env = append(cmd.Environ(), assets.env(engine)...)
+	cmd.Env = append(cmd.Env, "KONTORA_BROWSER_SHARD="+strconv.Itoa(shard), "KONTORA_BROWSER_SHARDS="+strconv.Itoa(shards))
+	out, runErr := cmd.CombinedOutput()
+	if runErr != nil {
+		if ctx.Err() != nil {
+			t.Fatalf("browser tests stopped (%v):\n%s", ctx.Err(), out)
+		}
+		t.Fatalf("browser tests failed (%v):\n%s", runErr, out)
+	}
+	t.Logf("%s", out)
 }
 
 type browserAssets struct {
@@ -125,9 +152,8 @@ func (a browserAssets) env(engine string) []string {
 
 func serveBrowserAssets(t *testing.T) browserAssets {
 	t.Helper()
-	// Never use the developer overlay, a daemon, or a ticket store. This loopback
-	// server serves embedded assets and one fixed authentication redirect.
-	t.Setenv("KONTORA_WEB_DIR", "")
+	// TestMain clears KONTORA_WEB_DIR before the parallel browser tests start.
+	// This loopback server serves embedded assets and one fixed authentication redirect.
 	assets, err := buildAssets()
 	if err != nil {
 		t.Fatal(err)

@@ -203,7 +203,12 @@ const phoneFilterSummary = page => page.locator('.mobile-filter-summary');
 async function selectPhoneStatus(page, value) {
   await phoneFilterButton(page).click();
   await phoneStatus(page).selectOption(value);
-  await phoneFilters(page).getByRole('button', { name: 'Close', exact: true }).click();
+  const sheet = phoneFilters(page);
+  await sheet.evaluate(async el => {
+    await Promise.allSettled(el.getAnimations().map(animation => animation.finished));
+  });
+  await sheet.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(sheet).toBeHidden();
 }
 const phoneRefreshButton = page => phoneFilters(page).getByRole('button', { name: 'Refresh tickets', exact: true });
 async function refreshPhoneTickets(page) {

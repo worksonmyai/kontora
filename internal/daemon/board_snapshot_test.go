@@ -142,6 +142,7 @@ func TestBoardRecordCardParity(t *testing.T) {
 			Transitions: []ticket.GraphTransition{{From: "code", Port: "complete", To: "finish"}},
 		}},
 		{ID: "running", Status: ticket.StatusInProgress, StartedAt: &at},
+		{ID: "failed", Status: ticket.StatusPaused, LastError: "No worktree."},
 		{ID: "supervised", Status: ticket.StatusPaused, Kind: ticket.KindEpic, EpicExecution: ticket.EpicExecutionAgent,
 			SupervisorState: &ticket.SupervisorState{Turns: 1, Retries: []string{"child"},
 				Wait: &ticket.SupervisorWait{Children: []ticket.SupervisorWatch{{ID: "child"}}},

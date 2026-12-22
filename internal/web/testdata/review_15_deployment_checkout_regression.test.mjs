@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFileSync } from 'node:child_process';
+import { kontoraSources } from '../ui/sources.js';
 import { kontoraTickets } from '../ui/tickets.js';
 
 for (const value of ['release candidate', "release'$HOME`exit 91`$(exit 92)\\雪\nnext"]) {
   test('deployment instructions preserve the checkout and environment: ' + value, () => {
-    const s = kontoraTickets();
+    const s = { ...kontoraSources(), ...kontoraTickets() };
     const wait = {
       kind: 'deployment', id: 'wait', phase: 'pending',
       repository: '/repos/project/.git', worktree: '/checkouts/' + value,

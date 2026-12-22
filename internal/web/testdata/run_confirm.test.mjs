@@ -257,7 +257,11 @@ test('phone server actions use a run sheet, exclude bulk selection and keep revi
   assert.equal(app.detailPrimaryAction(ticket).id, 'retry');
   assert.equal(app.detailMenuActions(ticket).some(item => item.id === 'annotate'), false);
   ticket.status = 'done';
-  assert.doesNotMatch(app._cardMenuHTML(ticket), /Archive|Plannotator/);
+  assert.doesNotMatch(app._cardMenuHTML(ticket), /Plannotator/);
+  assert.match(app._cardMenuHTML(ticket), /Archive…/);
+  ticket.status = 'archived';
+  assert.equal(app.mobilePrimaryAction(ticket).label, 'Restore on Studio');
+  assert.equal(app.detailPrimaryAction(ticket).label, 'Restore on Studio');
 });
 
 test('Confirm waits for pending changes and reports why a reviewed run was not sent', async t => {

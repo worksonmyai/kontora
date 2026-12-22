@@ -923,25 +923,50 @@ and query parameters as on the owner's board. The owner checks each operation.
 | `GET` | `config`, `pr-lookup`, `branch-lookup` | Load the owner's choices and validate inputs. |
 | `POST` | `attachments`, `templates/preview`, `templates/create`, `tickets` | Stage files, preview a template or create a ticket. |
 | `GET` | `tickets/{id}`, `tickets/{id}/files/{attachment}` | Read ticket details or an attachment. |
+| `GET` | `tickets/{id}/runs/{invocation}/files/{capture}`, `tickets/{id}/cost` | Read a captured result file or the cost estimate. |
 | `PUT` | `tickets/{id}/edit` | Save a [guarded edit](#guarded-ticket-edits). |
 | `POST` | `tickets/{id}/{action}` | Use `init`, `run`, `pause`, `retry`, `move`, `schedule`, `skip`, `set-stage`, `note` or `summary`. |
 | `GET` | `tickets/{id}/activity`, `tickets/{id}/logs`, `tickets/{id}/changes` | Read output and changes. Keep activity cursors and ETags separate for each source, ticket and run. |
 | `GET` | `tickets/{id}/terminal` | Upgrade to a WebSocket using the [ticket terminal protocol](#terminal-streams). Disconnecting closes only the viewer. |
 | `GET` | `tickets/{id}/review-outcome` | Inspect the owner's current outcome and `review_revision`. |
 | `POST` | `tickets/{id}/review-complete` | Send the inspected revision for [review completion](#review-completion). On `409`, inspect the new outcome. |
+| `POST` | `tickets/{id}/workflow-release` | Release a [durable wait](#durable-wait-releases). The receipt records the client's name from the owner's config as the operator. |
+| `GET` | `tickets/{id}/workflow-restart-preview` | Preview a restart from a node. |
+| `POST` | `tickets/{id}/workflow-restart`, `tickets/{id}/workflow-restart-from` | Start a new graph execution at entry or from the previewed node. |
+| `POST` | `tickets/{id}/archive`, `tickets/{id}/restore` | Archive a closed ticket or restore it. |
+| `DELETE` | `tickets/{id}` | Delete the ticket. Requires the same `X-Kontora-Confirm` header as a local delete. |
 
 [Note edits and reactions](#notes) also use the same paths relative to this
 prefix. [Remote plugins](#remote-plugins) require separate access. Folder
 routes, Claim and bulk actions are unavailable here.
 Only `review-complete` can finish Human review on a server. The owner rejects
 `move` to Done and `skip` on the last stage while the ticket is in Human review.
+It also rejects a restart that would move the ticket from Human review to Done.
 
 An unknown source returns `404`. An offline server returns `503`. If the owner
-rejects the peer credentials during a request, the board returns `502` instead
-of asking the browser to sign in again. `X-Kontora-Not-Sent: 1` means the board
-or peer authentication refused the request before the operation started.
-If a write loses its reply, read the same source and ticket before acting again.
-Never replay a write or terminal input.
+runs an older version without the operation, the board returns `501` and asks
+you to upgrade Kontora on that server.
+
+If the board cannot reach the owner or the owner refuses the connection, the
+board returns `502`. The `error` names the configured host and the reason, for
+example `Connection refused by studio.example.com:8443` or
+`studio.example.com:8443 rejected the token`. It never contains the token.
+
+`X-Kontora-Not-Sent: 1` means the operation did not start. Fix the cause and
+send the request again. A `502` without this header means the result is unknown.
+Read the same source and ticket before acting again. Never replay a write or
+terminal input automatically.
+
+The board waits for the start of the owner's reply for a limited time:
+
+| Request | Limit |
+|---------|-------|
+| Reads | 30 seconds |
+| `pr-lookup`, `branch-lookup` | 45 seconds |
+| Writes | 90 seconds |
+| Attachment uploads | 2 minutes |
+
+After the reply starts, the rest of it must arrive within 2 minutes.
 
 #### Peer API
 
@@ -959,11 +984,34 @@ client headers. Owners with native Pocket ID accept only loopback connections
 with a loopback `Host`.
 
 The peer API uses the relative paths above except for `GET tickets`.
-Subscribe to `GET /api/peer/v1/events` before reading `GET /api/peer/v1/cards`.
-The cards endpoint returns an array of primary cards only. Read it again after
-reconnecting and on each event. For example, `data: {"tickets":{"abc":true,"def":false},"config":true}`
-means `abc` and `def` changed, the terminal for `abc` is ready and the owner
-reloaded its settings. Refresh open details even when the cards look unchanged.
+`GET /api/peer/v1/cards/stream` sends the owner's primary cards as server-sent
+events. The first event replaces the client's board:
+
+```text
+data: {"reset":true,"cards":[{"id":"abc"},{"id":"def"}]}
+```
+
+Real cards contain all card fields. Each later event lists only the differences:
+
+```text
+data: {"cards":[{"id":"abc"}],"removed":["def"],"tickets":{"abc":true,"def":false},"config":true}
+```
+
+- `cards` contains each new or changed card in full.
+- `removed` lists the cards to delete.
+- `tickets` lists the tickets that changed. `true` means the terminal is ready.
+  Refresh open details even if the event contains no card for the ticket.
+- `config: true` means the owner reloaded its settings.
+
+After reconnecting, use the new first event. The owner keeps no history of
+earlier events. It compresses this stream and other peer replies with gzip if
+the client accepts it.
+
+If the owner returns `404` for the stream, it runs an older version. Subscribe
+to `GET /api/peer/v1/events` before reading `GET /api/peer/v1/cards`. The cards
+endpoint returns an array of all primary cards. Read it again after reconnecting
+and on each event. Events contain only `tickets` and `config`. Current owners
+still support both endpoints for older clients.
 
 #### Remote plugins
 
@@ -2077,7 +2125,10 @@ change log. `ticket_updated` carries the changed ticket's projection;
 When a source's `name`, `available` or `error` changes, the daemon emits
 `ticket_sources_changed`. Refresh `GET /api/ticket-sources` on this event.
 `server_config_reloaded` names the `source` whose settings changed or whose
-connection reopened. Discard its cached settings and previews. Match
+connection reopened. Discard its cached settings and previews.
+When a server connects or more than 32 of its cards change at once, the daemon
+sends one `ticket_sources_changed` and one `server_config_reloaded` instead of
+one event for each card. Read the board and any open details again. Match
 `terminal_ready` by `(source, id)` before reconnecting a viewer.
 `activity_updated` sends only `{"id":"..."}` when the daemon detects a change
 in a running ticket's output. Refresh the visible Activity page for that primary

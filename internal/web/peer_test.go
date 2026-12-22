@@ -1,16 +1,25 @@
 package web
 
 import (
+	"compress/gzip"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
 	"io"
+	"log"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -195,6 +204,8 @@ func TestPeerSnapshotRace(t *testing.T) {
 				return
 			}
 			_, _ = io.WriteString(w, `[{"id":"a","title":"new"}]`)
+		default:
+			http.NotFound(w, r)
 		}
 	}))
 	defer srv.Close()
@@ -264,12 +275,28 @@ func TestPeerClient(t *testing.T) {
 		})
 	}
 	for _, tc := range []struct {
-		name   string
-		status int
-		board  string
-		ok     bool
+		name    string
+		status  int
+		board   string
+		body    string
+		want    string
+		refused bool
+		hold    bool
 	}{
-		{"accepted", 200, "studio", true}, {"missing identity", 200, "", false}, {"wrong identity", 200, "other", false}, {"rejected", 401, "studio", false}, {"redirect", 307, "studio", false},
+		{name: "accepted", status: 200, board: "studio", body: "private"},
+		{name: "owner error", status: 500, board: "studio", body: "private"},
+		{name: "another service", status: 200, body: "private", want: "Another service answered at HOST (HTTP 200)"},
+		{name: "another service refuses", status: 403, body: "private", want: "Another service answered at HOST (HTTP 403)"},
+		{name: "another service without the page", status: 404, body: "404 page not found\n", want: "Another service answered at HOST (HTTP 404)"},
+		{name: "redirect", status: 307, board: "studio", body: "private", want: "Another service answered at HOST (HTTP 307)"},
+		{name: "wrong board in the reply", status: 200, board: "other", body: "private", want: "HOST has a board ID other than studio"},
+		{name: "wrong board", status: 403, body: `{"error":"wrong board"}`, want: "HOST has a board ID other than studio", refused: true},
+		{name: "token", status: 401, board: "studio", body: "private", want: "HOST rejected the token", refused: true},
+		{name: "transport", status: 403, body: `{"error":"peer access requires HTTPS"}`, want: "HOST does not allow this connection type. Use loopback, HTTPS or transport: tailnet-http", refused: true},
+		{name: "host name", status: 403, body: `{"error":"refused: Host \"studio\" is not this machine"}`, want: "HOST does not accept this host name. Add it to web.allowed_hosts there", refused: true},
+		{name: "peer access", status: 404, body: `{"error":"peer access is not enabled"}`, want: "Peer access is not enabled on HOST. Set remote_access there", refused: true},
+		{name: "held open", status: 200, want: "Another service answered at HOST (HTTP 200)", hold: true},
+		{name: "token refusal held open", status: 401, want: "HOST rejected the token", refused: true, hold: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -277,20 +304,245 @@ func TestPeerClient(t *testing.T) {
 					t.Error("unexpected peer request")
 				}
 				w.Header().Set("Location", "/redirected")
-				w.Header().Set(peerBoardHeader, tc.board)
+				if tc.board != "" {
+					w.Header().Set(peerBoardHeader, tc.board)
+				}
 				w.WriteHeader(tc.status)
-				_, _ = io.WriteString(w, "private")
+				_, _ = io.WriteString(w, tc.body)
+				if tc.hold {
+					w.(http.Flusher).Flush()
+					select {
+					case <-r.Context().Done():
+					case <-time.After(3 * peerRefusalLimit):
+						t.Error("the client kept the reply open")
+					}
+				}
 			}))
 			defer srv.Close()
 			s := &Server{token: "web"}
 			require.NoError(t, WithPeers(config.RemoteAccess{}, []config.RemoteServer{{Name: "studio", URL: srv.URL, TokenFile: peerTokenFile(t, "private")}})(s))
 			resp, err := s.peers["server-studio"].get(context.Background(), "config")
-			if tc.ok {
+			if tc.want == "" {
 				require.NoError(t, err)
 				resp.Body.Close()
+				return
+			}
+			require.EqualError(t, err, strings.ReplaceAll(tc.want, "HOST", strings.TrimPrefix(srv.URL, "http://")))
+			require.Equal(t, tc.refused, peerRefused(err))
+		})
+	}
+}
+
+func TestPeerClientConnectionErrors(t *testing.T) {
+	untrusted := httptest.NewTLSServer(http.NotFoundHandler())
+	defer untrusted.Close()
+	untrusted.Config.ErrorLog = log.New(io.Discard, "", 0)
+	dropped := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
+	defer dropped.Close()
+	silent := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	defer silent.Close()
+	dialError := func(err error) func(string) (net.Conn, error) {
+		return func(string) (net.Conn, error) {
+			return nil, &net.OpError{Op: "dial", Net: "tcp", Source: &net.TCPAddr{Port: 50123}, Err: err}
+		}
+	}
+	dialTo := func(srv *httptest.Server) func(string) (net.Conn, error) {
+		return func(network string) (net.Conn, error) { return net.Dial(network, srv.Listener.Addr().String()) }
+	}
+	for _, tc := range []struct {
+		name, want string
+		dial       func(string) (net.Conn, error)
+		trust      *httptest.Server
+		sent       bool
+	}{
+		{"unknown name", "Host name not found: studio.example", dialError(&net.DNSError{Err: "no such host", Name: "studio.example"}), nil, false},
+		{"refused", "Connection refused by studio.example", dialError(os.NewSyscallError("connect", syscall.ECONNREFUSED)), nil, false},
+		{"no route", "No route to studio.example", dialError(os.NewSyscallError("connect", syscall.EHOSTUNREACH)), nil, false},
+		{"dial timeout", "studio.example did not answer in time", dialError(os.ErrDeadlineExceeded), nil, false},
+		{"other dial error", "Could not connect to studio.example", dialError(errors.New("private")), nil, false},
+		{"certificate", "The certificate of studio.example is not trusted", dialTo(untrusted), nil, false},
+		{"lost reply", "Lost the connection to studio.example", dialTo(dropped), dropped, true},
+		{"no reply", "studio.example did not answer in time", dialTo(silent), silent, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dest := config.RemoteServer{Name: "studio", ID: "studio", URL: "https://studio.example"}
+			transport := newPeerTransport()
+			transport.DialContext = func(_ context.Context, network, _ string) (net.Conn, error) { return tc.dial(network) }
+			if tc.trust != nil {
+				roots := x509.NewCertPool()
+				roots.AddCert(tc.trust.Certificate())
+				transport.TLSClientConfig = &tls.Config{RootCAs: roots, ServerName: "example.com"}
+			}
+			peer, err := newPeerClient(dest, "private", transport)
+			require.NoError(t, err)
+			peer.client.Transport.(*http.Transport).ResponseHeaderTimeout = 100 * time.Millisecond
+			_, err = peer.get(t.Context(), "config") //nolint:bodyclose // Every case fails without a response.
+			require.EqualError(t, err, tc.want)
+			require.Equal(t, !tc.sent, peerRefused(err))
+		})
+	}
+}
+
+type peerCardsService struct {
+	*mockService
+	mu    sync.Mutex
+	cards []TicketInfo
+}
+
+func (s *peerCardsService) PrimaryCards() []TicketInfo {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.cards)
+}
+func (s *peerCardsService) RemoteCards(string) ([]TicketInfo, bool) { return nil, false }
+func (s *peerCardsService) RemoteSources() []TicketSourceInfo       { return nil }
+
+func TestPeerCardStream(t *testing.T) {
+	for _, encoding := range []string{"gzip", "identity"} {
+		t.Run(encoding, func(t *testing.T) {
+			release := func(ms int64) *PluginReleaseInfo { return &PluginReleaseInfo{ConfigRevision: 1, RemainingMS: ms} }
+			svc := &peerCardsService{mockService: &mockService{}, cards: []TicketInfo{
+				{ID: "a", Title: strings.Repeat("long ", 20<<10)}, {ID: "b", Title: "B"}, {ID: "wait", PluginRelease: release(9000)},
+			}}
+			broker := NewSSEBroker()
+			access := config.RemoteAccess{ID: "studio", Clients: []config.RemoteClient{{Name: "laptop", TokenFile: peerTokenFile(t, "private")}}}
+			owner, err := New(svc, broker, "127.0.0.1", 0, "owner", nil, "", slog.Default(), WithPeers(access, nil))
+			require.NoError(t, err)
+			srv := httptest.NewServer(owner.httpSrv.Handler)
+			defer srv.Close()
+			defer owner.stopPeers()
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+peerPrefix+"cards/stream", nil)
+			require.NoError(t, err)
+			(&PeerClient{token: "private", board: "studio"}).authorize(req.Header)
+			req.Header.Set("Accept-Encoding", encoding)
+			resp, err := http.DefaultTransport.RoundTrip(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			require.Equal(t, "text/event-stream", resp.Header.Get("Content-Type"))
+			var body io.Reader = resp.Body
+			if encoding == "gzip" {
+				require.Equal(t, "gzip", resp.Header.Get("Content-Encoding"))
+				body, err = gzip.NewReader(resp.Body)
+				require.NoError(t, err)
 			} else {
-				require.Error(t, err)
-				require.NotContains(t, err.Error(), "private")
+				require.Empty(t, resp.Header.Get("Content-Encoding"))
+			}
+			scanner := newPeerScanner(body)
+			// Each frame must arrive before the test causes the next one.
+			next := func() peerCardUpdate {
+				t.Helper()
+				for scanner.Scan() {
+					if data, ok := strings.CutPrefix(scanner.Text(), "data: "); ok {
+						var update peerCardUpdate
+						require.NoError(t, json.Unmarshal([]byte(data), &update))
+						return update
+					}
+				}
+				t.Fatalf("card stream ended: %v", scanner.Err())
+				return peerCardUpdate{}
+			}
+			first := next()
+			require.True(t, first.Reset)
+			require.Equal(t, svc.PrimaryCards(), first.Cards)
+			for _, tc := range []struct {
+				name  string
+				edit  func()
+				event TicketEvent
+				want  peerCardUpdate
+			}{
+				{"one card changed", func() { svc.cards[1].Title = "B2" }, TicketEvent{Type: "ticket_updated", Ticket: TicketInfo{ID: "b"}},
+					peerCardUpdate{Cards: []TicketInfo{{ID: "b", Title: "B2"}}, Tickets: map[string]bool{"b": false}}},
+				{"another card changed", func() { svc.cards[1].Ready = true }, TicketEvent{Type: "ticket_updated", Ticket: TicketInfo{ID: "prereq"}},
+					peerCardUpdate{Cards: []TicketInfo{{ID: "b", Title: "B2", Ready: true}}, Tickets: map[string]bool{"prereq": false}}},
+				{"reaction", func() {}, TicketEvent{Type: "ticket_updated", Ticket: TicketInfo{ID: "b"}},
+					peerCardUpdate{Tickets: map[string]bool{"b": false}}},
+				{"plugin wait countdown", func() { svc.cards[2].PluginRelease = release(10) }, TicketEvent{Type: "terminal_ready", Ticket: TicketInfo{ID: "a"}},
+					peerCardUpdate{Tickets: map[string]bool{"a": true}}},
+				{"plugin wait released", func() { svc.cards[2].PluginRelease = nil }, TicketEvent{Type: "config_reloaded"},
+					peerCardUpdate{Cards: []TicketInfo{{ID: "wait"}}, Config: true}},
+				{"removed", func() { svc.cards = svc.cards[1:] }, TicketEvent{Type: "ticket_deleted", Ticket: TicketInfo{ID: "a"}},
+					peerCardUpdate{Removed: []string{"a"}, Tickets: map[string]bool{"a": false}}},
+			} {
+				svc.mu.Lock()
+				tc.edit()
+				svc.mu.Unlock()
+				broker.Broadcast(tc.event)
+				require.Equal(t, tc.want, next(), tc.name)
+			}
+			var diff peerCardDiff
+			_, err = diff.next(nil, PeerChanges{})
+			require.NoError(t, err)
+			update, err := diff.next(nil, PeerChanges{})
+			require.NoError(t, err)
+			require.True(t, update.empty())
+		})
+	}
+}
+
+func TestPeerClientCardStream(t *testing.T) {
+	type published struct {
+		titles  map[string]string
+		changes PeerChanges
+	}
+	long := strings.Repeat("x", 100<<10)
+	reset := func(cards string) string { return `data: {"reset":true,"cards":[` + cards + "]}\n\n" }
+	for _, tc := range []struct {
+		name    string
+		streams []string
+		retry   bool
+		want    []published
+		err     string
+	}{
+		{"applies differences", []string{reset(`{"id":"a","title":"A"},{"id":"b","title":"`+long+`"}`) +
+			"data: {\"cards\":[{\"id\":\"a\",\"title\":\"A2\"},{\"id\":\"c\",\"title\":\"C\"}],\"removed\":[\"b\"],\"tickets\":{\"c\":true}}\n\n"}, false,
+			[]published{{map[string]string{"a": "A", "b": long}, PeerChanges{}},
+				{map[string]string{"a": "A2", "c": "C"}, PeerChanges{Tickets: map[string]bool{"c": true}}}}, "connection lost"},
+		{"retry replaces the board", []string{reset(`{"id":"a","title":"A"}`), reset(`{"id":"b","title":"B"}`)}, true,
+			[]published{{map[string]string{"a": "A"}, PeerChanges{}}, {map[string]string{"b": "B"}, PeerChanges{Config: true}}}, "connection lost"},
+		{"difference before the board", []string{"data: {\"cards\":[{\"id\":\"a\"}]}\n\n"}, false, nil, "invalid server snapshot"},
+		{"card from another server", []string{reset(`{"id":"a","source":"server-other"}`)}, false, nil, "invalid server ticket"},
+		{"repeated card", []string{reset(`{"id":"a"},{"id":"a"}`)}, false, nil, "invalid server ticket"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			retry := make(chan struct{}, 1)
+			var opened atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n := int(opened.Add(1))
+				if r.URL.Path != peerPrefix+"cards/stream" || n > len(tc.streams) {
+					t.Errorf("unexpected request %d for %s", n, r.URL.Path)
+				}
+				w.Header().Set(peerBoardHeader, "studio")
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, tc.streams[min(n, len(tc.streams))-1])
+				w.(http.Flusher).Flush()
+				if n < len(tc.streams) {
+					<-r.Context().Done()
+				}
+			}))
+			defer srv.Close()
+			p := PeerClient{base: srv.URL + peerPrefix, board: "studio"}
+			var got []published
+			var boards []map[string]TicketInfo
+			err := p.Watch(ctx, retry, func(cards map[string]TicketInfo, changes PeerChanges) {
+				titles := map[string]string{}
+				for id, card := range cards {
+					require.Equal(t, "server-studio", card.Source)
+					titles[id] = card.Title
+				}
+				got, boards = append(got, published{titles, changes}), append(boards, cards)
+				if tc.retry && len(got) == 1 {
+					retry <- struct{}{}
+				}
+			})
+			require.EqualError(t, err, tc.err)
+			require.Equal(t, tc.want, got)
+			for i, board := range boards {
+				require.Len(t, board, len(tc.want[i].titles), "a later frame changed a published board")
 			}
 		})
 	}

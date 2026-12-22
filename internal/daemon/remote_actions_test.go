@@ -383,6 +383,114 @@ func TestRemoteServerOutputAndReview(t *testing.T) {
 	require.Equal(t, localCards, board.PrimaryCards())
 }
 
+func TestRemoteServerWorkflow(t *testing.T) {
+	laptop, studio := remoteActionHarnesses(t)
+	studio.cfg.Pipelines["graph"] = config.PipelineDefinition{Graph: &config.WorkflowGraph{Version: 2, Entry: "approval",
+		Nodes: []config.WorkflowNode{{ID: "approval", Type: "wait", Mode: "human"}, {ID: "done", Type: "end", Status: "done"}},
+		Edges: []config.WorkflowEdge{cardProgressEdge("approval", "released", "done")}}}
+	for _, h := range []*testHarness{laptop, studio} {
+		md := h.taskMD("same", "open", "one-stage")
+		if h == studio {
+			md = h.taskMD("same", "open", "graph")
+		}
+		h.writeTicket("same.md", strings.Replace(md, "Test ticket", h.cfg.InstanceName, 1))
+	}
+	original, err := os.ReadFile(laptop.taskPath("same.md"))
+	require.NoError(t, err)
+	board, _, api := startRemoteActions(t, laptop, studio)
+	waitForStudioCard(t, board, studio, ticket.StatusOpen)
+	waiting := func() web.WorkflowReleaseRequest {
+		t.Helper()
+		waitForStudioCard(t, board, studio, ticket.StatusPaused)
+		state := studio.readTask("same.md").GraphState
+		require.NotNil(t, state.Wait)
+		return web.WorkflowReleaseRequest{ExecutionID: state.ExecutionID, WaitID: state.Wait.ID, Revision: state.Revision, Reason: "Checked"}
+	}
+	api.request(t, "POST", "tickets/same/run", nil, http.StatusOK, nil)
+	first := waiting()
+	first.RequestID = "first"
+	var receipt ticket.WorkflowReceipt
+	api.request(t, "POST", "tickets/same/workflow-release", first, http.StatusOK, &receipt)
+	require.Equal(t, "first", receipt.RequestID)
+	waitForStudioCard(t, board, studio, ticket.StatusDone)
+	stored, err := os.ReadFile(studio.taskPath("same.md"))
+	require.NoError(t, err)
+	require.Contains(t, string(stored), "operator: laptop")
+
+	stale := first
+	stale.RequestID = "stale"
+	api.request(t, "POST", "tickets/same/workflow-release", stale, http.StatusConflict, nil)
+
+	var preview web.WorkflowRestartPreview
+	api.request(t, "GET", "tickets/same/workflow-restart-preview?node=approval", nil, http.StatusOK, &preview)
+	restart := web.WorkflowRestartFromRequest{Node: "approval", PreviewToken: preview.PreviewToken}
+	var restarted web.TicketInfo
+	api.request(t, "POST", "tickets/same/workflow-restart-from", restart, http.StatusOK, &restarted)
+	second := waiting()
+	require.NotEqual(t, first.ExecutionID, second.ExecutionID)
+	api.request(t, "POST", "tickets/same/workflow-restart-from", restart, http.StatusConflict, nil)
+
+	api.request(t, "POST", "tickets/same/move", map[string]string{"status": "cancelled"}, http.StatusOK, nil)
+	waitForStudioCard(t, board, studio, ticket.StatusCancelled)
+	api.request(t, "POST", "tickets/same/workflow-restart", nil, http.StatusOK, nil)
+	require.NotEqual(t, second.ExecutionID, waiting().ExecutionID)
+	api.request(t, "POST", "tickets/same/move", map[string]string{"status": "cancelled"}, http.StatusOK, nil)
+	waitForStudioCard(t, board, studio, ticket.StatusCancelled)
+
+	var archived, detail, restored web.TicketInfo
+	api.request(t, "POST", "tickets/same/archive", map[string]string{"note": "Shipped"}, http.StatusOK, &archived)
+	require.Equal(t, "archived", archived.Status)
+	require.Eventually(t, func() bool {
+		cards, _ := board.RemoteCards("server-studio")
+		return len(cards) == 0
+	}, 5*time.Second, 20*time.Millisecond, "an archived ticket leaves the board")
+	api.request(t, "GET", "tickets/same", nil, http.StatusOK, &detail)
+	require.Equal(t, "archived", detail.Status)
+	require.True(t, detail.CanControl)
+	api.request(t, "POST", "tickets/same/restore", nil, http.StatusOK, &restored)
+	require.Equal(t, "cancelled", restored.Status)
+	waitForStudioCard(t, board, studio, ticket.StatusCancelled)
+
+	api.request(t, "DELETE", "tickets/same", nil, http.StatusBadRequest, nil)
+	api.requestWithHeaders(t, "DELETE", "tickets/same", nil, http.Header{"X-Kontora-Confirm": {"delete-ticket-file"}}, http.StatusNoContent, nil)
+	require.NoFileExists(t, studio.taskPath("same.md"))
+	kept, err := os.ReadFile(laptop.taskPath("same.md"))
+	require.NoError(t, err)
+	require.Equal(t, original, kept)
+}
+
+func TestRemoteServerOperationsKeepReviewCheck(t *testing.T) {
+	laptop, studio := remoteActionHarnesses(t)
+	// Both restarts would reach Done in a single save.
+	studio.cfg.Pipelines["graph"] = config.PipelineDefinition{Graph: &config.WorkflowGraph{Version: 2, Entry: "again",
+		Nodes: []config.WorkflowNode{{ID: "again", Type: "loop", Max: 1}, {ID: "done", Type: "end", Status: "done"}, {ID: "stop", Type: "end", Status: "paused"}},
+		Edges: []config.WorkflowEdge{cardProgressEdge("again", "repeat", "done"), cardProgressEdge("again", "exhausted", "stop")}}}
+	seedRemoteReview(t, studio, "graph")
+	board, owner, api := startRemoteActions(t, laptop, studio)
+	waitForStudioCard(t, board, studio, ticket.StatusHumanReview)
+	require.NoError(t, owner.WorkflowRestart("same"), "Studio's own board can restart it")
+	require.Equal(t, ticket.StatusDone, studio.readTask("same.md").Status)
+	require.NoError(t, owner.MoveTicket("same", "human_review"))
+	var preview web.WorkflowRestartPreview
+	api.request(t, "GET", "tickets/same/workflow-restart-preview?node=again", nil, http.StatusOK, &preview)
+	restart := web.WorkflowRestartFromRequest{Node: "again", PreviewToken: preview.PreviewToken}
+	for _, tc := range []struct {
+		action string
+		body   any
+		want   string
+	}{
+		{"workflow-release", web.WorkflowReleaseRequest{ExecutionID: "e", WaitID: "w", RequestID: "r", Reason: "Checked"}, ""},
+		{"workflow-restart", nil, "use review-complete"},
+		{"workflow-restart-from", restart, "use review-complete"},
+		{"archive", map[string]string{"note": "Shipped"}, "cannot archive"},
+		{"restore", nil, "not archived"},
+	} {
+		reply := api.request(t, "POST", "tickets/same/"+tc.action, tc.body, http.StatusConflict, nil)
+		require.Contains(t, string(reply), tc.want, tc.action)
+		require.Equal(t, ticket.StatusHumanReview, studio.readTask("same.md").Status, tc.action)
+	}
+}
+
 func TestPeerTransitionsUseOwnerStatusOnDisk(t *testing.T) {
 	for _, tc := range []struct {
 		pipeline, stage string

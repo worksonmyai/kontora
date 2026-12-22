@@ -28,6 +28,7 @@ type boardRecord struct {
 	today             *boardTodayEvidence
 	release           *pluginReleaseFacts
 	filePath          string
+	pauseHint         string
 	annotationPending bool
 	hasGraphState     bool
 }
@@ -39,6 +40,7 @@ func newBoardEntry(ts *ticketState) boardEntry {
 	fields, _ := t.PluginFields()
 	r := &boardRecord{card: app.NewBoardRecord(t), supervisor: supervisorInfo(t), filePath: ts.filePath,
 		fields: fields, fieldRevision: t.PluginFieldRevision(), snapshotRevision: pluginTicketRevision(t),
+		pauseHint:         pauseHint(t),
 		annotationPending: t.AnnotationReturnStatus != "", hasGraphState: t.GraphState != nil,
 		today: newBoardTodayEvidence(t), release: newPluginReleaseFacts(t)}
 	if t.Parent != "" {
@@ -375,6 +377,7 @@ func (s *boardSnapshot) card(row *boardRow) web.TicketInfo {
 	}
 	v := r.card.View(s.cfg)
 	info := web.TicketInfoFromView(v)
+	info.PauseHint = r.pauseHint
 	selectFields(&info)
 	live := s.cards[v.ID]
 	info.CanEdit, info.CanControl = v.OwnershipAllowsMutation, v.OwnershipAllowsMutation

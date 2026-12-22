@@ -909,12 +909,20 @@ export function kontoraArchive() {
     // ---- archive and restore -----------------------------------------------
 
     openArchivePrompt(id, trigger) {
-      if (!id || this.archiveSubmitting || this.isSecondary(this.ticketIdentity(id)) || (this.isSecondary(this.selectedTicket) && this.selectedTicket.id === id)) return;
+      if (!id || this.archiveSubmitting || this.isFolder(this.ticketIdentity(id)) || (this.isSecondary(this.selectedTicket) && this.selectedTicket.id === id)) return;
       this.rememberDialogTrigger?.('archive', trigger || this.dialogTrigger?.('archive', id));
       this._lifecycleArchiveCommand = this.lifecycleCommand(id, { id: 'archive', confirmed: true });
       this.archivePromptId = id;
       this.archiveNoteDraft = '';
       this.archivePromptError = null;
+    },
+
+    archivePromptSubject(id = this.archivePromptId) {
+      const ticket = this.ticketIdentity(id);
+      if (!this.isServer(ticket)) return { label: id, note: 'The ticket leaves the board. Its file stays on disk, and you can restore it from Archive.' };
+      const machine = this.sourceName(ticket);
+      return { label: machine + ' · ' + ticket.id,
+        note: `The ticket leaves the board. Its file stays on ${machine}. To restore it, open the ticket link here or Archive on ${machine}.` };
     },
 
     closeArchivePrompt() {
@@ -927,7 +935,7 @@ export function kontoraArchive() {
 
     async submitArchive() {
       const id = this.archivePromptId;
-      if (!id || this.archiveSubmitting || this.isSecondary(this.ticketIdentity(id))) return;
+      if (!id || this.archiveSubmitting || this.isFolder(this.ticketIdentity(id))) return;
       this.archiveSubmitting = true;
       this.archivePromptError = null;
       try {
@@ -939,7 +947,7 @@ export function kontoraArchive() {
         }
         this.archiveSubmitting = false;
         this.closeArchivePrompt();
-        this.showToast(id + ' archived');
+        this.showToast(this.archivePromptSubject(id).label + ' archived');
         if (this.currentView === 'archive') this.archiveLoad();
         return result;
       } finally {

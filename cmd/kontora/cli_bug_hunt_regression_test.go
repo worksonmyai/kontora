@@ -135,8 +135,8 @@ history:
 func TestBugHuntV8RemoteNamedLogsRequireExactStage(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/api/tickets":
-			_, _ = w.Write([]byte(`{"tickets":[{"id":"log-001"}]}`))
+		case "/api/tickets/log-001":
+			_, _ = w.Write([]byte(`{"id":"log-001"}`))
 		case "/api/tickets/log-001/logs":
 			assert.Equal(t, "missing-stage", r.URL.Query().Get("stage"))
 			assert.Equal(t, "true", r.URL.Query().Get("stage_only"))

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { expect } from 'playwright/test';
-import { ticket } from './browser_fixture.mjs';
+import { detailPath, ticket } from './browser_fixture.mjs';
 
 const id = 'kon-results';
 // A 1x1 PNG.
@@ -19,14 +19,14 @@ async function showOverview(page, width) {
 }
 
 export function registerResultFileTests(test, withPage) {
-  for (const width of [390, 1440]) test(`Results: captured files preview and download, paths and URLs are never read at ${width}px`, async t => {
-    const fileRequests = [], remote = [];
+  for (const [width, source] of [[390], [1440], [1440, 'server-studio']]) test(`Results: captured ${source ? 'server ' : ''}files preview and download, paths and URLs are never read at ${width}px`, async t => {
+    const fileRequests = [], remote = [], files = detailPath(source || 'primary', id) + '/runs/inv-1/files/artifacts-0';
     await withPage(t, width, 'dark', async page => {
       await showOverview(page, width);
       const deliverables = page.locator('[data-deliverables]').filter({ visible: true }).first();
       const shot = deliverables.locator('li[data-deliverable-kind="artifacts"]').filter({ hasText: 'Home screen' });
       await expect(shot.getByRole('img', { name: 'Home screen' })).toBeVisible();
-      await expect(shot.getByRole('link', { name: 'Download Home screen' })).toHaveAttribute('href', `/api/tickets/${id}/runs/inv-1/files/artifacts-0`);
+      await expect(shot.getByRole('link', { name: 'Download Home screen' })).toHaveAttribute('href', files);
       const bundle = deliverables.locator('li').filter({ hasText: 'Bundle' });
       await expect(bundle).toContainText('out/bundle.zip');
       await expect(bundle).toContainText('Not captured. The path is a reference only.');
@@ -35,13 +35,14 @@ export function registerResultFileTests(test, withPage) {
       await expect(runbook).toHaveAttribute('href', 'https://docs.example.test/runbook');
       await expect(runbook).toHaveAttribute('rel', 'noopener noreferrer');
       await expect.poll(() => fileRequests.length).toBe(1);
-      assert.deepEqual(fileRequests, [`/api/tickets/${id}/runs/inv-1/files/artifacts-0?view=1`]);
+      assert.deepEqual(fileRequests, [files + '?view=1']);
       assert.deepEqual(remote, [], 'no reported URL is fetched');
     }, {
-      hash: '#/t/' + id, records: [record()],
+      hash: (source ? '#/s/' + source : '#') + '/t/' + id, records: [{ ...record(), ...(source && { source }) }],
+      ...(source && { ticketSources: [{ id: source, kind: 'server', name: 'Studio', available: true }] }),
       beforeNavigation: async page => {
         page.on('request', request => { if (new URL(request.url()).hostname.endsWith('example.test')) remote.push(request.url()); });
-        await page.route('**/api/tickets/*/runs/**', route => {
+        await page.route('**/tickets/*/runs/**', route => {
           const url = new URL(route.request().url());
           fileRequests.push(url.pathname + url.search);
           return route.fulfill({ status: 200, contentType: 'image/png', body: png });

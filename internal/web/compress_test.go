@@ -320,6 +320,12 @@ func TestCompressiblePath(t *testing.T) {
 		// the whole reply: no token reaches the browser until the turn ends.
 		{name: "the assistant stream is not", path: "/api/assistant/threads/t1/stream"},
 		{name: "the activity poll beside it still is", path: "/api/assistant/threads/t1/activity", want: true},
+		{name: "a peer's full card list is", path: "/api/peer/v1/cards", want: true},
+		{name: "a peer's ticket detail is", path: "/api/peer/v1/tickets/same", want: true},
+		{name: "the peer card stream compresses itself", path: "/api/peer/v1/cards/stream"},
+		{name: "the peer event stream is not", path: "/api/peer/v1/events"},
+		{name: "the peer plugin stream is not", path: "/api/peer/v1/plugins/events"},
+		{name: "a peer terminal is not", path: "/api/peer/v1/tickets/same/terminal"},
 		{name: "the static UI answers from its own table", path: "/app.js"},
 	}
 	for _, tt := range tests {

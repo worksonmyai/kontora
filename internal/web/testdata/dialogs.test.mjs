@@ -361,7 +361,7 @@ test('delegated board action captures its detached menu origin and retires place
   const ticket = { id: 'one' }, command = { kind: 'archive' };
   Object.assign(state, {
     lifecycleResolve: () => ticket, lifecycleCommand: () => command, ticketIdentity: id => id,
-    ticketMoves: () => [], isSecondary: () => false, renderBoard() {}, _cardMenuHTML() {},
+    ticketMoves: () => [], isSecondary: () => false, isFolder: () => false, renderBoard() {}, _cardMenuHTML() {},
     _nodeFromHTML() { menu = node(); menu.classes.add('card-menu'); menu.rect = { width: 160, height: 110 }; return menu; },
   });
   f.byId.set('board-cols', root);

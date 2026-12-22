@@ -422,8 +422,8 @@ func TestHandoffInput_RemoteRequests(t *testing.T) {
 				}
 				requests := make(chan request, 4)
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if r.Method == http.MethodGet && r.URL.Path == "/api/tickets" {
-						_ = json.NewEncoder(w).Encode(map[string]any{"tickets": []map[string]string{{"id": "abc123"}}})
+					if r.Method == http.MethodGet && r.URL.Path == "/api/tickets/abc123" {
+						_ = json.NewEncoder(w).Encode(map[string]string{"id": "abc123"})
 						return
 					}
 					var body map[string]string

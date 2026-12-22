@@ -1,8 +1,11 @@
 package daemon
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -137,7 +141,7 @@ func TestRemoteServerLiveCardsWithoutPluginStream(t *testing.T) {
 			resume := make(chan struct{})
 			link := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
-				case "/api/peer/v1/events":
+				case "/api/peer/v1/cards/stream":
 					cards.Add(1)
 				case "/api/peer/v1/plugins/events":
 					attempt := plugins.Add(1)
@@ -385,4 +389,229 @@ func TestRemoteServersReciprocal(t *testing.T) {
 	a.retryRemote("server-studio")
 	require.Eventually(t, func() bool { return a.RemoteSources()[0].Available }, 5*time.Second, 20*time.Millisecond, fmt.Sprint(a.RemoteSources()))
 	check()
+}
+
+// peerLink forwards to the owner, counts requests by path and can hide routes
+// or drop the connection.
+type peerLink struct {
+	*httptest.Server
+	mu     sync.Mutex
+	paths  map[string]int
+	hidden map[string]bool
+	down   atomic.Bool
+}
+
+func newPeerLink(t *testing.T, owner *Daemon, hidden ...string) *peerLink {
+	t.Helper()
+	require.NotNil(t, owner.webAddr.Load())
+	target, err := url.Parse("http://" + *owner.webAddr.Load())
+	require.NoError(t, err)
+	link := &peerLink{paths: map[string]int{}, hidden: map[string]bool{}}
+	for _, path := range hidden {
+		link.hidden["/api/peer/v1/"+path] = true
+	}
+	proxy := &httputil.ReverseProxy{Rewrite: func(req *httputil.ProxyRequest) { req.SetURL(target) }}
+	link.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		link.mu.Lock()
+		link.paths[r.URL.Path]++
+		link.mu.Unlock()
+		if link.down.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		if link.hidden[r.URL.Path] {
+			w.Header().Set("X-Kontora-Board", "studio")
+			http.NotFound(w, r)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(func() { link.CloseClientConnections(); link.Close() })
+	return link
+}
+
+func (l *peerLink) count(path string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.paths["/api/peer/v1/"+path]
+}
+
+func TestRemoteServerDerivedCards(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		hidden []string
+	}{{"card stream", nil}, {"older owner", []string{"cards/stream"}}} {
+		t.Run(tc.name, func(t *testing.T) {
+			laptop, studio := remoteActionHarnesses(t)
+			connectRemote(t, laptop, studio, "")
+			const created = "2026-01-01T00:00:00Z"
+			studio.writeTicket("prereq.md", studio.depTaskMD("prereq", "open", created))
+			studio.writeTicket("blocked.md", studio.depTaskMD("blocked", "open", created, "prereq"))
+			studio.writeTicket("child.md", studio.epicChildMD("child", "open", "epc-a", created))
+			owner := studio.newDaemon(studio.cfg)
+			runDaemon(t, owner)
+			link := newPeerLink(t, owner, tc.hidden...)
+			laptop.cfg.RemoteServers[0].URL = link.URL
+			board := laptop.newDaemon(laptop.cfg)
+			runDaemon(t, board)
+			card := func(id string) web.TicketInfo {
+				cards, _ := board.RemoteCards("server-studio")
+				for _, card := range cards {
+					if card.ID == id {
+						return card
+					}
+				}
+				return web.TicketInfo{}
+			}
+			eventually := func(name string, ok func() bool) {
+				t.Helper()
+				require.Eventually(t, ok, 8*time.Second, 10*time.Millisecond, name)
+			}
+			eventually("connected", func() bool { return board.RemoteSources()[0].Available })
+			require.Equal(t, []string{"prereq"}, card("blocked").Blockers)
+			require.False(t, card("blocked").Ready)
+			require.False(t, card("child").EpicChild)
+			require.Empty(t, card("child").Project)
+
+			require.NoError(t, owner.MoveTicket("prereq", "done"))
+			eventually("dependent is ready", func() bool { return card("blocked").Ready && len(card("blocked").Blockers) == 0 })
+			studio.writeTicket("epc-a.md", studio.epicMD("epc-a", "open"))
+			eventually("parent is an epic", func() bool { return card("child").EpicChild })
+			next := *owner.config()
+			next.Projects = map[string]config.Project{"studio-project": {Path: studio.repoDir}}
+			require.NoError(t, owner.applyReloadConfig(&next))
+			owner.broker.Broadcast(web.TicketEvent{Type: "config_reloaded"})
+			eventually("project name", func() bool { return card("child").Project == "studio-project" })
+
+			if tc.hidden == nil {
+				require.Equal(t, 1, link.count("cards/stream"), "no reconnect")
+				require.Zero(t, link.count("cards"), "no full download")
+				require.Zero(t, link.count("events"))
+				// Older clients still use the two routes this client skips.
+				var cards []web.TicketInfo
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+*owner.webAddr.Load()+"/api/peer/v1/cards", nil)
+				require.NoError(t, err)
+				req.Header.Set("Authorization", "Bearer laptop-to-studio")
+				req.Header.Set("X-Kontora-Board", "studio")
+				resp, err := http.DefaultClient.Do(req)
+				require.NoError(t, err)
+				defer resp.Body.Close()
+				require.NoError(t, json.NewDecoder(resp.Body).Decode(&cards))
+				require.Len(t, cards, 4)
+			} else {
+				require.Equal(t, 1, link.count("events"))
+				require.Positive(t, link.count("cards"))
+			}
+		})
+	}
+}
+
+func TestRemoteServerReconnectKeepsBrowserStream(t *testing.T) {
+	laptop, studio := remoteActionHarnesses(t)
+	connectRemote(t, laptop, studio, "")
+	for i := range 65 {
+		id := fmt.Sprintf("card-%02d", i)
+		studio.writeTicket(id+".md", studio.taskMD(id, "open", "one-stage"))
+	}
+	owner := studio.newDaemon(studio.cfg)
+	runDaemon(t, owner)
+	link := newPeerLink(t, owner)
+	laptop.cfg.RemoteServers[0].URL = link.URL
+	var logMu sync.Mutex
+	var logs []string
+	board := laptop.newDaemon(laptop.cfg, WithLogger(slog.New(slog.NewTextHandler(writerFunc(func(p []byte) (int, error) {
+		logMu.Lock()
+		defer logMu.Unlock()
+		if _, line, ok := strings.Cut(string(p), "msg=\"remote server "); ok {
+			logs = append(logs, strings.TrimSpace(line))
+		}
+		return len(p), nil
+	}), nil))))
+	runDaemon(t, board)
+	online := func() bool { return board.RemoteSources()[0].Available }
+	require.Eventually(t, online, 8*time.Second, 10*time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	get := func(path string) *http.Response {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+*board.webAddr.Load()+path, nil)
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer "+laptop.cfg.Web.Token.Literal)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		return resp
+	}
+	var start struct {
+		Cursor string `json:"cursor"`
+	}
+	resp := get("/api/events?cursor=1")
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&start))
+	resp.Body.Close()
+
+	link.down.Store(true)
+	link.CloseClientConnections()
+	require.Eventually(t, func() bool { return !online() }, 8*time.Second, 10*time.Millisecond)
+	for range 2 {
+		tries := link.count("cards/stream")
+		board.retryRemote("server-studio")
+		require.Eventually(t, func() bool { return link.count("cards/stream") > tries }, 8*time.Second, 10*time.Millisecond)
+	}
+	link.down.Store(false)
+	board.retryRemote("server-studio")
+	require.Eventually(t, online, 8*time.Second, 10*time.Millisecond)
+	require.NoError(t, owner.MoveTicket("same", "cancelled"))
+
+	// Reading only after the reconnect needs every event since the cursor to fit the replay buffer.
+	stream := get("/api/events?after=" + start.Cursor)
+	defer stream.Body.Close()
+	counts := map[string]int{}
+	for scanner := bufio.NewScanner(stream.Body); counts["secondary_ticket_updated"] == 0 && scanner.Scan(); {
+		if name, ok := strings.CutPrefix(scanner.Text(), "event: "); ok {
+			counts[name]++
+		}
+	}
+	require.Zero(t, counts["reset"], counts)
+	require.Equal(t, 3, counts["ticket_sources_changed"], "disconnected, new reason, connected")
+	require.Equal(t, 1, counts["server_config_reloaded"], counts)
+	require.Equal(t, 1, counts["secondary_ticket_updated"], "only the ticket changed after the reconnect")
+	logMu.Lock()
+	defer logMu.Unlock()
+	require.Equal(t, []string{
+		`connected" server=studio`,
+		`disconnected" server=studio reason="connection lost"`,
+		`unavailable" server=studio reason="Another service answered at ` + strings.TrimPrefix(link.URL, "http://") + ` (HTTP 503)"`,
+		`connected" server=studio`,
+	}, logs, "a retry with the same reason is not logged again")
+}
+
+func TestRemoteServerBulkChange(t *testing.T) {
+	source := web.TicketSourceInfo{ID: "server-studio", Available: true}
+	boardOf := func(n int, title string) map[string]web.TicketInfo {
+		board := map[string]web.TicketInfo{}
+		for i := range n {
+			id := fmt.Sprintf("card-%02d", i)
+			board[id] = web.TicketInfo{Source: source.ID, ID: id, Title: title}
+		}
+		return board
+	}
+	for _, tc := range []struct {
+		cards int
+		want  map[string]int
+	}{
+		{maxRemoteCardEvents, map[string]int{"secondary_ticket_updated": maxRemoteCardEvents, "terminal_ready": 1}},
+		{maxRemoteCardEvents + 1, map[string]int{"ticket_sources_changed": 1, "server_config_reloaded": 1, "terminal_ready": 1}},
+	} {
+		t.Run(fmt.Sprint(tc.cards), func(t *testing.T) {
+			d := &Daemon{broker: web.NewSSEBroker()}
+			d.publishRemote(source, boardOf(tc.cards, "before"))
+			events, stop := d.Subscribe()
+			defer stop()
+			d.publishRemoteChanges(source, boardOf(tc.cards, "after"), web.PeerChanges{Tickets: map[string]bool{"card-00": true}})
+			got := map[string]int{}
+			for len(events) > 0 {
+				got[(<-events).Type]++
+			}
+			require.Equal(t, tc.want, got)
+		})
+	}
 }

@@ -206,7 +206,7 @@ func (p *PeerClient) forwardPlugin(w http.ResponseWriter, r *http.Request, op st
 	id := r.PathValue("id")
 	command, run := body.(pluginwire.CommandRequest)
 	if run {
-		client, timeout = &p.runClient, 75*time.Second
+		client, timeout = &p.operationClient, 75*time.Second
 		id = command.RequestID
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)

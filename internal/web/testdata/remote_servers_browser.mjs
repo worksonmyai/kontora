@@ -123,6 +123,107 @@ export function registerRemoteServerTests(test, withPage, pickRun) {
         { final_summary: 'Initial Studio result', review_revision: 'studio-v1' }));
     });
 
+    test(`Studio: archive, restore and delete a ticket on its server at ${width}px`, async t => {
+      await withPage(t, width, 'dark', async (page, fixture) => {
+        const writes = [];
+        await page.route(`**${studioPath}{/archive,/restore,}`, route => {
+          const request = route.request(), method = request.method();
+          if (method === 'GET') return route.fallback();
+          writes.push([method, new URL(request.url()).pathname, request.postData()]);
+          const record = fixture.records.get(remote);
+          if (method === 'DELETE') {
+            assert.equal(request.headers()['x-kontora-confirm'], 'delete-ticket-file');
+            fixture.records.delete(remote);
+            return route.fulfill({ status: 204 });
+          }
+          record.status = request.url().endsWith('/archive') ? 'archived' : 'done';
+          return route.fulfill({ json: record });
+        });
+        const trigger = phone ? page.getByRole('button', { name: 'Ticket menu', exact: true }) : page.locator('[x-ref="desktopDetailMenuTrigger"]');
+        const choose = async name => {
+          await trigger.click();
+          const menu = phone ? page.getByRole('dialog', { name: 'Ticket actions' }) : page.getByRole('menu').filter({ visible: true });
+          await menu.getByRole(phone ? 'button' : 'menuitem', { name, exact: true }).click();
+        };
+        await openTicket(page, id, source);
+        await choose('Archive…');
+        const archive = page.getByRole('dialog', { name: `Archive Studio · ${id}?`, exact: true });
+        await expect(archive).toContainText('Its file stays on Studio.');
+        await archive.getByRole('textbox').fill('Superseded');
+        await archive.getByRole('button', { name: 'Archive', exact: true }).click();
+        await expect(archive).toBeHidden();
+        const restore = page.getByRole('button', { name: 'Restore on Studio', exact: true }).filter({ visible: true });
+        await restore.click();
+        await expect(restore).toHaveCount(0);
+        assert.equal(fixture.records.get(remote).status, 'done');
+        await choose('Delete ticket…');
+        const confirm = page.getByRole('dialog', { name: /Delete ticket/ });
+        await expect(confirm).toContainText('the markdown ticket file on Studio');
+        await confirm.getByRole('button', { name: 'Delete ticket', exact: true }).click();
+        await expect(confirm).toBeHidden();
+        assert.deepEqual(writes, [['POST', studioPath + '/archive', '{"note":"Superseded"}'],
+          ['POST', studioPath + '/restore', null], ['DELETE', studioPath, null]]);
+        assert.equal(fixture.records.get(`primary/${id}`).status, 'done');
+        await openTicket(page, id, 'other');
+        await expect(page.getByText('Folder task', { exact: true }).filter({ visible: true }).first()).toBeVisible();
+        if (phone) await trigger.click();
+        else await expect(trigger).toBeHidden();
+        for (const name of [/Archive…/, /Delete ticket…/, /^Restore/, /^Release wait/]) {
+          await expect(page.getByRole('button', { name }).or(page.getByRole('menuitem', { name })).filter({ visible: true })).toHaveCount(0);
+        }
+      }, (() => {
+        const options = namesakes({ status: 'done' });
+        options.ticketSources.push({ id: 'other', path: '/other/tickets', available: true });
+        options.records.push(ticket(id, 'Folder task', { source: 'other', status: 'done', can_control: false, can_edit: false }));
+        return options;
+      })());
+    });
+
+    test(`Studio: release and restart a workflow on its server at ${width}px`, async t => {
+      const execution = { execution_id: 'execution', revision: 2, visit_id: 'visit', visit: 1, current_node: 'approve',
+        wait: { id: 'wait', kind: 'human', phase: 'pending', execution_id: 'execution', visit_id: 'visit', node_id: 'approve' } };
+      const workflow = { status: 'paused', stage: 'approve', stages: [], graph_execution: execution,
+        graph_definition: { version: 2, entry: 'approve', nodes: [
+          { id: 'approve', type: 'wait', mode: 'human' }, { id: 'shipped', type: 'end', status: 'done' },
+        ], edges: [{ from: { node: 'approve', port: 'released' }, to: 'shipped' }] } };
+      await withPage(t, width, 'dark', async (page, fixture) => {
+        const writes = [];
+        const record = fixture.records.get(remote);
+        await page.route(`**${studioPath}/{workflow-release,workflow-restart}`, route => {
+          const path = new URL(route.request().url()).pathname;
+          const body = route.request().postDataJSON();
+          writes.push([path, body?.reason]);
+          if (path.endsWith('/workflow-restart')) {
+            Object.assign(record, { status: 'todo', graph_execution: { ...execution, execution_id: 'next', wait: undefined } });
+            return route.fulfill({ json: record });
+          }
+          const receipt = { id: 'receipt', request_id: body.request_id, reason: body.reason };
+          Object.assign(record, { status: 'done', stage: 'shipped', graph_execution: { ...execution, revision: 3, current_node: 'shipped',
+            at_end: true, wait: undefined, wait_history: [{ ...execution.wait, phase: 'released', receipt }] } });
+          return route.fulfill({ json: receipt });
+        });
+        const questions = [];
+        page.on('dialog', dialog => { questions.push(dialog.message()); return dialog.accept(); });
+        await openTicket(page, id, source);
+        const trace = page.locator('[data-workflow-trace]:visible');
+        const openTrace = () => trace.getByText('Full trace and runs').click();
+        if (phone) {
+          await phoneOutputView(page, 'Activity');
+          await openTrace();
+        }
+        const surface = phone ? trace : page.getByRole('region', { name: 'Workflow release' });
+        await surface.getByRole('textbox', { name: 'Release reason' }).fill('Checked on MacBook');
+        await surface.getByRole('button', { name: /^Release wait/ }).click();
+        await expect(surface.getByText(phone ? /Release accepted for wait/ : /Receipt receipt accepted/)).toBeVisible();
+        if (!phone) await page.locator('[data-ticket-tabs]').getByRole('button', { name: 'Workflow', exact: true }).click();
+        await page.getByRole('button', { name: /^Restart at/ }).filter({ visible: true }).click();
+        await expect.poll(() => writes).toEqual([[studioPath + '/workflow-release', 'Checked on MacBook'], [studioPath + '/workflow-restart', undefined]]);
+        assert.match(questions[0], /^Restart on Studio at the configured graph entry/);
+        await page.waitForFunction(() => Alpine.$data(document.body).selectedTicket.status === 'todo');
+        assert.equal(fixture.records.get(`primary/${id}`).graph_execution.revision, 2);
+      }, namesakes(workflow));
+    });
+
     test(`Studio: a late terminal reconnect cannot take over a same-ID local session at ${width}px`, async t => {
       await withPage(t, width, 'dark', async (page, fixture) => {
         const pane = async line => {

@@ -31,23 +31,23 @@ const previewKinds = { 'image/png': 'image', 'image/jpeg': 'image', 'image/gif':
 
 // A capture is a copy the daemon verified and serves for this ticket. A
 // path without one is a reference to a file that may be gone; it is never read.
-function capturedFile(ticketID, row, output, index) {
+function capturedFile(runsURL, row, output, index) {
   const h = row.history;
-  if (!ticketID || row.imported || h.imported || typeof h.invocation_id !== 'string' || !h.invocation_id) return null;
+  if (!runsURL || row.imported || h.imported || typeof h.invocation_id !== 'string' || !h.invocation_id) return null;
   const c = (h.captures || []).find(c => c?.output === output && c.index === index && typeof c.id === 'string' && /^(artifacts|documents)-\d{1,4}$/.test(c.id));
   if (!c) return null;
-  const base = '/api/tickets/' + encodeURIComponent(ticketID) + '/runs/' + encodeURIComponent(h.invocation_id) + '/files/' + c.id;
+  const base = runsURL + encodeURIComponent(h.invocation_id) + '/files/' + c.id;
   return { id: c.id, size: c.size, sha256: c.sha256, download: base, view: base + '?view=1', preview: previewKinds[c.media_type] || '' };
 }
 
-function fileDeliverables({ artifacts, documents }, row, ticketID) {
+function fileDeliverables({ artifacts, documents }, row, runsURL) {
   const out = [];
   const push = (output, index, title, url, path, mediaType, kind, sha256) => {
     if (typeof title !== 'string' || !title.trim()) return;
     const link = reportedURL(url);
     const ref = typeof path === 'string' && path && !link ? path : '';
     if (!link && !ref) return;
-    const capture = ref && row ? capturedFile(ticketID, row, output, index) : null;
+    const capture = ref && row ? capturedFile(runsURL, row, output, index) : null;
     out.push({ key: 'file:' + (link ? 'url:' + link : 'path:' + ref), kind: output,
       file: { output, kind, title, url: link, path: ref, mediaType, sha256, capture } });
   };
@@ -67,7 +67,7 @@ const ciStatuses = new Set(['queued', 'running', 'passed', 'failed', 'cancelled'
 const entries = list => Array.isArray(list) ? list.filter(Boolean) : [];
 const text = value => typeof value === 'string' && value.trim() && !value.includes('\0') ? value : '';
 
-function reportDeliverables(outputs, row, ticketID) {
+function reportDeliverables(outputs, row, runsURL) {
   const items = [];
   const { commit, pull_request: pull } = outputs;
   if (fullSHA(commit?.sha) && subjectLine(commit.subject)) {
@@ -86,7 +86,7 @@ function reportDeliverables(outputs, row, ticketID) {
   for (const ci of entries(outputs.ci)) {
     if (ciStatuses.has(ci.status)) link('ci', 'CI', ci.name, ci.url, ci.sha, '', ci.status);
   }
-  items.push(...fileDeliverables(outputs, row, ticketID));
+  items.push(...fileDeliverables(outputs, row, runsURL));
   for (const issue of entries(outputs.issues)) link('issues', 'Issue', issue.title, issue.url);
   for (const push of entries(outputs.pushes)) {
     if (branchName(push.branch)) link('pushes', 'Push', push.branch, push.repository, push.sha, push.repository);
@@ -106,14 +106,14 @@ function reportDeliverables(outputs, row, ticketID) {
   return items;
 }
 
-export function collectDeliverables(rows, executionID, ticketID = '') {
+export function collectDeliverables(rows, executionID, runsURL = '') {
   const items = new Map();
   // Node visits group attempts by visit, so use the original history index in all views.
   for (const row of rows.filter(row => row?.history?.run_outcome === 'complete' && row.history.outputs)
     .sort((a, b) => b.historyIndex - a.historyIndex)) {
     const { outputs, workflow_execution_id: reportedIn } = row.history;
     const source = row.label + (executionID && reportedIn && reportedIn !== executionID ? ' · previous execution' : '');
-    for (const item of reportDeliverables(outputs, row, ticketID)) {
+    for (const item of reportDeliverables(outputs, row, runsURL)) {
       if (!items.has(item.key)) items.set(item.key, { ...item, row, source });
     }
   }

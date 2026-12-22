@@ -288,6 +288,7 @@ export function kontoraApp() {
 
     // The desktop header shows one contextual action; lifecycle.js owns the commands.
     detailPrimaryAction(ticket) {
+      if (this._canRestoreServerTicket(ticket)) return { id: 'restore', label: this.lifecycleCommand(ticket, 'restore').label };
       if (!this.ticketCanControl(ticket) || ticket.status === 'archived') return null;
       if (this.epicCanStart(ticket)) return { id: 'start', label: 'Start epic…', accent: true };
       if (ticket.kind === 'epic' && !this.epicIsAgent(ticket)) return null;

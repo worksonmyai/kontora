@@ -97,7 +97,7 @@ function serverApp(fields = {}) {
   const ticket = { id: 'a', source: server.id, status: 'open', kontora: true, can_control: true, ...fields };
   const a = app({ ticketSources: [server], secondaryTickets: [ticket],
     _ownerConfigs: { [server.id]: { custom_statuses: ['studio_only'] } },
-    applyTicketUpdate: kontoraTickets().applyTicketUpdate,
+    applyTicketUpdate: kontoraTickets().applyTicketUpdate, isCollapsed: () => false,
   });
   a.selectedTicket = a.tickets[0];
   return { a, ticket, server };
@@ -150,9 +150,8 @@ test('server commands exclude local tools, bulk actions and offline writes', asy
   const { a, ticket, server } = serverApp({ status: 'human_review', can_annotate: true, review_revision: 'review', stage: 'code', stages: ['code'] });
   assert.equal(a.canSkipStage({ ...ticket, stages: ['code', 'publish'] }), true);
   const requests = t.mock.method(globalThis, 'fetch', async () => Response.json(ticket));
-  for (const id of ['delete', 'review', 'annotate', 'workflow-restart', 'workflow-restart-from', 'move:done', 'skip', 'archive']) {
-    const subject = { ...ticket, status: id === 'archive' ? 'done' : ticket.status };
-    assert.equal(a._lifecycleAllowed(subject, a.lifecycleCommand(subject, { id, body: { review_revision: 'review' } })), false, id);
+  for (const id of ['review', 'annotate', 'move:done', 'skip', 'restore', 'workflow-restart']) {
+    assert.equal(a._lifecycleAllowed(ticket, a.lifecycleCommand(ticket, id)), false, id);
   }
   assert.equal((await a.dispatchLifecycle(ticket, 'move:done', { isOwner: () => true })).outcome, 'refused');
   a.lifecycleDraftBarrier = async () => { server.available = false; return true; };
@@ -164,6 +163,93 @@ test('server commands exclude local tools, bulk actions and offline writes', asy
 });
 
 const studioPath = '/api/servers/server-studio/tickets/a';
+const node = { node: 'review', preview_token: 'token' };
+
+test('server restart, archive, restore and delete run on the server and name it', async t => {
+  const graph = { status: 'paused', graph_definition: { nodes: [] }, graph_execution: { at_end: true } };
+  for (const [id, fields, request, sent, reply, toast] of [
+    ['workflow-restart', graph, {}, ['POST', '/workflow-restart', undefined], { status: 'todo' }],
+    ['workflow-restart-from', graph, { body: node }, ['POST', '/workflow-restart-from', JSON.stringify(node)], { status: 'todo' }, 'Studio · a: Restarted from review'],
+    ['archive', { status: 'done' }, { confirmed: true, note: 'old' }, ['POST', '/archive', '{"note":"old"}'], { status: 'archived' }],
+    ['restore', { status: 'archived' }, {}, ['POST', '/restore', undefined], { status: 'done' }, 'Studio · a restored'],
+    ['delete', { status: 'open' }, { confirmed: true }, ['DELETE', '', undefined], null],
+  ]) {
+    await t.test(id, async t => {
+      const { a, ticket, server } = serverApp(fields);
+      const local = a.selectedTicket;
+      const requests = [];
+      t.mock.method(globalThis, 'fetch', async (url, options) => {
+        requests.push([options.method, url, options.body]);
+        if (id === 'delete') assert.equal(options.headers['X-Kontora-Confirm'], 'delete-ticket-file');
+        return reply ? Response.json({ ...ticket, ...reply }) : new Response(null, { status: 204 });
+      });
+      const folder = { ...ticket, source: 'secondary', can_control: false };
+      assert.equal(a._lifecycleAllowed(folder, a.lifecycleCommand(folder, { id, ...request })), false);
+      server.available = false;
+      assert.equal(a._lifecycleAllowed(ticket, a.lifecycleCommand(ticket, { id, ...request })), false);
+      server.available = true;
+      assert.equal((await a.dispatchLifecycle(ticket, { id, ...request })).outcome, 'success');
+      assert.deepEqual(requests, [[sent[0], studioPath + sent[1], sent[2]]]);
+      assert.equal(a.secondaryTickets[0]?.status, reply?.status);
+      assert.equal(a.toast, toast);
+      assert.equal(a.tickets[0], local);
+      assert.equal(a.selectedTicket, local);
+    });
+  }
+});
+
+test('an older server refuses a new action without leaving its result unknown', async t => {
+  const { a, ticket } = serverApp({ status: 'done' });
+  const error = 'Studio does not support this yet. Upgrade Kontora on Studio.';
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ error }, { status: 501, headers: { 'X-Kontora-Not-Sent': '1' } }));
+  assert.equal((await a.dispatchLifecycle(ticket, { id: 'archive', confirmed: true })).outcome, 'failed');
+  assert.equal(a.error, error);
+  assert.equal(a.lifecycleNeedsReconciliation(ticket), false);
+  assert.equal(a.secondaryTickets[0].status, 'done');
+});
+
+test('a server wait is released on its server, and the command says where to run it', async t => {
+  const { a, ticket } = serverApp(humanWait());
+  Object.assign(a, { currentView: 'board', selectedTicket: { ...ticket }, reloadTicketDetail: async () => ({ ok: true }) });
+  const band = a.workflowReleaseBand();
+  assert.equal(band.machine, 'Studio');
+  assert.match(band.command, /^kontora release a --execution-id exec /);
+  assert.match(a.workflowReleaseInstructions(ticket), /^On Studio, run: kontora release a /);
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const { request_id, reason } = JSON.parse(options.body);
+    requests.push([url, reason]);
+    return requests.length > 1 ? Response.json({ error: 'Changed' }, { status: 409 }) : Response.json({ id: 'receipt', request_id });
+  });
+  await a.releaseWorkflowWait(a.workflowReleaseForm(), 'Checked');
+  assert.deepEqual(requests, [[studioPath + '/workflow-release', 'Checked']]);
+  assert.equal(a.workflowReleaseState().outcome, 'accepted');
+  assert.equal(a.workflowReleaseForm(), '');
+  a.secondaryTickets[0] = a.selectedTicket = { ...ticket, ...humanWait(2) };
+  await a.releaseWorkflowWait(a.workflowReleaseForm(), 'Checked');
+  assert.equal(a.workflowReleaseBand().meta, '409 from Studio');
+});
+
+for (const reply of ['not sent', 'receipt', 'none']) test(`a server release waits longer than the board does: ${reply}`, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { a, ticket } = serverApp(humanWait());
+  Object.assign(a, { currentView: 'board', selectedTicket: { ...ticket }, reloadTicketDetail: async () => ({ ok: true }) });
+  const response = deferred();
+  let sent;
+  t.mock.method(globalThis, 'fetch', async (_url, options) => { sent = JSON.parse(options.body); return response.promise; });
+  const release = a.releaseWorkflowWait(a.workflowReleaseForm(), 'Checked');
+  await until(() => sent);
+  t.mock.timers.tick(90_000);
+  await Promise.resolve();
+  assert.equal(a.workflowReleaseState().outcome, 'pending');
+  if (reply === 'not sent') response.resolve(Response.json({ error: 'studio did not answer in time' }, { status: 502, headers: { 'X-Kontora-Not-Sent': '1' } }));
+  else if (reply === 'receipt') response.resolve(Response.json({ id: 'receipt', request_id: sent.request_id }));
+  else t.mock.timers.tick(10_000);
+  await release;
+  assert.equal(a.workflowReleaseState().outcome, { 'not sent': 'failed', receipt: 'accepted', none: 'uncertain' }[reply]);
+  assert.equal(!!a.workflowReleaseForm(), reply === 'not sent');
+});
+
 const studioOutcome = { source: 'server-studio', id: 'a', status: 'human_review', can_control: true,
   title: 'Review on Studio', final_summary: 'First outcome', review_revision: 'first' };
 
@@ -352,6 +438,17 @@ test('an uncertain server run reads only the owner and never repeats the write',
   });
 });
 
+test('a server write that was not sent fails without a check of the owner', async t => {
+  const { a, ticket } = serverApp();
+  const request = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ error: 'Connection refused by studio' }, { status: 502, headers: { 'X-Kontora-Not-Sent': '1' } }));
+  const result = await a.dispatchLifecycle(ticket, 'queue-saved');
+  assert.equal(result.outcome, 'failed');
+  assert.equal(a.error, 'Connection refused by studio');
+  assert.equal(a.lifecycleNeedsReconciliation(ticket), false);
+  assert.equal(request.mock.callCount(), 1);
+});
+
 test('lifecycle labels distinguish immediate runs, setup, and the retry stage', () => {
   for (const [fields, needsSetup, id, label] of [
     [{ status: 'todo' }, false, 'start', 'Run'],
@@ -488,7 +585,7 @@ test('only inspected live human waits with safe revisions can be released', () =
 test('release receipts never replace ticket state and lost replies reconcile by request ID', async () => {
   const fetchBefore = globalThis.fetch;
   try {
-    for (const outcome of ['accepted', 'conflict', 'lost', 'lost with receipt']) {
+    for (const outcome of ['accepted', 'conflict', 'not sent', 'lost', 'lost with receipt']) {
       const t = humanWait();
       const a = app({ tickets: [t], selectedTicket: t });
       let sent, reloads = 0;
@@ -509,6 +606,7 @@ test('release receipts never replace ticket state and lost replies reconcile by 
         assert.equal(sent, undefined, 'never resend automatically');
         sent = JSON.parse(options.body);
         if (outcome === 'accepted') return { ok: true, json: async () => ({ id: 'r', request_id: sent.request_id }) };
+        if (outcome === 'not sent') return Response.json({ error: 'Connection refused by studio' }, { status: 502, headers: { 'X-Kontora-Not-Sent': '1' } });
         if (outcome === 'conflict') return { ok: false, status: 409, json: async () => ({ error: 'stale wait' }) };
         throw new Error('link dropped');
       };
@@ -516,8 +614,14 @@ test('release receipts never replace ticket state and lost replies reconcile by 
       assert.deepEqual(sent, { execution_id: 'exec', wait_id: 'wait-1', revision: 1, request_id: a.workflowReleaseState().requestID, reason: 'Continue' });
       assert.ok(sent.request_id);
       assert.equal(reloads, 1);
-      assert.equal(a.workflowReleaseForm(), '');
       const [message] = a.workflowReleaseMessages();
+      if (outcome === 'not sent') {
+        assert.equal(message, 'Connection refused by studio');
+        assert.ok(a.workflowReleaseForm(), 'a refused release can be sent again');
+        sent = undefined;
+        continue;
+      }
+      assert.equal(a.workflowReleaseForm(), '');
       if (outcome === 'accepted' || outcome === 'lost with receipt') assert.match(message, /^Release accepted/);
       if (outcome === 'accepted') assert.equal(a.selectedTicket.graph_execution.wait.id, 'wait-1');
       if (outcome === 'lost') {

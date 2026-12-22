@@ -78,7 +78,7 @@ func (c *Client) RunAutomation(id, requestID string, input json.RawMessage) (aut
 	if err := enc.Encode(body); err != nil {
 		return run, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), unaryRequestTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), writeRequestTimeout)
 	defer cancel()
 	err := c.doJSONRequest(ctx, http.MethodPost, automationPath(id)+"/run", &payload, &run)
 	return run, err

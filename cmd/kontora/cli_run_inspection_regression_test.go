@@ -59,8 +59,8 @@ func TestCLILogsExactRunRejectsOlderDaemon(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodGet, r.Method)
 		switch r.URL.Path {
-		case "/api/tickets":
-			_, _ = fmt.Fprint(w, `{"tickets":[{"id":"tst-log"}]}`)
+		case "/api/tickets/tst-log":
+			_, _ = fmt.Fprint(w, `{"id":"tst-log"}`)
 		case "/api/tickets/tst-log/logs":
 			logRequests.Add(1)
 			assert.Equal(t, "run=0&stage=review", r.URL.RawQuery)
@@ -188,8 +188,8 @@ func TestCLIRunInspectionJSONReturnsDaemonPayload(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, http.MethodGet, r.Method)
-				if r.URL.Path == "/api/tickets" {
-					_, _ = fmt.Fprint(w, `{"tickets":[{"id":"tst-log"}]}`)
+				if r.URL.Path == "/api/tickets/tst-log" {
+					_, _ = fmt.Fprint(w, `{"id":"tst-log"}`)
 					return
 				}
 				assert.Equal(t, tc.path, r.URL.Path)
@@ -229,8 +229,8 @@ func TestCLIWorkflowRestartPreviewMakesNoApplyRequest(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodGet, r.Method)
 		switch r.URL.Path {
-		case "/api/tickets":
-			_, _ = fmt.Fprint(w, `{"tickets":[{"id":"graph-123"}]}`)
+		case "/api/tickets/graph-123":
+			_, _ = fmt.Fprint(w, `{"id":"graph-123"}`)
 		case "/api/tickets/graph-123/workflow-restart-preview":
 			previews.Add(1)
 			assert.Equal(t, "node=route", r.URL.RawQuery)

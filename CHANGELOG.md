@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Send only changed cards between connected servers, compressed. Each change used to send the whole board. Servers on older versions still work and get the whole board.
+- Release workflow waits, restart workflows, and archive, restore or delete tickets on another server from the combined board. The board also shows the cost and captured result files of server tickets. Upgrade Kontora on both machines to use these.
+- Say why a server connection failed, for example a refused connection, an untrusted certificate or a rejected token. `kontora doctor` now tests every `remote_servers` entry.
+- Report an unknown result when a remote CLI command sends a change and gets no reply. The CLI used to say that the daemon was not reachable, even if the daemon saved the change.
 - Keep the web board and API running when one address in `web.listen_hosts` is unavailable. The daemon serves the other addresses and retries the missing one in the background, so a Tailscale address that appears after startup needs no restart.
 - Read the `web.token` file from the local CLI and TUI when `KONTORA_TOKEN` is not set, so commands on the daemon host need no extra setup.
 - Add `web.trust_loopback` to open the board and use the API on this machine without the web token. It is off by default. Network clients and plugin commands still need a token, and bots cannot run with it.

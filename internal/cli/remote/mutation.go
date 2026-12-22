@@ -26,6 +26,8 @@ func (c *Client) GuardMutations(guard func(func() error) error) *Client {
 	return c
 }
 
+func (t mutationTransport) Unwrap() http.RoundTripper { return t.base }
+
 func (t mutationTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	lookup := req.Method == http.MethodPost && (req.URL.Path == "/api/tickets/lookup" || req.URL.Path == "/api/tickets/query-fields")
 	ticketWrite := strings.HasPrefix(req.URL.Path, "/api/tickets") && req.Method != http.MethodGet && !lookup

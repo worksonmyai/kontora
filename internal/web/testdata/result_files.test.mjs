@@ -21,31 +21,32 @@ test('saved files appear latest first with earlier executions labeled', () => {
     ] }),
   ].sort((a, b) => b.historyIndex - a.historyIndex);
   const base = '/api/tickets/kon-res/runs/inv-new/files/';
-  assert.deepEqual(files(collectDeliverables(rows, 'new', 'kon-res')), [
+  assert.deepEqual(files(collectDeliverables(rows, 'new', '/api/tickets/kon-res/runs/')), [
     ['file:path:shots/home.png', 'run 1', 'image', base + 'artifacts-0'],
     ['file:path:out/demo.webm', 'run 1', 'video', base + 'artifacts-1'],
     ['file:path:out/gone.zip', 'run 1', null, null],
     ['file:path:docs/plan.md', 'run 1', '', base + 'documents-0'],
     ['file:url:https://docs.example.test/runbook', 'run 1', null, null],
   ]);
-  const older = collectDeliverables([rows[1]], 'new', 'kon-res');
+  const older = collectDeliverables([rows[1]], 'new', '/api/tickets/kon-res/runs/');
   assert.deepEqual(files(older), [['file:path:docs/plan.md', 'run 0 · previous execution', '', '/api/tickets/kon-res/runs/inv-old/files/documents-0']]);
   assert.equal(formatCaptureSize(2048), '2.0 KiB');
 });
 
-test('imported, secondary and unsafe reports never produce a request', () => {
+test('imported, folder and unsafe reports never produce a request', () => {
   const capture = { id: 'artifacts-0', output: 'artifacts', index: 0, path: 'a.png', size: 1, sha256: 'a'.repeat(64), media_type: 'image/png' };
   const outputs = { artifacts: [{ name: 'Shot', path: 'a.png' }], documents: [
     { title: 'Script', url: 'javascript:alert(1)' }, { title: 'Plain', url: 'http://docs.example.test' },
     { title: 'Secret', url: 'https://user:pass@docs.example.test/x' }, { title: 'Signed', url: 'https://docs.example.test/x?sig=1' },
   ] };
-  for (const [name, rows, ticketID] of [
-    ['imported', [row(0, { invocation_id: 'inv', imported: true, outputs, captures: [capture] }, { imported: true })], 'kon-res'],
-    ['secondary board', [row(0, { invocation_id: 'inv', outputs, captures: [capture] })], ''],
-    ['capture for another index', [row(0, { invocation_id: 'inv', outputs, captures: [{ ...capture, index: 3 }] })], 'kon-res'],
-    ['forged capture id', [row(0, { invocation_id: 'inv', outputs, captures: [{ ...capture, id: '../manifest.json' }] })], 'kon-res'],
+  const runsURL = '/api/tickets/kon-res/runs/';
+  for (const [name, rows, url] of [
+    ['imported', [row(0, { invocation_id: 'inv', imported: true, outputs, captures: [capture] }, { imported: true })], runsURL],
+    ['ticket folder', [row(0, { invocation_id: 'inv', outputs, captures: [capture] })], ''],
+    ['capture for another index', [row(0, { invocation_id: 'inv', outputs, captures: [{ ...capture, index: 3 }] })], runsURL],
+    ['forged capture id', [row(0, { invocation_id: 'inv', outputs, captures: [{ ...capture, id: '../manifest.json' }] })], runsURL],
   ]) {
-    const items = collectDeliverables(rows, '', ticketID);
+    const items = collectDeliverables(rows, '', url);
     assert.deepEqual(items.map(item => [item.key, item.file.capture]), [['file:path:a.png', null]], name);
   }
 });

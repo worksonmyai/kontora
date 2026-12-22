@@ -75,6 +75,24 @@ test('ticket, workflow node and phone trace show the wait transition, never froz
   assert.deepEqual(app.ticketDeliverables(), []);
 });
 
+test('captured files are read from the server that owns the ticket, and never for a folder ticket', () => {
+  const app = globalThis.kontora();
+  const outputs = { artifacts: [{ name: 'Home', path: 'home.png' }] };
+  const captures = [{ id: 'artifacts-0', output: 'artifacts', index: 0, media_type: 'image/png' }];
+  const file = '/runs/inv-1/files/artifacts-0';
+  for (const [source, path] of [[undefined, '/api/tickets/report' + file],
+    ['server-studio', '/api/servers/server-studio/tickets/report' + file], ['team', undefined]]) {
+    const history = [{ ...run(outputs), captures }];
+    app.selectedTicket = { ...ticket('one'), source, history };
+    const lists = [app.ticketDeliverables(), app.runDeliverables({ history: history[0], label: 'publish' }),
+      app.nodeDeliverables({ id: 'publish', visits: [{ attempts: [{ row: { history: history[0], label: 'publish' } }] }] })];
+    for (const [item] of lists) {
+      assert.equal(item.file.capture?.download, path, source);
+      assert.equal(item.file.capture?.view, path && path + '?view=1', source);
+    }
+  }
+});
+
 function setup(initial) {
   const handlers = new Map();
   globalThis.EventSource = class {

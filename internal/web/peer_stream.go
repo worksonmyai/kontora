@@ -2,15 +2,27 @@ package web
 
 import (
 	"bufio"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/pluginwire"
+)
+
+const (
+	// A stalled subscriber must not hold its subscription open.
+	peerFrameTimeout = 30 * time.Second
+	// The first frame holds the whole board on one line.
+	peerLineLimit = 32 << 20
+	// Owners send a heartbeat every 10 seconds.
+	peerIdleTimeout = 35 * time.Second
 )
 
 type remoteService interface {
@@ -73,6 +85,120 @@ func (s *Server) handlePeerEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// The first frame on a connection replaces the client's board. Each later frame
+// lists only the cards that differ from what this connection last sent.
+type peerCardUpdate struct {
+	Reset   bool         `json:"reset,omitempty"`
+	Cards   []TicketInfo `json:"cards,omitempty"`
+	Removed []string     `json:"removed,omitempty"`
+	PeerChanges
+}
+
+// The owner compares whole boards because one write can change other cards, such
+// as a dependent's blockers, without an event for them.
+type peerCardDiff struct {
+	sent map[string][]byte
+}
+
+func (d *peerCardDiff) next(cards []TicketInfo, changes PeerChanges) (peerCardUpdate, error) {
+	update := peerCardUpdate{Reset: d.sent == nil, PeerChanges: changes}
+	current := make(map[string][]byte, len(cards))
+	for _, card := range cards {
+		compared := card
+		if release := card.PluginRelease; release != nil {
+			// The countdown changes on every read.
+			compared.PluginRelease = &PluginReleaseInfo{ConfigRevision: release.ConfigRevision}
+		}
+		data, err := json.Marshal(compared)
+		if err != nil {
+			return update, err
+		}
+		current[card.ID] = data
+		if !bytes.Equal(d.sent[card.ID], data) {
+			update.Cards = append(update.Cards, card)
+		}
+	}
+	for id := range d.sent {
+		if _, ok := current[id]; !ok {
+			update.Removed = append(update.Removed, id)
+		}
+	}
+	d.sent = current
+	return update, nil
+}
+
+func (u *peerCardUpdate) empty() bool {
+	return !u.Reset && !u.Config && len(u.Cards)+len(u.Removed)+len(u.Tickets) == 0
+}
+
+func (s *Server) handlePeerCardStream(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.svc.(remoteService)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	// Subscribe before reading the board, so a change during the read sends another frame.
+	events, unsubscribe := s.broker.subscribePrimary()
+	defer unsubscribe()
+	controller := http.NewResponseController(w)
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.Header().Set("Vary", "Accept-Encoding")
+	var out io.Writer = w
+	flush := func() error { return nil }
+	if acceptsGzip(r) {
+		w.Header().Set("Content-Encoding", "gzip")
+		zw, _ := gzipWriterPool.Get().(*gzip.Writer)
+		zw.Reset(w)
+		defer func() {
+			_ = zw.Close()
+			gzipWriterPool.Put(zw)
+		}()
+		out, flush = zw, zw.Flush
+	}
+	send := func(frame string) bool {
+		if err := controller.SetWriteDeadline(time.Now().Add(peerFrameTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			return false
+		}
+		defer func() { _ = controller.SetWriteDeadline(time.Time{}) }()
+		_, err := io.WriteString(out, frame+"\n\n")
+		return err == nil && flush() == nil && controller.Flush() == nil
+	}
+	var diff peerCardDiff
+	sendCards := func(changes PeerChanges) bool {
+		update, err := diff.next(svc.PrimaryCards(), changes)
+		if err != nil {
+			return false
+		}
+		if update.empty() {
+			return true
+		}
+		data, err := json.Marshal(update)
+		return err == nil && send("data: "+string(data))
+	}
+	if !sendCards(PeerChanges{}) {
+		return
+	}
+	heartbeat := time.NewTicker(10 * time.Second)
+	defer heartbeat.Stop()
+	for {
+		var ok bool
+		select {
+		case <-s.peerStop.Done():
+			return
+		case <-r.Context().Done():
+			return
+		case <-heartbeat.C:
+			ok = send(": alive")
+		case changes := <-events:
+			ok = sendCards(changes)
+		}
+		if !ok {
+			return
+		}
+	}
+}
+
 func (s *Server) Peer(source string) *PeerClient { return s.peers[source] }
 
 func (p *PeerClient) cards(ctx context.Context) (map[string]TicketInfo, error) {
@@ -89,16 +215,25 @@ func (p *PeerClient) cards(ctx context.Context) (map[string]TicketInfo, error) {
 		return nil, errors.New("invalid server snapshot")
 	}
 	result := make(map[string]TicketInfo, len(cards))
+	if err := p.addCards(result, cards); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func (p *PeerClient) addCards(board map[string]TicketInfo, cards []TicketInfo) error {
+	seen := make(map[string]bool, len(cards))
 	for _, card := range cards {
-		if card.Source != "" || card.ID == "" || result[card.ID].ID != "" {
-			return nil, errors.New("invalid server ticket")
+		if card.Source != "" || card.ID == "" || seen[card.ID] {
+			return errors.New("invalid server ticket")
 		}
+		seen[card.ID] = true
 		card.Source = "server-" + p.board
 		card.CanClaim, card.CanAnnotate = false, false
 		card.BotActions = nil
-		result[card.ID] = card
+		board[card.ID] = card
 	}
-	return result, nil
+	return nil
 }
 
 func (p *PeerClient) openPluginStream(ctx context.Context) (io.ReadCloser, error) {
@@ -116,9 +251,9 @@ func (p *PeerClient) openPluginStream(ctx context.Context) (io.ReadCloser, error
 // A nil change is a heartbeat, distinct from a legacy {} catalog refresh.
 // Decode only PluginChange: an owner cannot supply the source or event type.
 func scanPluginEvents(body io.Reader, cancel context.CancelFunc, send func(*pluginwire.PluginChange) bool) {
-	timeout := time.AfterFunc(35*time.Second, cancel)
+	timeout := time.AfterFunc(peerIdleTimeout, cancel)
 	defer timeout.Stop()
-	scanner := bufio.NewScanner(body)
+	scanner := newPeerScanner(body)
 	for scanner.Scan() {
 		line := scanner.Text()
 		if line == "" {
@@ -131,7 +266,7 @@ func scanPluginEvents(body io.Reader, cancel context.CancelFunc, send func(*plug
 				return
 			}
 		}
-		timeout.Reset(35 * time.Second)
+		timeout.Reset(peerIdleTimeout)
 		if !send(change) {
 			return
 		}
@@ -162,8 +297,39 @@ func (p *PeerClient) WatchPlugins(ctx context.Context, publish func(TicketEvent)
 	publish(TicketEvent{Type: "server_plugins_disconnected", Ticket: ticket})
 }
 
-// Watch subscribes before the first read. A single pending signal covers all
-// changes during a read, including ones whose events the server coalesced.
+func newPeerScanner(body io.Reader) *bufio.Scanner {
+	scanner := bufio.NewScanner(body)
+	scanner.Buffer(nil, peerLineLimit)
+	return scanner
+}
+
+// scanPeerFrames calls frame with the JSON of each data line and cancels the
+// connection when it ends or goes quiet.
+func scanPeerFrames(body io.Reader, cancel context.CancelFunc, frame func([]byte) bool) {
+	defer cancel()
+	timeout := time.AfterFunc(peerIdleTimeout, cancel)
+	defer timeout.Stop()
+	scanner := newPeerScanner(body)
+	for scanner.Scan() {
+		timeout.Reset(peerIdleTimeout)
+		line := scanner.Bytes()
+		if len(line) == 0 || line[0] == ':' {
+			continue
+		}
+		data, ok := bytes.CutPrefix(line, []byte("data: "))
+		if !ok || !frame(data) {
+			return
+		}
+	}
+}
+
+var (
+	errNoCardStream = errors.New("server does not support card differences")
+	errCardRetry    = errors.New("retry requested")
+)
+
+// Watch keeps a copy of the owner's board until the connection ends. It never
+// changes a published map.
 func (p *PeerClient) Watch(ctx context.Context, retry <-chan struct{}, publish func(map[string]TicketInfo, PeerChanges)) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -171,7 +337,88 @@ func (p *PeerClient) Watch(ctx context.Context, retry <-chan struct{}, publish f
 	p.watchMu.Lock()
 	p.disconnected = ctx.Done()
 	p.watchMu.Unlock()
-	stream, err := p.get(ctx, "events")
+	var opening PeerChanges
+	for {
+		err := p.watchCards(ctx, retry, opening, publish)
+		switch {
+		case errors.Is(err, errNoCardStream):
+			return p.watchSnapshots(ctx, retry, publish)
+		case !errors.Is(err, errCardRetry):
+			return err
+		}
+		// Settings can change between the two streams.
+		opening.Config = true
+	}
+}
+
+// watchCards applies the owner's differences. The first frame replaces the board.
+func (p *PeerClient) watchCards(ctx context.Context, retry <-chan struct{}, opening PeerChanges, publish func(map[string]TicketInfo, PeerChanges)) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream, err := p.get(ctx, "cards/stream") //nolint:bodyclose // Closed below. The reading goroutine hides it from the linter.
+	if err != nil {
+		return err
+	}
+	defer stream.Body.Close()
+	if stream.StatusCode == http.StatusNotFound {
+		return errNoCardStream
+	}
+	if stream.StatusCode != http.StatusOK || stream.Header.Get("Content-Type") != "text/event-stream" {
+		return errors.New("server does not support live cards")
+	}
+	updates := make(chan peerCardUpdate)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		scanPeerFrames(stream.Body, cancel, func(data []byte) bool {
+			var update peerCardUpdate
+			if json.Unmarshal(data, &update) != nil {
+				return false
+			}
+			select {
+			case updates <- update:
+				return true
+			case <-ctx.Done():
+				return false
+			}
+		})
+	}()
+	defer func() { cancel(); <-done }()
+	var board map[string]TicketInfo
+	for {
+		select {
+		case <-ctx.Done():
+			return errors.New("connection lost")
+		case <-retry:
+			return errCardRetry
+		case update := <-updates:
+			changes := update.PeerChanges
+			switch {
+			case update.Reset:
+				board, changes.Config = make(map[string]TicketInfo, len(update.Cards)), changes.Config || opening.Config
+			case board == nil:
+				return errors.New("invalid server snapshot")
+			default:
+				board = maps.Clone(board)
+			}
+			if err := p.addCards(board, update.Cards); err != nil {
+				return err
+			}
+			for _, id := range update.Removed {
+				delete(board, id)
+			}
+			publish(board, changes)
+		}
+	}
+}
+
+// watchSnapshots supports owners without the card stream. It subscribes before
+// the first read. A single pending signal covers all changes during a read,
+// including ones whose events the server coalesced.
+func (p *PeerClient) watchSnapshots(ctx context.Context, retry <-chan struct{}, publish func(map[string]TicketInfo, PeerChanges)) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream, err := p.get(ctx, "events") //nolint:bodyclose // Closed below. The reading goroutine hides it from the linter.
 	if err != nil {
 		return err
 	}
@@ -181,26 +428,17 @@ func (p *PeerClient) Watch(ctx context.Context, retry <-chan struct{}, publish f
 	}
 	changed := make(chan PeerChanges, 1)
 	done := make(chan struct{})
-	go func(body io.Reader) {
+	go func() {
 		defer close(done)
-		defer cancel()
-		timeout := time.AfterFunc(35*time.Second, cancel)
-		defer timeout.Stop()
-		scanner := bufio.NewScanner(body)
-		for scanner.Scan() {
-			timeout.Reset(35 * time.Second)
-			line := scanner.Text()
-			if line == "" || strings.HasPrefix(line, ":") {
-				continue
-			}
-			data, ok := strings.CutPrefix(line, "data: ")
+		scanPeerFrames(stream.Body, cancel, func(data []byte) bool {
 			var changes PeerChanges
-			if !ok || json.Unmarshal([]byte(data), &changes) != nil {
-				return
+			if json.Unmarshal(data, &changes) != nil {
+				return false
 			}
 			queuePeerChanges(changed, changes)
-		}
-	}(stream.Body)
+			return true
+		})
+	}()
 	defer func() { cancel(); <-done }()
 	var changes PeerChanges
 	for {

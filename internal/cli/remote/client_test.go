@@ -3,15 +3,22 @@ package remote
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path"
+	"path/filepath"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/worksonmyai/kontora/internal/attachments"
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
@@ -264,12 +271,19 @@ func TestClient_ResolveID(t *testing.T) {
 		{ID: "pre-a"},
 		{ID: "hidden-123-visible"},
 	}
+	var lists atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/tickets":
+			lists.Add(1)
 			encodeList(w, tickets)
-		case "/api/tickets/hidden-1":
-			_ = json.NewEncoder(w).Encode(web.TicketInfo{ID: "hidden-1"})
+		case "/api/tickets/archived":
+			encodeList(w, nil)
+		case "/api/tickets/abc", "/api/tickets/hidden-1":
+			_ = json.NewEncoder(w).Encode(web.TicketInfo{ID: path.Base(r.URL.Path)})
+		case "/api/tickets/xyz999", "/api/tickets/unlisted", "/api/tickets/pre":
+			w.WriteHeader(http.StatusInternalServerError)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "malformed ticket file"})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": "ticket not found"})
@@ -301,11 +315,42 @@ func TestClient_ResolveID(t *testing.T) {
 		id, err := c.ResolveID("hidden-1")
 		require.NoError(t, err)
 		assert.Equal(t, "hidden-1", id)
+		before := lists.Load()
+		_, err = c.ResolveID("abc")
+		require.NoError(t, err)
+		assert.Equal(t, before, lists.Load(), "an exact ID must not download the list")
+	})
+
+	t.Run("the archived list is not a ticket", func(t *testing.T) {
+		_, err := c.ResolveID("archived")
+		require.ErrorContains(t, err, "archived")
 	})
 
 	t.Run("no match errors", func(t *testing.T) {
 		_, err := c.ResolveID("nope")
 		assert.Error(t, err)
+	})
+
+	t.Run("an exact ID in the list wins over an unreadable file", func(t *testing.T) {
+		id, err := c.ResolveID("xyz999")
+		require.NoError(t, err)
+		assert.Equal(t, "xyz999", id)
+		for _, input := range []string{"unlisted", "pre"} {
+			_, err = c.ResolveID(input)
+			require.EqualError(t, err, "malformed ticket file")
+		}
+	})
+
+	t.Run("a stopped daemon is asked once", func(t *testing.T) {
+		var dials atomic.Int32
+		transport := newTransport()
+		transport.DialContext = func(context.Context, string, string) (net.Conn, error) {
+			dials.Add(1)
+			return nil, syscall.ECONNREFUSED
+		}
+		_, err := newClient("http://stopped.invalid", "", transport).ResolveID("abc")
+		require.ErrorContains(t, err, "daemon not reachable")
+		assert.EqualValues(t, 1, dials.Load())
 	})
 }
 
@@ -404,6 +449,92 @@ func TestClient_UnaryRequestTimesOutReadingBody(t *testing.T) {
 	_, _, err := c.ListTickets()
 	require.Error(t, err)
 	assert.Less(t, time.Since(started), time.Second)
+}
+
+func TestClient_RequestOutcome(t *testing.T) {
+	oldRead, oldWrite := unaryRequestTimeout, writeRequestTimeout
+	unaryRequestTimeout, writeRequestTimeout = 50*time.Millisecond, 150*time.Millisecond
+	t.Cleanup(func() { unaryRequestTimeout, writeRequestTimeout = oldRead, oldWrite })
+
+	reply := func(status int, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, body)
+		}
+	}
+	stall := func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+	}
+	slow := func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(80 * time.Millisecond)
+		_, _ = io.WriteString(w, "{}")
+	}
+	file := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(file, []byte("x"), 0o600))
+	note := func(c *Client) error { return c.Note("tst-001", "text", "", "") }
+	remove := func(c *Client) error { return c.DeleteTicket("tst-001") }
+	create := func(c *Client) error {
+		_, err := c.CreateTemplateTicket(web.TemplateTicketRequest{})
+		return err
+	}
+	upload := func(c *Client) error {
+		_, err := c.StageAttachment(file, attachments.Meta{Name: "file", Size: 1})
+		return err
+	}
+	preview := func(c *Client) error {
+		_, err := c.PreviewTemplateTicket(web.TemplateTicketRequest{})
+		return err
+	}
+	list := func(c *Client) error {
+		_, _, err := c.ListTickets()
+		return err
+	}
+	const unreachable = "daemon not reachable"
+	const viewFirst = "The change may have been saved. Check with kontora view tst-001 before you retry"
+	const proxyPage = "<html>Bad gateway</html>"
+
+	for _, tc := range []struct {
+		name    string
+		handler http.HandlerFunc // nil means nothing listens
+		call    func(*Client) error
+		want    string // empty means success
+		unknown bool
+	}{
+		{"note, daemon stopped", nil, note, unreachable, false},
+		{"creation, daemon stopped", nil, create, unreachable, false},
+		{"note, late reply", stall, note, viewFirst, true},
+		{"delete, late reply", stall, remove, viewFirst, true},
+		{"creation, late reply", stall, create, "Check the board before you retry", true},
+		{"note, slower than a read", slow, note, "", false},
+		{"list, late reply", slow, list, unreachable, false},
+		{"preview, late reply", stall, preview, unreachable, false},
+		{"note, proxy 502", reply(http.StatusBadGateway, proxyPage), note, viewFirst, true},
+		{"delete, proxy 504", reply(http.StatusGatewayTimeout, ""), remove, viewFirst, true},
+		{"upload, proxy 502", reply(http.StatusBadGateway, proxyPage), upload, "may have been saved", true},
+		{"list, proxy 502", reply(http.StatusBadGateway, proxyPage), list, "HTTP 502", false},
+		{"note, daemon 502", reply(http.StatusBadGateway, `{"error":"provider failed"}`), note, "provider failed", false},
+		{"creation, cut reply", reply(http.StatusOK, `{"id":`), create, "Check the board before you retry", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(tc.handler)
+			defer srv.Close()
+			if tc.handler == nil {
+				srv.Close()
+			}
+			err := tc.call(New(srv.URL, "private-token"))
+			assert.Equal(t, tc.unknown, IsCreationUncertain(err))
+			if tc.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.want)
+			assert.NotContains(t, err.Error(), "private-token")
+			if tc.unknown {
+				assert.NotContains(t, err.Error(), unreachable)
+			}
+		})
+	}
 }
 
 func TestClient_SSEUnauthorizedStopsReconnecting(t *testing.T) {

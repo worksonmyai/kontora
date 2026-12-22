@@ -88,7 +88,8 @@ See `kontora skills show config Compatibility` before activating epics.
   writable terminals even with `plugin_access: off` (the default). Set `plugin_access`
   on the owner's client entry to `views` or `commands` for additional plugin access.
 
-Edit these fields on disk and restart the affected daemons. See
+Edit these fields on disk and restart the affected daemons. Then run
+`kontora doctor` on the client board to test each server connection. See
 [Remote setup](https://worksonmyai.github.io/kontora/remote/#use-one-board-for-several-servers).
 
 ## agents

@@ -220,12 +220,12 @@ export function kontoraTickets() {
     pocketIDAuth: false,
     pocketIDSigningOut: false,
 
-    ticketRead(run, controller = new AbortController()) {
+    ticketRead(run, controller = new AbortController(), timeout = TICKET_READ_TIMEOUT_MS) {
       reads.add(controller);
       let timer;
       let abort;
       const stopped = new Promise((_, reject) => {
-        timer = setTimeout(() => controller.abort(new Error('Request timed out')), TICKET_READ_TIMEOUT_MS);
+        timer = setTimeout(() => controller.abort(new Error('Request timed out')), timeout);
         abort = () => reject(controller.signal.reason);
         controller.signal.addEventListener('abort', abort, { once: true });
       });
@@ -1183,6 +1183,10 @@ export function kontoraTickets() {
           if (selected.edit_revision && (!full.status || (this.editorCanEdit(full) && !this._validEditorTicket(key, full)))) {
             throw new Error('Incomplete ticket detail');
           }
+          // Server cards omit history, so only this read shows that a run finished.
+          if (this.isServer(full) && JSON.stringify(this.selectedTicket.history || []) !== JSON.stringify(full.history || [])) {
+            this._costDirtyKey = key;
+          }
           this.applyTicketUpdate(full, { openTerminal: false });
           if (!this.sameTicket(this.selectedTicket, selected)) return;
           if (!this.adoptTicketDetail(full)) this.selectedTicket.bot_actions = full.bot_actions;
@@ -1386,7 +1390,7 @@ export function kontoraTickets() {
     showDiffTab() {
       const t = this.selectedTicket;
       return !this.isFolder(t) && !this.serverOffline(t) && (!!t?.branch || this.showReviewWorktree() ||
-        (!this.isSecondary(t) && !!t?.history?.some(h => !h.imported && h.review?.id)));
+        !!t?.history?.some(h => !h.imported && h.review?.id));
     },
 
     // Board entries omit detail-only data: keeping the body and notes would
@@ -1425,6 +1429,7 @@ export function kontoraTickets() {
           // the exact read can select the completed transcript.
           if (previous && !this.detailLoading) void this.reloadTicketDetail();
         } else if (previous) {
+          this._reconcileWorkflowReleaseReceipts?.(ticket);
           this.reconcileChanges(this.changesOwner(previous), this.activeTab === 'summary' && ticket.summary !== previous.summary);
           this.reconcileOutput(previous, outputOptions);
         }
@@ -1571,11 +1576,10 @@ export function kontoraTickets() {
           keepWaitOutputs(selected.graph_execution, ticket.graph_execution);
         }
       }
-      if (!this.isSecondary(ticket)) {
-        if (this.sameTicket(this.selectedTicket, ticket) &&
-            JSON.stringify([this.selectedTicket.status, this.executionActive(this.selectedTicket), this.selectedTicket.history || []]) !== JSON.stringify([ticket.status, this.executionActive(ticket), ticket.history || []])) {
-          this._costDirtyKey = this.ticketKey(ticket);
-        }
+      if (this.sameTicket(this.selectedTicket, ticket) && !this.isFolder(ticket)) {
+        // Server cards omit history.
+        const runs = t => JSON.stringify([t.status, this.executionActive(t), this.isServer(t) ? null : t.history || []]);
+        if (runs(this.selectedTicket) !== runs(ticket)) this._costDirtyKey = this.ticketKey(ticket);
       }
       this._markTicketRelationsDirty(ticket);
       this.applyTicketUpdate(ticket, outputOptions);
@@ -1613,7 +1617,7 @@ export function kontoraTickets() {
       patchedColumns = new Set();
       repaintEvery = false;
       var key = this.ticketKey(this.selectedTicket);
-      if (key && this._costDirtyKey === key && !this.isSecondary(this.selectedTicket)) this.fetchTicketCost(this.selectedTicket.id);
+      if (key && this._costDirtyKey === key && !this.isFolder(this.selectedTicket)) this.fetchTicketCost(key);
       this._costDirtyKey = null;
       this._boardDirty = false;
       this._flushTicketRelations();
@@ -1778,11 +1782,15 @@ export function kontoraTickets() {
       on('ticket_sources_changed', () => {
         boardFlushGeneration++;
         if (this.boardScoped) this.ticketLookupRefresh?.();
+        // This event replaces the card events after a server reconnects or many cards change.
+        const serverDetail = this.isServer(this.selectedTicket || this.selectedEpic);
+        if (serverDetail) ++this._selectedTicketUpdateSeq;
         if (this.boardScoped && this.scopedBoardPlan()) {
           this.invalidateBoardQuery({ sourcesChanged: true });
           if (!this.ticketSourcesLoaded || this.hasServerSources()) {
             this.scheduleBoardActivityRefresh({ ticketEvent: true });
           }
+          if (serverDetail && !this.detailLoading) void this.reloadTicketDetail();
         } else this.resyncTickets();
       });
       on('ticket_bot_actions_updated', e => {
@@ -1824,7 +1832,7 @@ export function kontoraTickets() {
       });
       on('secondary_ticket_updated', (e) => {
         var payload = JSON.parse(e.data);
-        var ticket = payload.ticket || payload;
+        var ticket = stampPluginRelease(payload.ticket || payload);
         this.queueTicketUpdate(ticket, { fromEvent: true });
         if (this.isServer(ticket)) {
           this.pluginTicketChanged?.(ticket.id, ticket.source);
@@ -2061,30 +2069,38 @@ export function kontoraTickets() {
         : { label: 'Rearm wait', message: 'The wait is disarmed. Inspect its diagnostics before you select Rearm wait. Retry does not release the wait.' };
     },
 
+    workflowReleaseCommand(t) {
+      const x = t.graph_execution, w = x.wait;
+      if (w.kind === 'deployment') return 'kontora release --repo ' + quoteShellArg(w.worktree) + ' --environment ' + quoteShellArg(w.environment) + ' --rev <full-deployed-commit> --event-id <unique-id>';
+      return 'kontora release ' + t.id + ' --execution-id ' + x.execution_id + ' --wait-id ' + w.id + ' --revision ' + x.revision + ' --request-id <unique-id> --reason <reason>';
+    },
+
     workflowReleaseInstructions(t) {
       const x = t?.graph_execution, w = x?.wait;
       if (!this.workflowWaiting(t)) return '';
       if (w.disarmed) return this.workflowWaitRetry(t).message;
+      const run = this.isServer(t) ? 'On ' + this.sourceName(t) + ', run: ' : '';
       if (w.kind === 'human') {
         if (t._graphDetailPending) return 'Refresh and inspect the current wait before releasing it.';
         if (!Number.isSafeInteger(x.revision)) return 'Use the CLI to inspect the exact revision before releasing this wait.';
         if (w.phase !== 'pending' || t.invocation_id || w.invocation_id) return 'This wait is not ready for release. Inspect its diagnostics.';
-        return 'kontora release ' + t.id + ' --execution-id ' + x.execution_id + ' --wait-id ' + w.id + ' --revision ' + x.revision + ' --request-id <unique-id> --reason <reason>';
+        return run + this.workflowReleaseCommand(t);
       }
-      if (w.kind === 'deployment') return 'Report the actual full deployed commit (required: ' + w.required_commit + '): kontora release --repo ' + quoteShellArg(w.worktree) + ' --environment ' + quoteShellArg(w.environment) + ' --rev <full-deployed-commit> --event-id <unique-id>';
+      if (w.kind === 'deployment') return 'Report the actual full deployed commit (required: ' + w.required_commit + '): ' + run + this.workflowReleaseCommand(t);
       if (isPluginWaitKind(w.kind)) return pluginWaitDescription;
       return 'The daemon resumes this visit automatically when the timer or check is satisfied, or its deadline expires.';
     },
 
     workflowPluginReleaseIdentity(t) {
       const x = t?.graph_execution, w = x?.wait;
-      if (this.isSecondary(t) || !this.ticketCanControl(t) || !this.workflowWaiting(t) || this.executionActive(t) ||
-          !t.claimed_by || t.claimed_by !== this.localMachineName('') || t.invocation_id ||
+      const config = this.ownerConfig(t);
+      if (this.isFolder(t) || !this.ticketCanControl(t) || !this.workflowWaiting(t) || this.executionActive(t) ||
+          !t.claimed_by || t.claimed_by !== config?.instance_name || t.invocation_id ||
           !isPluginWaitKind(w.kind) || w.phase !== 'pending' || w.disarmed || w.receipt || w.invocation_id ||
           !x.execution_id || !w.id || w.execution_id !== x.execution_id || w.visit_id !== x.visit_id ||
           w.node_id !== x.current_node || w.node_id !== t.stage || !Number.isSafeInteger(x.revision) || x.revision < 0) return '';
       const { plugin_release: release, _pluginReleaseExpiresAt: expiresAt } = t;
-      if (!Number.isSafeInteger(release?.config_revision) || release.config_revision !== this.configCache?.revision ||
+      if (!Number.isSafeInteger(release?.config_revision) || release.config_revision !== config.revision ||
           !Number.isFinite(expiresAt) || expiresAt <= performance.now() ||
           !Number.isFinite(Date.parse(w.deadline)) || w.deadline.startsWith('0001-')) return '';
       return JSON.stringify([x.execution_id, w.id, x.revision, w.kind, w.deadline]);
@@ -2096,13 +2112,13 @@ export function kontoraTickets() {
           this.ticketsLoadError || this.ticketDetailRefreshError || this.detailLoading || t?._graphDetailPending ||
           this.currentView === 'archive') return null;
       const inspected = this.workflowPluginReleaseIdentity(t);
-      if (!inspected || inspected !== this.workflowPluginReleaseIdentity(this.tickets.find(row => this.sameTicket(row, t)))) return null;
+      if (!inspected || inspected !== this.workflowPluginReleaseIdentity(this.sourceTicketById(t.id, t))) return null;
       const { execution_id, revision, wait: { id, node_id, kind, deadline } } = t.graph_execution;
       const graph = this.workflowCurrentDefinition(t);
       if (!graph?.nodes.some(n => n.id === node_id && n.type === 'wait' && n.mode === kind)) return null;
       const ports = graph.edges?.filter(e => e.from.node === node_id).map(e => quoteShellArg(e.from.port)) || [];
       if (!ports.length) return null;
-      return { ports, key: JSON.stringify([this.ticketKey(t), execution_id, id, deadline]), expiresAt: t._pluginReleaseExpiresAt,
+      return { ports, machine: this.isServer(t) ? this.sourceName(t) : '', key: JSON.stringify([this.ticketKey(t), execution_id, id, deadline]), expiresAt: t._pluginReleaseExpiresAt,
         command: 'kontora release --execution-id ' + quoteShellArg(execution_id) +
           ' --wait-id ' + quoteShellArg(id) + ' --revision ' + revision +
           ' --request-id REQUEST --reason REASON --port PORT -- ' + quoteShellArg(t.id) };
@@ -2206,8 +2222,8 @@ export function kontoraTickets() {
     },
 
     workflowCurrentDefinition(t) {
-      const infos = this.configCache?.pipeline_infos;
-      if (!t?.pipeline || this.isSecondary(t) || !Array.isArray(infos)) return t?.graph_definition;
+      const infos = this.ownerConfig(t)?.pipeline_infos;
+      if (!t?.pipeline || this.isFolder(t) || !Array.isArray(infos)) return t?.graph_definition;
       return infos.find(p => p.name === t.pipeline)?.graph_definition;
     },
 
@@ -2315,8 +2331,9 @@ export function kontoraTickets() {
     },
 
     canRestartGraph(ticket = this.selectedTicket) {
-      return this.isGraphTicket(ticket) && !this.isSecondary(ticket) && this.ticketCanControl(ticket) && !this.executionActive(ticket) &&
-        ticket.status !== 'archived' && !(ticket.id in (this.plannotatorInFlight || {}) && Object.hasOwn(this.plannotatorInFlight, ticket.id));
+      const key = this.ticketKey(ticket);
+      return this.isGraphTicket(ticket) && !this.isFolder(ticket) && this.ticketCanControl(ticket) && !this.executionActive(ticket) &&
+        ticket.status !== 'archived' && !(key in (this.plannotatorInFlight || {}) && Object.hasOwn(this.plannotatorInFlight, key));
     },
 
     // The daemon refuses a selected start while a wait or continuation owns the
@@ -2324,7 +2341,7 @@ export function kontoraTickets() {
     workflowCanRestartFrom(node, t = this.selectedTicket) {
       const x = t?.graph_execution;
       return !!node && ['agent', 'check', 'action', 'loop', 'wait'].includes(node.type) && this.canRestartGraph(t) &&
-        !this.isSecondary(t) && !t._graphDetailPending && !!x?.execution_id && !x.wait_authority && !x.continuation && !t.invocation_id;
+        !t._graphDetailPending && !!x?.execution_id && !x.wait_authority && !x.continuation && !t.invocation_id;
     },
 
     workflowRestartNodes(t = this.selectedTicket) {
@@ -2394,7 +2411,7 @@ export function kontoraTickets() {
     async restartGraphWorkflow() {
       const t = this.selectedTicket;
       if (!this.canRestartGraph(t)) return;
-      if (!confirm('Restart at the configured graph entry with a new execution and fresh loop counters? History and worktree are retained.')) return;
+      if (!confirm((this.isServer(t) ? 'Restart on ' + this.sourceName(t) : 'Restart') + ' at the configured graph entry with a new execution and fresh loop counters? History and worktree are retained.')) return;
       return this.dispatchLifecycle(this.ticketKey(t), 'workflow-restart');
     },
 

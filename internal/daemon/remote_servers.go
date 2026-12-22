@@ -19,15 +19,14 @@ type remoteBoard struct {
 	retry  chan struct{}
 }
 
+// PrimaryCards captures the board under d.mu and builds the cards after releasing it.
 func (d *Daemon) PrimaryCards() []web.TicketInfo {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	cfg := d.config()
-	cards := make([]web.TicketInfo, 0, len(d.tickets))
-	for _, ts := range d.tickets {
-		if primaryBoardVisible(cfg, ts.ticket) {
-			cards = append(cards, d.buildTicketInfo(cfg, ts, false))
-		}
+	// Without a window, the capture skips the state that only cards need.
+	q := web.BoardQueryRequest{Source: "primary", Windows: []web.BoardWindow{{}}}
+	s := d.captureBoard(context.Background(), &q, false)
+	cards := make([]web.TicketInfo, 0, len(s.primary))
+	for _, entry := range s.primary {
+		cards = append(cards, s.card(&boardRow{primary: entry.record, updatedAt: entry.modTime()}))
 	}
 	return cards
 }
@@ -77,6 +76,9 @@ func (d *Daemon) retryRemote(source string) {
 	}
 }
 
+// The browser replay buffer holds 64 events. A larger burst makes every browser reload.
+const maxRemoteCardEvents = 32
+
 func (d *Daemon) publishRemote(source web.TicketSourceInfo, board map[string]web.TicketInfo) {
 	d.publishRemoteChanges(source, board, web.PeerChanges{})
 }
@@ -98,28 +100,21 @@ func (d *Daemon) publishRemoteChanges(source web.TicketSourceInfo, board map[str
 	if d.broker == nil {
 		return
 	}
-	if old.source != source {
-		d.broker.Broadcast(web.TicketEvent{Type: "ticket_sources_changed"})
-	}
 	if !source.Available {
+		if old.source != source {
+			d.broker.Broadcast(web.TicketEvent{Type: "ticket_sources_changed"})
+		}
 		return
 	}
-	// A brief outage can end before a browser reads the offline source list.
-	if changes.Config || !old.source.Available {
-		d.broker.Broadcast(web.TicketEvent{Type: "server_config_reloaded", Ticket: web.TicketInfo{Source: source.ID}})
-	}
+	var events []web.TicketEvent
 	for id, card := range board {
-		ready, changed := changes.Tickets[id]
-		if changed || !old.source.Available || !reflect.DeepEqual(old.board[id], card) {
-			d.broker.Broadcast(web.TicketEvent{Type: "secondary_ticket_updated", Ticket: card})
-		}
-		if ready {
-			d.broker.Broadcast(web.TicketEvent{Type: "terminal_ready", Ticket: web.TicketInfo{Source: source.ID, ID: id}})
+		if _, changed := changes.Tickets[id]; changed || !reflect.DeepEqual(old.board[id], card) {
+			events = append(events, web.TicketEvent{Type: "secondary_ticket_updated", Ticket: card})
 		}
 	}
 	for id, card := range old.board {
 		if _, ok := board[id]; !ok {
-			d.broker.Broadcast(web.TicketEvent{Type: "secondary_ticket_deleted", Ticket: card})
+			events = append(events, web.TicketEvent{Type: "secondary_ticket_deleted", Ticket: card})
 		}
 	}
 	// Browsers can cache plugin panels for passive epics even though neither snapshot includes a card.
@@ -127,7 +122,25 @@ func (d *Daemon) publishRemoteChanges(source web.TicketSourceInfo, board map[str
 		_, visible := board[id]
 		_, wasVisible := old.board[id]
 		if id != "" && !visible && !wasVisible {
-			d.broker.Broadcast(web.TicketEvent{Type: "server_ticket_invalidated", Ticket: web.TicketInfo{Source: source.ID, ID: id}})
+			events = append(events, web.TicketEvent{Type: "server_ticket_invalidated", Ticket: web.TicketInfo{Source: source.ID, ID: id}})
+		}
+	}
+	// Both events make a browser reread the board, the open ticket and its plugin panels.
+	reload := !old.source.Available || len(events) > maxRemoteCardEvents
+	if reload || old.source != source {
+		d.broker.Broadcast(web.TicketEvent{Type: "ticket_sources_changed"})
+	}
+	if reload || changes.Config {
+		d.broker.Broadcast(web.TicketEvent{Type: "server_config_reloaded", Ticket: web.TicketInfo{Source: source.ID}})
+	}
+	if !reload {
+		for _, event := range events {
+			d.broker.Broadcast(event)
+		}
+	}
+	for id, ready := range changes.Tickets {
+		if _, visible := board[id]; visible && ready {
+			d.broker.Broadcast(web.TicketEvent{Type: "terminal_ready", Ticket: web.TicketInfo{Source: source.ID, ID: id}})
 		}
 	}
 }
@@ -162,14 +175,24 @@ func (d *Daemon) startRemoteServers(srv *web.Server, servers []config.RemoteServ
 		})
 		workers.Go(func() {
 			delay := time.Second
+			log := d.log.With("server", server.Name)
 			for ctx.Err() == nil {
 				err := client.Watch(ctx, retry, func(cards map[string]web.TicketInfo, changes web.PeerChanges) {
 					delay = time.Second
+					if !source.Available {
+						log.Info("remote server connected")
+					}
 					source.Available, source.Error = true, ""
 					d.publishRemoteChanges(source, cards, changes)
 				})
 				if ctx.Err() != nil {
 					return
+				}
+				// Retries repeat the same reason. Log only the first one.
+				if source.Available {
+					log.Warn("remote server disconnected", "reason", err)
+				} else if source.Error != err.Error() {
+					log.Warn("remote server unavailable", "reason", err)
 				}
 				source.Available, source.Error = false, err.Error()
 				d.publishRemote(source, nil)

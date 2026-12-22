@@ -663,6 +663,55 @@ pipelines:
 	}
 }
 
+func TestDoctor_RemoteServers(t *testing.T) {
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	reply := func(status int, board string) string {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "/api/peer/v1/config", r.URL.Path)
+			assert.Equal(t, "Bearer private-token", r.Header.Get("Authorization"))
+			w.Header().Set("X-Kontora-Board", board)
+			w.WriteHeader(status)
+		}))
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+	for _, tc := range []struct {
+		name, url  string
+		mode       os.FileMode
+		symbol     string
+		want, more string
+	}{
+		{"accepted", reply(200, "studio"), 0o600, "✓", "accepts this board", ""},
+		{"readable token", reply(200, "studio"), 0o644, "!", "is readable by group or other (mode 0644)", "accepts this board"},
+		{"rejected token", reply(401, ""), 0o600, "!", "rejected the token", ""},
+		{"wrong board", reply(200, "other"), 0o600, "!", "has a board ID other than studio", ""},
+		{"stopped", closed.URL, 0o600, "!", "Connection refused by 127.0.0.1", ""},
+		{"missing token", closed.URL, 0, "!", "token_file: ", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			noTicketsDirEnv(t)
+			dir := t.TempDir()
+			token := filepath.Join(dir, "token")
+			if tc.mode != 0 {
+				require.NoError(t, os.WriteFile(token, []byte("private-token"), tc.mode))
+			}
+			configPath := writeValidConfig(t, dir)
+			f, err := os.OpenFile(configPath, os.O_APPEND|os.O_WRONLY, 0)
+			require.NoError(t, err)
+			_, err = fmt.Fprintf(f, "\nremote_servers:\n  - name: Studio\n    id: studio\n    url: %s\n    token_file: %s\n", tc.url, token)
+			require.NoError(t, err)
+			require.NoError(t, f.Close())
+
+			var buf bytes.Buffer
+			require.NoError(t, Doctor(configPath, &buf), "an unreachable server is a warning")
+			assert.Regexp(t, tc.symbol+` Server "Studio"\s+.*`+regexp.QuoteMeta(tc.want), buf.String())
+			assert.Contains(t, buf.String(), tc.more)
+			assert.NotContains(t, buf.String(), "private-token")
+		})
+	}
+}
+
 func TestDoctor_ProjectPaths(t *testing.T) {
 	noTicketsDirEnv(t)
 	repo := initTestRepo(t)

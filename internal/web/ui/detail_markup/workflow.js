@@ -49,7 +49,7 @@ const RESTART_FROM_CONFIRM = node => `
       <p x-show="p.error" role="alert" class="text-warn" x-text="p.error"></p>
       <template x-if="p.preview">
         <div class="workflow-restart-preview">
-          <p class="font-bold text-tx-hi" x-text="'Start a new execution at ' + p.preview.node"></p>
+          <p class="font-bold text-tx-hi" x-text="'Start a new execution at ' + p.preview.node + (isServer(selectedTicket) ? ' on ' + sourceName(selectedTicket) : '')"></p>
           <p x-text="'Configured exits: ' + workflowRestartExitsText(p.preview)"></p>
           <p x-show="p.preview.first && p.preview.first !== p.preview.node" x-text="'First to run: ' + p.preview.first"></p>
           <template x-for="warning in p.preview.warnings || []" :key="warning">
@@ -75,7 +75,7 @@ const PLUGIN_RELEASE_RECIPE = (when = 'true') => `
       <div x-data="workflowPluginReleaseExpiry()" x-effect="setExpiry(recipe.expiresAt)">
         <template x-if="!expired">
           <div>
-            <p>Release from the CLI</p>
+            <p x-text="recipe.machine ? 'On ' + recipe.machine + ', run:' : 'Release from the CLI'"></p>
             <pre class="${TRACE_TEXT}" x-text="recipe.command"></pre>
             <p>Replace <code>PORT</code> with one quoted port as shown:</p>
             <ul>
@@ -102,7 +102,7 @@ export const DETAIL_WORKFLOW_TRACE = `
         <p class="font-bold" x-text="'Waiting: ' + selectedTicket?.graph_execution?.wait?.kind"></p>
         <p x-show="selectedTicket?.graph_execution?.wait?.deadline" x-text="'Deadline: ' + selectedTicket?.graph_execution?.wait?.deadline"></p>
         <p x-show="selectedTicket?.graph_execution?.wait?.next" x-text="selectedTicket?.graph_execution?.wait?.next"></p>
-        <p x-show="selectedTicket && selectedTicket.status !== 'archived' && !isSecondary(selectedTicket) && !workflowInspectedWait()" class="${TRACE_TEXT}" x-text="workflowReleaseInstructions(selectedTicket)"></p>
+        <p x-show="selectedTicket && selectedTicket.status !== 'archived' && !isFolder(selectedTicket) && !workflowInspectedWait()" class="${TRACE_TEXT}" x-text="workflowReleaseInstructions(selectedTicket)"></p>
         ${PLUGIN_RELEASE_RECIPE()}
         <details :open="workflowWaitEvidenceOpen()">
           <summary @click="workflowClickWaitEvidence(selectedTicket?.graph_execution?.wait, $event)">Wait details and probe evidence</summary>
@@ -166,7 +166,7 @@ export const DETAIL_WORKFLOW_RELEASE = `
           <input type="text" required aria-label="Release reason" placeholder="Reason, e.g. checked the diff locally"
                  x-model="reason" :disabled="lifecycleBusy(selectedTicket)">
           <button type="submit" class="workflow-release-submit" :disabled="!reason.trim() || lifecycleBusy(selectedTicket)"
-                  x-text="band.state === 'pending' ? 'Releasing…' : 'Release wait'"></button>
+                  x-text="band.state === 'pending' ? 'Releasing…' : 'Release wait' + (band.machine ? ' on ' + band.machine : '')"></button>
           <span class="workflow-release-help"><template x-if="band.target"><span>Continues to <code x-text="band.target"></code>. </span></template>Doesn't approve the diff.</span>
           <button type="button" class="workflow-release-copy" :disabled="lifecycleBusy(selectedTicket)" @click="workflowCopyReleaseCommand(band.command)"
                   x-text="workflowCopiedCommand === band.command ? '✓ copied' : '⧉ copy CLI command'"></button>
@@ -386,7 +386,7 @@ export const DETAIL_WORKFLOW = `
               <div class="workflow-restart-from">${RESTART_FROM_CONFIRM('node.id')}</div>
             </template>
             <div class="workflow-inspector-records" x-show="!selectedTicket?._graphDetailPending && (node.showVisits || node.decisions.length || !node.visits.length)">
-              <p x-show="node.current && currentView !== 'archive' && !isSecondary(selectedTicket) && selectedTicket?.graph_execution?.wait?.kind !== 'human' && selectedTicket?.graph_execution?.wait"
+              <p x-show="node.current && currentView !== 'archive' && !isFolder(selectedTicket) && selectedTicket?.graph_execution?.wait?.kind !== 'human' && selectedTicket?.graph_execution?.wait"
                  x-text="workflowReleaseInstructions(selectedTicket)"></p>
               ${PLUGIN_RELEASE_RECIPE('node.current')}
               <h4 class="side-label" x-show="node.showVisits" x-text="node.visits.length + (node.visits.length === 1 ? ' visit' : ' visits')"></h4>

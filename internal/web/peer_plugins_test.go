@@ -225,9 +225,9 @@ func TestPeerPluginCommandRecovery(t *testing.T) {
 	board := peerBoard(t, "http://127.0.0.1", local)
 	p := board.Peer("server-studio")
 	require.Equal(t, 15*time.Second, p.client.Transport.(*http.Transport).ResponseHeaderTimeout)
-	require.Zero(t, p.runClient.Transport.(*http.Transport).ResponseHeaderTimeout)
-	require.Nil(t, p.runClient.Transport.(*http.Transport).Proxy)
-	p.runClient.Transport = peerCommandTransport(func(req *http.Request) (*http.Response, error) {
+	require.Zero(t, p.operationClient.Transport.(*http.Transport).ResponseHeaderTimeout)
+	require.Nil(t, p.operationClient.Transport.(*http.Transport).Proxy)
+	p.operationClient.Transport = peerCommandTransport(func(req *http.Request) (*http.Response, error) {
 		defer req.Body.Close()
 		deadline, ok := req.Context().Deadline()
 		require.True(t, ok)

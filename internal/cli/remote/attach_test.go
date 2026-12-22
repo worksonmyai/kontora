@@ -276,7 +276,7 @@ func TestAttachAutomationExactRunHandshake(t *testing.T) {
 	}{
 		{"not found", http.StatusNotFound, "no live terminal session"},
 		{"unauthorized", http.StatusUnauthorized, "rejected the token"},
-		{"forbidden", http.StatusForbidden, "rejected the token"},
+		{"forbidden", http.StatusForbidden, "refused this host or origin"},
 		{"other failure", http.StatusBadGateway, "connecting to remote terminal"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

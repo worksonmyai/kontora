@@ -3,7 +3,8 @@ import { workflowDeadline, workflowDuration } from './workflow_graph.js';
 // Semantic ticket commands. Transport adapters retain their existing workflows;
 // this mixin owns subject identity, conflict ownership and draft acknowledgement.
 const MOVE_STATUSES = ['open', 'todo', 'paused', 'human_review', 'done', 'cancelled'];
-const SERVER_COMMANDS = new Set(['initialize', 'start', 'queue-saved', 'retry', 'pause', 'move', 'cancel', 'skip', 'set-stage', 'schedule', 'review-complete']);
+const SERVER_COMMANDS = new Set(['initialize', 'start', 'queue-saved', 'retry', 'pause', 'move', 'cancel', 'skip', 'set-stage', 'schedule', 'review-complete',
+  'workflow-restart', 'workflow-restart-from', 'archive', 'restore', 'delete']);
 const labels = { open: 'Open', todo: 'Queued', paused: 'Paused', human_review: 'Human review', done: 'Done', cancelled: 'Cancelled' };
 const commands = {
   start: { endpoint: 'run', label: 'Run…' },
@@ -13,6 +14,7 @@ const commands = {
   cancel: { endpoint: 'move', status: 'cancelled', label: 'Cancel' },
   skip: { endpoint: 'skip', label: 'Skip stage' },
   archive: { endpoint: 'archive', label: 'Archive…' },
+  restore: { endpoint: 'restore', label: 'Restore' },
   delete: { endpoint: '', label: 'Delete ticket…' },
   annotate: { endpoint: 'plannotator-annotate', label: 'Annotate in Plannotator' },
   review: { endpoint: 'plannotator-review', label: 'Review diff in Plannotator' },
@@ -33,7 +35,12 @@ const lifecycleReasons = {
   failed: 'The command failed.',
   uncertain: 'Result unknown.',
 };
+// The board waits up to 90 seconds for a server's reply to a write.
+const SERVER_RELEASE_TIMEOUT_MS = 100_000;
 const pickupExpired = 'The pickup time passed. Choose a new time.';
+
+// The board sets this header when a server request never reached its handler.
+const notSent = response => response.headers?.get?.('X-Kontora-Not-Sent') === '1';
 
 function scheduleBodyError(body, futureOnly) {
   if (body?.clear === true && body.scheduled_at === undefined) return '';
@@ -64,7 +71,7 @@ export function kontoraLifecycle() {
 
     _humanWaitIdentity(ticket) {
       const x = ticket?.graph_execution, w = x?.wait;
-      if (this.isSecondary(ticket) || !this.ticketCanControl(ticket) || !this.workflowWaiting(ticket) || this.executionActive(ticket) ||
+      if (this.isFolder(ticket) || !this.ticketCanControl(ticket) || !this.workflowWaiting(ticket) || this.executionActive(ticket) ||
           ticket.invocation_id || w.kind !== 'human' || w.phase !== 'pending' || w.disarmed || w.receipt ||
           w.invocation_id || !x.execution_id || !w.id || w.execution_id !== x.execution_id ||
           w.visit_id !== x.visit_id || w.node_id !== x.current_node ||
@@ -127,7 +134,8 @@ export function kontoraLifecycle() {
 
     workflowReleaseBand() {
       const t = this.selectedTicket, x = t?.graph_execution, w = x?.wait;
-      if (!t || this.currentView === 'archive' || t.status === 'archived' || this.isSecondary(t)) return null;
+      if (!t || this.currentView === 'archive' || t.status === 'archived' || this.isFolder(t)) return null;
+      const machine = this.isServer(t) ? this.sourceName(t) : '';
       const human = this.workflowWaiting(t) && w.kind === 'human';
       const records = this._workflowReleaseRecords();
       const current = records[JSON.stringify([x?.execution_id, w?.id])];
@@ -139,9 +147,9 @@ export function kontoraLifecycle() {
       const band = { node: human ? w.node_id : state?.node, meta: '', message: '',
         warnings: uncertain.filter(s => s !== state).map(s => `Release ${s.requestID} is still unconfirmed. Do not submit it again.`) };
       if (state?.outcome === 'uncertain') return { ...band, state: 'uncertain', label: 'release unconfirmed',
-        message: `The daemon did not confirm request ${state.requestID}. It may have accepted the release. Do not release this wait again.`,
+        message: `${machine || 'The daemon'} did not confirm request ${state.requestID}. It may have accepted the release. Do not release this wait again.`,
         meta: state.sentAt ? 'sent ' + age(state.sentAt) : '' };
-      if (state?.outcome === 'conflict') return { ...band, state: 'conflict', label: 'release refused', message: state.message, meta: '409 from daemon' };
+      if (state?.outcome === 'conflict') return { ...band, state: 'conflict', label: 'release refused', message: state.message, meta: '409 from ' + (machine || 'daemon') };
       if (state?.outcome === 'accepted') {
         const [execution, waitID] = JSON.parse(state.inspected);
         const sameRun = x?.execution_id === execution;
@@ -164,7 +172,7 @@ export function kontoraLifecycle() {
         label: pending ? 'releasing…' : form ? 'needs release' : 'human wait',
         message: form ? predecessor + 'The workflow holds here until someone releases it.' : this.workflowReleaseInstructions(t),
         meta: (remaining.endsWith(' left') ? 'times out in ' + remaining.slice(0, -5) : remaining) + (remaining && timeout ? ' → ' + timeout : ''),
-        form, command: form && this.workflowReleaseInstructions(t), target: this.workflowPortTarget(t, 'released'), error: state?.message,
+        form, machine, command: form && this.workflowReleaseCommand(t), target: this.workflowPortTarget(t, 'released'), error: state?.message,
       };
     },
 
@@ -228,7 +236,7 @@ export function kontoraLifecycle() {
           if (response.ok) {
             const receipt = await response.json();
             if (receipt?.id && receipt.request_id === body.request_id) return { outcome: 'accepted', receipt };
-          } else if (response.status >= 400 && response.status < 500) {
+          } else if ((response.status >= 400 && response.status < 500) || notSent(response)) {
             const failure = await response.json().catch(() => null);
             if (response.status === 409) {
               const message = 'Release refused. Refresh and inspect the current wait.';
@@ -237,7 +245,7 @@ export function kontoraLifecycle() {
             return { outcome: 'failed', message: failure?.error || 'Release request failed.' };
           }
           return { outcome: 'uncertain' };
-        });
+        }, undefined, this.isServer(this.ticketIdentity(key)) ? SERVER_RELEASE_TIMEOUT_MS : undefined);
       } catch (_) {
         return { outcome: 'uncertain' };
       } finally {
@@ -302,6 +310,7 @@ export function kontoraLifecycle() {
         if (id === 'start' && this.isServer(ticket)) value.label = 'Run on ' + this.sourceName(ticket) + (this.needsInitModal(ticket) ? '…' : '');
         else if (id === 'start' && ticket?.kind === 'epic') value.label = 'Start epic…';
         else if (id === 'start' && ticket && !this.needsInitModal(ticket)) value.label = 'Run';
+        else if (id === 'restore' && this.isServer(ticket)) value.label = 'Restore on ' + this.sourceName(ticket);
       } else return null;
       // Capture the schedule payload with the descriptor, not a reference to a
       // live form. Queue always runs from the daemon's saved settings, bodyless.
@@ -334,7 +343,13 @@ export function kontoraLifecycle() {
       return this._lifecycleMoveStatuses(ticket).map(status => this.lifecycleCommand(subject, 'move:' + status, ticket));
     },
 
+    // Archive restores local tickets.
+    _canRestoreServerTicket(ticket) {
+      return this.isServer(ticket) && this.ticketCanControl(ticket) && ticket.status === 'archived';
+    },
+
     _lifecycleActionID(ticket) {
+      if (this._canRestoreServerTicket(ticket)) return 'restore';
       if (!this.ticketCanControl(ticket) || ticket.status === 'archived') return '';
       if (ticket.kind === 'epic' && !this.epicIsAgent(ticket)) return this.epicCanStart(ticket) ? 'start' : '';
       if (ticket.graph_execution?.at_end) return '';
@@ -373,6 +388,7 @@ export function kontoraLifecycle() {
       if (command.kind.startsWith('copy-')) return !!ticket;
       if (this.lifecycleNeedsReconciliation(ticket)) return false;
       if (this.isFolder(ticket)) return command.kind === 'move' && !this.editorClaimLocked(ticket) && this._lifecycleMoveStatuses(ticket).includes(command.status);
+      if (command.kind === 'restore') return this._canRestoreServerTicket(ticket);
       if (!this.ticketCanControl(ticket) || ticket.status === 'archived') return false;
       if (this.isServer(ticket) && !SERVER_COMMANDS.has(command.kind)) return false;
       const key = this.ticketKey(ticket);
@@ -591,7 +607,9 @@ export function kontoraLifecycle() {
           if (['start', 'queue-saved'].includes(command.kind) || (command.kind === 'initialize' && ticket.kind !== 'epic')) {
             this.showToast(name + ': ' + (ticket.blockers?.length ? 'Queued' : 'Run requested'));
           } else if (command.kind === 'workflow-restart-from') {
-            this.showToast(ticket.id + ': Restarted from ' + command.body.node);
+            this.showToast(name + ': Restarted from ' + command.body.node);
+          } else if (command.kind === 'restore') {
+            this.showToast(name + ' restored');
           } else if (command.kind === 'retry') {
             const message = this.workflowWaiting?.(ticket) ? 'Wait re-arm requested' : 'Retry requested';
             this.showToast(name + ': ' + message);
@@ -727,7 +745,7 @@ export function kontoraLifecycle() {
           const failure = await response.json().catch(() => null);
           const message = failure?.error || (endpoint || 'Delete') + ' failed';
           // The write and its response are separate operations on the server.
-          if (reconcileAfterPost && response.status >= 500) throw new Error(message);
+          if (reconcileAfterPost && response.status >= 500 && !notSent(response)) throw new Error(message);
           if (reportError) this.error = message;
           return { outcome: confirmStatus && response.status === 409 ? 'conflict' : 'failed', error: message };
         }

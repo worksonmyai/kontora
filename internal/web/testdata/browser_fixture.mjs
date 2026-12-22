@@ -594,7 +594,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
 
   async function api(route, url) {
     const request = route.request(), method = request.method(), path = url.pathname;
-    const serverTicket = path.match(/^\/api\/servers\/(server-[^/]+)\/tickets\/([^/]+)(?:\/(changes|logs|activity|review-outcome|review-complete|run))?$/);
+    const serverTicket = path.match(/^\/api\/servers\/(server-[^/]+)\/tickets\/([^/]+)(?:\/(cost|changes|logs|activity|review-outcome|review-complete|run))?$/);
     const serverPlugin = path.match(/^\/api\/servers\/(server-[^/]+)\/plugins\/(catalog|view|run|requests\/([a-zA-Z0-9_-]+))$/);
     const openingChanges = method === 'GET' && url.searchParams.get('view') === 'opening' &&
       (serverTicket?.[3] === 'changes' || /^\/api\/tickets\/[^/]+\/changes$/.test(path));

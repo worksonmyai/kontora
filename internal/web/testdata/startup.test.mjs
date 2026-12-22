@@ -1173,6 +1173,28 @@ test('retry from an offline server detail requests only its source without loadi
   assert.equal(h.state.tickets[0].title, 'Primary');
 });
 
+for (const covered of [true, false]) test(`a source change rereads an open server ticket: board covered=${covered}`, async () => {
+  const server = { id: 'server-studio', kind: 'server', name: 'Studio', available: true };
+  const detail = { id: 'same', source: server.id, title: 'Before', status: 'paused' };
+  const h = harness({ width: covered ? 1200 : 390, read(url) {
+    if (url === '/api/ticket-sources') return json(h.sources);
+    if (url === '/api/servers/server-studio/tickets/same') return json(detail);
+  } });
+  h.sources.push(server);
+  h.tickets.set('server-studio/same', { ...detail, status: 'open' });
+  await openStartup(h);
+  h.state.selectedTicket = { ...detail };
+  if (!covered) h.state.mobileLayout = 'duo-split';
+  assert.equal(!!h.state.scopedBoardPlan(), !covered);
+  await h.flushWork();
+  detail.title = 'After';
+  const boards = h.boardRequests.length;
+  h.streams[0].emit('ticket_sources_changed');
+  await h.flushWork();
+  assert.equal(h.state.selectedTicket.title, 'After');
+  assert.equal(h.boardRequests.length - boards, covered ? 0 : 1);
+});
+
 test('an unavailable source keeps stale rows only for the same query', async () => {
   const h = harness();
   await openStartup(h);

@@ -988,6 +988,21 @@ function studioApp(options) {
   return fixture;
 }
 
+test('a server detail read with a new run reads the cost again', async () => {
+  const { state, reads } = studioApp({ cost: true });
+  Object.assign(state, { scheduleBoardFlush: () => state.flushTicketUpdates(), updateFavicon() {} });
+  const ticket = { ...studioTicket, status: 'in_progress', history: [{ stage: 'code' }] };
+  state.selectedTicket = { ...ticket };
+  const costs = () => reads.filter(read => read.url === studioURL + '/cost').length;
+  for (const [history, want] of [[[{ stage: 'code' }], 0], [[{ stage: 'code' }, { stage: 'test' }], 1], [[{ stage: 'code' }, { stage: 'test' }], 1]]) {
+    const reading = state.refreshSelectedTicket({ fresh: true });
+    await turn();
+    reads.findLast(read => read.url === studioURL).reply({ ...ticket, history });
+    await reading;
+    assert.equal(costs(), want);
+  }
+});
+
 for (const mobile of [false, true]) test(`server output stays with the selected ticket on ${mobile ? 'phone' : 'desktop'}`, async () => {
   const { state, reads } = studioApp({ evidence: true, cost: true });
   state.isMobile = mobile;
@@ -999,14 +1014,18 @@ for (const mobile of [false, true]) test(`server output stays with the selected 
   await opening;
   const changes = studioURL + '/changes';
   const activity = (stage, run) => studioURL + `/activity?stage=${stage}&run=${run}&log_tail_bytes=262144&results=defer&limit=200`;
-  assert.deepEqual(reads.map(read => read.url), [studioURL, '/api/servers/server-studio/config', changes, activity('test', 0)]);
+  assert.deepEqual(reads.map(read => read.url), [studioURL, '/api/servers/server-studio/config', studioURL + '/cost', changes, activity('test', 0)]);
+  reads[2].reply({ id: 'same', cost_usd: '0.25', tracked_runs: 1, priced_runs: 1, runs: [{ history_index: 1, cost_usd: '0.25' }] });
+  await turn();
+  assert.equal(state.costLabel(state.currentTicketCost()), '$0.25');
+  assert.equal(state.railRuns()[1].cost.cost_usd, '0.25');
   if (mobile) state.selectOutputRun('code#1');
   else state.pickRailRun(state.railRuns()[1]);
-  assert.equal(reads[4].url, activity('code', 1));
+  assert.equal(reads[5].url, activity('code', 1));
   assert.equal(state.outputRunKey(), 'code#1');
   if (mobile) {
     state.mobileSwitchTab('logs');
-    assert.equal(reads[5].url, studioURL + '/logs?stage=code');
+    assert.equal(reads[6].url, studioURL + '/logs?stage=code');
   }
   const count = reads.length;
   await state.fetchChanges(ticket.id);
@@ -1185,7 +1204,8 @@ for (const mobile of [false, true]) test(`server detail uses the owner's setting
   assert.equal(state.canSetStage(), true);
   assert.equal(state.canSetStage({ ...studioTicket, status: 'local' }), false);
   state.openDeleteModal();
-  assert.equal(state.deleteModal, false);
+  assert.equal(state.deleteModal, true);
+  state.closeDeleteModal();
   state.editForm.body = 'New description';
   const saving = state.saveEdit();
   await turn();

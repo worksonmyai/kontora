@@ -526,6 +526,10 @@ See [Remote access](https://worksonmyai.github.io/kontora/remote/) to configure 
 Remote mode uses `--token` or `KONTORA_TOKEN`, not `web.token`. It does not
 check local `tickets_dir`. Paths in `--path` name directories on the daemon host.
 
+If a remote command fails with `The change may have been saved`, the CLI sent
+the change but got no reply. Check the ticket or the board before you
+run the command again.
+
 Without a URL, commands that need the daemon, such as `run` and `changes`,
 require `web.enabled` and connect over loopback. The local CLI and TUI use a
 nonempty literal `web.token`, then `KONTORA_TOKEN`, then the web token file.
@@ -1805,6 +1809,11 @@ repositories, Plannotator, plugin descriptors, and the web port. It also reports
 plugin reload errors if the local daemon's web API is available. Exits non-zero
 when a hard prerequisite fails. Missing directories and an occupied port are
 warnings. Local only.
+
+For each entry in `remote_servers`, doctor connects to the server and checks its
+token and board ID. All these checks share a 5-second limit. A failure is a
+warning because the server can be asleep. Doctor also warns if other users can
+read the entry's token file.
 
 Pass `--run-plugin-doctor` only if you trust the config and its scripts. The flag
 lets plugin callbacks run local commands and make HTTP requests. Temporary

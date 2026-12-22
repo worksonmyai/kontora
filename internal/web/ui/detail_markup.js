@@ -101,7 +101,7 @@ export function kontoraDetailMarkup() {
       const execution = ticket.graph_execution;
       return [
         ...collectWaitDeliverables(execution),
-        ...collectDeliverables(this.historyArtifactRuns(ticket), execution?.execution_id, this.deliverableTicketID(ticket)),
+        ...collectDeliverables(this.historyArtifactRuns(ticket), execution?.execution_id, this.deliverableRunsURL(ticket)),
         ...[...(execution?.previous_executions || [])].reverse().flatMap(prev => collectWaitDeliverables(prev, '', true)),
       ];
     },
@@ -113,17 +113,17 @@ export function kontoraDetailMarkup() {
       const rows = node.visits.flatMap(visit => visit.attempts.map(attempt => attempt.row));
       return [
         ...collectWaitDeliverables(this.selectedTicket?.graph_execution, node.id),
-        ...collectDeliverables(rows, '', this.deliverableTicketID(this.selectedTicket)),
+        ...collectDeliverables(rows, '', this.deliverableRunsURL(this.selectedTicket)),
       ];
     },
 
     runDeliverables(row) {
-      return collectDeliverables([row], '', this.deliverableTicketID(this.selectedTicket));
+      return collectDeliverables([row], '', this.deliverableRunsURL(this.selectedTicket));
     },
 
-    // Only this daemon's own board serves captured files.
-    deliverableTicketID(ticket) {
-      return ticket?.id && !this.isSecondary(ticket) ? ticket.id : '';
+    // Folder tickets have no route for captured files.
+    deliverableRunsURL(ticket) {
+      return ticket?.id && !this.isFolder(ticket) ? this.ticketURL(ticket, '/runs/') : '';
     },
 
     formatCaptureSize,
@@ -135,7 +135,7 @@ export function kontoraDetailMarkup() {
 
     detailSelectedRunCost() {
       const entry = this.detailSelectedRun();
-      if (!entry || entry.imported || this.isSecondary(this.selectedTicket)) return null;
+      if (!entry || entry.imported || this.isFolder(this.selectedTicket)) return null;
       const index = (this.outputSubject()?.history || []).indexOf(entry);
       return index < 0 ? null : this.ticketRunCost(index);
     },
@@ -183,7 +183,7 @@ export function kontoraDetailMarkup() {
     railRuns() {
       const t = this.selectedTicket;
       if (!t) return [];
-      const secondary = this.isSecondary(t);
+      const folder = this.isFolder(t);
       const rows = this.historyArtifactRuns(t).map(row => {
         const h = row.history;
         const outcome = this.runOutcomeLabel(h);
@@ -198,7 +198,7 @@ export function kontoraDetailMarkup() {
           metaTitle: [this.historyLabel(h), this.historySettings(h)].filter(Boolean).join(' · '),
           outcome, state: RUN_STATE[outcome] || 'unknown',
           time: seconds > 0 ? this.formatSeconds(seconds) : '',
-          cost: secondary || row.imported ? null : this.ticketRunCost(row.historyIndex),
+          cost: folder || row.imported ? null : this.ticketRunCost(row.historyIndex),
           verdict: (h.verdict || '').replace(/_/g, ' '),
         };
       });

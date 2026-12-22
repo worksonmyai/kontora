@@ -458,10 +458,20 @@ test('plugin release guidance requires a current, eligible wait on both snapshot
   const graph = { nodes: [{ id: 'poll', type: 'wait', mode: wait.kind }], edges: [{ from: { node: 'poll', port: 'timeout' }, to: 'end' }] };
   const initial = () => Object.assign(state(structuredClone(record)), {
     daemonConnected: true, tickets: [structuredClone(record)], now: Date.parse('2099-01-01T00:00:00Z'),
-    configCache: { revision: 10, pipeline_infos: [{ name: 'check', graph_definition: graph }] },
-    localMachineName: () => 'local', ticketKey: t => t?.id, sameTicket: (a, b) => a?.id === b?.id,
+    configCache: { instance_name: 'local', revision: 10, pipeline_infos: [{ name: 'check', graph_definition: graph }] },
   });
   assert.match(initial().workflowPluginReleaseRecipe().command, /--revision 3/);
+  const server = initial();
+  const studio = { ...structuredClone(record), source: 'server-studio' };
+  Object.assign(server, { ticketSources: [{ id: 'server-studio', kind: 'server', name: 'Studio', available: true }],
+    selectedTicket: studio, secondaryTickets: [structuredClone(studio)], _ownerConfigs: { 'server-studio': server.configCache },
+    configCache: { instance_name: 'laptop', revision: 1, pipeline_infos: [{ name: 'check', graph_definition: null }] } });
+  assert.equal(server.workflowPluginReleaseRecipe().machine, 'Studio');
+  assert.equal(server.workflowCurrentDefinition(studio), graph);
+  assert.equal(server.workflowCurrentDefinition({ ...studio, source: 'folder', graph_definition: definition }), definition);
+  delete server._ownerConfigs['server-studio'];
+  assert.equal(server.workflowPluginReleaseRecipe(), null);
+  assert.equal(server.workflowCurrentDefinition({ ...studio, graph_definition: definition }), definition);
   for (const [label, change] of [
     ['board revision changed', s => { s.tickets[0].graph_execution.revision++; }],
     ['board eligibility absent', s => { delete s.tickets[0].plugin_release; }],

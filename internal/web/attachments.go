@@ -125,6 +125,8 @@ func previewType(head []byte) string {
 	return ""
 }
 
+const captureCSP = "default-src 'none'; sandbox"
+
 // handleTicketCapture serves a captured run file. With ?view=1 an image or
 // video is served inline for a preview; every other file is a download.
 func (s *Server) handleTicketCapture(w http.ResponseWriter, r *http.Request) {
@@ -158,7 +160,7 @@ func (s *Server) handleTicketCapture(w http.ResponseWriter, r *http.Request) {
 	}
 	name := pathpkg.Base(c.Path)
 	w.Header().Set("X-Kontora-SHA256", c.SHA256)
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	w.Header().Set("Content-Security-Policy", captureCSP)
 	if preview := previewType(head[:n]); preview != "" && r.URL.Query().Get("view") == "1" {
 		w.Header().Set("Content-Type", preview)
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("inline", map[string]string{"filename": name}))

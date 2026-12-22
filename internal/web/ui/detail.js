@@ -406,9 +406,11 @@ export function kontoraDetail() {
         // Queue the detail request before xterm can occupy the remaining HTTP/1.1 connections.
         void this.preloadTerminal?.(ticket);
         // A pending save can change the branch or dependencies before the detail read starts.
-        if (ticket.id && !this.isSecondary(ticket) && !pendingWrite) {
-          this.fetchTicketCost(ticket.id, opening.controller.signal, lookup?.cost);
+        if (ticket.id && !this.isFolder(ticket) && !this.serverOffline(ticket) && !pendingWrite) {
+          this.fetchTicketCost(key, opening.controller.signal, lookup?.cost);
           opening.costSeq = this._ticketCostSeq;
+        }
+        if (ticket.id && !this.isSecondary(ticket) && !pendingWrite) {
           this.fetchChain(ticket.id, opening.controller.signal, lookup?.chain);
           opening.chainSeq = this._chainSeq;
           if (this.canCompareChanges()) {
@@ -446,8 +448,8 @@ export function kontoraDetail() {
       // An event or a full refresh can overtake the opening reads. Keep any newer
       // request that the event or an explicit tab switch already started.
       const stale = opening.controller.signal.aborted || opening.update !== this._selectedTicketUpdateSeq;
+      if (pendingWrite || (stale && opening.costSeq === this._ticketCostSeq)) this.fetchTicketCost(key);
       if (!this.isSecondary(ticket)) {
-        if (pendingWrite || (stale && opening.costSeq === this._ticketCostSeq)) this.fetchTicketCost(ticket.id);
         if (ticket.id && (opening.chainSeq === undefined || (stale && opening.chainSeq === this._chainSeq))) {
           this.fetchChain(ticket.id);
         }
@@ -627,7 +629,7 @@ export function kontoraDetail() {
     },
 
     summaryRunCost(card) {
-      return card.imported || this.isSecondary(this.selectedTicket) ? null : this.ticketRunCost(card.historyIndex);
+      return card.imported || this.isFolder(this.selectedTicket) ? null : this.ticketRunCost(card.historyIndex);
     },
 
     // Only a verified complete run gets the newest card's done hue.
@@ -683,9 +685,9 @@ export function kontoraDetail() {
 
     reviewOwner() {
       const t = this.selectedTicket;
-      if (this.currentView !== 'board' || !t?.id || this.isSecondary(t) || this.detailLoading ||
+      if (this.currentView !== 'board' || !t?.id || this.isFolder(t) || this.detailLoading ||
           this.needsAuth || this._appDestroyed || (this.isMobile ? this.detailTab : this.activeTab) !== 'diff') return '';
-      return JSON.stringify([t.id, t.created_at, t.path, this._ticketDetailSeq]);
+      return JSON.stringify([this.ticketKey(t), t.created_at, t.path, this._ticketDetailSeq]);
     },
 
     reviewRows() {
@@ -864,19 +866,20 @@ export function kontoraDetail() {
       this.ticketCost = null;
     },
 
-    async fetchTicketCost(id, signal, response) {
-      if (this.isSecondary(this.selectedTicket)) return;
+    async fetchTicketCost(key, signal, response) {
+      if (this.isFolder(this.selectedTicket)) return;
+      const { source, id } = this.ticketIdentity(key);
       var seq = ++this._ticketCostSeq;
       var mine = () => !this._appDestroyed && !this.needsAuth && !signal?.aborted &&
-        !this.isSecondary(this.selectedTicket) && this.selectedTicket?.id === id && seq === this._ticketCostSeq;
+        this.ticketKey(this.selectedTicket) === key && seq === this._ticketCostSeq;
       if (mine()) this.ticketCost = null;
       try {
-        var res = await (response ?? fetch('/api/tickets/' + encodeURIComponent(id) + '/cost', { signal }));
+        var res = await (response ?? fetch(this.ticketURL(key, '/cost'), { signal }));
         if (!mine() || !res) return;
         if (res.status === 401) return this.requireBoardSignIn(res);
         if (!res.ok) return;
         var cost = await res.json();
-        if (mine() && cost.id === id) this.ticketCost = cost;
+        if (mine() && cost.id === id) this.ticketCost = source ? { ...cost, source } : cost;
       } catch (e) { /* an unavailable estimate stays absent */ }
     },
 
@@ -1761,7 +1764,7 @@ export function kontoraDetail() {
     },
 
     openDeleteModal() {
-      if (this.isSecondary(this.selectedTicket) || !this.ticketCanControl(this.selectedTicket) || this.deleteSubmitting) return;
+      if (this.isFolder(this.selectedTicket) || !this.ticketCanControl(this.selectedTicket) || this.deleteSubmitting) return;
       this._lifecycleDeleteCommand = this.lifecycleCommand(this.selectedTicket, { id: 'delete', confirmed: true });
       this.deleteModal = true;
     },
@@ -1773,7 +1776,7 @@ export function kontoraDetail() {
 
     async deleteSelectedTicket() {
       const key = this.ticketKey(this.selectedTicket);
-      if (!key || this.isSecondary(this.selectedTicket) || this.deleteSubmitting) return { outcome: 'refused' };
+      if (!key || this.isFolder(this.selectedTicket) || this.deleteSubmitting) return { outcome: 'refused' };
       this.deleteSubmitting = true;
       try {
         const result = await this.dispatchLifecycle(key, this._lifecycleDeleteCommand || { id: 'delete', confirmed: true });

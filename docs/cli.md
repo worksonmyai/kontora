@@ -1697,6 +1697,11 @@ Checks the config, required tools (`git`, `tmux`), agent binaries, project repos
 Doctor runs graph preflight. It warns when a path reaches a wait that needs a
 checkout before an agent, check, or action completes.
 
+For each entry in [`remote_servers`](configuration.md#remote-servers), doctor
+connects to the server and checks its token and board ID. All these checks share
+a 5-second limit. A failure is a warning because the server can be asleep. Doctor
+also warns if other users can read the entry's token file.
+
 Pass `--run-plugin-doctor` only if you trust the config and its scripts. The flag lets plugin callbacks run local commands and make HTTP requests. Temporary `k.state` keeps plugin state separate from the daemon's state. It does not isolate other effects.
 
 ### `kontora plugin`
@@ -1926,3 +1931,8 @@ Rejected, because they act on local files: `edit`, `search`, `archive`, `estimat
 Unaffected, because they touch neither the daemon nor a config file: `resource`, `fmt`, `skills`, `completion`, `version`, `help`, `phase-complete`, invocation-bound `result` and `wait`.
 
 Paths passed to `--path` name locations on the daemon host, not on the caller's machine.
+
+If the connection fails before the CLI sends a change, the error says that the
+daemon is not reachable. If the CLI sent the change but got no reply, the
+command fails with `The change may have been saved` and names what to check.
+Check the ticket or the board before you run the command again.

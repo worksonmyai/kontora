@@ -49,6 +49,10 @@ func compressiblePath(p string) bool {
 // streamingPath reports whether a path answers with an open-ended stream. A
 // gzip window over one buffers, and for a reply the window is the whole reply.
 func streamingPath(p string) bool {
+	if op, peer := strings.CutPrefix(p, peerPrefix); peer {
+		// The card stream compresses its own frames.
+		return op == "events" || op == "cards/stream" || op == "plugins/events" || strings.HasSuffix(op, "/terminal")
+	}
 	return p == "/api/events" || serverTerminalPath(p) ||
 		(strings.HasPrefix(p, "/api/servers/") && strings.HasSuffix(p, "/plugins/events")) ||
 		(strings.HasPrefix(p, "/api/assistant/threads/") && strings.HasSuffix(p, "/stream"))

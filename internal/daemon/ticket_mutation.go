@@ -79,6 +79,15 @@ func (d *Daemon) SkipPeerStage(ctx context.Context, id, expectedKind string) (we
 	return d.changeTicketStage(context.WithValue(ctx, peerTransitionKey{}, id), id, nil, expectedKind)
 }
 
+// A graph can start at a control node that leads straight to Done.
+func (d *Daemon) RestartPeerWorkflow(ctx context.Context, id string) error {
+	return d.workflowRestart(context.WithValue(ctx, peerTransitionKey{}, id), id)
+}
+
+func (d *Daemon) RestartPeerWorkflowFrom(ctx context.Context, id string, req web.WorkflowRestartFromRequest) (web.TicketInfo, error) {
+	return d.workflowRestartFrom(context.WithValue(ctx, peerTransitionKey{}, id), id, req)
+}
+
 // Move chooses Run or Retry from disk, even when the watcher has not caught up.
 // Wait for any writer and check the caller's revision before preparing either
 // operation. The selected mutation checks the entire board and rereads the ticket.
@@ -285,7 +294,7 @@ func (d *Daemon) guardParentChangeLocked(t *ticket.Ticket) error {
 }
 
 func (r *daemonMutationRepository) checkReviewTransition(current *ticket.Ticket, proposed *app.StoredTicket) error {
-	// Move and Skip can both finish a review. Only review-complete checks the revision the peer inspected.
+	// Move, Skip and a workflow restart can finish a review. Only review-complete checks the revision the peer inspected.
 	if current.Status == ticket.StatusHumanReview && proposed.Ticket.Status == ticket.StatusDone && r.ctx.Value(peerTransitionKey{}) == current.ID {
 		return fmt.Errorf("%w: inspect the Final Outcome and use review-complete to finish Human review", app.ErrInvalidState)
 	}

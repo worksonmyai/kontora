@@ -110,6 +110,9 @@ func (s *Server) handleWorkflowRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Operator, _ = OperatorIdentity(r.Context())
+	if peer := peerIdentity(r.Context()).Name; peer != "" {
+		req.Operator = peer
+	}
 	svc, ok := s.svc.(WorkflowReleaseService)
 	if !ok {
 		writeJSONError(w, http.StatusServiceUnavailable, "workflow release requires the daemon")
@@ -174,6 +177,18 @@ func (s *Server) handleWorkflowRestartPreview(w http.ResponseWriter, r *http.Req
 // The selected-node restart has its own path: an older daemon would ignore a
 // body on the entry-restart route and restart at entry.
 func (s *Server) handleWorkflowRestartFrom(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.svc.(WorkflowRestartFromService)
+	restartFrom(w, r, func(id string, req WorkflowRestartFromRequest) (TicketInfo, error) {
+		if !ok {
+			return TicketInfo{}, errRestartFromUnavailable
+		}
+		return svc.WorkflowRestartFrom(id, req)
+	})
+}
+
+var errRestartFromUnavailable = errors.New("workflow restart from a node requires the daemon")
+
+func restartFrom(w http.ResponseWriter, r *http.Request, restart func(string, WorkflowRestartFromRequest) (TicketInfo, error)) {
 	var req WorkflowRestartFromRequest
 	if err := decodeWorkflowRelease(w, r, &req, []string{"node", "preview_token"}); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -183,12 +198,11 @@ func (s *Server) handleWorkflowRestartFrom(w http.ResponseWriter, r *http.Reques
 		writeJSONError(w, http.StatusBadRequest, "node and preview_token must not be empty")
 		return
 	}
-	svc, ok := s.svc.(WorkflowRestartFromService)
-	if !ok {
-		writeJSONError(w, http.StatusServiceUnavailable, "workflow restart from a node requires the daemon")
+	info, err := restart(r.PathValue("id"), req)
+	if errors.Is(err, errRestartFromUnavailable) {
+		writeJSONError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
-	info, err := svc.WorkflowRestartFrom(r.PathValue("id"), req)
 	if err != nil {
 		writeServiceError(w, err)
 		return

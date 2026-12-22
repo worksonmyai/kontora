@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -119,6 +120,7 @@ func DoctorWithOptions(configPath string, w io.Writer, opts DoctorOptions) error
 	}
 	checkLivePluginErrors(configPath, cfg, daemonRunning, check)
 	checkWebPort(cfg, daemonRunning, check)
+	checkRemoteServers(ctx, cfg, check)
 
 	fmt.Fprintln(w)
 	switch {
@@ -584,6 +586,32 @@ func secretFileMode(path string) (string, bool) {
 		return "", false
 	}
 	return fmt.Sprintf("%s is readable by group or other (mode %04o)", path, info.Mode().Perm()), true
+}
+
+// checkRemoteServers is warn-only: a server may be a laptop that is asleep.
+func checkRemoteServers(ctx context.Context, cfg *config.Config, check checkFunc) {
+	if cfg == nil || len(cfg.RemoteServers) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	results := make([]error, len(cfg.RemoteServers))
+	var probes sync.WaitGroup
+	for i, server := range cfg.RemoteServers {
+		probes.Go(func() { results[i] = web.ProbeServer(ctx, server) })
+	}
+	probes.Wait()
+	for i, server := range cfg.RemoteServers {
+		label := fmt.Sprintf("Server %q", server.Name)
+		if warning, ok := secretFileMode(config.ExpandTilde(server.TokenFile)); ok {
+			check("WARN", label, warning)
+		}
+		if err := results[i]; err != nil {
+			check("WARN", label, err.Error())
+			continue
+		}
+		check("OK", label, server.URL+" accepts this board")
+	}
 }
 
 // checkWebPort is warn-only: a port the dashboard answers on is its own, not a

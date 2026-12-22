@@ -93,6 +93,8 @@ func TestCLIUpdateDescriptionRequiresExactDetail(t *testing.T) {
 				switch r.Method + " " + r.URL.Path {
 				case "GET /api/tickets":
 					fmt.Fprint(w, `{"tickets":[{"id":"archived"},{"id":"archived-other"}]}`)
+				case "GET /api/tickets/archived":
+					fmt.Fprint(w, `{"tickets":[]}`)
 				case "GET /api/ticket/archived":
 					details.Add(1)
 					if tc.detail == "" {
@@ -147,8 +149,8 @@ func TestCLIUpdateGuardedDoesNotFallBack(t *testing.T) {
 			var guarded, legacy atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.Method + " " + r.URL.Path {
-				case "GET /api/tickets":
-					fmt.Fprint(w, `{"tickets":[{"id":"subject"}]}`)
+				case "GET /api/tickets/subject":
+					fmt.Fprint(w, `{"id":"subject"}`)
 				case "PUT /api/tickets/subject/body":
 					guarded.Add(1)
 					var req web.TicketBodyReplacementRequest

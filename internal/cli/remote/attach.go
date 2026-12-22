@@ -98,21 +98,30 @@ func attachTerminal(ctx context.Context, c *Client, id, path string, rw bool) er
 	}
 
 	conn, resp, err := websocket.Dial(ctx, endpoint, opts)
-	status := 0
+	status, reason := 0, ""
 	if resp != nil {
 		status = resp.StatusCode
 		if resp.Body != nil {
+			if status >= 400 {
+				refusal, _ := readHTTPError(resp)
+				reason = refusal.message
+			}
 			_ = resp.Body.Close()
 		}
 	}
 	if err != nil {
-		// The handshake fails with a bare protocol error, so translate the two
+		// The handshake fails with a bare protocol error, so translate the
 		// statuses a user can act on into the reason behind them.
 		switch status {
 		case http.StatusNotFound:
 			return fmt.Errorf("no live terminal session for %s on the daemon", id)
-		case http.StatusUnauthorized, http.StatusForbidden:
+		case http.StatusUnauthorized:
 			return fmt.Errorf("the daemon rejected the token for %s", id)
+		case http.StatusForbidden:
+			if reason == "" {
+				reason = "check web.allowed_hosts on the daemon"
+			}
+			return fmt.Errorf("the daemon refused this host or origin for %s: %s", id, reason)
 		}
 		return fmt.Errorf("connecting to remote terminal: %w", err)
 	}

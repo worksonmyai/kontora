@@ -177,7 +177,7 @@ func createFromTemplate(client *remote.Client, req web.TemplateTicketRequest, fi
 	info, err := client.CreateTemplateTicket(req)
 	if err != nil {
 		if remote.IsCreationUncertain(err) {
-			log.Fatalf("creation result unknown: %v. Check the board before you run the command again", err)
+			log.Fatalf("creation result unknown: %v", err)
 		}
 		log.Fatal(err)
 	}

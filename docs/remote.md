@@ -171,6 +171,11 @@ card to pause or retry the run, read activity and logs, or use the terminal.
 Review changes on each ticket. If Studio rejects a stale review, read the updated
 outcome before completing it.
 
+You can also release a workflow wait, restart a workflow, or archive, restore
+and delete a ticket on Studio. Confirmations name Studio. The changes never
+affect a MacBook ticket with the same ID. If Studio runs an older version
+without one of these actions, the board asks you to upgrade Kontora on Studio.
+
 Use `machine:=Studio` to filter cards. The filter leaves **Open** tickets from
 all machines visible. **Needs input** includes Studio runs.
 
@@ -247,6 +252,10 @@ Studio keeps running its agents even if you close the browser or the tunnel.
 Studio cards already on screen become read-only and no longer count toward
 live totals. Other sources stay usable, even if Studio rejects the token.
 MacBook retries the connection automatically. Select **Retry** to check sooner.
+The board shows why the last attempt failed, for example
+`Connection refused by 127.0.0.1:18080`. MacBook's daemon log records each time
+the connection opens, closes or fails for a new reason. To test every server
+from the command line, run `kontora doctor` on MacBook.
 
 The board never queues offline writes or replays terminal input. If a reply
 is lost, check Studio before repeating the action. For an unconfirmed creation,

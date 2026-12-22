@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -13,14 +14,13 @@ import (
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/httpsend"
 )
 
 const (
 	peerPrefix      = "/api/peer/v1/"
 	peerBoardHeader = "X-Kontora-Board"
 )
-
-var errPeerRefused = errors.New("server refused the connection")
 
 type peerCredential struct {
 	token    string
@@ -35,8 +35,10 @@ func peerIdentity(ctx context.Context) config.RemoteClient {
 }
 
 type PeerClient struct {
-	base, board, token string
-	client, runClient  http.Client
+	name, base, board, token string
+	client                   http.Client
+	// Forwarded operations set their own time limits.
+	operationClient http.Client
 
 	watchMu      sync.Mutex
 	disconnected <-chan struct{}
@@ -79,30 +81,67 @@ func WithPeers(access config.RemoteAccess, servers []config.RemoteServer) Server
 			})
 		}
 		s.peers = make(map[string]*PeerClient, len(servers))
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		transport.Proxy = nil
-		transport.ResponseHeaderTimeout = 15 * time.Second
-		// Commands can run for a minute before the owner sends headers.
-		runTransport := transport.Clone()
-		runTransport.ResponseHeaderTimeout = 0
-		noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		transport := newPeerTransport()
 		for _, dest := range servers {
 			token, err := load(dest.TokenFile)
 			if err != nil {
 				return fmt.Errorf("remote server %s: %w", dest.Name, err)
 			}
-			base, err := peerBase(dest)
+			peer, err := newPeerClient(dest, token, transport)
 			if err != nil {
 				return fmt.Errorf("remote server %s: %w", dest.Name, err)
 			}
-			s.peers["server-"+dest.BoardID()] = &PeerClient{
-				base: base, board: dest.BoardID(), token: token,
-				client:    http.Client{Transport: transport, CheckRedirect: noRedirect},
-				runClient: http.Client{Transport: runTransport, CheckRedirect: noRedirect},
-			}
+			s.peers["server-"+dest.BoardID()] = peer
 		}
 		return nil
 	}
+}
+
+func newPeerTransport() *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	transport.DialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	return transport
+}
+
+func newPeerClient(dest config.RemoteServer, token string, transport *http.Transport) (*PeerClient, error) {
+	base, err := peerBase(dest)
+	if err != nil {
+		return nil, err
+	}
+	streams := transport.Clone()
+	streams.ResponseHeaderTimeout = 15 * time.Second
+	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &PeerClient{
+		name: dest.Name, base: base, board: dest.BoardID(), token: token,
+		client:          http.Client{Transport: streams, CheckRedirect: noRedirect},
+		operationClient: http.Client{Transport: transport, CheckRedirect: noRedirect},
+	}, nil
+}
+
+// ProbeServer checks that the configured server accepts this client. The error
+// contains the cause but not the token.
+func ProbeServer(ctx context.Context, dest config.RemoteServer) error {
+	token, err := config.ReadPeerToken(dest.TokenFile)
+	if err != nil {
+		return fmt.Errorf("token_file: %w", err)
+	}
+	transport := newPeerTransport()
+	defer transport.CloseIdleConnections()
+	peer, err := newPeerClient(dest, token, transport)
+	if err != nil {
+		return err
+	}
+	defer peer.client.CloseIdleConnections()
+	resp, err := peer.get(ctx, "config")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s returned HTTP %d", peer.host(), resp.StatusCode)
+	}
+	return nil
 }
 
 func peerBase(dest config.RemoteServer) (string, error) {
@@ -135,14 +174,20 @@ func (s *Server) peerTransport(next http.Handler) http.Handler {
 	s.registerPeerOperations(mux, true)
 	s.registerPeerPluginRoutes(mux, true)
 	mux.HandleFunc("GET "+peerPrefix+"cards", s.handlePeerCards)
+	mux.HandleFunc("GET "+peerPrefix+"cards/stream", s.handlePeerCardStream)
 	mux.HandleFunc("GET "+peerPrefix+"events", s.handlePeerEvents)
+	routes := gzipMiddleware(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.URL.Path, "/api/peer/") {
 			next.ServeHTTP(w, r)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		if s.boardID == "" || !strings.HasPrefix(r.URL.Path, peerPrefix) {
+		if s.boardID == "" {
+			writeJSONError(w, http.StatusNotFound, peerAccessDisabled)
+			return
+		}
+		if !strings.HasPrefix(r.URL.Path, peerPrefix) {
 			http.NotFound(w, r)
 			return
 		}
@@ -154,7 +199,7 @@ func (s *Server) peerTransport(next http.Handler) http.Handler {
 			}
 		}
 		if identity.Name == "" || !bearer || len(r.Header.Values("Authorization")) != 1 {
-			writeJSONError(w, http.StatusUnauthorized, "invalid peer credential")
+			writeJSONError(w, http.StatusUnauthorized, peerCredentialRefused)
 			return
 		}
 		addr, err := netip.ParseAddrPort(r.RemoteAddr)
@@ -172,12 +217,12 @@ func (s *Server) peerTransport(next http.Handler) http.Handler {
 			return
 		}
 		if len(r.Header.Values(peerBoardHeader)) != 1 || r.Header.Get(peerBoardHeader) != s.boardID {
-			writeJSONError(w, http.StatusForbidden, "wrong board")
+			writeJSONError(w, http.StatusForbidden, peerBoardRefused)
 			return
 		}
 		w.Header().Set(peerBoardHeader, s.boardID)
 		ctx := context.WithValue(r.Context(), peerContextKey{}, identity)
-		mux.ServeHTTP(w, r.WithContext(ctx))
+		routes.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
@@ -200,17 +245,13 @@ func (p *PeerClient) do(req *http.Request) (*http.Response, error) {
 
 func (p *PeerClient) doWith(client *http.Client, req *http.Request) (*http.Response, error) {
 	p.authorize(req.Header)
-	resp, err := client.Do(req)
+	resp, sent, err := httpsend.Do(client, req)
 	if err != nil {
-		return nil, errors.New("server unavailable")
+		return nil, p.transportError(req.Context(), sent, err)
 	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden && resp.Header.Get(peerBoardHeader) == "" {
+	if err := p.replyError(resp); err != nil {
 		resp.Body.Close()
-		return nil, errPeerRefused
-	}
-	if len(resp.Header.Values(peerBoardHeader)) != 1 || resp.Header.Get(peerBoardHeader) != p.board || resp.StatusCode >= 300 && resp.StatusCode < 400 && resp.StatusCode != http.StatusNotModified {
-		resp.Body.Close()
-		return nil, errors.New("unexpected server response")
+		return nil, err
 	}
 	return resp, nil
 }

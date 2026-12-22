@@ -556,7 +556,7 @@ export function kontoraBoard() {
         items += item(mv.endpoint, label, mv.status);
       });
       // Archive uses its own endpoint and isn't a status override.
-      if (canControl && !this.isSecondary(ticket) && ['done', 'cancelled'].includes(ticket.status)) items += item('archive', 'Archive…');
+      if (canControl && ['done', 'cancelled'].includes(ticket.status)) items += item('archive', 'Archive…');
       var dests = moves.filter(mv => mv.kind === 'move');
       if (dests.length) {
         items += '<div role="presentation" class="px-3 pt-2 pb-1 font-mono text-[10px] font-semibold uppercase tracking-[.1em] text-tx-log">Set status</div>';

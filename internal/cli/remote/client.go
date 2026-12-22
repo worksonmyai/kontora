@@ -8,6 +8,7 @@ package remote
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
@@ -16,16 +17,15 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptrace"
 	"net/url"
 	"os"
 	"sort"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/attachments"
+	"github.com/worksonmyai/kontora/internal/httpsend"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/store"
@@ -45,8 +45,13 @@ type Client struct {
 
 var (
 	unaryRequestTimeout = 10 * time.Second
+	// The daemon can take longer than a read to save a change or to run Git.
+	writeRequestTimeout = 30 * time.Second
 	sseReconnectDelay   = 2 * time.Second
 )
+
+// The daemon gives a branch or pull request lookup 30 seconds.
+const lookupRequestTimeout = 45 * time.Second
 
 // transportError wraps a failure that happened before the daemon answered. It
 // names the address it tried, because the bare dial error reads as a bug in the
@@ -60,6 +65,43 @@ func (e *transportError) Error() string {
 	return fmt.Sprintf("daemon not reachable at %s: %v", e.base, e.err)
 }
 func (e *transportError) Unwrap() error { return e.err }
+
+// outcomeUnknownError reports a write that may have reached the daemon.
+type outcomeUnknownError struct {
+	base  string
+	check string
+	err   error
+}
+
+func (e *outcomeUnknownError) Error() string {
+	return fmt.Sprintf("no reply from the daemon at %s. The change may have been saved. %s before you retry", e.base, e.check)
+}
+func (e *outcomeUnknownError) Unwrap() error { return e.err }
+
+// changesState excludes previews and lookups, which use POST only to send a body.
+func changesState(req *http.Request) bool {
+	switch req.Method {
+	case http.MethodGet, http.MethodHead:
+		return false
+	}
+	switch req.URL.Path {
+	case "/api/tickets/lookup", "/api/templates/preview", "/api/automations/preview", "/api/plugins/view":
+		return false
+	}
+	return true
+}
+
+func (c *Client) unknownOutcome(req *http.Request, err error) error {
+	check := "Check the current state"
+	path := strings.TrimPrefix(req.URL.Path, "/api/")
+	if rest, ok := strings.CutPrefix(path, "tickets/"); ok {
+		id, _, _ := strings.Cut(rest, "/")
+		check = "Check with kontora view " + id
+	} else if path == "tickets" || path == "templates/create" {
+		check = "Check the board"
+	}
+	return &outcomeUnknownError{base: c.base, check: check, err: err}
+}
 
 type httpError struct {
 	status  int
@@ -194,7 +236,8 @@ func NewAssistant(base, token string) (*Client, error) {
 // seconds even when the daemon is healthy.
 func newTransport() *http.Transport {
 	t := http.DefaultTransport.(*http.Transport).Clone()
-	t.ResponseHeaderTimeout = 10 * time.Second
+	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	t.ResponseHeaderTimeout = lookupRequestTimeout
 	return t
 }
 
@@ -230,7 +273,15 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body io.Re
 // doJSON performs a request with an optional JSON body and decodes a JSON
 // response into out (when non-nil). Responses with status >= 400 become errors.
 func (c *Client) doJSON(method, path string, reqBody, out any) error {
-	ctx, cancel := context.WithTimeout(context.Background(), unaryRequestTimeout)
+	limit := unaryRequestTimeout
+	if method != http.MethodGet {
+		limit = writeRequestTimeout
+	}
+	return c.doJSONWithin(limit, method, path, reqBody, out)
+}
+
+func (c *Client) doJSONWithin(limit time.Duration, method, path string, reqBody, out any) error {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	return c.doJSONContext(ctx, method, path, reqBody, out)
 }
@@ -255,18 +306,46 @@ func (c *Client) doJSONRequest(ctx context.Context, method, path string, rdr io.
 	if rdr != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := c.hc.Do(req)
+	resp, err := c.send(req)
 	if err != nil {
-		return &transportError{base: c.base, err: err}
+		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode >= 400 || (c.localOnly && resp.StatusCode >= 300) {
-		return decodeError(resp)
+	if out == nil {
+		return nil
 	}
-	if out != nil {
-		return json.NewDecoder(resp.Body).Decode(out)
+	return c.decodeReply(req, resp, out)
+}
+
+// send returns only successful responses. The caller closes their bodies.
+func (c *Client) send(req *http.Request) (*http.Response, error) {
+	resp, sent, err := httpsend.Do(c.hc, req)
+	if err != nil {
+		// A response with an error is a redirect the client refused to follow.
+		if sent && resp == nil && changesState(req) {
+			return nil, c.unknownOutcome(req, err)
+		}
+		return nil, &transportError{base: c.base, err: err}
 	}
-	return nil
+	if resp.StatusCode < 400 && (!c.localOnly || resp.StatusCode < 300) {
+		return resp, nil
+	}
+	defer resp.Body.Close()
+	status, _ := readHTTPError(resp)
+	// The daemon answers in JSON, so a proxy wrote this reply.
+	proxied := !status.jsonBody && (status.status == http.StatusBadGateway || status.status == http.StatusGatewayTimeout)
+	if proxied && changesState(req) {
+		return nil, c.unknownOutcome(req, status)
+	}
+	return nil, status
+}
+
+func (c *Client) decodeReply(req *http.Request, resp *http.Response, out any) error {
+	err := json.NewDecoder(resp.Body).Decode(out)
+	if err != nil && changesState(req) {
+		return c.unknownOutcome(req, err)
+	}
+	return err
 }
 
 func decodeError(resp *http.Response) error {
@@ -296,24 +375,13 @@ func (c *Client) ListPlugins() ([]registry.Status, error) {
 func (c *Client) ReloadPlugin(name string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), unaryRequestTimeout)
 	defer cancel()
-	var gotConn atomic.Bool
-	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-		GotConn: func(httptrace.GotConnInfo) { gotConn.Store(true) },
-	})
 	req, err := c.newRequest(ctx, http.MethodPost, "/api/plugins/"+url.PathEscape(name)+"/reload", nil)
 	if err != nil {
 		return fmt.Errorf("building plugin reload request: %w", err)
 	}
-	resp, err := c.hc.Do(req)
+	resp, sent, err := httpsend.Do(c.hc, req)
 	if err != nil {
-		transport := c.hc.Transport
-		if transport == nil {
-			transport = http.DefaultTransport
-		}
-		// With the standard transport, not having a connection on any attempt
-		// rules out dispatch. Once assigned, even a failed write or a later
-		// redirect's dial failure cannot prove the daemon did not start work.
-		if _, ok := transport.(*http.Transport); ok && !gotConn.Load() {
+		if !sent {
 			if op, ok := errors.AsType[*net.OpError](err); ok && op.Op == "dial" {
 				return &transportError{base: c.base, err: err}
 			}
@@ -488,7 +556,12 @@ func (c *Client) stats(rng, project, pipeline string, out any) error {
 // Changes returns the commits and per-file line counts on a ticket's branch.
 func (c *Client) Changes(id string) (web.ChangesInfo, error) {
 	var info web.ChangesInfo
-	if err := c.doTicketJSON(http.MethodGet, id, "/changes", nil, &info); err != nil {
+	segment, err := escapeTicketID(id)
+	if err != nil {
+		return web.ChangesInfo{}, err
+	}
+	// The daemon runs Git for the comparison.
+	if err := c.doJSONWithin(writeRequestTimeout, http.MethodGet, "/api/tickets/"+segment+"/changes", nil, &info); err != nil {
 		return web.ChangesInfo{}, err
 	}
 	return info, nil
@@ -566,7 +639,7 @@ var ErrTemplatesUnsupported = errors.New("the daemon does not support template p
 // IsCreationUncertain reports an error after which the daemon may have
 // created the ticket. Callers must check the board instead of retrying.
 func IsCreationUncertain(err error) bool {
-	_, ok := errors.AsType[*transportError](err)
+	_, ok := errors.AsType[*outcomeUnknownError](err)
 	return ok
 }
 
@@ -616,16 +689,14 @@ func (c *Client) StageAttachment(path string, meta attachments.Meta) (attachment
 	}
 	req.ContentLength = meta.Size
 	req.Header.Set("Content-Type", "application/octet-stream")
-	resp, err := c.hc.Do(req)
+	resp, err := c.send(req)
 	if err != nil {
-		return attachments.Staged{}, &transportError{base: c.base, err: err}
+		return attachments.Staged{}, templateError(err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode >= 400 || (c.localOnly && resp.StatusCode >= 300) {
-		return attachments.Staged{}, templateError(decodeError(resp))
-	}
 	var staged attachments.Staged
-	return staged, json.NewDecoder(resp.Body).Decode(&staged)
+	err = c.decodeReply(req, resp, &staged)
+	return staged, err
 }
 
 // LookupPullRequest asks the daemon to find and check a pull request.
@@ -637,7 +708,7 @@ func (c *Client) LookupPullRequest(q web.PRLookupQuery) (web.PRLookupResult, err
 		}
 	}
 	var result web.PRLookupResult
-	err := c.doJSON(http.MethodGet, "/api/pr-lookup?"+values.Encode(), nil, &result)
+	err := c.doJSONWithin(lookupRequestTimeout, http.MethodGet, "/api/pr-lookup?"+values.Encode(), nil, &result)
 	return result, err
 }
 
@@ -648,7 +719,7 @@ func (c *Client) LookupBranch(project, branch, base string) (web.BranchLookupRes
 		q.Set("base", base)
 	}
 	var result web.BranchLookupResult
-	err := c.doJSON(http.MethodGet, "/api/branch-lookup?"+q.Encode(), nil, &result)
+	err := c.doJSONWithin(lookupRequestTimeout, http.MethodGet, "/api/branch-lookup?"+q.Encode(), nil, &result)
 	return result, err
 }
 
@@ -712,22 +783,18 @@ func (c *Client) DeleteTicket(id string) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), unaryRequestTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), writeRequestTimeout)
 	defer cancel()
 	req, err := c.newRequest(ctx, http.MethodDelete, "/api/tickets/"+segment, nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("X-Kontora-Confirm", "delete-ticket-file")
-	resp, err := c.hc.Do(req)
+	resp, err := c.send(req)
 	if err != nil {
-		return &transportError{base: c.base, err: err}
+		return err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		return decodeError(resp)
-	}
-	return nil
+	return resp.Body.Close()
 }
 
 // Init initializes a foreign ticket for daemon processing.
@@ -905,16 +972,29 @@ func (c *Client) relation(id, verb string, related []string) error {
 	return c.doTicketJSON(http.MethodPost, id, "/"+verb, web.RelationRequest{Related: related}, nil)
 }
 
-// ResolveID expands a ticket ID prefix to a full ID by listing tickets and
-// matching client-side, mirroring DiskRepo.Resolve: an exact match wins, a
-// single prefix match is taken, and several matches are an error.
+// ResolveID expands a ticket ID prefix to a full ID, mirroring DiskRepo.Resolve:
+// an exact match wins, a single prefix match is taken, and several matches are
+// an error. It downloads the ticket list only for a prefix, or if the daemon
+// cannot read the exact ticket. The list keeps the last good copy of a ticket
+// whose file is malformed.
 func (c *Client) ResolveID(input string) (string, error) {
 	if !ticket.IsSafeID(input) {
 		return "", fmt.Errorf("invalid ticket ID %q", input)
 	}
+	info, readErr := c.GetTicket(input)
+	// GET /api/tickets/archived returns a list, not a ticket.
+	if readErr == nil && info.ID == input {
+		return input, nil
+	}
+	if isHTTPStatus(readErr, http.StatusNotFound) {
+		readErr = nil
+	}
+	if _, answered := errors.AsType[*httpError](readErr); readErr != nil && !answered {
+		return "", readErr
+	}
 	tickets, _, err := c.ListAllTickets()
 	if err != nil {
-		return "", err
+		return "", cmp.Or(readErr, err)
 	}
 	sort.Slice(tickets, func(i, j int) bool { return tickets[i].ID < tickets[j].ID })
 
@@ -927,12 +1007,8 @@ func (c *Client) ResolveID(input string) (string, error) {
 			prefixMatches = append(prefixMatches, t.ID)
 		}
 	}
-	// A ticket the board hides (archived) is still addressable by its exact ID,
-	// so ask for it directly before deciding the prefix set is all there is.
-	if _, err := c.GetTicket(input); err == nil {
-		return input, nil
-	} else if !isHTTPStatus(err, http.StatusNotFound) {
-		return "", err
+	if readErr != nil {
+		return "", readErr
 	}
 	return store.PickPrefixMatch(input, prefixMatches)
 }

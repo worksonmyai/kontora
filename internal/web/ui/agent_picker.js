@@ -206,6 +206,8 @@ export function kontoraAgentPicker() {
         if (!host || e.target.closest?.('[data-agent-picker-panel]')) return;
         const formScrollport = host === 'create' ? '#new-view .nt-layer'
           : host === 'automations' ? '#automations-view .automations-editor-layout' : null;
+        // A field can scroll its text back into place on blur without moving the trigger.
+        if (formScrollport && e.target.matches?.('input, textarea') && e.target.closest(formScrollport)) return;
         if (formScrollport && e.target.matches?.(formScrollport)) {
           // Focusing the trigger can scroll the form just before the picker opens.
           const trigger = document.getElementById(self.agentPickerTriggerID(host));

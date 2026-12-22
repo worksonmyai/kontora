@@ -69,13 +69,17 @@ export function archiveChunks(rows) {
 
 export function archiveChunk(el) {
   const root = el.closest('.archive-table-scroll, .mobile-management-page');
-  // Alpine updates the spacer and the rows separately. WebKit clamps scrollTop
-  // if it lays out an empty chunk during either transition.
-  const keepHeight = height => {
-    el.style.minHeight = height;
-    Alpine.nextTick(() => { el.style.minHeight = ''; });
+  // WebKit can move a bottom-aligned list up by one chunk during a spacer
+  // swap even though the final scroll height is unchanged.
+  const keepBottom = () => {
+    if (!root) return;
+    const bottom = root.scrollHeight - root.clientHeight;
+    if (bottom <= 0 || Math.abs(root.scrollTop - bottom) > 1) return;
+    Alpine.nextTick(() => {
+      if (root.isConnected && root.scrollHeight - root.clientHeight === bottom) root.scrollTop = bottom;
+    });
   };
-  return activityPage(root, () => keepHeight(el.style.height), height => keepHeight(`${height}px`));
+  return activityPage(root, keepBottom, keepBottom);
 }
 
 export function archiveAnchor(app) {

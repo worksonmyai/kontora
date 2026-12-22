@@ -1,52 +1,297 @@
 <!doctype html>
 <html lang="en">
+<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Durable dispatch · Release walkthrough</title>
+<title>Nightjar 4.2 · Camera firmware rollout</title>
 <style>
-:root{color-scheme:light dark}
-*{box-sizing:border-box;min-width:0}
-body{--bg:var(--paper,light-dark(#f7f6f1,#1b1e20));--fg:var(--ink,light-dark(#192e36,#edf7f8));--hi:var(--accent,light-dark(#006a71,#75ded9));--line:var(--rule,light-dark(#bfccc9,#415658));--card:var(--panel,light-dark(#fffefa,#222e30));--dim:var(--muted,light-dark(#596761,#bfd0ce));--warn:light-dark(#a33b18,#ffa879);margin:0;color:var(--fg);background:var(--bg);font:16px/1.5 system-ui;overflow-wrap:anywhere}
-main{max-width:1120px;padding:20px clamp(16px,4vw,48px) 36px;margin:auto}
-header,.row,nav{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
-header,small,code{font:600 13px/1.5 ui-monospace,monospace}
-header{border-bottom:1px solid var(--line);padding-bottom:12px;color:var(--hi)}
-h1,p,h2,h3,figure{margin:0}h1{font-size:clamp(34px,5vw,62px);letter-spacing:-.05em;line-height:1.04;margin:26px 0 12px}
-p{color:var(--dim)}button{border:1px solid var(--line);border-radius:8px;min-height:44px;background:var(--card);color:inherit;font:600 14px system-ui;cursor:pointer;padding:9px 14px}
-button:disabled{opacity:.5;cursor:default}button:enabled:hover{border-color:var(--hi)}button:focus-visible{outline:3px solid var(--hi);outline-offset:3px}
-ol{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding:0;list-style:none;margin:24px 0}li{border-top:5px solid var(--line);padding-top:8px;color:var(--dim);font-size:14px}li[aria-current=step]{border-color:var(--hi);color:var(--hi);font-weight:750}li.done{border-color:var(--fg)}
-.grid{display:grid;grid-template-columns:1fr 1.3fr;gap:clamp(22px,4vw,50px);align-items:center}
-figure{padding:20px clamp(16px,3vw,32px);border:1px solid var(--line);border-radius:12px;background:var(--card)}
-#traffic{display:grid;grid-template-columns:repeat(10,1fr);gap:6px;max-width:290px;margin:18px auto}
-#traffic span{aspect-ratio:1;border:1px solid var(--dim);border-radius:50%}#traffic .new{background:var(--hi);border-color:var(--hi);border-radius:3px}
-#share{font-size:24px;letter-spacing:-.035em;color:var(--hi)}figcaption{font-size:14px;color:var(--dim)}
-h2{font-size:clamp(30px,4vw,52px);letter-spacing:-.045em;line-height:1.1;margin:8px 0 12px}h3{font-size:18px;margin-bottom:4px}code{color:var(--hi)}
-.gate{border-left:4px solid var(--hi);padding:12px 16px;margin:22px 0;background:var(--card)}.blocked{border-color:var(--warn)}.blocked h3{color:var(--warn)}
-nav{justify-content:flex-start}#next{background:var(--fg);color:var(--bg)}#rollback{color:var(--warn)}[hidden]{display:none!important}
-@media(max-width:740px){.grid{grid-template-columns:1fr;gap:16px}ol{grid-template-columns:1fr 1fr;margin:18px 0}li{padding-top:4px}#traffic{max-width:180px;gap:4px;margin:10px auto}figure{padding:12px 16px}.gate{margin:14px 0}nav button{flex:auto}}
-@media(prefers-reduced-motion:no-preference){#traffic span{transition:background-color .22s,border-radius .22s}}
+:root { color-scheme:light dark }
+* { box-sizing:border-box; min-width:0 }
+body {
+  --page:var(--paper,light-dark(#f5f6ff,#101222));
+  --text:var(--ink,light-dark(#151840,#f1f3ff));
+  --sub:var(--muted,light-dark(#535a74,#b6bdd9));
+  --choice:var(--accent,light-dark(#523dba,#b7b2ff));
+  --edge:var(--rule,light-dark(#c1c6de,#494d68));
+  --warning:light-dark(#a32915,#ffac92);
+  --code:var(--mono,ui-monospace,monospace);
+  background:var(--page); color:var(--text); margin:0;
+  font:1rem/1.5 system-ui,sans-serif; font-variant-numeric:tabular-nums; overflow-wrap:anywhere;
+}
+[hidden] { display:none !important }
+p { margin:0 }
+button {
+  background:transparent; color:inherit; border:1px solid var(--edge); border-radius:.4rem;
+  font:600 .94rem/1.3 var(--control,system-ui,sans-serif); overflow-wrap:anywhere;
+  padding:.65rem 1rem; min-height:2.75rem; cursor:pointer;
+}
+button:disabled { cursor:default; opacity:.6 }
+button:enabled:hover { border-color:currentColor }
+button:focus-visible { outline:3px solid var(--choice); outline-offset:3px }
+.mast, .field, .console, .decision { max-width:76rem; margin-inline:auto; padding-inline:clamp(1rem,4vw,3rem) }
+.mast { display:flex; align-items:center; gap:1rem; padding-block:1rem }
+.mast svg { flex:none; width:2.5rem; color:var(--choice) }
+.mast h1 {
+  margin:0; font:600 clamp(1.35rem,2.1vw,1.8rem)/1.1 var(--display,system-ui,sans-serif);
+  letter-spacing:-.04em; text-transform:none; text-shadow:none;
+}
+.mast p { color:var(--sub); font-size:.95rem }
+#theme { margin-left:auto; font-size:.86rem; padding:.45rem .7rem }
+.sky {
+  --live:#6ef5d0; --fault:#ff9475; --old:#c2c9f3; --white:#f5f7ff;
+  color:var(--white); background:radial-gradient(ellipse at 50% 40%,#202e69 0%,#101934 44%,#080d20 85%);
+}
+.field {
+  display:grid; grid-template-columns:1fr min(52%,28rem) 1fr; grid-template-rows:1fr 1fr;
+  align-items:center; padding-top:.35rem;
+}
+.globe { grid-column:2; grid-row:1/3; justify-self:center; display:block; width:100%; height:auto; stroke-linejoin:round; stroke-linecap:round }
+.globe :is(path,rect) { shape-rendering:geometricPrecision }
+.meridians { fill:none; stroke:#abcaff; stroke-width:.9; opacity:.27 }
+.station { padding-inline:clamp(.5rem,1.8vw,1.6rem) }
+.west { text-align:right; grid-column:1 }
+.east { grid-column:3 }
+.north { grid-row:1 }
+.south { grid-row:2 }
+.station h2 { font-size:clamp(1.12rem,2vw,1.6rem); font-weight:550; letter-spacing:-.02em; margin:0 0 .3rem }
+.station p { color:var(--old); font-size:.95rem }
+.version, .loss { color:currentColor; font:600 .9rem/1.65 var(--code) }
+.version { display:inline-flex; align-items:center; gap:.45rem }
+.version::before { content:""; width:.65rem; height:.65rem; border:2px solid currentColor }
+.station.online :is(.version,.loss), .beacon.online { color:var(--live) }
+.online .version::before { background:currentColor; border-radius:50% }
+.station.failed :is(.version,.loss), .beacon.failed { color:var(--fault) }
+.failed .version::before { border-radius:0; transform:rotate(45deg); background:transparent }
+.beacon { color:var(--old) }
+.leader { fill:none; stroke:currentColor; stroke-width:1.75; filter:drop-shadow(0 1px 2px #050c21) }
+.phoneLine { display:none }
+#cameras { stroke:#545e89; stroke-width:6; fill:none; stroke-linecap:butt }
+#cameras .online { stroke:var(--live) }
+#cameras .failed { stroke:var(--fault) }
+.console {
+  display:grid; grid-template-columns:1fr 2fr; align-items:center; gap:1rem;
+  background:linear-gradient(#98a3dd40,#98a3dd40) top center/100% 1px no-repeat;
+  padding-block:.8rem 1rem;
+}
+#share { color:var(--old); line-height:1.3 }
+#share strong { color:var(--white); font-size:1.45rem; letter-spacing:-.03em }
+.steps { display:grid; grid-template-columns:repeat(4,1fr) }
+.steps button {
+  color:var(--old); position:relative; border:none; border-radius:0; background:none; box-shadow:none;
+  padding:1.55rem .1rem .1rem; font-size:.93rem; align-self:stretch;
+}
+.steps button::before, .steps button::after { content:""; position:absolute; background:#56638c }
+.steps button::before { height:2px; left:0; right:0; top:10px }
+.steps button:first-child::before { left:50% }
+.steps button:last-child::before { right:50% }
+.steps button::after {
+  width:10px; height:10px; top:6px; left:calc(50% - 5px); border-radius:50%;
+  box-shadow:0 0 0 4px #0f1734;
+}
+.steps .past::before, .steps .past::after { background:var(--live) }
+.steps button[aria-current=step]::before { background:linear-gradient(to right,var(--live) 50%,#56638c 50%) }
+.steps button[aria-current=step]:first-child::before { background:#56638c }
+.steps button[aria-current=step]:last-child::before { background:var(--live) }
+.steps button[aria-current=step] { color:var(--live); opacity:1 }
+.steps button[aria-current=step]::after { background:currentColor; box-shadow:0 0 0 3px #0f1734, 0 0 0 5px currentColor }
+.blocked .steps button[aria-current=step] { color:var(--fault) }
+.steps button:enabled:hover { color:var(--white); text-decoration:underline; text-underline-offset:.25rem }
+.steps button:focus-visible { outline-color:var(--white) }
+.decision { display:flex; gap:1rem 2rem; flex-wrap:wrap; align-items:center; padding-block:1.35rem 2rem }
+.readout { flex:1 1 24rem }
+.summary { display:flex; flex-wrap:wrap; gap:.35rem 1.2rem; align-items:baseline; margin-bottom:.35rem }
+#stage { margin:0; letter-spacing:-.03em; font-size:1.45rem; color:var(--choice) }
+#health { font:500 .9rem/1.5 var(--code); color:var(--sub) }
+.blocked :is(#stage,#health) { color:var(--warning) }
+#check { max-width:66ch }
+.commands { display:flex; flex-wrap:wrap; gap:.75rem }
+.commands button { flex:auto }
+#next, #rollback { background:var(--choice); color:var(--page); border-color:transparent }
+#rollback { background:var(--warning) }
+.commands button:enabled:hover { text-decoration:underline; text-underline-offset:.18em }
+@media (prefers-reduced-motion:no-preference) {
+  #cameras use { transition:stroke .18s ease-out var(--delay) }
+  .beacon { transition:color .25s ease-out }
+}
+@media (max-width:49rem) {
+  .field { grid-template-columns:1fr minmax(0,51%) 1fr; padding-inline:.45rem }
+  .console { grid-template-columns:auto 1fr }
+  #share { font-size:.92rem }
+  .station p { font-size:.875rem }
+  .decision { padding-top:1rem }
+}
+@media (max-width:41rem) {
+  .mast { gap:.6rem; padding-block:.75rem }
+  .mast svg { width:1.85rem }
+  .mast p { font-size:.84rem; margin-top:.15rem }
+  #theme { padding-inline:.5rem }
+  .field { grid-template-columns:1fr 1fr; grid-template-rows:auto auto auto; padding:1rem .25rem .75rem; max-width:25rem }
+  .globe { grid-row:2; grid-column:1/-1; max-width:22rem }
+  .phoneLine { display:inline }
+  .wideLine { display:none }
+  .east { grid-column:2 }
+  .south { grid-row:3 }
+  .station { text-align:center; padding-inline:.2rem }
+  .station h2 { display:inline; margin-right:.25rem; font-size:1rem }
+  .loss, .station p { display:inline; font-size:.8rem }
+  .loss::before { content:" · " }
+  .version { font-size:.78rem; gap:.3rem }
+  .version::before { width:.5rem; height:.5rem }
+  .console { display:flex; flex-direction:column; gap:.5rem; padding:.6rem .5rem .85rem }
+  #share strong { font-size:1.1rem }
+  .steps, .commands { width:100% }
+  .steps button { font-size:.85rem }
+  .commands button { padding-inline:.75rem }
+}
+@media (max-width:22rem) {
+  .mast svg { display:none }
+  .loss { display:block }
+  .loss::before { content:none }
+}
 </style>
+</head>
+<body>
+<header class="mast">
+  <svg aria-hidden="true" viewBox="0 0 44 44" fill="currentColor">
+    <path id="blade" d="M4 13 14 3H28L20 16Z"/>
+    <use href="#blade" transform="rotate(60 22 22)"/><use href="#blade" transform="rotate(120 22 22)"/>
+    <use href="#blade" transform="rotate(180 22 22)"/><use href="#blade" transform="rotate(240 22 22)"/>
+    <use href="#blade" transform="rotate(300 22 22)"/>
+  </svg>
+  <div><h1>Nightjar 4.2</h1><p>Meteor camera firmware · rollout fixture</p></div>
+  <button id="theme">Dark theme</button>
+</header>
 <main>
-<header>RELEASE DRILL · FIXTURE<button id="theme">Theme</button></header>
-<h1>Roll out the job key.</h1>
-<p>Shift dispatch traffic one cohort at a time. Rehearse a duplicate at the canary gate before changing all writers. This drill never deploys code.</p>
-<ol aria-label="Release stages"><li>01 · Prepare</li><li>02 · Canary</li><li>03 · Expand</li><li>04 · Complete</li></ol>
-<div class="grid">
-<figure>
-<div class="row"><small>KEYED TRAFFIC</small><b id="share"></b></div>
-<div id="traffic" aria-hidden="true"></div>
-<figcaption class="row"><span id="keyed"></span><span id="legacy"></span></figcaption>
-</figure>
-<section>
-<div aria-live="polite">
-<code id="index"></code><h2 id="stage"></h2><p id="action"></p>
-<div class="gate" id="gate"><h3 id="health"></h3><p id="check"></p></div>
-</div>
-<nav aria-label="Simulated release controls">
-<button id="next">Next stage →</button><button id="incident" hidden>Simulate duplicate</button><button id="rollback" hidden>Roll back</button><button id="reset">Restart drill</button>
-</nav>
-</section>
-</div>
+  <section class="sky" aria-label="Deployment by station">
+    <div class="field">
+      <svg class="globe" viewBox="0 0 480 438" role="img" aria-labelledby="mapTitle">
+        <title id="mapTitle"></title>
+        <defs>
+          <radialGradient id="ocean" cx=".29" cy=".24" r=".77">
+            <stop stop-color="#3457aa"/><stop offset=".5" stop-color="#193674"/>
+            <stop offset="1" stop-color="#0a1435"/>
+          </radialGradient>
+          <linearGradient id="land" x1=".2" y1=".1" x2=".84" y2=".88">
+            <stop stop-color="#94aef3"/><stop offset=".47" stop-color="#5e76ba"/>
+            <stop offset="1" stop-color="#3f518b"/>
+          </linearGradient>
+          <radialGradient id="horizon">
+            <stop offset=".77" stop-color="#07103c" stop-opacity="0"/>
+            <stop offset=".94" stop-color="#0b1546" stop-opacity=".32"/>
+            <stop offset=".992" stop-color="#8eaeff" stop-opacity=".66"/>
+            <stop offset="1" stop-color="#dcf6ff"/>
+          </radialGradient>
+          <radialGradient id="air">
+            <stop offset=".82" stop-color="#408fff" stop-opacity=".7"/>
+            <stop offset="1" stop-color="#5a9cff" stop-opacity="0"/>
+          </radialGradient>
+          <radialGradient id="lit">
+            <stop stop-color="#c6ffe7"/><stop offset=".29" stop-color="#32ffd1" stop-opacity=".65"/>
+            <stop offset="1" stop-color="#20ffc8" stop-opacity="0"/>
+          </radialGradient>
+          <pattern id="mesh" width="4" height="4" patternUnits="userSpaceOnUse">
+            <circle cx="1" cy="1" r=".85" fill="#dbe9ff" opacity=".55"/>
+          </pattern>
+          <clipPath id="rim"><circle cx="240" cy="219" r="188"/></clipPath>
+          <!-- Atlantic view, centered at 40° west and 6° north. -->
+          <g id="shores">
+            <path d="M54 86 136 32 190 28 179 41 185 45 172 49 181 54 175 60 163 61 158 70 157 80 165 78 171 87 173 76 181 71 185 61 191 64 193 73 199 67 204 76 201 78 207 85 194 83 178 91 188 89 190 95 179 96 171 101 163 102 161 108 156 111 152 119 146 117 150 124 144 128 135 137 132 151 128 154 126 141 117 139 115 142 112 135 106 136 98 144 94 160 97 166 102 166 104 162 113 164 111 177 119 181 112 191 116 201 122 205 125 202 128 208 121 213 118 209 110 206 106 195 97 186 94 179 87 178 81 173 79 162 83 159 84 150 80 143 83 130 78 145 77 154 73 151 77 134 86 117 89 104 82 106Z"/>
+            <path d="M117 162 124 160 135 164 141 172 133 170 128 165ZM144 170 154 169 161 175 149 175ZM191 98 196 91 199 97 190 102ZM203 89 210 86 215 96 208 98 209 94 201 94Z"/>
+            <path d="M186 39 204 35 196 43 198 47 188 49 180 43ZM186 52 201 49 205 53 214 55 206 60 200 59 198 54ZM211 40 226 32 248 35 255 40 254 44 262 46 258 50 252 51 252 57 245 59 239 68 234 64 228 65 223 57 218 55 224 50 230 43Z"/>
+            <path d="M123 208 130 202 136 198 143 195 144 202 151 200 160 204 168 203 174 209 182 212 190 220 202 223 207 232 202 237 211 235 220 244 230 243 239 249 253 254 257 264 252 275 244 284 241 300 236 303 232 310 219 313 213 318 215 323 207 334 195 343 191 340 194 347 184 353 181 359 185 361 182 366 184 375 193 382 182 380 175 376 174 370 169 370 165 365 168 361 164 358 163 350 158 335 157 324 153 319 153 310 150 299 140 294 131 284 122 266 117 255 121 244 116 239 122 231 127 218Z"/>
+            <path d="M264 55 268 53 277 56 273 60 264 59ZM294 70 297 66 302 72 303 76 315 80 316 85 306 85 307 81 299 79ZM293 79 300 76 302 82 294 84Z"/>
+            <path d="M292 50 299 45 312 51 304 42 345 25 454 125 436 177 419 185 409 156 395 140 390 121 380 115 373 114 375 107 365 104 370 114 364 110 353 96 353 102 363 112 358 116 352 105 345 100 337 103 330 115 321 122 313 121 310 104 324 101 314 91 320 88 322 79 327 76 322 69 319 73 312 64 310 61 308 71 304 67 303 59 298 55Z"/>
+            <path d="M349 90 359 87 363 90 367 89 373 95 369 98 357 95Z"/>
+            <path d="M326 125 333 124 346 118 358 119 357 125 369 128 376 132 380 125 390 128 395 125 396 138 406 157 415 179 425 183 431 191 425 211 425 228 423 237 423 258 419 269 413 276 413 284 408 292 405 300 399 303 398 314 387 326 377 332 372 334 376 313 373 305 378 294 382 282 388 275 387 262 382 249 384 242 379 235 383 225 379 217 372 220 365 214 350 221 337 222 329 214 322 212 318 201 311 193 313 181 310 173 313 159 317 156 315 149 322 142 320 137Z"/>
+            <path d="M150 399 186 394 201 397 208 391 216 395 210 402 234 404 245 402 260 404 277 398 285 399 308 389 315 420 150 429Z"/>
+          </g>
+          <rect id="standby" x="-6" y="-6" width="12" height="12" fill="#151f48" stroke="#e9eeff" stroke-width="2.5"/>
+          <g id="light">
+            <circle r="43" fill="url(#lit)"/>
+            <circle r="19" fill="none" stroke="currentColor" stroke-width="1.5"/>
+            <circle r="8" fill="currentColor" stroke="#09283a" stroke-width="3"/>
+            <circle r="3" fill="white"/>
+          </g>
+          <g id="error">
+            <circle r="26" fill="#db3100" opacity=".45"/>
+            <path d="M0 -18 18 0 0 18 -18 0Z" fill="#751c24" stroke="currentColor" stroke-width="3"/>
+            <path d="M-5 -5 5 5M-5 5 5 -5" stroke="white" stroke-width="3"/>
+          </g>
+          <path id="arc" d="M240 15A204 204 0 0 0 197.58 19.46"/>
+        </defs>
+        <circle cx="240" cy="219" r="219" fill="url(#air)"/>
+        <g clip-path="url(#rim)">
+          <circle cx="240" cy="219" r="188" fill="url(#ocean)"/>
+          <use href="#shores" fill="url(#land)" stroke="#c5dcff" stroke-width=".8"/>
+          <use href="#shores" fill="url(#mesh)"/>
+          <g class="meridians">
+            <path d="M240 30V408M46 218Q240 260 434 218M58 141Q240 176 422 141M99 77Q240 104 381 77M55 297Q240 335 425 297M93 361Q240 389 387 361"/>
+            <ellipse cx="240" cy="219" rx="80" ry="187"/><ellipse cx="240" cy="219" rx="144" ry="187"/>
+            <ellipse cx="240" cy="219" rx="181" ry="187"/>
+          </g>
+          <circle cx="240" cy="219" r="188" fill="url(#horizon)"/>
+        </g>
+        <g id="cameras"></g>
+        <g class="beacon" id="sonoraMark">
+          <path class="leader wideLine" d="M86 131 65 110H0"/>
+          <path class="leader phoneLine" d="M86 131 120 97V0"/>
+          <use href="#standby" transform="translate(86 131)"/>
+        </g>
+        <g class="beacon" id="palmaMark">
+          <path class="leader wideLine" d="M302 145 337 110H480"/>
+          <path class="leader phoneLine" d="M302 145 360 87V0"/>
+          <use href="#standby" transform="translate(302 145)"/>
+        </g>
+        <g class="beacon" id="atacamaMark">
+          <path class="leader wideLine" d="M154 311 137 328H0"/>
+          <path class="leader phoneLine" d="M154 311 120 345V438"/>
+          <use href="#standby" transform="translate(154 311)"/>
+        </g>
+        <g class="beacon" id="karooMark">
+          <path class="leader wideLine" d="M379 327H480"/>
+          <path class="leader phoneLine" d="M379 327 360 346V438"/>
+          <use href="#standby" transform="translate(379 327)"/>
+        </g>
+      </svg>
+      <div id="sonora" class="station north west">
+        <h2>Sonora</h2><span class="version"></span>
+        <div><p>4 cameras</p> <div class="loss"></div></div>
+      </div>
+      <div id="palma" class="station north east">
+        <h2>La Palma</h2><span class="version"></span>
+        <div><p>6 cameras</p> <div class="loss"></div></div>
+      </div>
+      <div id="atacama" class="station south west">
+        <h2>Atacama</h2><span class="version"></span>
+        <div><p>8 cameras</p> <div class="loss"></div></div>
+      </div>
+      <div id="karoo" class="station south east">
+        <h2>Karoo</h2><span class="version"></span>
+        <div><p>6 cameras</p> <div class="loss"></div></div>
+      </div>
+    </div>
+    <div class="console">
+      <p id="share" aria-live="polite"></p>
+      <nav class="steps" aria-label="Preview rollout stage">
+        <button id="baseline">Baseline</button>
+        <button id="pilot">Pilot</button>
+        <button id="expand">Expand</button>
+        <button id="fleet">Fleet</button>
+      </nav>
+    </div>
+  </section>
+  <section class="decision" aria-label="Rollout decision">
+    <div class="readout" aria-live="polite" aria-atomic="true">
+      <div class="summary"><h2 id="stage"></h2><span id="health"></span></div>
+      <p id="check"></p>
+    </div>
+    <div class="commands">
+      <button id="next">Next stage</button>
+      <button id="incident">Fill buffer</button>
+      <button id="rollback" hidden>Roll back</button>
+      <button id="reset" hidden>Restart drill</button>
+    </div>
+  </section>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -56,43 +301,97 @@ function theme(dark) {
 }
 theme(matchMedia('(prefers-color-scheme: dark)').matches);
 $('theme').onclick = () => theme(document.documentElement.dataset.theme !== 'dark');
-const stages = [
-  {name:'Prepare', share:0, action:'Install a unique index on non-null job keys. Existing writers still send unkeyed requests.', check:'Index ready. Legacy writes and receipt reads still pass.'},
-  {name:'Canary', share:10, action:'Pin ten cohorts to the keyed writer. Replay J-417 twice after interrupting the receipt save.', check:'Both attempts resolve to Q-81. No duplicate execution in the canary.'},
-  {name:'Expand', share:50, action:'Move half the cohorts to keyed dispatch. Keep retries with their original writer during the handoff.', check:'No duplicate jobs in 5,000 replays. Receipt latency stays below the 100 ms p95 budget.'},
-  {name:'Complete', share:100, action:'Route all new jobs through the keyed writer. Drain in-flight legacy requests before retiring that path.', check:'All cohorts are keyed. J-417 still has one queue row and one receipt.'}
+
+// One arc per camera, counterclockwise from the top. Loss counts use a
+// sample of 1,000 frames per station for each firmware version.
+const stations = [
+  { id:'sonora', count:4, wave:1, old:2, current:5 },
+  { id:'atacama', count:8, wave:2, old:3, current:6 },
+  { id:'karoo', count:6, wave:3, old:2, current:7 },
+  { id:'palma', count:6, wave:3, old:1, current:4 }
 ];
-let step = 0, incident = false, rolledBack = false;
-for (let i=0; i<100; i++) $('traffic').append(document.createElement('span'));
+const stages = [
+  { id:'baseline', title:'Baseline ready', action:'Start with the four cameras in Sonora.' },
+  { id:'pilot', title:'Pilot passed', action:'Next, update eight cameras in Atacama.' },
+  { id:'expand', title:'Expansion passed', action:'Karoo and La Palma can now take 4.2.' },
+  { id:'fleet', title:'Rollout complete', action:'All four stations now run 4.2.' }
+];
+const total = stations.reduce((sum, site) => sum + site.count, 0);
+let step = 1, overflow = false, restored = false;
+for (const site of stations) {
+  site.name = $(site.id).querySelector('h2').textContent;
+  site.arcs = [];
+  for (let i = 0; i < site.count; i++) {
+    const arc = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+    const index = $('cameras').childElementCount;
+    arc.setAttribute('href', '#arc');
+    arc.setAttribute('transform', `rotate(${-15 * index - 1.5} 240 219)`);
+    arc.style.setProperty('--delay', `${i * 22}ms`);
+    $('cameras').append(arc);
+    site.arcs.push(arc);
+  }
+}
 function render() {
-  const stage = stages[step];
-  document.querySelectorAll('li').forEach((item,i) => {
-    item.setAttribute('aria-current', !rolledBack && i === step ? 'step' : 'false');
-    item.classList.toggle('done', i < step);
-  });
-  Array.from($('traffic').children).forEach((cell,i) => cell.classList.toggle('new',i < stage.share));
-  $('share').textContent = stage.share + '%';
-  $('keyed').textContent = `■ ${stage.share} keyed`;
-  $('legacy').textContent = `○ ${100 - stage.share} legacy`;
-  $('index').textContent = rolledBack ? 'Index retained' : `Stage 0${step+1} / 04`;
-  $('stage').textContent = rolledBack ? 'Rolled back' : stage.name;
-  $('action').textContent = rolledBack ? 'Stop new canary traffic and drain keyed retries. Keep the index and saved receipts so recovery can still resolve Q-81.' : stage.action;
-  $('gate').classList.toggle('blocked',incident);
-  $('health').textContent = incident ? 'Blocked · duplicate detected' : rolledBack ? 'Hold · investigate' : 'Gate passed';
-  $('check').textContent = incident ? 'J-417 also ran as Q-82. Stop expansion and roll back traffic.' : rolledBack ? 'Reconcile Q-82 and identify the unkeyed retry before attempting another rollout.' : stage.check;
-  $('next').disabled = incident;
-  $('next').hidden = rolledBack || step === stages.length-1;
-  $('incident').hidden = step !== 1 || incident;
-  $('rollback').hidden = !incident;
+  const activeStep = restored ? 0 : step;
+  const target = stations.find(site => site.wave === step);
+  let upgraded = 0, worst = 0, worstSite;
+  for (const site of stations) {
+    const online = site.wave <= activeStep;
+    const dropped = overflow && site === target ? 86 : online ? site.current : site.old;
+    const failed = dropped >= 10;
+    if (online) upgraded += site.count;
+    if (dropped > worst) { worst = dropped; worstSite = site.name }
+    const mark = $(site.id + 'Mark');
+    mark.querySelector('use').setAttribute('href', failed ? '#error' : online ? '#light' : '#standby');
+    for (const element of [$(site.id), mark, ...site.arcs]) {
+      element.classList.toggle('online', online && !failed);
+      element.classList.toggle('failed', failed);
+    }
+    $(site.id).querySelector('.version').textContent = online ? '4.2' : '4.1';
+    $(site.id).querySelector('.loss').textContent = `${dropped / 10}% loss`;
+  }
+  const blocked = worst >= 10;
+  const last = step === stages.length - 1;
+  document.querySelector('main').classList.toggle('blocked', blocked);
+  const count = document.createElement('strong');
+  count.textContent = `${upgraded} of ${total}`;
+  $('share').replaceChildren(count, ' cameras on 4.2');
+  $('mapTitle').textContent = `One segment per camera. ${$('share').textContent}. Peak frame loss: ${worst / 10}% at ${worstSite}.`;
+  for (const [i, stage] of stages.entries()) {
+    const button = $(stage.id);
+    button.setAttribute('aria-current', i === activeStep ? 'step' : 'false');
+    button.classList.toggle('past', i < activeStep);
+    button.disabled = blocked || restored;
+  }
+  $('health').textContent = `Peak loss ${worst / 10}% · stop at 1%`;
+  if (blocked) {
+    $('stage').textContent = 'Rollout blocked';
+    $('check').textContent = `${worstSite} dropped ${worst} of 1,000 frames when the 4.2 buffer filled. Roll back ${upgraded} cameras.`;
+  } else if (restored) {
+    $('stage').textContent = 'Rolled back to 4.1';
+    $('check').textContent = `${target.name} now drops ${target.old} of 1,000 frames. Keep 4.2 on hold until the buffer fix passes a new pilot.`;
+  } else {
+    $('stage').textContent = stages[step].title;
+    $('check').textContent = `${worstSite} dropped ${worst} of 1,000 frames. ${stages[step].action}`;
+  }
+  $('next').disabled = blocked;
+  $('next').hidden = last || restored;
+  $('incident').hidden = !step || blocked || restored;
+  $('rollback').hidden = !blocked;
+  $('reset').hidden = !restored && (!last || blocked);
+}
+for (const [i, stage] of stages.entries()) {
+  $(stage.id).onclick = () => { step = i; render() };
 }
 $('next').onclick = () => {
   step++;
   render();
-  if ($('next').hidden) $('reset').focus();
+  if ($('next').hidden) $('incident').focus();
 };
-$('incident').onclick = () => {incident = true; render(); $('rollback').focus()};
-$('rollback').onclick = () => {step = 0; incident = false; rolledBack = true; render(); $('reset').focus()};
-$('reset').onclick = () => {step = 0; incident = rolledBack = false; render(); $('next').focus()};
+$('incident').onclick = () => { overflow = true; render(); $('rollback').focus() };
+$('rollback').onclick = () => { overflow = false; restored = true; render(); $('reset').focus() };
+$('reset').onclick = () => { restored = false; step = 0; render(); $('next').focus() };
 render();
 </script>
+</body>
 </html>

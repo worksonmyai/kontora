@@ -709,21 +709,16 @@ async function newTicketPickerScene(page) {
 // directly here so the gallery sidebar doesn't reduce the tested viewport.
 const artifactScenes = {
   async 'feature-review'(page) {
-    await page.locator('#receipt').press('Enter');
-    const diagram = page.getByRole('img');
-    await expect(diagram).toHaveAccessibleName(/reuse Q-81.*save receipt/);
-    const boxes = () => diagram.locator('.box').evaluateAll(nodes => nodes.map(node => {
-      const { x, y, width, height } = node.getBoundingClientRect();
-      return [x + scrollX, y + scrollY, width, height];
-    }));
-    const positions = await boxes();
-    expect(positions).toHaveLength(4);
+    await page.locator('#sailboat').press('Enter');
+    const crop = page.locator('#preview');
+    await expect(crop).toHaveAccessibleName(/Sailboat in frame/);
+    await expect(crop).toHaveAttribute('viewBox', '800 0 400 500');
     await page.locator('#before').press('Space');
-    await expect(diagram).toHaveAccessibleName(/insert Q-82.*save receipt/);
-    await expect(page.locator('#receipt')).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.locator('#excerpt')).toContainText('newRequestID');
-    await expect(page.locator('#test')).toHaveText('TestRestartOrphansFirstRow');
-    expect(await boxes()).toEqual(positions);
+    await expect(crop).toHaveAccessibleName(/Sailboat missing/);
+    await expect(crop).toHaveAttribute('viewBox', '0 0 400 500');
+    await expect(page.locator('#sailboat')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('#test')).toHaveText('scalesCardFocus');
+    await expect(page.locator('#status')).toHaveText('Fail');
   },
   async 'recovery-replay'(page) {
     await expect(page.locator('#afterEvent')).toContainText('J-417 → reuse Q-81');
@@ -742,24 +737,29 @@ const artifactScenes = {
   },
   async 'plan-studio'(page) {
     for (const id of ['drawer', 'phone', 'error']) await page.locator(`#${id}`).press('Space');
-    await expect(page.locator('#sizeStep')).toContainText('TestPhoneReceiptSheet');
-    await expect(page.locator('#errorStep')).toContainText('TestRestartRepairsReceipt');
+    await expect(page.locator('#sizeStep')).toContainText('TestPhonePairSheet');
+    await expect(page.locator('#errorStep')).toContainText('TestReplaceSoldWindow');
     await page.locator('#repair').press('Enter');
     await expect(page.locator('#trace')).toBeFocused();
     await page.keyboard.press('Space');
     await expect(page.locator('#log')).toBeVisible();
-    await expect(page.locator('#log')).toContainText('Retry · Reuse Q-81');
+    await expect(page.locator('#log')).toContainText('Hold 7D + 7C');
   },
   async investigation(page) {
-    for (const id of ['worker', 'daemon']) await page.locator(`#${id}`).press('Space');
+    for (const id of ['probes', 'controller']) await page.locator(`#${id}`).press('Space');
     await expect(page.locator('#empty')).toBeVisible();
-    await expect(page.locator('#certainty')).toHaveText('NO EVIDENCE');
+    await expect(page.locator('#certainty')).toHaveText('No evidence');
     await expect(page.locator('#finding')).toHaveText('Cannot conclude.');
   },
   async 'api-migration'(page) {
     await page.locator('#v2').press('Enter');
     const header = page.locator('#headers');
-    await expect(header).toContainText('Idempotency-Key: J-417');
+    await expect(header).toHaveText('Range: bytes=16000-31999');
+    await expect(page.locator('#status')).toHaveText('206 Partial Content');
+    await page.locator('#pastEnd').press('Space');
+    await expect(page.locator('#status')).toContainText('416');
+    await page.locator('#restore').press('Enter');
+    await expect(page.locator('#received')).toHaveText('16 kB');
     await header.evaluate(el => { el.textContent += 'a'.repeat(256); });
     expect(await header.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   },

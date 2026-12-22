@@ -2,55 +2,200 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Durable dispatch · Test explorer</title>
+<title>Accent clipping · Raster tests</title>
 <style>
-:root{color-scheme:light dark}
-*{box-sizing:border-box;min-width:0}
-body{--bg:var(--paper,light-dark(#f5f7f5,#141a1b));--fg:var(--ink,light-dark(#1d282a,#f0f7f6));--hi:var(--accent,light-dark(#036951,#81e9c2));--line:var(--rule,light-dark(#cdd6d5,#374948));--card:var(--panel,light-dark(white,#202c2e));--dim:var(--muted,light-dark(#526364,#b8caca));--fail:light-dark(#a02e15,#ffac95);margin:0;color:var(--fg);background:var(--bg);font:16px/1.5 system-ui;overflow-wrap:anywhere}
-main{max-width:1180px;padding:20px clamp(16px,4vw,48px) 36px;margin:auto}
-header,nav,.group,.row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-header,small,code,pre{font:600 13px/1.6 ui-monospace,monospace}
-header{padding-bottom:12px;border-bottom:1px solid var(--line);color:var(--hi)}
-h1,p,h2{margin:0}h1{font-size:clamp(34px,5vw,60px);letter-spacing:-.055em;line-height:1.04;margin:26px 0 12px}
-p{color:var(--dim)}nav{margin:22px 0 16px}.group{gap:4px}
-button{border:1px solid var(--line);border-radius:6px;background:var(--card);color:inherit;min-height:44px;font:600 14px system-ui;padding:9px 14px;cursor:pointer}
-button[aria-pressed=true]{background:var(--fg);color:var(--bg)}button:hover{border-color:var(--hi)}button:focus-visible{outline:3px solid var(--hi);outline-offset:3px}
-.suite{display:grid;grid-template-columns:1fr 1.2fr;gap:24px;align-items:start}
-#cases{display:grid;gap:6px;margin-top:12px}#cases button{display:grid;grid-template-columns:5ch 1fr auto;align-items:center;gap:12px;text-align:left;padding-block:14px}
-#cases button[aria-pressed=true]{background:color-mix(in srgb,var(--hi) 9%,var(--card));border-color:var(--hi);box-shadow:inset 4px 0 var(--hi);color:var(--fg)}
-code,#state{color:var(--hi)}.failed code,#state.failed{color:var(--fail)}#cases small{color:var(--dim)}
-article{padding:clamp(16px,3vw,30px);background:var(--card);border:1px solid var(--line);border-radius:12px}
-h2{font-size:clamp(22px,2.4vw,30px);letter-spacing:-.045em;line-height:1.18;margin:18px 0 10px}
-pre{white-space:pre-wrap;background:var(--bg);padding:16px;margin:18px 0}
-.scale{display:flex;justify-content:space-between;font:12px ui-monospace,monospace;color:var(--dim)}
-.track{position:relative;background:var(--line);height:12px;border-radius:4px;margin:16px 0}.gap{position:absolute;inset:0 33.333%;background:repeating-linear-gradient(130deg,var(--dim) 0 2px,transparent 2px 6px)}
-#marker{position:absolute;top:-7px;height:26px;width:4px;background:var(--hi);transform:translateX(-2px);outline:2px solid var(--card)}
-#empty{border:1px dashed var(--line);padding:20px}#reset{margin-top:12px}[hidden]{display:none!important}
-@media(max-width:800px){.suite{grid-template-columns:1fr;gap:16px}#cases button{padding-block:10px}nav button{padding-inline:10px}.group{flex:auto}.group button{flex:auto}}
-@media(prefers-reduced-motion:no-preference){#marker{transition:left .2s ease-out}}
+html {
+  color-scheme:light dark;
+  --paper:light-dark(#f5f5f9,#16171c); --panel:light-dark(#fff,#212329);
+  --ink:light-dark(#20202a,#f8f6ff); --muted:light-dark(#595968,#bdbdc9);
+  --rule:light-dark(#c7c7d2,#444555); --accent:light-dark(#5339b5,#c5b7ff);
+  --pass:light-dark(#186349,#8ae4bd); --fail:light-dark(#af2a32,#ff9e9f);
+  --body:system-ui,sans-serif; --mono:ui-monospace,monospace; --display:var(--body);
+}
+* { box-sizing:border-box; min-width:0 }
+body {
+  margin:0; background:var(--paper); color:var(--ink); font:1rem/1.5 var(--body);
+  font-variant-numeric:tabular-nums; overflow-wrap:anywhere;
+}
+main { max-width:72rem; margin:auto; padding:clamp(.85rem,3vw,2.2rem) clamp(.8rem,4vw,2.75rem) 2rem }
+h1,h2,p,pre { margin:0 }
+[hidden] { display:none !important }
+main button {
+  background:none; color:inherit; font:600 .89rem/1.35 var(--control,var(--body));
+  min-height:44px; cursor:pointer; padding:.55rem .85rem; border:1px solid var(--rule);
+  border-radius:.25rem; overflow-wrap:anywhere; box-shadow:none;
+}
+main button:hover { border-color:var(--accent); color:var(--accent) }
+button:focus-visible { outline:3px solid var(--accent); outline-offset:3px; z-index:1 }
+.toolbar { display:grid; grid-template-columns:1fr auto auto auto; align-items:center; gap:.75rem }
+.toolbar h1 { font-size:clamp(1.45rem,3vw,2rem); margin:0; line-height:1.13; letter-spacing:-.04em }
+.toolbar small,#count,#summary { font-size:.875rem; color:var(--muted) }
+.build,.filters,.stepper { display:flex; align-items:stretch }
+.build button { flex:auto; background:var(--panel) }
+.build button:first-child { border-radius:.25rem 0 0 .25rem }
+.build button:last-child { border-radius:0 .25rem .25rem 0 }
+.build [aria-pressed=true] { background:var(--ink); color:var(--paper); border-color:var(--ink) }
+#reset,#theme { padding-inline:.7rem }
+#theme { border-color:transparent }
+#theme:hover { text-decoration:underline; text-underline-offset:.25rem }
+.suite { margin:1.35rem 0 }
+.results,.case-heading,.padding {
+  display:flex; align-items:center; justify-content:space-between; gap:.5rem 1rem; flex-wrap:wrap;
+}
+.results { border-bottom:1px solid var(--rule) }
+.filters { gap:1.15rem }
+.filters button { padding:.5rem 0; border:0; border-bottom:3px solid transparent; border-radius:0; color:var(--muted) }
+.filters [aria-pressed=true] { color:var(--accent); border-color:currentColor }
+#count { margin-right:auto }
+#cases { display:flex; background:var(--panel); border-bottom:1px solid var(--rule) }
+#cases button {
+  display:flex; flex:1; align-items:center; justify-content:center; gap:clamp(.5rem,1.1vw,.85rem);
+  padding:.95rem .35rem; border:0; border-radius:0; text-align:left;
+}
+#cases button + button { border-left:1px solid var(--rule) }
+#cases button:hover { background:color-mix(in srgb,var(--accent) 5%,var(--panel)) }
+#cases [aria-pressed=true] {
+  background:color-mix(in srgb,var(--accent) 11%,var(--panel));
+  color:var(--ink); box-shadow:inset 0 -4px var(--accent);
+}
+#cases svg { width:2.55rem; max-width:100%; flex-shrink:0; fill:currentColor }
+#cases small { display:block; font-size:.82rem }
+.pass { color:var(--pass) }
+.fail { color:var(--fail) }
+#empty { padding:1.25rem 0; border-bottom:1px solid var(--rule) }
+#detail { display:grid; grid-template-columns:1.6fr 1fr; gap:clamp(1.45rem,3vw,2.6rem); align-items:center }
+.proof {
+  --slate:light-dark(#20232d,#11131a); --grid:light-dark(#323744,#252a36);
+  --mark:#e9fa87; --lost:#ff8b89; --edge:var(--lost);
+  background:var(--slate); color:#f4f4fa; border:1px solid var(--rule); border-radius:.5rem;
+  padding:1.1rem clamp(.35rem,1.5vw,.9rem); font:500 .85rem/1.4 var(--mono);
+}
+.proof.matches { --edge:#81dfc0 }
+.proof-labels { display:grid; grid-template-columns:1fr 1fr; gap:.5rem; text-align:center }
+.proof-labels span { color:#c2c8d8; display:inline-block }
+.proof svg { display:block; width:100%; margin:.7rem 0 1rem; shape-rendering:crispEdges }
+#letter { fill:currentColor }
+#expectedMark,#actualMark { fill:var(--mark) }
+#edge { color:var(--edge) }
+.legend { display:flex; justify-content:center; flex-wrap:wrap; gap:.45rem 1.1rem; font:500 .84rem/1.35 var(--body) }
+.legend span { display:flex; align-items:center; gap:.42rem }
+.legend span::before { content:""; width:.9rem; height:.9rem; background:var(--mark) }
+.legend .limit::before { height:0; width:1.5rem; background:none; border-top:2px dashed var(--edge) }
+.legend .missing::before { background:repeating-linear-gradient(135deg,var(--lost) 0 2px,transparent 2px 4px) }
+#state { font-weight:650; font-size:1.03rem }
+#input { font:.86rem/1.4 var(--mono); color:var(--muted) }
+#name { font-size:clamp(1.6rem,3.2vw,2.25rem); letter-spacing:-.04em; line-height:1.12; margin:.65rem 0 .8rem }
+.padding { padding-block:.8rem; border-block:1px solid var(--rule); font-weight:600 }
+.stepper { align-items:center; gap:.6rem }
+.stepper button { width:2.75rem; background:var(--panel); font:1.4rem/1 var(--mono); padding:.25rem }
+.stepper [aria-disabled=true] { color:var(--muted); border-style:dashed; cursor:default }
+#padding { font:600 1rem/1.4 var(--mono) }
+#reason { margin:1rem 0; max-width:42ch }
+#assertion {
+  font:.89rem/1.65 var(--mono); white-space:pre-wrap; overflow-wrap:anywhere;
+  background:var(--panel); padding:.8rem 1rem; border-left:3px solid currentColor;
+}
+#assertion code { color:var(--ink) }
+@media (max-width:56rem) {
+  #detail { grid-template-columns:1.25fr 1fr }
+  #cases button { flex-direction:column; text-align:center; gap:.25rem; padding:.6rem .2rem .8rem }
+  #cases svg { width:2.1rem }
+  .toolbar { grid-template-columns:1fr auto; gap:.75rem .5rem }
+  #theme { grid-area:1/2 }
+  #reset { grid-area:2/2 }
+  .build { max-width:20rem }
+}
+@media (max-width:42rem) {
+  main { max-width:37rem }
+  #detail { grid-template-columns:1fr; gap:1.15rem }
+  .suite { margin:.75rem 0 1rem }
+  .results { gap:.25rem .7rem }
+  #cases .case-name { display:none }
+  .proof { padding-block:.8rem; font-size:.79rem }
+  .proof svg { margin:.55rem 0 .75rem }
+  .proof-labels span { display:block }
+  .legend { gap:.4rem .8rem; font-size:.8rem }
+  #name { margin:.35rem 0 .7rem }
+}
+@media (max-width:32rem) {
+  #summary { display:none }
+  #count { margin:0 }
+  .toolbar button { padding-inline:.5rem }
+  .legend { gap:.35rem .65rem }
+}
 </style>
 <main>
-<header>J-417 / TEST FIXTURE<button id="theme">Theme</button></header>
-<h1>Which boundaries break?</h1>
-<p>Five simulated restarts bracket the 40 ms queue write and the 80 ms receipt. Select a case to inspect its one-row assertion.</p>
-<nav aria-label="Suite controls">
-<div class="group" role="group" aria-label="Build"><button id="baseline">Baseline</button><button id="patched">Patched</button></div>
-<div class="group" role="group" aria-label="Filter"><button id="all">All cases</button><button id="failures">Failures</button></div>
-</nav>
-<div class="suite">
-<section><div class="row"><small id="count" aria-live="polite"></small><small id="summary"></small></div>
-<div id="cases"></div>
-<div id="empty" hidden><b>No failures in this build.</b><p>Show all cases to inspect the repaired boundary.</p><button id="reset">Clear filter</button></div>
-</section>
-<article id="detail" aria-live="polite">
-<div class="row"><small id="state"></small><small>recover_test.go · fixture</small></div>
-<h2 id="name"></h2><p id="reason"></p>
-<pre id="assertion"></pre>
-<small id="when"></small>
-<div class="track" aria-hidden="true"><div class="gap"></div><div id="marker"></div></div>
-<div class="scale"><span>0</span><span>40</span><span>80</span><span>120 ms</span></div>
-</article>
-</div>
+  <div class="toolbar">
+    <div><h1>Accent clipping</h1><small>Raster test fixture · 9 px capitals</small></div>
+    <div class="build" role="group" aria-label="Build">
+      <button id="baseline">Baseline</button><button id="patched">Patched</button>
+    </div>
+    <button id="reset">Reset</button>
+    <button id="theme">Theme</button>
+  </div>
+  <section class="suite" aria-label="Raster tests">
+    <div class="results">
+      <div class="filters" role="group" aria-label="Filter cases">
+        <button id="all">All cases</button><button id="failures">Failures</button>
+      </div>
+      <span id="count" role="status"></span>
+      <span id="summary"></span>
+    </div>
+    <div id="cases" role="group" aria-label="Inspect a glyph"></div>
+    <p id="empty" hidden>No failures. The last glyph stays open for comparison.</p>
+  </section>
+  <section id="detail" aria-label="Selected test">
+    <div class="proof" id="proof" role="img" aria-label="Pixel comparison">
+      <div class="proof-labels">
+        <div>Expected <span id="expectedSize"></span></div>
+        <div>Rendered <span id="actualSize"></span></div>
+      </div>
+      <svg viewBox="0 0 332 160" aria-hidden="true">
+        <defs>
+          <pattern id="cells" width="10" height="10" patternUnits="userSpaceOnUse">
+            <path fill="var(--grid)" d="M.5 .5h9v9h-9Z"/>
+          </pattern>
+          <pattern id="hatch" width="3" height="3" patternUnits="userSpaceOnUse">
+            <path stroke="var(--lost)" stroke-width="1.35" d="M-1 1L1-1M0 3L3 0M2 4L4 2"/>
+          </pattern>
+          <rect id="mat" width="150" height="160" fill="url(#cells)"/>
+        </defs>
+        <g transform="translate(8 0)">
+          <use href="#mat"/>
+          <path id="letter"/>
+          <path id="expectedMark"/>
+        </g>
+        <g transform="translate(174 0)">
+          <use href="#mat"/>
+          <rect id="removed" width="150" fill="var(--slate)" opacity=".66"/>
+          <use href="#letter"/>
+          <path id="actualMark"/>
+          <path id="lostMark" fill="url(#hatch)"/>
+          <g id="edge">
+            <path fill="currentColor" d="M-5-3L1 0-5 3ZM155-3L149 0 155 3Z"/>
+            <path d="M0 0H150" stroke="currentColor" stroke-width="1" stroke-dasharray="3 2"/>
+          </g>
+        </g>
+      </svg>
+      <div class="legend">
+        <span>Accent</span><span class="limit">Crop edge</span><span class="missing">Missing pixels</span>
+      </div>
+    </div>
+    <div class="inspection">
+      <div class="case-heading"><span id="state" role="status"></span><code id="input"></code></div>
+      <h2 id="name"></h2>
+      <div class="padding">
+        <span>Top padding</span>
+        <div class="stepper" role="group" aria-label="Top padding">
+          <button id="minus" aria-label="Remove one pixel of top padding">−</button>
+          <output id="padding" for="minus plus"></output>
+          <button id="plus" aria-label="Add one pixel of top padding">+</button>
+        </div>
+      </div>
+      <p id="reason"></p>
+      <pre id="assertion"><code id="call"></code><span id="actual"></span></pre>
+    </div>
+  </section>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -60,52 +205,132 @@ function theme(dark) {
 }
 theme(matchMedia('(prefers-color-scheme: dark)').matches);
 $('theme').onclick = () => theme(document.documentElement.dataset.theme !== 'dark');
-const cases = [
-  {ms:39, name:'Before write'}, {ms:40, name:'At write'}, {ms:79, name:'Before receipt'},
-  {ms:80, name:'At receipt'}, {ms:81, name:'After receipt'}
+
+// The fixture uses its own bitmap so every browser tests the same pixels.
+const capital = [
+  '....###....',
+  '...#####...',
+  '...##.##...',
+  '..###.###..',
+  '..##...##..',
+  '.#########.',
+  '.#########.',
+  '###.....###',
+  '##.......##'
 ];
-let patched = false, failures = false, chosen = cases[1];
+const cases = [
+  {name:'Plain A', code:'', rows:[]},
+  {name:'Macron', code:'0304', rows:['..#######..']},
+  {name:'Diaeresis', code:'0308', rows:['..##...##..','..##...##..']},
+  {name:'Circumflex', code:'0302', rows:['....###....','...##.##...','..##...##..']},
+  {name:'Ring above', code:'030A', rows:['....###....','...##.##...','...##.##...','....###....']}
+];
+const capTop = 6;
+function pixels(rows, top) {
+  const dots = [];
+  rows.forEach((row, y) => {
+    for (let x = 0; x < row.length; x++) if (row[x] === '#') dots.push({x:x + 2, y:y + top});
+  });
+  return dots;
+}
+function path(dots) {
+  return dots.map(({x, y}) => `M${10*x + .5} ${10*y + .5}h9v9h-9Z`).join('');
+}
+const letter = pixels(capital, capTop);
+$('letter').setAttribute('d', path(letter));
+let patched, failures, padding, chosen;
 for (const test of cases) {
+  // Leave one blank row between the combining mark and the capital.
+  test.required = test.rows.length ? test.rows.length + 1 : 0;
+  test.accent = pixels(test.rows, capTop - test.required);
   const button = document.createElement('button');
-  const badge = document.createElement('code');
-  const time = document.createElement('small');
-  time.textContent = test.ms + ' ms';
-  button.append(badge, test.name, time);
-  button.onclick = () => {chosen = test; render()};
+  button.innerHTML = `<svg viewBox="0 0 150 160" aria-hidden="true"><path d="${path(letter.concat(test.accent))}"/></svg>
+    <span><span class="case-name">${test.name}</span><small></small></span>`;
+  button.onclick = () => { chosen = test; render(); };
   $('cases').append(button);
   test.button = button;
 }
-const fails = test => !patched && test.ms >= 40 && test.ms < 80;
-function render() {
-  for (const [id,on] of Object.entries({baseline:!patched, patched, all:!failures, failures})) $(id).setAttribute('aria-pressed', on);
-  const broken = cases.filter(fails), visible = failures ? broken : cases;
-  if (visible.length && !visible.includes(chosen)) chosen = visible[0];
+function measure(test) {
+  const reserved = patched ? Math.max(padding, test.required) : padding;
+  const edge = capTop - reserved;
+  const lost = test.accent.filter(pixel => pixel.y < edge);
+  const kept = test.accent.filter(pixel => pixel.y >= edge);
+  return {reserved, edge, lost, kept};
+}
+function inspect(test) {
+  const {reserved, edge, lost, kept} = measure(test);
+  const expected = letter.length + test.accent.length;
+  const rendered = letter.length + kept.length;
+  const missing = lost.length;
+  const state = missing ? 'fail' : 'pass';
+  $('expectedSize').textContent = `${expected} pixels`;
+  $('actualSize').textContent = `${rendered} pixels`;
+  $('proof').classList.toggle('matches', !missing);
+  $('proof').setAttribute('aria-label', `${test.name}: expected ${expected} pixels, rendered ${rendered}. Crop edge ${reserved} pixels above the capital.`);
+  $('expectedMark').setAttribute('d', path(test.accent));
+  $('actualMark').setAttribute('d', path(kept));
+  $('lostMark').setAttribute('d', path(lost));
+  $('edge').setAttribute('transform', `translate(0 ${edge * 10})`);
+  $('removed').setAttribute('height', edge * 10);
+  $('name').textContent = test.name;
+  $('input').textContent = test.code ? `A + U+${test.code}` : 'U+0041';
+  $('state').textContent = missing ? `Fail · ${missing} pixels missing` : 'Pass · exact match';
+  $('state').className = $('assertion').className = state;
+  $('padding').textContent = `${padding} px`;
+  $('minus').setAttribute('aria-disabled', padding === 0);
+  $('plus').setAttribute('aria-disabled', padding === 5);
+  const clipped = test.required - reserved;
+  $('reason').textContent = missing ? `The accent needs ${test.required} px above the A. Baseline clips the top ${clipped === 1 ? 'row' : clipped + ' rows'}.`
+    : reserved > padding ? `Patched treats ${padding} px as a minimum. It reserves ${reserved} px above the A to fit the accent.`
+    : test.required ? `The accent fits. It needs ${test.required} px above the A, including one blank row.`
+    : 'The capital has no accent. It fits even with zero top padding.';
+  const text = test.code ? `A\\u${test.code}` : 'A';
+  $('call').textContent = `missingPixels("${text}", ${padding})\n`;
+  $('actual').textContent = `want: 0\ngot:  ${missing}`;
+}
+function render({keepGlyph = false} = {}) {
+  const broken = cases.filter(test => measure(test).lost.length);
+  const visible = failures ? broken : cases;
+  for (const [id, active] of Object.entries({baseline:!patched, patched, all:!failures, failures})) {
+    $(id).setAttribute('aria-pressed', active);
+  }
   $('count').textContent = `${visible.length} of ${cases.length} shown`;
   $('summary').textContent = `${cases.length - broken.length} passed · ${broken.length} failed`;
+  $('empty').hidden = visible.length > 0;
+  $('cases').hidden = !visible.length;
+  if (!keepGlyph && visible.length && !visible.includes(chosen)) chosen = visible[0];
   for (const test of cases) {
+    const failed = broken.includes(test);
+    const label = failed ? 'Fail' : 'Pass';
     test.button.hidden = !visible.includes(test);
     test.button.setAttribute('aria-pressed', chosen === test);
-    test.button.classList.toggle('failed', fails(test));
-    test.button.firstChild.textContent = fails(test) ? 'FAIL' : 'PASS';
+    test.button.setAttribute('aria-label', `${test.name}: ${label}`);
+    const result = test.button.querySelector('small');
+    result.className = failed ? 'fail' : 'pass';
+    result.textContent = label;
   }
-  $('empty').hidden = visible.length > 0;
-  $('detail').hidden = !visible.length;
-  if (!visible.length) return;
-  const {ms,name} = chosen;
-  const failed = fails(chosen);
-  $('state').textContent = failed ? 'FAIL / duplicate' : 'PASS / one row';
-  $('state').classList.toggle('failed', failed);
-  $('name').textContent = 'TestRestart/' + name.replaceAll(' ','');
-  $('reason').textContent = ms < 40 ? 'The first write never committed. Retry inserts Q-81.' : ms >= 80 ? 'The receipt exists. Recovery skips the queue.' : failed ? 'The missing receipt triggers a new request key. Q-82 is inserted beside Q-81.' : 'The job key resolves the retry to Q-81 and repairs the missing receipt.';
-  $('assertion').textContent = `restartAt(${ms} * time.Millisecond)\nwant: [Q-81]\n got: ${failed ? '[Q-81, Q-82]' : '[Q-81]'}`;
-  $('when').textContent = `Restart at ${ms} ms · hatched = gap`;
-  $('marker').style.left = ms / 120 * 100 + '%';
+  inspect(chosen);
 }
-$('baseline').onclick = () => {patched = false; render()};
-$('patched').onclick = () => {patched = true; render()};
-$('failures').onclick = () => {failures = true; render()};
-$('all').onclick = () => {failures = false; render()};
-$('reset').onclick = () => {$('all').click(); $('all').focus()};
-render();
+function adjustPadding(change) {
+  const next = padding + change;
+  if (next < 0 || next > 5) return;
+  padding = next;
+  // A newly passing case leaves the failure list, but its repaired glyph stays in view.
+  render({keepGlyph:true});
+}
+function reset() {
+  patched = failures = false;
+  padding = 3;
+  chosen = cases.at(-1);
+  render();
+}
+$('baseline').onclick = () => { patched = false; render(); };
+$('patched').onclick = () => { patched = true; render(); };
+$('all').onclick = () => { failures = false; render(); };
+$('failures').onclick = () => { failures = true; render(); };
+$('minus').onclick = () => adjustPadding(-1);
+$('plus').onclick = () => adjustPadding(1);
+$('reset').onclick = reset;
+reset();
 </script>
 </html>

@@ -26,7 +26,7 @@ This version 2 graph runs two agents in sequence after each review. **Walkthroug
 
 Run `kontora setup --recipe review-pages` to print the starter graph. For a plan without implementation or a commit, use `kontora setup --recipe plan-page` instead. Neither command changes existing pipelines.
 
-The shorter example below uses Claude. Choose either this example or the starter graph. Merge the entries into your [configuration](configuration.md#workflow-graphs) without overwriting existing stages or changing your current `default_agent`. Adapt the recovery prompt to the failure you want to explore. Run `kontora doctor`, then select `review-pages` on the ticket.
+The shorter example below uses Claude and focuses the replay on a daemon restart. The starter graph lets the agent choose a failure from the review evidence. Choose either this example or the starter graph. Merge the entries into your [configuration](configuration.md#workflow-graphs) without overwriting existing stages or changing your current `default_agent`. Adapt the recovery prompt to the failure you want to explore. Run `kontora doctor`, then select `review-pages` on the ticket.
 
 ```yaml
 agents:
@@ -99,7 +99,17 @@ dir=$(mktemp -d)
 kontora artifact gallery --dir "$dir"
 ```
 
-Select `recovery-replay`. Move the restart marker across the write and compare the job IDs. Switch styles, then select **Phone** to check the narrow layout. **Copy YAML** copies a node. Add it under `nodes` and connect its `complete` edge.
+Select `recovery-replay`. Move the restart across the write at 40 ms. Compare the queue rows before and after the fix. Select **Phone** to check the narrow layout.
+
+**Suggested** pairs each example with a style. Choose a specific style to keep it as you switch examples. Changing the style restarts the example. **Copy YAML** copies the node with the displayed style. Add it under `nodes` and connect its `complete` edge. If you omit `style` in a workflow, Kontora still uses `native`.
+
+## Choose what to show
+
+A template suggests an interaction. For example, `feature-review` compares the same input before and after a change. The agent can replace the layout and artwork. Without a template, it can also design a new interaction. Give the agent the question you need to answer, the evidence to use and anything that should stay fixed.
+
+For example, to review a cache change, ask the agent to plot the cost of both strategies against hit rate. Let the reader change the cost of a miss and see where the lines cross. Keep the axes fixed while the reader moves the hit rate. Label estimates separately from measurements.
+
+The style supplies both a stylesheet and art direction. The agent compares the initial view with the state that explains the change. Browser checks depend on the tools available to the agent.
 
 ## Build a page locally
 
@@ -108,12 +118,14 @@ Use the [artifact commands](cli.md#artifact-commands) to adapt an example outsid
 ```sh
 dir=$(mktemp -d)
 kontora artifact list recovery-replay
+kontora artifact list blueprint
+kontora artifact list library
 kontora artifact init --dir "$dir" recovery-replay
 kontora artifact build --dir "$dir" --style blueprint --title Recovery
 kontora artifact check --dir "$dir" --style blueprint
 ```
 
-Edit `source.html`, then repeat `build` and `check`. Replace the sample job, times and test names with evidence from the ticket and checkout. Label gaps in the evidence. Keep secrets out of the page. Anyone who can read the ticket can read the capture.
+Edit `source.html`, then repeat `build` and `check`. To start with a blank page, skip `init` and write your own `source.html`. Replace the sample job, times and test names with evidence from the ticket and checkout. Label gaps in the evidence. Keep secrets out of the page. Anyone who can read the ticket can read the capture.
 
 For a document or diagram, use HTML with inline CSS and JavaScript. For coordinated views or a simulation, write a TSX component with a default export. Pass its path and `--runtime react` to both commands. Use the bundled React and `@kontora/artifacts` imports. Do not install packages, run project scripts or load remote resources.
 
@@ -127,24 +139,37 @@ For a successful version 2 [result](cli.md#supervised-results), copy the final b
 
 <!-- BEGIN generated artifact catalog -->
 
-Version `1`. Choose a template for the task and a style for its appearance.
+Version `2`. Choose a template for the task and a style for its appearance.
 
-| Template | Use it to | Try this | Expected result |
-|---|---|---|---|
-| `feature-review` | Connect review findings to a changed request path, code and tests. | Select Receipt, then compare Before with After. | The repair test appears. Before routes to Q-82; After restores Q-81 with the same finding and fixed boxes. |
-| `architecture-explorer` | Trace data ownership and failure boundaries between services. | Select Queue, then switch from Dispatch to Recovery. | The queue owns Q-81 in both paths. Recovery reads the journal first and reuses the row. |
-| `recovery-replay` | Locate the precise crash interval that produces duplicate work. | Select 100 · Saved, then drag the restart back across 80 and 40 ms. | Both runs skip retry at 100 ms. Only Before duplicates J-417 from 40 through 79 ms. |
-| `plan-studio` | Explore a working design alongside the implementation steps it changes. | Choose B · Inspector, Phone and Simulate error, then repair the receipt. | Two steps change for the inspector. The phone sheet gains a recovery action that restores Q-81. |
-| `design-comparison` | Compare two treatments of the same interface at identical scale. | Show Revised, then drag the divider and toggle Missing receipt. | Revised exposes Q-81 and its status in the row. The error state offers repair instead of a blind retry. |
-| `investigation` | Test competing incident explanations against a correlated event record. | Reveal the queue audit, then hide the daemon log. | The audit identifies two inserts. Without the restart log the reason for the second insert is unconfirmed. |
-| `benchmark-report` | Compare latency distributions and check a performance budget under different loads. | Choose Burst, then change the percentile from p95 to p50. | Burst p95 exceeds the 100 ms budget. The median passes; the axis stays fixed. |
-| `api-migration` | Rehearse a client upgrade against old and new request contracts. | Choose v2, then omit the key and restore it. | The replay returns Q-81 with 200. A missing key yields 400 without inserting a row. |
-| `test-explorer` | Filter a regression suite and inspect the failing assertion and its boundary inputs. | Show Failures, then switch to the patched build and clear the filter. | Two failures remain on baseline. The patch leaves an empty failure list; clearing restores the passing cases. |
-| `release-walkthrough` | Walk through a staged deployment with explicit health gates and a rollback drill. | Advance to Canary, simulate a duplicate and roll back. | Canary routes 10% to the new writer. A duplicate blocks expansion; rollback drains the canary but preserves the index. |
-| `decision-simulator` | Weigh the cost of duplicate work against an always-on deduplication check. | Load Frequent restarts, then reduce the retry rate to zero. | A keyed insert wins under frequent retries. With no retries its fixed overhead outweighs the savings. |
-| `presentation-deck` | Present a short technical argument with diagrams and optional speaker notes. | Advance one slide, open Notes and jump to the last slide. | The gap slide highlights 40–80 ms. The final slide pairs the one-row invariant with its regression test and new notes. |
+| Template | Suggested style | Use it to | Try this | Expected result |
+|---|---|---|---|---|
+| `feature-review` | `darkroom` | Compare behavior on the same input and connect each finding to code and tests. | Select Sailboat. Switch to Before, then back to After. | The old crop shows the lighthouse. Converting the focus to pixels moves the crop 800 px right and brings the boat into frame. |
+| `architecture-explorer` | `paper-cut` | Trace how a failure in one layer affects the rest of a system. | Select Lose tile C3. Inspect the offline reader, then turn off Start with edition 7. | The phone keeps the longer route until the new map is complete. Without a previous edition, it has no offline route. |
+| `recovery-replay` | `blueprint` | Move a failure across a boundary and compare recovery on a shared timeline. | Select 100 · Saved, then drag the restart back across 80 and 40 ms. | Both runs skip retry at 100 ms. Only Before duplicates J-417 from 40 through 79 ms. |
+| `plan-studio` | `native` | Explore a working design alongside the implementation steps it changes. | Choose Together, Phone and Simulate sale. Move both riders. | Three plan steps change. When 6A sells, the two riders can stay together in 7D and 7C. |
+| `design-comparison` | `swiss-grid` | Compare two designs at the same scale without losing landmarks. | Switch to Grayscale. Drag the divider across both junctions and compare the routes. | Only the second turn is marked in Split. Revised shows both turns and a solid route to the dome even without color. |
+| `investigation` | `field-notes` | Reconstruct an incident from independent sources and rewind to check what was known. | Include the roof camera. Rewind to 12:10, then advance five minutes. | The alarm sounded at 12:10. The first photo showing the east vent shut arrives at 12:15. |
+| `benchmark-report` | `signal` | Compare latency distributions and check a performance budget under different loads. | Choose 16 tracks, then change the percentile from p95 to p50. | At p95, serial mixing takes exactly 4 ms. The pool exceeds the budget by 0.6 ms. At p50, the pool is 1 ms faster. |
+| `api-migration` | `technical-manual` | Rehearse a client upgrade against old and new request contracts. | Choose v2, check Past end, then restore the preview. | The server returns 16 kB instead of the full 64 kB loop. A range past the end returns 416. Restoring the preview returns 206. |
+| `test-explorer` | `pixel-lab` | Filter a regression suite and inspect the failing assertion and its boundary inputs. | Show Failures. Increase the top padding twice, then reset and compare with Patched. | At 3 px, two accents lose pixels. Both fit with 5 px. The patch reserves enough space at 3 px too. |
+| `release-walkthrough` | `observatory` | Rehearse a staged deployment and decide when to roll back. | Select Expand, fill the buffer, then roll back. | Frame loss reaches 8.6%, above the 1% limit. The rollout stops. Rolling back returns all 24 cameras to version 4.1. |
+| `decision-simulator` | `newsprint` | Find the break-even point between two strategies as assumptions change. | Select Frequent retries, then Slow writes. Drag the cursor to compare costs. | Caching saves 12 minutes at 16% retries. Slower writes move the crossing from 10% to 25%, outside the chart. |
+| `presentation-deck` | `cinema` | Present a short technical argument with diagrams and optional speaker notes. | Advance to Photos, mark lost detail, then jump to Result. Show the first blend. | The exposures preserve different details. The first blend shows the same gull twice. The final blend keeps one gull and the steps. |
 
-Styles: `native`, `blueprint`, `newsprint`, `field-notes`, `observatory`, `swiss-grid`, `technical-manual`, `darkroom`, `signal`, `paper-cut`, `pixel-lab`, `cinema`.
+| Style | Art direction |
+|---|---|
+| `native` | Make the working object the largest element. Put controls at the point of use and show the result in place. Reserve blue for selection. |
+| `blueprint` | Draw a measured cutaway. Align labels to construction lines and mark the critical distance or interval with a dimension line. Keep the reference points fixed. |
+| `newsprint` | Lead with the finding in heavy serif type. Set the main figure across columns with a short caption. Use fine rules to separate evidence from commentary. |
+| `field-notes` | Draw the subject as a specimen. Pin observations to the relevant parts with fine leaders. Set uncertain interpretations apart in italic margin notes. |
+| `observatory` | Frame a wide field with a precise reticle. Keep landmarks visible as the reader focuses on one signal. Use light to mark the selected observation. |
+| `swiss-grid` | Set a striking number or shape against a tight grid of small labels. Use an asymmetric split and give red one consistent meaning. |
+| `technical-manual` | Pair a parts drawing or code listing with a keyed procedure. Highlight the exact part or line affected by the current step. Align identifiers for scanning. |
+| `darkroom` | Use a contact sheet or a single large exposure. Register both versions to the same marks. Let the reader inspect a crop without losing the full frame. |
+| `signal` | Treat the view as a calibrated instrument. Align traces to one scale, label its units and move a cursor with the reading. Keep the limit in view. |
+| `paper-cut` | Build a scene from flat cut shapes with offset shadows. Separate layers to expose a dependency. Keep the outer silhouette recognizable as the reader explores. |
+| `pixel-lab` | Draw original pixel silhouettes on a coarse grid. Step between discrete states. Let each tile stand for a real unit and keep text at full resolution. |
+| `cinema` | Compose a wide opening shot around one subject. Cut closer for the turning point, then show its consequence. Keep a visual landmark across cuts and captions short. |
 
 Components in `@kontora/artifacts`: `SplitView`, `Inspector`, `Panel`, `Toolbar`, `Callout`, `Disclosure`, `Badge`, `Metric`, `CommandBar`, `Filter`, `SegmentedControl`, `Toggle`, `Stepper`, `SlideNav`, `Breadcrumbs`, `CodeBlock`, `DiffView`, `EvidenceLink`, `FileTree`, `FindingList`, `DataTable`, `DependencyGraph`, `SequenceDiagram`, `StateMachine`, `Timeline`, `Scrubber`, `Playback`, `BarChart`, `LineChart`, `Sparkline`, `DonutChart`, `Heatmap`, `ProgressBar`, `CompareSlider`, `DeviceFrame`, `Slide`, `Legend`, `EmptyState`, `Checklist`, `KeyValue`.
 

@@ -16,17 +16,18 @@ func Gallery() ([]byte, error) {
 		Name, HTML string
 		Recipe     Recipe
 	}
+	type style struct{ CSS, Direction string }
 	catalog := struct {
 		Version  string
 		Examples []example
-		Styles   map[string]string
-	}{Version: Version, Styles: make(map[string]string)}
+		Styles   map[string]style
+	}{Version: Version, Styles: make(map[string]style)}
 	for _, name := range Styles {
 		css, err := StyleCSS(name)
 		if err != nil {
 			return nil, err
 		}
-		catalog.Styles[name] = css
+		catalog.Styles[name] = style{css, StyleDirection(name)}
 	}
 	for _, name := range Templates {
 		source, err := Example(name)
@@ -38,7 +39,7 @@ func Gallery() ([]byte, error) {
 			return nil, fmt.Errorf("gallery: %s: %w", name, err)
 		}
 		// Keep the style in its original cascade position when switching packs.
-		page = bytes.Replace(page, []byte(catalog.Styles["native"]), []byte("/*style-pack*/"), 1)
+		page = bytes.Replace(page, []byte(catalog.Styles["native"].CSS), []byte("/*style-pack*/"), 1)
 		catalog.Examples = append(catalog.Examples, example{name, string(page), Recipes[name]})
 	}
 	data, err := json.Marshal(catalog)

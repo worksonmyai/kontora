@@ -2,59 +2,254 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Durable dispatch · Benchmark report</title>
+<title>Audio mixer · Buffer timing benchmark</title>
 <style>
-:root{color-scheme:light dark}
-*{box-sizing:border-box;min-width:0}
-body{--bg:var(--paper,light-dark(#f4f7f5,#101c1b));--fg:var(--ink,light-dark(#152e2d,#e3f6ee));--hi:var(--accent,light-dark(#006a53,#5de5ba));--line:var(--rule,light-dark(#b6cec6,#31514b));--card:var(--panel,light-dark(white,#1b2b28));--dim:var(--muted,light-dark(#4e645f,#b7cec7));margin:0;color:var(--fg);background:var(--bg);font:16px/1.5 system-ui;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
-main{max-width:1180px;padding:22px clamp(16px,4vw,48px);margin:auto}
-header,nav,.group,.row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-header,small,.scale,.limit,code{font:600 13px/1.5 ui-monospace,monospace}
-header{border-bottom:1px solid var(--line);padding-bottom:12px;color:var(--hi)}
-h1,p,h2,figure{margin:0}h1{font-size:clamp(34px,5vw,62px);letter-spacing:-.06em;line-height:1.04;margin:26px 0 12px}
-p{color:var(--dim)}
-nav{margin:24px 0 16px}.group{gap:4px}button{border:1px solid var(--line);border-radius:6px;padding:9px 16px;background:var(--card);color:inherit;cursor:pointer;font:600 14px system-ui;min-height:44px}
-button[aria-pressed=true]{background:var(--fg);color:var(--bg)}button:hover{border-color:var(--hi)}button:focus-visible{outline:3px solid var(--hi);outline-offset:3px}
-.report{display:grid;grid-template-columns:1fr minmax(240px,30%);gap:clamp(18px,3vw,40px);align-items:center}
-figure{background:var(--card);padding:22px clamp(18px,3vw,36px);border:1px solid var(--line);border-radius:12px}
-.plot{margin:46px 8px 8px 0;position:relative;background:linear-gradient(to right,var(--line) 1px,transparent 1px) 0 0/25% 100%;border-right:1px solid var(--line);padding:16px 0}
-.limit{position:absolute;top:-30px;bottom:0;left:62.5%;border-left:2px dashed var(--fg);padding-left:6px;z-index:1;font-size:12px}
-.label{background:var(--card);padding:3px 6px 3px 0;display:inline-block;font-size:14px;font-weight:650}
-.bar{background:var(--hi);height:34px;margin:6px 0;position:relative}.baseline{background:repeating-linear-gradient(120deg,var(--dim) 0 4px,var(--card) 4px 7px);border:1px solid var(--dim);margin-bottom:20px}
-.scale{display:flex;justify-content:space-between;color:var(--dim);margin-right:8px}.scale span{width:0;display:grid;justify-content:center;white-space:nowrap}
-figcaption{display:flex;gap:12px 30px;flex-wrap:wrap;margin-top:22px;border-top:1px solid var(--line);padding-top:14px}
-figcaption b{font-size:22px;margin-left:6px}aside small,#keyed,#change{color:var(--hi)}
-#change{font-size:clamp(50px,6vw,82px);font-weight:750;line-height:1.2;letter-spacing:-.065em}
-h2{font-size:clamp(22px,2.4vw,30px);letter-spacing:-.035em;margin:8px 0;line-height:1.2}
-footer{margin-top:24px;border-top:1px solid var(--line);padding:16px 0;color:var(--dim);font-size:14px}
-@media(max-width:780px){.report{grid-template-columns:1fr}figure{padding:16px}nav button{padding-inline:12px}.bar{height:25px}figcaption b{font-size:18px}.limit{font-size:11px}aside{display:grid;grid-template-columns:auto 1fr;gap:4px 16px;align-items:center}aside p,aside small{grid-column:1/-1}#change{font-size:40px}}
-@media(prefers-reduced-motion:no-preference){.bar{transition:width .33s ease-out}}
+:where(html) {
+  color-scheme:light dark;
+  --paper:light-dark(#edf2f2,#12191e); --panel:light-dark(#fff,#212d33);
+  --ink:light-dark(#152329,#e7f0f3); --muted:light-dark(#4e6067,#b2c5ca);
+  --rule:light-dark(#b6c4c6,#44555b); --accent:light-dark(#006857,#54ebca);
+  --display:system-ui,sans-serif; --body:system-ui,sans-serif; --control:var(--body);
+}
+* { box-sizing:border-box; min-width:0 }
+body {
+  --numbers:var(--mono,ui-monospace,monospace);
+  --metal:color-mix(in srgb,var(--ink) 5%,var(--paper));
+  margin:0; color:var(--ink); background:var(--paper); overflow-wrap:anywhere;
+  font:1rem/1.45 var(--body); font-variant-numeric:tabular-nums;
+}
+main { max-width:76rem; margin:auto; padding:clamp(.8rem,3vw,2.4rem) clamp(.75rem,3vw,2.2rem) }
+.panel {
+  border:1px solid var(--rule); border-radius:1rem; padding:0 clamp(.7rem,2vw,1.5rem) 1.3rem;
+  background:var(--metal); box-shadow:inset 0 1px 0 var(--panel),0 3px 0 var(--rule);
+}
+.strip, .title, .loads, .calibration { display:flex; align-items:center; gap:.9rem; flex-wrap:wrap }
+.strip { padding:1.15rem 0 }
+.title { margin-right:auto; gap:.75rem }
+.title svg { color:var(--accent); width:3.3rem; flex:none }
+.title h1 {
+  margin:0; font:700 clamp(1.45rem,3vw,2.15rem)/1.12 var(--display);
+  letter-spacing:-.05em; text-transform:none; text-shadow:none;
+}
+.title p { margin:.25rem 0 0; color:var(--muted); font-size:.88rem }
+main button {
+  min-height:44px; cursor:pointer; padding:.45rem .8rem; color:var(--ink); background:var(--panel);
+  font:600 .94rem/1.25 var(--control); border:1px solid var(--rule); border-radius:5px;
+  box-shadow:0 2px var(--rule); overflow-wrap:anywhere;
+}
+main button:hover { border-color:var(--accent) }
+main :focus-visible { outline:3px solid var(--accent); outline-offset:3px }
+main button[aria-pressed=true] {
+  box-shadow:inset 0 4px var(--accent); color:var(--panel); background:var(--ink); border-color:var(--ink);
+}
+.loads { gap:.4rem }
+#theme { background:transparent; box-shadow:none; border-color:transparent; text-decoration:underline; text-underline-offset:.25rem }
+/* Both channels use the same time ruler and a fixed count of 100 at full height. */
+.screen {
+  --glass:light-dark(#0a1c24,#051216); --ticks:#afc5ce; --limit:#ff927c;
+  --mint:#57f2c5; --gold:#ffd168; --division:#7babb237;
+  --left:2.55rem; --right:.65rem; --height:clamp(8.7rem,13.4vw,11rem);
+  padding:.95rem clamp(.8rem,2vw,1.7rem) 1.6rem; color:#f6fafb; background:var(--glass);
+  font:.88rem/1.4 var(--numbers); border:3px solid #020a0b; border-radius:.6rem;
+  box-shadow:inset 0 4px 12px #0005,0 1px 0 var(--panel);
+}
+.calibration { justify-content:space-between; color:var(--ticks); font-size:.84rem; margin-bottom:1.5rem }
+.calibration b { color:var(--limit); display:flex; align-items:center; gap:.5rem }
+.calibration b::before, .lane::before {
+  content:''; background:repeating-linear-gradient(130deg,#ff927c27 0 1.5px,transparent 1.5px 7px),#ff927c0c;
+  border-left:2px dashed var(--limit);
+}
+.calibration b::before { width:1.2rem; height:1rem }
+.display {
+  display:grid; grid-template-columns:clamp(11.5rem,21vw,15.2rem) minmax(0,1fr);
+  grid-template-areas:'serial upper' '. ruler' 'pool lower'; align-items:center;
+}
+.serial { grid-area:serial; color:var(--mint) }
+.pool { grid-area:pool; color:var(--gold) }
+.readout { line-height:1.25; display:grid; gap:.42rem }
+.readout b { font-size:1.02rem }
+.readout strong { font-size:clamp(2.5rem,4.8vw,4.25rem); letter-spacing:-.07em; font-weight:600; line-height:1 }
+.readout small { font-size:.46em; margin-left:.3em; letter-spacing:-.04em }
+.gap { color:#f5fbfb }
+.gap.late { color:var(--limit); font-weight:700 }
+.lane, .ruler { position:relative; margin:0 var(--right) 0 var(--left) }
+.lane {
+  height:var(--height); background:
+    linear-gradient(to right,var(--division) 1px,transparent 1px) 0 0 / calc(100% / 12) 100%,
+    linear-gradient(to bottom,var(--division) 1px,transparent 1px) 0 0 / 100% 25%;
+  box-shadow:1px 0 var(--division),0 1px var(--ticks);
+}
+.upper { grid-area:upper; color:var(--mint) }
+.lower { grid-area:lower; color:var(--gold); transform:scaleY(-1) }
+.lane::before { position:absolute; inset:0 0 0 calc(100% * 4 / 6 - 1px) }
+.lane svg { position:absolute; inset:0; width:100%; height:100%; fill:currentColor }
+.lane::after {
+  content:''; position:absolute; inset:0; pointer-events:none;
+  background:linear-gradient(to bottom,#00121770 1px,transparent 1px) 0 0 / 100% 5%;
+}
+.count {
+  position:absolute; top:0; right:calc(100% + .55rem); transform:translateY(-50%);
+  color:var(--ticks); font-size:.78rem; white-space:nowrap;
+}
+.count.half { top:50% }
+.lower .count { transform:translateY(-50%) scaleY(-1) }
+.needle {
+  position:absolute; z-index:1; top:-.4rem; bottom:0; width:2px; margin-left:-1px; background:white;
+  box-shadow:0 0 0 1px #05121685;
+}
+.needle::before {
+  position:absolute; content:''; top:-.35rem; left:50%; transform:translateX(-50%);
+  border:.44rem solid transparent; border-top:.6rem solid white;
+}
+.ruler {
+  grid-area:ruler; display:flex; justify-content:space-between; align-items:center; height:3.1rem;
+  color:var(--ticks); font-size:.86rem; white-space:nowrap;
+}
+.ruler::before, .ruler::after {
+  content:''; position:absolute; inset:0 0 auto; height:.5rem;
+  background:linear-gradient(to right,var(--ticks) 1px,transparent 1px) 0 0 / calc(100% / 6) 100%,
+    linear-gradient(to right,#afc5ce80 1px,transparent 1px) 0 0 / calc(100% / 60) 50% repeat-x;
+  border-right:1px solid var(--ticks);
+}
+.ruler::after { top:auto; bottom:0; transform:scaleY(-1) }
+.ruler span { width:0; display:grid; justify-content:center }
+.ruler b { background:var(--limit); color:var(--glass); text-align:center; width:1.45rem; border-radius:.15rem }
+.ruler small { position:absolute; right:calc(100% + .9rem); font-size:inherit }
+.controls {
+  display:grid; grid-template-columns:minmax(0,1fr) minmax(23rem,1.4fr); align-items:center;
+  gap:clamp(1rem,3vw,2.3rem); margin-top:1.25rem;
+}
+.summary h2 { font:650 clamp(1.2rem,2vw,1.6rem)/1.23 var(--display); letter-spacing:-.025em; margin:0 }
+.summary p, footer { font-size:.9rem; color:var(--muted) }
+.summary p { margin:.5rem 0 0 }
+table { width:100%; table-layout:fixed; border-collapse:collapse; text-align:center; font:.95rem/1.35 var(--numbers) }
+.dials th, .dials td { padding:.42rem .2rem; border-bottom:1px solid var(--rule) }
+.dials th { font:600 .9rem/1.25 var(--body) }
+.dials th:first-child { text-align:left }
+.dials thead th { border:0; padding-block:0 .4rem }
+.dials button { width:100%; padding-inline:.2rem; font-family:var(--numbers) }
+.dials .selected { color:var(--ink); background:color-mix(in srgb,var(--accent) 15%,transparent); font-weight:bold }
+.dials th:last-child, .dials td:last-child { padding-right:0; text-align:right; width:15% }
+footer { display:grid; grid-template-columns:2fr minmax(17rem,1fr); gap:.35rem 1rem; align-items:baseline; margin:.9rem .15rem 0 }
+footer p { margin:0 }
+summary { min-height:44px; padding-block:.65rem; font-weight:600; cursor:pointer; color:var(--accent) }
+details table { max-width:38rem }
+details th, details td { padding:.25rem; border-bottom:1px solid var(--rule) }
+@media (max-width:49rem) {
+  .panel { padding-inline:.6rem }
+  .strip { padding:.8rem 0; gap:.75rem }
+  .title { flex-basis:100% }
+  .loads { flex:1 }
+  .loads button { flex:1; padding-inline:.25rem; font-size:.88rem }
+  .controls { grid-template-columns:1fr; gap:1.1rem; margin-top:.9rem }
+  footer { grid-template-columns:1fr }
+  .dials { grid-row:1 }
+  .summary h2 { text-wrap:initial }
+}
+@media (max-width:41rem) {
+  .display { grid-template-areas:'serial' 'upper' 'ruler' 'lower' 'pool'; grid-template-columns:100% }
+  .screen { --height:clamp(5.5rem,25vw,9rem); padding:.65rem .75rem; --left:2.15rem; --right:.38rem }
+  .calibration { margin-bottom:.65rem; gap:.3rem; font-size:.75rem }
+  .calibration b { gap:.3rem }
+  .calibration b::before { width:.7rem; height:.85rem }
+  .readout { grid-template-columns:1fr 1.25fr 1.6fr; align-items:center; font-size:.82rem }
+  .readout b { font-size:.86rem }
+  .readout b span { display:block; font-size:.75rem; font-weight:400 }
+  .readout strong { font-size:clamp(1.45rem,6.8vw,2.25rem) }
+  .readout small { font-size:.54em; margin-left:.15em }
+  .gap { text-align:right }
+  .serial { margin-bottom:1.2rem }
+  .pool { margin-top:1.2rem }
+  .ruler { height:2.6rem; font-size:.78rem }
+  .count { font-size:.7rem }
+  .title svg { width:2.25rem }
+  .title { gap:.5rem }
+  .title p { font-size:.8rem }
+  #theme { padding-inline:.1rem; font-size:.84rem }
+}
+@media (max-width:30rem) {
+  main { padding:.5rem }
+  .panel { border-radius:.65rem }
+  .title p { font-size:.76rem }
+  .title h1 { font-size:1.24rem }
+  .strip { gap:.35rem }
+  .dials, .dials th, .dials button { font-size:.81rem }
+  .dials thead th { padding-inline:.12rem }
+  .screen { padding-inline:.5rem }
+}
 </style>
 <main>
-<header>PERF / DISPATCH · FIXTURE<button id="theme">Theme</button></header>
-<h1>What does a retry cost?</h1>
-<p>Compare time to receipt for a fresh request key and a stable job key. The keyed path must finish within 100 ms at the selected percentile.</p>
-<nav aria-label="Benchmark slice">
-<div class="group" role="group" aria-label="Load"><button id="steady">Steady</button><button id="burst">Burst</button></div>
-<div class="group" role="group" aria-label="Percentile"><button id="p50">p50</button><button id="p95">p95</button><button id="p99">p99</button></div>
-</nav>
-<div class="report">
-<figure>
-<div class="row"><small id="metric"></small><small id="load"></small></div>
-<div class="plot" aria-hidden="true">
-<div class="limit">100 ms cap</div>
-<div class="label">Fresh key</div><div class="bar baseline" id="freshBar"></div>
-<div class="label">Job key</div><div class="bar" id="jobBar"></div>
-</div>
-<div class="scale" aria-hidden="true"><span>0</span><span>40</span><span>80</span><span>120</span><span>160</span></div>
-<figcaption><span>Fresh key <b id="baseline"></b></span><span>Job key <b id="keyed"></b></span></figcaption>
-</figure>
-<aside aria-live="polite">
-<small>JOB KEY / VS FRESH</small>
-<div id="change"></div><h2 id="verdict"></h2><p id="note"></p>
-</aside>
-</div>
-<footer><b>Method ·</b> Synthetic J-417 retries, 10,000 independent trials per variant and load. Each trial starts with a committed queue row and no local receipt. Units: milliseconds. No live measurements.</footer>
+  <div class="panel">
+    <div class="strip">
+      <div class="title">
+        <svg viewBox="0 0 58 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true">
+          <path d="M4 20v8M11 13v22M18 7v34M25 17v14M32 22v4M39 11v26M46 15v18M53 20v8"/>
+        </svg>
+        <div><h1>Mixer latency</h1><p>Audio fixture · 192 frames at 48 kHz</p></div>
+      </div>
+      <div class="loads" role="group" aria-label="Tracks per mix">
+        <button id="steady">8 tracks</button><button id="burst">16 tracks</button>
+      </div>
+      <button id="theme">Theme</button>
+    </div>
+    <section class="screen" aria-label="Time to mix one audio buffer">
+      <div class="calibration"><span>Buffers per 0.1 ms</span><b>4 ms budget</b></div>
+      <div class="display" aria-live="polite" aria-atomic="true">
+        <div class="readout serial">
+          <b>Serial <span id="serialPercentile"></span></b>
+          <strong><span id="serialTime"></span><small>ms</small></strong>
+          <span class="gap" id="serialGap"></span>
+        </div>
+        <div class="lane upper" aria-hidden="true">
+          <span class="count">100</span><span class="count half">50</span>
+          <svg viewBox="0 0 600 100" preserveAspectRatio="none"><path id="serialBars"/></svg>
+          <div class="needle" id="serialMark"></div>
+        </div>
+        <div class="ruler" aria-hidden="true">
+          <small>ms</small><span>0</span><span>1</span><span>2</span><span>3</span><span><b>4</b></span><span>5</span><span>6</span>
+        </div>
+        <div class="lane lower" aria-hidden="true">
+          <span class="count">100</span><span class="count half">50</span>
+          <svg viewBox="0 0 600 100" preserveAspectRatio="none"><path id="poolBars"/></svg>
+          <div class="needle" id="poolMark"></div>
+        </div>
+        <div class="readout pool">
+          <b>Pool <span id="poolPercentile"></span></b>
+          <strong><span id="poolTime"></span><small>ms</small></strong>
+          <span class="gap" id="verdict"></span>
+        </div>
+      </div>
+    </section>
+    <div class="controls">
+      <div class="summary">
+        <h2 id="delta"></h2>
+        <p id="rank"></p>
+      </div>
+      <table class="dials" aria-label="Mix time in milliseconds and number of late buffers">
+        <thead><tr>
+          <th scope="col">Time, ms</th>
+          <th scope="col"><button id="p50">p50</button></th>
+          <th scope="col"><button id="p95">p95</button></th>
+          <th scope="col"><button id="p99">p99</button></th>
+          <th scope="col">Late</th>
+        </tr></thead>
+        <tbody>
+          <tr id="serial"><th scope="row">Serial</th><td></td><td></td><td></td><td id="serialLate"></td></tr>
+          <tr id="pool"><th scope="row">Pool</th><td></td><td></td><td></td><td id="poolLate"></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+  <footer>
+    <p>The synthetic fixture compares one mixer thread with a worker pool. The Late column counts every buffer over 4 ms.</p>
+    <details>
+      <summary>Buffer counts by time</summary>
+      <table aria-label="Synthetic buffer counts at each recorded duration">
+        <thead><tr><th scope="col">Time, ms</th><th scope="col">Serial</th><th scope="col">Pool</th></tr></thead>
+        <tbody id="counts"></tbody>
+      </table>
+    </details>
+  </footer>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -64,29 +259,80 @@ function theme(dark) {
 }
 theme(matchMedia('(prefers-color-scheme: dark)').matches);
 $('theme').onclick = () => theme(document.documentElement.dataset.theme !== 'dark');
-// Matching percentiles, in ms: [fresh key, stable job key].
-const samples = {
-  steady: {rate:50, p50:[47,35], p95:[92,74], p99:[109,93]},
-  burst: {rate:500, p50:[82,68], p95:[143,118], p99:[159,146]}
-};
-let load = 'steady', percentile = 'p95';
-function render() {
-  const data = samples[load];
-  const [fresh,job] = data[percentile];
-  for (const button of document.querySelectorAll('nav button')) button.setAttribute('aria-pressed', [load,percentile].includes(button.id));
-  $('metric').textContent = percentile + ' · latency (ms)';
-  $('load').textContent = data.rate + ' retries/s';
-  $('baseline').textContent = fresh + ' ms';
-  $('keyed').textContent = job + ' ms';
-  $('freshBar').style.width = fresh / 160 * 100 + '%';
-  $('jobBar').style.width = job / 160 * 100 + '%';
-  const percent = Math.round(100 * (job - fresh) / fresh);
-  $('change').textContent = (percent > 0 ? '+' : '') + percent + '%';
-  $('verdict').textContent = job > 100 ? `${job - 100} ms over budget` : `${100 - job} ms headroom`;
-  $('note').textContent = `At ${data.rate} retries/s the keyed ${percentile} is ${job} ms. ` + (job > 100 ? 'Inspect contention before increasing traffic.' : 'This slice passes. Check the tail under burst load before rollout.');
+
+// Synthetic frequency tables. Bin i counts buffers that took i tenths of a millisecond.
+const budget = 40, percentiles = [50, 95, 99];
+const ms = ticks => (ticks / 10).toFixed(1);
+const rankAt = (p, total) => Math.ceil(p * total / 100);
+function distribution(first, counts) {
+  const bins = Array(first).fill(0).concat(counts);
+  const total = bins.reduce((sum, n) => sum + n, 0);
+  const late = bins.slice(budget + 1).reduce((sum, n) => sum + n, 0);
+  const times = {};
+  for (const p of percentiles) {
+    let rank = rankAt(p, total);
+    times[p] = bins.findIndex(n => (rank -= n) <= 0);
+  }
+  const path = bins.map((n, i) => n ? `M${10*i-4} 100v-${n}h8V100Z` : '').join('');
+  return {bins, times, late, path, total};
 }
-for (const id of ['steady','burst']) $(id).onclick = () => {load = id; render()};
-for (const id of ['p50','p95','p99']) $(id).onclick = () => {percentile = id; render()};
-render();
+const runs = {
+  steady: {
+    serial: distribution(9, [2,0,3,2,14,15,19,28,34,65,59,78,66,91,74,90,68,66,50,40,
+      27,29,19,11,14,11,13,3,0,2,2,1,2,0,1,0,0,1]),
+    pool: distribution(2, [1,4,1,0,15,19,22,36,40,54,73,94,75,98,84,76,62,63,51,38,
+      25,22,8,9,2,3,3,2,4,3,1,0,2,1,0,0,0,2,0,1,2,0,3,1])
+  },
+  burst: {
+    serial: distribution(16, [1,0,0,2,8,4,10,17,19,42,40,40,68,69,79,69,81,78,73,63,
+      72,43,28,20,30,3,14,9,10,4,3,1]),
+    pool: distribution(7, [1,0,2,4,1,9,15,20,18,42,63,67,72,61,75,86,67,57,50,42,
+      31,26,14,10,4,3,0,2,3,2,4,6,12,11,11,15,17,17,4,8,3,5,8,9,7,4,7,4,1])
+  }
+};
+let load = 'steady', percentile = 95;
+function channel(id, data, gap) {
+  const value = data.times[percentile];
+  $(id + 'Bars').setAttribute('d', data.path);
+  $(id + 'Mark').style.left = value / 60 * 100 + '%';
+  $(id + 'Percentile').textContent = 'p' + percentile;
+  $(id + 'Time').textContent = ms(value);
+  gap.textContent = value === budget ? 'At budget'
+    : value < budget ? `${ms(budget - value)} ms left` : `${ms(value - budget)} ms over budget`;
+  gap.classList.toggle('late', value > budget);
+  percentiles.forEach((p, index) => {
+    const cell = $(id).cells[index + 1];
+    cell.textContent = ms(data.times[p]);
+    cell.classList.toggle('selected', p === percentile);
+  });
+  $(id + 'Late').textContent = data.late;
+}
+function render() {
+  const {serial, pool} = runs[load];
+  channel('serial', serial, $('serialGap'));
+  channel('pool', pool, $('verdict'));
+  const delta = pool.times[percentile] - serial.times[percentile];
+  $('delta').textContent = delta === 0 ? `Both mixers tie at p${percentile}.`
+    : `The pool is ${ms(Math.abs(delta))} ms ${delta < 0 ? 'faster' : 'slower'} at p${percentile}.`;
+  const rank = rankAt(percentile, serial.total);
+  $('rank').textContent = `The pointers mark buffer ${rank} of ${serial.total.toLocaleString('en-US')}, sorted from fastest to slowest.`;
+  for (const p of percentiles) $('p' + p).setAttribute('aria-pressed', p === percentile);
+}
+function select(id) {
+  load = id;
+  for (const key of Object.keys(runs)) $(key).setAttribute('aria-pressed', key === load);
+  const {serial, pool} = runs[load];
+  $('counts').replaceChildren();
+  for (let i = 0; i < Math.max(serial.bins.length, pool.bins.length); i++) {
+    const a = serial.bins[i] || 0, b = pool.bins[i] || 0;
+    if (!a && !b) continue;
+    const row = $('counts').insertRow();
+    for (const value of [ms(i), a, b]) row.insertCell().textContent = value;
+  }
+  render();
+}
+for (const id of Object.keys(runs)) $(id).onclick = () => select(id);
+for (const p of percentiles) $('p' + p).onclick = () => { percentile = p; render(); };
+select(load);
 </script>
 </html>

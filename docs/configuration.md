@@ -1664,8 +1664,8 @@ invalid page cannot count as success.
 | Optional field | Meaning |
 |---|---|
 | `title` | Single line for the reader. By default, `job-recovery` becomes `Job Recovery`. |
-| `template` | A [catalog recipe](artifacts.md#catalog), such as `feature-review`. If omitted, the agent chooses a recipe. |
-| `style` | Independent of the template. Defaults to `native`. |
+| `template` | An interaction to adapt, such as `feature-review`. Without a template, the agent can choose a [recipe](artifacts.md#catalog) or design a custom interaction. |
+| `style` | Art direction and a bundled stylesheet, independent of the template. Defaults to `native`. |
 | `runtime` | `auto` (default), `html` or `react`. Both HTML and React produce one offline file. |
 | `prompt` | Literal task brief. Replaces only the default brief. Kontora still supplies the ticket, available evidence and output rules. |
 | `agent` | Configured agent name. A ticket override takes priority, followed by this field and then `default_agent`. |
@@ -1678,6 +1678,8 @@ The artifact has its own visit and summary. Conditions, `handoff: previous`,
 A fresh execution cannot start at an artifact if a later node needs evidence
 from before that start. Effective artifact settings and the catalog version
 contribute to the graph fingerprint.
+
+Finish active workflows with artifact nodes before upgrading the catalog when possible. A new catalog changes the fingerprint even if the YAML stays the same. A workflow with a saved wait, work result or frozen action inputs cannot adopt that change. Inspect the run before you [restart it](cli.md#kontora-workflow-restart-ticket_id). Restarting can repeat earlier actions.
 
 See [Artifacts](artifacts.md) for a two-page graph, the source viewer and the required result format.
 

@@ -6,7 +6,7 @@
   --cap:round; --join:bevel; --dash:16 6; --point:50%;
 }
 body main > h1 { text-align:center }
-body main > h1:first-of-type::before { float:none; margin:0 auto 10px }
+body main > h1.ka-masthead::before { float:none; margin:0 auto 10px }
 body main > header { text-transform:uppercase; letter-spacing:.14em }
 body figure, body .scope, body .canvas {
   border-block:12px solid var(--ink); border-radius:0; background:var(--panel); box-shadow:0 12px 24px var(--faint);

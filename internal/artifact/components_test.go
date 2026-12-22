@@ -2,7 +2,6 @@ package artifact
 
 import (
 	"bytes"
-	_ "embed"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -13,15 +12,9 @@ import (
 	"github.com/evanw/esbuild/pkg/api"
 )
 
-//go:embed library/sample.tsx
-var librarySample []byte
-
-//go:embed library/README.md
-var libraryGuide string
-
 func buildKitHTML(t *testing.T) string {
 	t.Helper()
-	_, tail, found := strings.Cut(libraryGuide, "```html\n")
+	_, tail, found := strings.Cut(LibraryGuide, "```html\n")
 	source, _, closed := strings.Cut(tail, "```")
 	if !found || !closed {
 		t.Fatal("missing HTML example in library guide")
@@ -40,7 +33,7 @@ func TestComponentKit(t *testing.T) {
 	}
 	seen := map[string]bool{}
 	for _, name := range Components {
-		if seen[name] || !strings.Contains(ReactComponents, "export function "+name+"(") || !bytes.Contains(librarySample, []byte("<K."+name)) {
+		if seen[name] || !strings.Contains(ReactComponents, "export function "+name+"(") || !bytes.Contains(LibrarySample, []byte("<K."+name)) {
 			t.Errorf("%q is duplicated or missing from module or sample", name)
 		}
 		seen[name] = true
@@ -54,7 +47,7 @@ func TestComponentKit(t *testing.T) {
 	if len(css.Errors)+len(css.Warnings) != 0 {
 		t.Fatalf("kit CSS: %v %v", css.Errors, css.Warnings)
 	}
-	if _, err := Build(librarySample, "react", "native"); err != nil {
+	if _, err := Build(LibrarySample, "react", "native"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -63,7 +56,7 @@ func TestComponentKitBrowser(t *testing.T) {
 	if os.Getenv("KONTORA_TEST_BROWSER") != "1" {
 		t.Skip("set KONTORA_TEST_BROWSER=1 with the web Playwright fixture installed")
 	}
-	page, err := Build(librarySample, "react", "native")
+	page, err := Build(LibrarySample, "react", "native")
 	if err != nil {
 		t.Fatal(err)
 	}

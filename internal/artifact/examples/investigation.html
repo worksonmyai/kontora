@@ -2,55 +2,254 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>J-417 · Dispatch investigation</title>
+<title>Heat alarm in Glasshouse 6 · Incident reconstruction</title>
 <style>
-:root{color-scheme:light dark}
-*{box-sizing:border-box;min-width:0}
-body{--bg:var(--paper,light-dark(#f8f3e7,#211e19));--fg:var(--ink,light-dark(#30291e,#f9f2df));--hi:var(--accent,light-dark(#9d3a18,#ffae76));--line:var(--rule,light-dark(#cfc5ac,#5b5244));--card:var(--panel,light-dark(#fffdf6,#302b22));--dim:var(--muted,light-dark(#645f53,#cdc3af));margin:0;color:var(--fg);background:var(--bg);font:17px/1.5 Georgia,serif;overflow-wrap:anywhere}
-main{max-width:1120px;padding:22px clamp(16px,5vw,60px);margin:auto}
-header,.bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-header,small,time,button,label{font:600 13px/1.5 ui-monospace,monospace}
-header{border-block:3px double var(--fg);padding:9px 0;letter-spacing:.08em}header b{color:var(--hi)}
-h1,h2,p{margin:0}h1{font-size:clamp(38px,6vw,78px);letter-spacing:-.05em;line-height:1;margin:28px 0 12px;font-weight:400}
-.lead{font-size:20px;max-width:62ch;color:var(--dim)}
-button,label{color:inherit;border:1px solid var(--line);background:var(--card);cursor:pointer;padding:10px 12px;min-height:44px}
-fieldset{margin:24px 0;padding:0;border:0;display:flex;gap:8px;flex-wrap:wrap}legend{padding:0 0 8px}label{display:flex;align-items:center;gap:8px}input{width:18px;height:18px;margin:0;accent-color:var(--hi)}label:has(:checked){border-color:var(--hi)}
-button:hover,label:hover{border-color:var(--fg)}:focus-visible{outline:3px solid var(--hi);outline-offset:3px}
-.case{display:grid;grid-template-columns:1.55fr 1fr;gap:clamp(22px,4vw,48px);align-items:start}
-.bar{border-bottom:2px solid var(--fg);padding-bottom:10px}#count{color:var(--dim)}
-ol{padding:0;list-style:none;margin:0}li{display:grid;grid-template-columns:62px 1fr;gap:14px;padding:14px 0;border-bottom:1px solid var(--line)}
-li div{border-left:2px solid var(--line);padding-left:16px;position:relative}li div:before{content:'';position:absolute;top:7px;left:-6px;background:var(--hi);width:10px;height:10px;transform:rotate(45deg)}
-time{padding-top:2px;text-align:right}li small{color:var(--hi)}[hidden]{display:none!important}
-aside{border:1px solid var(--line);padding:24px;background:var(--card);box-shadow:5px 5px 0 var(--line)}
-aside small{color:var(--hi);letter-spacing:.08em}h2{font-size:clamp(26px,3vw,36px);line-height:1.12;letter-spacing:-.035em;margin:12px 0}hr{border:0;border-top:1px dashed var(--line);margin:18px 0}#next{color:var(--dim);margin-top:5px}#empty{padding:20px 0}
-@media(max-width:740px){.case{grid-template-columns:1fr}fieldset{margin-block:18px}label{flex:auto}header{font-size:11px;gap:6px}.lead{font-size:18px}aside{padding:16px}}
-@media(prefers-reduced-motion:no-preference){li:not([hidden]){animation:unseal .22s ease-out}@keyframes unseal{from{transform:translateY(-5px);opacity:.45}}}
+html {
+  color-scheme:light dark;
+  --paper:light-dark(#f7f6ec,#16231f); --panel:light-dark(#fffef8,#21332c);
+  --ink:light-dark(#20352f,#f4f4e3); --muted:light-dark(#53645d,#b2c5bd);
+  --rule:light-dark(#bdc9bc,#475d54); --accent:light-dark(#22644a,#a4dfaf);
+  --body:system-ui,sans-serif; --display:Georgia,serif; --mono:ui-monospace,monospace;
+  --west:light-dark(#086964,#74dcd2); --east:light-dark(#ac3e16,#ffaa7a);
+  --leaf:light-dark(#326b49,#91bc74); --stem:light-dark(#254f39,#5f9769);
+  --frame:color-mix(in srgb,var(--ink) 80%,var(--muted));
+}
+* { box-sizing:border-box; min-width:0 }
+body {
+  margin:0; color:var(--ink); background:var(--paper); overflow-wrap:anywhere;
+  font:1rem/1.5 var(--body); font-variant-numeric:tabular-nums;
+}
+main { max-width:76rem; margin:auto; padding:clamp(.9rem,3vw,2.5rem) clamp(.9rem,4vw,3rem) 2rem }
+h1,h2,p { margin:0 }
+.line { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.3rem 1rem }
+.heading {
+  display:grid; grid-template-columns:1fr auto auto; padding-bottom:.9rem;
+  margin-bottom:clamp(1rem,2.4vw,1.8rem); border-bottom:2px solid;
+}
+.heading h1 {
+  margin:0; font-family:var(--display); font-size:clamp(1.55rem,3.8vw,2.55rem);
+  font-weight:600; line-height:1.12; letter-spacing:-.04em; text-wrap:balance;
+}
+.heading span,small { color:var(--muted); font-size:.875rem }
+#theme {
+  font:600 .85rem/1.4 var(--control,var(--body)); background:none; color:inherit;
+  min-height:44px; cursor:pointer; padding:.45rem .7rem; border:1px solid var(--rule);
+}
+#theme:hover { border-color:currentColor }
+:focus-visible { outline:3px solid var(--accent); outline-offset:3px }
+[hidden] { display:none !important }
+.reconstruction { display:grid; grid-template-columns:1.75fr 1fr; gap:clamp(1.4rem,4vw,3.5rem) }
+.bays { display:grid; grid-template-columns:1fr 1fr; text-align:center; align-items:end }
+.bays b { display:flex; align-items:center; justify-content:center; gap:.55rem; font-size:1.06rem }
+.west { --series:var(--west) }
+.east { --series:var(--east) }
+.bays b::before,.mark {
+  content:""; display:inline-block; width:.65rem; height:.65rem; background:var(--series); border-radius:50%;
+}
+.east b::before,.mark.east { border-radius:0; rotate:45deg }
+.bays strong { display:block; font-size:clamp(1.5rem,4.6vw,3rem); color:var(--series); letter-spacing:-.045em; line-height:1.15 }
+.bays small { font-size:.93rem; color:var(--ink); padding-top:.35rem }
+#elevation { grid-column:1/-1; width:100%; display:block; margin-top:.4rem; stroke-linecap:round; stroke-linejoin:round }
+.structure { stroke:var(--frame); fill:none }
+.vent { color:var(--muted); stroke:currentColor; stroke-width:4; fill:none }
+.vent .sheet { transform-origin:169px 24px; stroke-width:9 }
+.vent.open .sheet { transform:rotate(-33deg) }
+.vent.open { color:var(--west) }
+.vent.shut { color:var(--east) }
+.vent.unknown .sheet { visibility:hidden }
+.vent:not(.unknown) .uncertain,.vent:not(.open) .strut { display:none }
+@media (prefers-reduced-motion:no-preference) {
+  .vent .sheet { transition:transform .28s ease-out }
+}
+.history { margin-top:1.4rem; border-top:1px solid var(--rule); padding-top:1rem }
+.line h2 { font-size:1.15rem; line-height:1.25; letter-spacing:-.02em }
+#when,time,.stamp { font:600 .86rem/1.4 var(--mono) }
+#when { font-size:1em; color:var(--accent) }
+.chart { --height:clamp(6rem,12vw,9rem); display:grid; grid-template-columns:2.1rem 1fr; margin-top:.75rem }
+.axis { position:relative; height:var(--height); font-size:.8rem; color:var(--muted) }
+.axis span { position:absolute; transform:translateY(-50%) }
+.axis span:nth-child(2) { color:var(--east) }
+#cutoff { position:relative; display:grid; grid-template-columns:repeat(7,1fr); container-type:inline-size }
+#traces {
+  position:absolute; top:0; left:calc(50% / 7); width:calc(600% / 7); height:var(--height);
+  fill:none; pointer-events:none; stroke-linejoin:round;
+}
+#traces path { vector-effect:non-scaling-stroke }
+#traces .series { stroke:var(--series); stroke-width:2.5 }
+.tick { display:grid; grid-template-rows:var(--height) 1fr; position:relative; cursor:pointer }
+.tick input { position:absolute; inset:0; width:100%; height:100%; margin:0; opacity:0; cursor:pointer; z-index:1 }
+.samples { position:relative; display:flex; justify-content:center }
+.samples::before { content:""; height:100%; border-left:1px dotted var(--muted); opacity:.44 }
+.mark { position:absolute; translate:0 -50%; border:1px solid var(--paper); box-shadow:0 0 0 1px var(--series) }
+.stamp {
+  display:flex; justify-content:center; align-items:center; min-height:2.65rem; font-size:.81rem;
+  color:var(--muted); border-top:1px solid var(--rule);
+}
+.tick:hover .stamp { background:var(--panel); color:var(--ink) }
+.tick:has(:checked) .samples::before { border-left:2px solid var(--ink); opacity:1 }
+.tick:has(:checked) .stamp { background:var(--ink); color:var(--paper); border-color:var(--ink) }
+.tick:has(:focus-visible) { outline:3px solid var(--accent); outline-offset:1px; z-index:2 }
+@container (max-width:19rem) { .stamp .hour { display:none } }
+#noReadings {
+  position:absolute; inset:0 0 auto; height:var(--height); display:grid; place-items:center;
+  background:var(--paper); text-align:center; pointer-events:none; z-index:1; color:var(--muted);
+}
+.sources { margin-bottom:.65rem }
+.record {
+  display:grid; grid-template-columns:auto 1fr auto; align-items:center; gap:.2rem .75rem;
+  padding:.94rem 0; border-top:1px solid var(--rule); cursor:pointer;
+}
+.record input { width:1.25rem; height:1.25rem; cursor:pointer; accent-color:var(--accent); margin:0 }
+.record time { color:var(--accent) }
+.record small { grid-column:2/-1; font-size:.94rem; line-height:1.45 }
+.record:hover b { text-decoration:underline; text-underline-offset:.2em }
+.record:not(:has(:checked)) b { color:var(--muted) }
+.conclusion { border-top:3px solid var(--accent); padding-top:1rem; margin-top:.5rem }
+#certainty { font-size:.92rem; color:var(--accent); font-weight:650 }
+#finding { font:600 clamp(1.5rem,2.8vw,2.15rem)/1.13 var(--display); margin:.35rem 0 .7rem; letter-spacing:-.035em }
+#reason { max-width:48ch }
+@media (max-width:53rem) {
+  .reconstruction { grid-template-columns:1.45fr 1fr }
+}
+@media (max-width:43rem) {
+  .reconstruction { grid-template-columns:1fr }
+  main { max-width:40rem }
+  .heading h1 { grid-column:1/-1 }
+  .heading { grid-template-columns:1fr auto; padding-bottom:.45rem }
+  .record { padding:.66rem 0 }
+  .history { margin-top:1rem }
+}
+@media (max-width:25rem) {
+  .heading { column-gap:.5rem }
+  .heading span,#theme { font-size:.79rem }
+  .history .line { column-gap:.5rem }
+  .line h2 { font-size:1.03rem }
+}
 </style>
 <main>
-<header><b>CASE FILE 417</b> INCIDENT LAB · FIXTURE<button id="theme">Theme</button></header>
-<h1>Two invoices, one job.</h1>
-<p class="lead">A customer received two exports. Did a worker run twice, or did the queue accept J-417 twice? Reconstruct the run from independent records.</p>
-<fieldset>
-<legend><small>Include evidence</small></legend>
-<label><input id="worker" type="checkbox" checked>Worker output</label>
-<label><input id="daemon" type="checkbox" checked>Daemon log</label>
-<label><input id="audit" type="checkbox">Queue audit</label>
-</fieldset>
-<div class="case">
-<section>
-<div class="bar"><small>J-417 / ELAPSED</small><small id="count"></small></div>
-<ol>
-<li data-source="audit"><time>40 ms</time><div><small>QUEUE · A1</small><p>Inserted Q-81 with request key rq-a.</p></div></li>
-<li data-source="daemon"><time>60 ms</time><div><small>DAEMON · D1</small><p>Restarted before writing a local receipt.</p></div></li>
-<li data-source="daemon"><time>64 ms</time><div><small>DAEMON · D2</small><p>Retried J-417 with fresh request key rq-b.</p></div></li>
-<li data-source="audit"><time>70 ms</time><div><small>QUEUE · A2</small><p>Inserted Q-82 with request key rq-b.</p></div></li>
-<li data-source="worker"><time>91 ms</time><div><small>WORKER · W1</small><p>Export delivered, checksum 72af.</p></div></li>
-<li data-source="worker"><time>97 ms</time><div><small>WORKER · W2</small><p>Export delivered again, checksum 72af.</p></div></li>
-</ol>
-<p id="empty" hidden>No records selected. Include at least one source.</p>
-</section>
-<aside aria-live="polite"><small id="certainty"></small><h2 id="finding"></h2><p id="reason"></p><hr><small>NEXT CHECK</small><p id="next"></p></aside>
-</div>
+  <div class="line heading">
+    <h1>Heat alarm in Glasshouse 6</h1>
+    <span>16 July · local time · fixture</span>
+    <button id="theme">Theme</button>
+  </div>
+  <div class="reconstruction">
+    <section aria-label="Glasshouse reconstruction">
+      <div class="bays">
+        <div class="west"><b>West bay</b><strong id="westTemp"></strong></div>
+        <div class="east"><b>East bay</b><strong id="eastTemp"></strong></div>
+        <svg id="elevation" viewBox="0 0 720 226" role="img" aria-labelledby="scene">
+          <title id="scene"></title>
+          <defs>
+            <path id="leaf" d="M0 0Q4-15 17-11L21-14L20-10Q28-10 33-4Q24-6 19-1L16-3Q9 4 0 0"/>
+            <g id="vine">
+              <path d="M0 1Q-9-24 0-48T-3-99M-1-40L12-58M3-61L-12-79" fill="none" stroke="var(--stem)" stroke-width="3"/>
+              <g fill="var(--leaf)">
+                <use href="#leaf" transform="translate(-3 -14) rotate(-5)"/>
+                <use href="#leaf" transform="translate(-3 -31) scale(-1 1) rotate(10)"/>
+                <use href="#leaf" transform="translate(10 -55) rotate(-12) scale(.8)"/>
+                <use href="#leaf" transform="translate(-2 -92) rotate(-28) scale(.7)"/>
+              </g>
+              <g fill="var(--stem)">
+                <use href="#leaf" transform="translate(1 -47) scale(-.95 .9) rotate(-6)"/>
+                <use href="#leaf" transform="translate(4 -75) rotate(9) scale(.82)"/>
+                <use href="#leaf" transform="translate(-8 -74) scale(-.75 .85) rotate(-12)"/>
+              </g>
+              <path d="M0-49Q19-52 17-32M4-69L-12-56" fill="none" stroke="var(--stem)" stroke-width="2"/>
+              <g fill="light-dark(#b74722,#ff9462)">
+                <circle cx="11" cy="-39" r="6"/><circle cx="22" cy="-37" r="5"/>
+                <circle cx="16" cy="-28" r="5.5"/><circle cx="-13" cy="-57" r="5"/>
+              </g>
+            </g>
+            <g id="bay">
+              <path fill="currentColor" d="M0 215V99L169 24 338 99V215Z"/>
+              <path class="structure" opacity=".35" stroke-width="1.7" d="M56 74V210M112 50V210M169 24V210M226 49V210M282 74V210M0 156H338M0 99L169 156L338 99"/>
+              <path stroke="var(--frame)" stroke-width="1" opacity=".55" d="M43 99V190M106 99V190M169 99V190M232 99V190M295 99V190"/>
+              <path class="structure" stroke-width="3" d="M0 101H338M0 109H338M1 137L34 102M304 102L338 137M105 101L169 24L233 101"/>
+              <path class="structure" stroke-width="6" d="M0 214V99L169 24M278 72L338 99V214"/>
+              <g transform="translate(0 197)">
+                <use href="#vine" transform="translate(43) scale(.79)"/>
+                <use href="#vine" transform="translate(106) scale(-.92 .92)"/>
+                <use href="#vine" transform="translate(169) scale(1.02)"/>
+                <use href="#vine" transform="translate(232) scale(-.88 .85)"/>
+                <use href="#vine" transform="translate(295) scale(.8)"/>
+              </g>
+              <path d="M14 195H324L319 214H19Z" fill="var(--muted)"/>
+              <path d="M13 195H325" stroke="var(--frame)" stroke-width="5"/>
+              <path d="M61 201H274M99 207H205" stroke="var(--paper)" opacity=".54" stroke-width="2"/>
+            </g>
+            <g id="unseen">
+              <path stroke-dasharray="5 8" d="M278 72L169 24L286 5"/>
+              <path d="M246 26C246 14 265 15 263 26C262 31 254 30 254 36M254 43v1"/>
+            </g>
+            <circle id="hinge" cx="169" cy="24" r="6" fill="var(--paper)" stroke="var(--frame)"/>
+          </defs>
+          <g transform="translate(22)">
+            <use href="#bay" id="westGlass"/>
+            <g id="westVent" class="vent unknown">
+              <use class="uncertain" href="#unseen"/>
+              <path class="strut" d="M241 55L266 8"/>
+              <path class="sheet" d="M169 24L278 72"/>
+              <use href="#hinge"/>
+            </g>
+          </g>
+          <g transform="translate(360)">
+            <use href="#bay" id="eastGlass"/>
+            <g id="eastVent" class="vent unknown">
+              <use class="uncertain" href="#unseen"/>
+              <path class="strut" d="M241 55L266 8"/>
+              <path class="sheet" d="M169 24L278 72"/>
+              <use href="#hinge"/>
+            </g>
+          </g>
+          <path stroke="var(--frame)" stroke-width="5" d="M6 216H714"/>
+        </svg>
+        <small id="westPosition"></small><small id="eastPosition"></small>
+      </div>
+      <div class="history">
+        <div class="line">
+          <h2>Evidence through <span id="when"></span></h2>
+          <small>Alarm at 30 °C</small>
+        </div>
+        <div class="chart">
+          <div class="axis" aria-hidden="true"><span style="top:12.5%">36°</span><span style="top:50%">30°</span><span style="top:87.5%">24°</span></div>
+          <div id="cutoff" role="radiogroup" aria-label="Include evidence through local time">
+            <svg id="traces" viewBox="0 0 600 160" preserveAspectRatio="none" aria-hidden="true">
+              <path stroke="var(--rule)" d="M0 20H600M0 140H600"/>
+              <path stroke="var(--east)" stroke-dasharray="4 5" d="M0 80H600"/>
+              <polygon id="difference" fill="var(--east)" opacity=".1"/>
+              <path id="westTrace" class="series west"/>
+              <path id="eastTrace" class="series east"/>
+            </svg>
+            <p id="noReadings" hidden>Air probes excluded.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section aria-label="Sources and finding">
+      <div class="line sources"><h2>Include evidence</h2><small id="count"></small></div>
+      <label class="record">
+        <input id="controller" type="checkbox" aria-label="Vent log" aria-describedby="commandTime commandNote" checked>
+        <b>Vent log</b><time id="commandTime"></time>
+        <small id="commandNote"></small>
+      </label>
+      <label class="record">
+        <input id="probes" type="checkbox" aria-label="Air probes" aria-describedby="alarmTime alarmNote" checked>
+        <b>Air probes</b><time id="alarmTime"></time>
+        <small id="alarmNote"></small>
+      </label>
+      <label class="record">
+        <input id="camera" type="checkbox" aria-label="Roof camera" aria-describedby="photoTime photoNote">
+        <b>Roof camera</b><time id="photoTime"></time>
+        <small id="photoNote"></small>
+      </label>
+      <div class="conclusion" aria-live="polite" aria-atomic="true">
+        <p id="certainty"></p>
+        <h2 id="finding"></h2>
+        <p id="reason"></p>
+        <p id="empty" hidden>Select a source to reconstruct the alarm.</p>
+      </div>
+    </section>
+  </div>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -60,24 +259,106 @@ function theme(dark) {
 }
 theme(matchMedia('(prefers-color-scheme: dark)').matches);
 $('theme').onclick = () => theme(document.documentElement.dataset.theme !== 'dark');
+
+const samples = [
+  {time:'12:00', west:24, east:24},
+  {time:'12:05', west:24, east:27, openBoth:true},
+  {time:'12:10', west:25, east:31},
+  {time:'12:15', west:25, east:34, photo:{west:'open', east:'shut'}},
+  {time:'12:20', west:25, east:36, photo:{west:'open', east:'shut'}},
+  {time:'12:25', west:26, east:32, photo:{west:'open', east:'open'}},
+  {time:'12:30', west:25, east:28, photo:{west:'open', east:'open'}}
+];
+let cutoff = 4;
+const y = degrees => (38 - degrees) * 10;
+const ticks = samples.map((sample, index) => {
+  const tick = document.createElement('label');
+  tick.className = 'tick';
+  tick.innerHTML = `<input type="radio" name="time" aria-label="${sample.time}">
+    <span class="samples" aria-hidden="true"><i class="west mark"></i><i class="east mark"></i></span>
+    <span class="stamp" aria-hidden="true"><span class="hour">${sample.time.slice(0, 2)}</span>${sample.time.slice(2)}</span>`;
+  const radio = tick.querySelector('input');
+  radio.checked = index === cutoff;
+  radio.onchange = () => { cutoff = index; investigate(); };
+  for (const bay of ['west','east']) tick.querySelector('.' + bay).style.top = `${y(sample[bay]) / 160 * 100}%`;
+  $('cutoff').append(tick);
+  return tick;
+});
+function draw(history, probes, photo) {
+  const now = history.at(-1);
+  $('when').textContent = now.time;
+  $('noReadings').hidden = probes;
+  const points = {};
+  const description = [];
+  for (const bay of ['west','east']) {
+    const temperature = now[bay];
+    const position = photo?.[bay] || 'unknown';
+    const tint = temperature >= 30 ? 'var(--east)' : 'var(--west)';
+    const strength = 13 + (temperature - 24) * 2;
+    $(bay + 'Glass').style.color = probes ? `color-mix(in srgb,${tint} ${strength}%,var(--panel))` : 'var(--panel)';
+    $(bay + 'Vent').setAttribute('class', `vent ${position}`);
+    $(bay + 'Position').textContent = 'Vent ' + position;
+    $(bay + 'Temp').textContent = probes ? `${temperature} °C` : 'No reading';
+    description.push(`${bay} bay: ${$(bay + 'Temp').textContent}, vent ${position}`);
+    points[bay] = probes ? history.map((row, i) => `${100 * i},${y(row[bay])}`) : [];
+    $(bay + 'Trace').setAttribute('d', probes ? 'M' + points[bay].join(' ') : '');
+  }
+  $('scene').textContent = `${now.time}. ${description.join('. ')}.`;
+  $('difference').setAttribute('points', points.west.concat(points.east.reverse()).join(' '));
+  ticks.forEach((tick, index) => {
+    for (const mark of tick.querySelectorAll('.mark')) mark.hidden = !probes || index > cutoff;
+  });
+}
+function report(certainty, finding, reason) {
+  $('certainty').textContent = certainty;
+  $('finding').textContent = finding;
+  $('reason').textContent = reason;
+}
 function investigate() {
-  const audit = $('audit').checked, daemon = $('daemon').checked, worker = $('worker').checked;
-  const events = document.querySelectorAll('li');
-  for (const event of events) event.hidden = !$(event.dataset.source).checked;
-  const visible = document.querySelectorAll('li:not([hidden])').length;
-  $('count').textContent = `${visible} / ${events.length} records`;
-  $('empty').hidden = visible !== 0;
-  $('certainty').textContent = audit && daemon ? 'CAUSE ESTABLISHED' : visible ? 'OPEN QUESTION' : 'NO EVIDENCE';
-  $('finding').textContent = audit ? (daemon ? 'Two inserts, one retry.' : 'Two inserts, cause unknown.') : worker ? 'Two deliveries.' : daemon ? 'A retry was sent.' : 'Cannot conclude.';
-  $('reason').textContent = audit ? (daemon ? 'D2 and A2 share rq-b. The restart made the same job look new to the queue. Q-81 and Q-82 could both run.' : 'A1 and A2 confirm two queue rows with different keys. Neither record explains who requested the second row.') : daemon ? 'D2 proves a retry, not a second insert. The queue could have returned the original row.' : worker ? 'W1 and W2 confirm identical output, but not how many rows the queue accepted.' : 'The customer report alone does not distinguish the two hypotheses.';
-  $('next').textContent = !audit ? 'Inspect the queue audit for distinct rows keyed to J-417.' : !daemon ? 'Correlate A2 with the daemon log by request key.' : !worker ? 'Check worker output for customer impact.' : 'Replay the gap with a unique job key. Expect one row and one delivery.';
+  const log = $('controller').checked, probes = $('probes').checked, camera = $('camera').checked;
+  const count = [log, probes, camera].filter(Boolean).length;
+  const history = samples.slice(0, cutoff + 1);
+  const now = history.at(-1);
+  const command = log && history.find(row => row.openBoth);
+  const alarm = probes && history.find(row => row.east >= 30);
+  const photo = camera && history.find(row => row.photo);
+  const mismatch = camera && command && history.find(row => row.time > command.time &&
+    row.photo?.west === 'open' && row.photo.east === 'shut' && (!probes || row.east >= 30));
+  const recovery = camera && history.find(row => row.photo?.east === 'open');
+  draw(history, probes, camera ? now.photo : null);
+  $('count').textContent = `${count} of 3 sources`;
+  $('empty').hidden = count !== 0;
+  $('commandTime').textContent = command ? command.time : '';
+  $('alarmTime').textContent = alarm ? alarm.time : '';
+  $('photoTime').textContent = photo ? photo.time : '';
+  $('commandNote').textContent = !log ? 'Check what the controller requested.'
+    : command ? 'The controller told both vents to open.' : 'No open command yet.';
+  $('alarmNote').textContent = !probes ? 'Compare air temperatures in both bays.'
+    : alarm ? `First alarm: east ${alarm.east} °C, west ${alarm.west} °C.` : 'Both bays are below 30 °C.';
+  $('photoNote').textContent = !camera ? 'Check which vents actually opened.'
+    : !photo ? 'No photos yet.'
+    : recovery ? `West open, east shut. Both open at ${recovery.time}.` : 'First photo: west open, east shut.';
+
+  if (!count) return report('No evidence', 'Cannot conclude.', '');
+  if (mismatch && alarm) {
+    return report(`First mismatch at ${mismatch.time}`, 'The east vent was shut.',
+      `Only the west vent was open when the east bay reached ${mismatch.east} °C. The photos cannot tell a jam from a power fault.`);
+  }
+  if (mismatch) return report(`First mismatch at ${mismatch.time}`, 'Only the west vent was open.',
+    'Include the air probes to check whether the east bay overheated.');
+  if (photo) return report(`First photo at ${photo.time}`, 'The vent positions differed.',
+    'Check the vent log. Did the controller ask both vents to open?');
+  if (alarm) return report(`First alarm at ${alarm.time}`, 'Did the east vent open?',
+    camera ? 'No photo through this time shows the vent positions. Check the next five minutes.'
+    : command ? 'The log records the command. Check the camera to see which vents moved.'
+    : 'The probes show heat in the east bay. Check the vent log and roof camera.');
+  if (command) return report(`Command at ${command.time}`, 'Both vents should open.',
+    'No position reading confirms that either vent moved.');
+  if (probes) return report(`Through ${now.time}`, 'Neither bay has overheated.',
+    'Check the next five minutes for a change in temperature.');
+  report(`Through ${now.time}`, 'No records yet.', 'Choose a later time or include the air probes.');
 }
-for (const input of document.querySelectorAll('input')) {
-  input.onchange = investigate;
-  input.onkeydown = event => {
-    if (event.key === 'Enter' && !event.repeat) input.click();
-  };
-}
+for (const input of document.querySelectorAll('.record input')) input.onchange = investigate;
 investigate();
 </script>
 </html>

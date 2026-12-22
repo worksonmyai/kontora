@@ -27,45 +27,61 @@ func (p palette) css() string {
 }
 
 type stylePack struct {
-	font        string
-	light, dark palette
+	font, direction string
+	light, dark     palette
+}
+
+func StyleDirection(style string) string {
+	return stylePacks[style].direction
 }
 
 var stylePacks = map[string]stylePack{
 	"native": {"dm-sans",
+		"Make the working object the largest element. Put controls at the point of use and show the result in place. Reserve blue for selection.",
 		palette{"f6f7fa", "20242d", "3054bf", "565e71", "cdd2de", "ffffff"},
 		palette{"17191e", "edf1fb", "a5baff", "afb6cb", "424956", "22262e"}},
 	"blueprint": {"jetbrains-mono",
+		"Draw a measured cutaway. Align labels to construction lines and mark the critical distance or interval with a dimension line. Keep the reference points fixed.",
 		palette{"ebf4ff", "092c52", "0055ad", "3c5a79", "afcbe6", "f8fcff"},
 		palette{"081d39", "e7f7ff", "77d6ff", "9ebede", "315478", "0e294c"}},
 	"newsprint": {"source-serif-4",
+		"Lead with the finding in heavy serif type. Set the main figure across columns with a short caption. Use fine rules to separate evidence from commentary.",
 		palette{"f7f3e8", "201f1b", "943420", "615b51", "bcb6a6", "fffdf5"},
 		palette{"1d1b19", "faf2df", "ffa58a", "c0b9ab", "575149", "282522"}},
 	"field-notes": {"source-serif-4",
+		"Draw the subject as a specimen. Pin observations to the relevant parts with fine leaders. Set uncertain interpretations apart in italic margin notes.",
 		palette{"f4f3df", "293629", "336338", "536149", "c3caad", "fffef2"},
 		palette{"16241e", "f1f0cc", "b3dd89", "afc4a4", "455b45", "213129"}},
 	"observatory": {"dm-sans",
+		"Frame a wide field with a precise reticle. Keep landmarks visible as the reader focuses on one signal. Use light to mark the selected observation.",
 		palette{"f1f2ff", "1d1944", "5941ad", "56537b", "c3c4e6", "fcfcff"},
 		palette{"0c0e25", "eeeeff", "bdadff", "b1b1db", "37385f", "171a39"}},
 	"swiss-grid": {"dm-sans",
+		"Set a striking number or shape against a tight grid of small labels. Use an asymmetric split and give red one consistent meaning.",
 		palette{"fafafa", "121212", "be2410", "565656", "bdbdbd", "ffffff"},
 		palette{"151515", "ffffff", "ff8268", "bcbcbc", "494949", "222222"}},
 	"technical-manual": {"jetbrains-mono",
+		"Pair a parts drawing or code listing with a keyed procedure. Highlight the exact part or line affected by the current step. Align identifiers for scanning.",
 		palette{"f1f4f2", "1f2c30", "135d66", "445d63", "afbfbd", "ffffff"},
 		palette{"151f23", "e1f3f2", "74d7ce", "acc5c5", "405256", "202d31"}},
 	"darkroom": {"dm-sans",
+		"Use a contact sheet or a single large exposure. Register both versions to the same marks. Let the reader inspect a crop without losing the full frame.",
 		palette{"f5f0f0", "271b21", "a61e42", "65515b", "c7b9bf", "fffafa"},
 		palette{"160f14", "fff0ed", "ff8496", "c9adb6", "553943", "251920"}},
 	"signal": {"jetbrains-mono",
+		"Treat the view as a calibrated instrument. Align traces to one scale, label its units and move a cursor with the reading. Keep the limit in view.",
 		palette{"edf8f7", "082e32", "00625c", "375d60", "a4cac6", "faffff"},
 		palette{"061c20", "ddfff7", "50f3bb", "9ebfbc", "2a565a", "0e292c"}},
 	"paper-cut": {"dm-sans",
+		"Build a scene from flat cut shapes with offset shadows. Separate layers to expose a dependency. Keep the outer silhouette recognizable as the reader explores.",
 		palette{"fff0dc", "372048", "803284", "705070", "dbbdd0", "fffbf6"},
 		palette{"261638", "fff2dc", "ffc074", "d8b8d5", "624567", "38234a"}},
 	"pixel-lab": {"jetbrains-mono",
+		"Draw original pixel silhouettes on a coarse grid. Step between discrete states. Let each tile stand for a real unit and keep text at full resolution.",
 		palette{"f5f0ff", "241642", "5c28bd", "5d5077", "b9a5df", "ffffff"},
 		palette{"171029", "fff0ff", "c4a4ff", "c6afd9", "544271", "261a40"}},
 	"cinema": {"source-serif-4",
+		"Compose a wide opening shot around one subject. Cut closer for the turning point, then show its consequence. Keep a visual landmark across cuts and captions short.",
 		palette{"f8f2e9", "252022", "884713", "695b4d", "cbb9a1", "fffaf4"},
 		palette{"141416", "fff4dd", "ffca7e", "c4baa8", "51493d", "232326"}},
 }

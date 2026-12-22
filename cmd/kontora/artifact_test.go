@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/worksonmyai/kontora/internal/artifact"
 )
 
 func TestArtifactAuthoringOffline(t *testing.T) {
@@ -23,6 +25,11 @@ func TestArtifactAuthoringOffline(t *testing.T) {
 	for _, want := range []string{"feature-review", "blueprint", "Components:", "Motion:"} {
 		require.Contains(t, index, want)
 	}
+	require.Contains(t, index, artifact.Recipes["feature-review"].Use)
+	require.Contains(t, run("list", "blueprint"), artifact.StyleDirection("blueprint"))
+	library := run("list", "library")
+	require.Contains(t, library, "KontoraMotion.play(")
+	require.Contains(t, library, "from '@kontora/artifacts'")
 	recipe := run("list", "feature-review")
 	for _, want := range []string{"Try:", "Expect:", "Keyboard:", "Narrow:"} {
 		require.Contains(t, recipe, want)

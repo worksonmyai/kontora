@@ -13,6 +13,12 @@ var Components = []string{
 	"CompareSlider", "DeviceFrame", "Slide", "Legend", "EmptyState", "Checklist", "KeyValue",
 }
 
+//go:embed library/README.md
+var LibraryGuide string
+
+//go:embed library/sample.tsx
+var LibrarySample []byte
+
 //go:embed library/components.css
 var ComponentCSS string
 

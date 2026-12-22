@@ -2,61 +2,246 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Durable dispatch · Decision simulator</title>
+<title>Render farm · When to cache a frame</title>
 <style>
-:root{color-scheme:light dark}
-*{box-sizing:border-box;min-width:0}
-body{--bg:var(--paper,light-dark(#f5f3ed,#1c1c19));--fg:var(--ink,light-dark(#2a2922,#f4f3e8));--hi:var(--accent,light-dark(#864312,#ffc187));--line:var(--rule,light-dark(#d4cdbf,#544e44));--card:var(--panel,light-dark(#fffefa,#292824));--dim:var(--muted,light-dark(#6a6056,#cfc3af));margin:0;color:var(--fg);background:var(--bg);font:16px/1.5 system-ui;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
-main{max-width:1120px;padding:22px clamp(16px,4vw,48px) 36px;margin:auto}
-header,.row,nav{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-header,small,output{font:600 13px/1.5 ui-monospace,monospace}
-header{border-bottom:1px solid var(--line);padding-bottom:12px;color:var(--hi)}
-h1,p,h2,figure{margin:0}h1{font:normal clamp(38px,5.6vw,72px)/1.06 Georgia,serif;letter-spacing:-.05em;margin:26px 0 12px}
-p{color:var(--dim);max-width:74ch}nav{justify-content:flex-start;margin:22px 0 14px}
-button{border:1px solid var(--line);border-radius:24px;padding:9px 16px;min-height:44px;background:var(--card);color:inherit;cursor:pointer;font:600 14px system-ui}
-button[aria-pressed=true]{background:var(--fg);color:var(--bg)}button:hover{border-color:var(--hi)}:focus-visible{outline:3px solid var(--hi);outline-offset:3px}
-.model{display:grid;grid-template-columns:1fr 1.2fr;gap:clamp(22px,4vw,48px);align-items:center}
-.controls{border-top:2px solid var(--fg)}label{display:block;border-bottom:1px solid var(--line);padding:18px 0}
-output{font-size:18px;color:var(--hi)}input{display:block;width:100%;margin:0;accent-color:var(--hi);height:44px;cursor:ew-resize}
-label small{color:var(--dim);font-weight:400}
-figure{background:var(--card);padding:clamp(16px,3vw,32px);border:1px solid var(--line);border-radius:14px}
-.costs{display:grid;grid-template-columns:1fr 1fr;gap:22px;text-align:center;margin:20px auto}
-.column{height:150px;display:flex;align-items:flex-end;justify-content:center;background:repeating-linear-gradient(to top,var(--line) 0 1px,transparent 1px 25%)}
-.column div{width:58%;background:repeating-linear-gradient(45deg,var(--dim) 0 4px,var(--card) 4px 8px);border-inline:1px solid var(--dim)}
-.column #keyed{background:var(--hi);border:none}.costs b{display:block;font-size:clamp(22px,3vw,34px);letter-spacing:-.045em}.costs span{color:var(--dim);font-size:14px}
-figcaption{border-top:1px solid var(--line);padding-top:12px}
-h2{font-size:clamp(24px,3vw,34px);line-height:1.2;color:var(--hi);letter-spacing:-.04em;margin-bottom:6px}
-footer{margin-top:22px;color:var(--dim);font-size:14px;border-top:1px solid var(--line);padding-top:14px}
-@media(max-width:740px){.model{grid-template-columns:1fr;gap:16px}label{padding:10px 0}label small{font-size:12px}.column{height:86px}.costs{margin:12px auto}nav button{padding-inline:12px;flex:auto}}
-@media(prefers-reduced-motion:no-preference){.column div{transition:height .18s ease-out}}
+:where(html) {
+  color-scheme:light dark;
+  --paper:light-dark(#f8f4e9,#161d25); --panel:light-dark(#fffdf5,#202b37);
+  --ink:light-dark(#242421,#f6f1e4); --muted:light-dark(#655f54,#c3c4bd);
+  --rule:light-dark(#bfb9aa,#505e68); --accent:light-dark(#9e321b,#ffae88);
+  --display:Georgia,serif; --body:system-ui,sans-serif; --control:var(--body);
+}
+* { box-sizing:border-box; min-width:0 }
+body {
+  --redraw:light-dark(#b43412,#ff9b72); --cache:light-dark(#005b85,#77d9fc);
+  --marker:light-dark(#ffd44fa6,#dcab363d); --numbers:var(--mono,ui-monospace,monospace);
+  margin:0; color:var(--ink); background:var(--paper); overflow-wrap:anywhere;
+  font:1rem/1.45 var(--body); font-variant-numeric:tabular-nums;
+}
+main { max-width:76rem; margin:auto; padding:1.3rem clamp(14px,3.8vw,3rem) 2rem }
+main button {
+  cursor:pointer; font:600 .9rem/1.25 var(--control); min-height:44px;
+  color:inherit; background:none; border:0; border-radius:0; padding:.45rem .6rem;
+}
+main button:hover { color:var(--accent); background:var(--panel) }
+main :focus-visible { outline:3px solid var(--accent); outline-offset:3px }
+.title, .line { display:flex; align-items:center; gap:.3rem .8rem; flex-wrap:wrap }
+.title { border-bottom:4px double var(--ink); padding-bottom:.9rem; margin-bottom:1.4rem }
+.frames { width:3.9rem; color:var(--ink); flex:none }
+.title h1 {
+  font:700 clamp(1.55rem,3.7vw,2.7rem)/1.06 var(--display); letter-spacing:-.045em;
+  margin:0; text-transform:none; text-shadow:none;
+}
+.title p { margin:.18rem 0 0; font:.85rem/1.3 var(--numbers); color:var(--muted) }
+#theme { margin-left:auto; text-decoration:underline; text-underline-offset:.25em }
+.worksheet {
+  display:grid; grid-template-columns:minmax(0,1.9fr) minmax(17rem,1fr);
+  grid-template-areas:'chart answer' 'chart assumptions'; grid-template-rows:auto 1fr;
+  column-gap:clamp(1rem,3vw,2.7rem);
+}
+.chart { grid-area:chart; --start:3.1rem; --end:1.2rem }
+.keys { display:grid; grid-template-columns:repeat(3,1fr); gap:.5rem; line-height:1.25 }
+.keys b { display:flex; gap:.45rem; align-items:center; flex-wrap:wrap }
+.keys svg { width:2.55rem; height:1.4rem; stroke-linecap:butt; fill:none; stroke:currentColor; stroke-width:3 }
+.keys strong { display:block; font:700 clamp(1.6rem,3vw,2.35rem)/1.2 var(--display); letter-spacing:-.04em }
+.redraw { color:var(--redraw) }
+.cached { color:var(--cache) }
+.keys .ring { stroke-width:1.8; width:2rem }
+/* The major grid lines mark 5 percentage points and 10 worker minutes. */
+.grid {
+  --major:color-mix(in srgb,var(--cache) 26%,transparent);
+  --minor:color-mix(in srgb,var(--cache) 10%,transparent);
+  position:relative; margin:3.3rem var(--end) 0 var(--start); height:clamp(16rem,30vw,24rem);
+  background:
+    linear-gradient(to right,var(--major) 1px,transparent 1px) 0 0 / 25% 100%,
+    linear-gradient(to bottom,var(--major) 1px,transparent 1px) 0 0 / 100% calc(100% / 6),
+    linear-gradient(to right,var(--minor) 1px,transparent 1px) 0 0 / 2.5% 100%,
+    linear-gradient(to bottom,var(--minor) 1px,transparent 1px) 0 0 / 100% calc(100% / 30), var(--panel);
+  box-shadow:1px -1px 0 var(--major), -1px 1px 0 var(--ink);
+  user-select:none; cursor:ew-resize; touch-action:pan-y;
+}
+.grid svg { display:block; overflow:visible }
+.curves { position:absolute; inset:0; height:100%; width:100%; fill:none; stroke-linecap:butt }
+.curves path { stroke-width:3.5; vector-effect:non-scaling-stroke }
+#renderLine { stroke:var(--redraw) }
+#cacheLine { stroke:var(--cache); stroke-dasharray:10 6 }
+.y, .x { position:absolute; display:flex; justify-content:space-between; font:.8rem/1 var(--numbers); white-space:nowrap }
+.y { inset:0 calc(100% + .55rem) 0 auto; flex-direction:column; text-align:right }
+.y b {
+  position:absolute; right:calc(100% + .55rem); top:50%; transform:translateY(-50%) rotate(180deg);
+  writing-mode:vertical-rl; font-weight:500;
+}
+.y span { height:0; display:grid; align-content:center }
+.x { top:calc(100% + 40px); left:0; width:100% }
+.x span { width:0; display:grid; justify-content:center }
+#cross, .point { position:absolute; transform:translate(-50%,-50%) }
+#cross { width:2.4rem; color:var(--ink) }
+#cross svg { width:100%; stroke:currentColor; fill:none; stroke-width:1.9 }
+.cursor {
+  position:absolute; top:-.45rem; bottom:-22px; left:var(--position); width:2px;
+  transform:translateX(-50%); background:var(--ink); box-shadow:0 0 0 1px var(--panel);
+}
+.cursor::after {
+  content:''; position:absolute; top:.45rem; bottom:22px; left:-.45rem; width:.9rem;
+  background:color-mix(in srgb,var(--ink) 9%,transparent);
+}
+#rateValue {
+  position:absolute; bottom:calc(100% + .45rem); left:clamp(-1.1rem,calc(var(--position) - 2rem),calc(100% - 2.9rem));
+  background:var(--ink); color:var(--paper); text-align:center; width:4rem; padding:.25rem .1rem;
+  font:700 .95rem/1.25 var(--numbers); border-radius:3px;
+}
+.point { left:var(--position); background:var(--panel) }
+#cachePoint { width:16px; height:16px; border:3px solid var(--cache) }
+#renderPoint { width:12px; height:12px; background:var(--redraw); border:2px solid var(--panel); border-radius:50% }
+input[type=range] {
+  appearance:none; display:block; width:100%; background:transparent; color:var(--ink);
+  height:44px; margin:0; padding:0; border:0; cursor:ew-resize; accent-color:currentColor;
+}
+input::-webkit-slider-runnable-track { height:3px; background:currentColor }
+input::-moz-range-track { height:3px; background:currentColor }
+input::-webkit-slider-thumb {
+  appearance:none; box-sizing:border-box; width:20px; height:20px; margin-top:-8.5px; background:currentColor;
+  border:2px solid var(--paper); box-shadow:0 0 0 1px currentColor; border-radius:50%;
+}
+input::-moz-range-thumb {
+  box-sizing:border-box; width:20px; height:20px; background:currentColor;
+  border:2px solid var(--paper); box-shadow:0 0 0 1px currentColor; border-radius:50%;
+}
+/* The thumb center, not the end of the track, lines up with the plot edges. */
+#rate { width:calc(100% - var(--start) - var(--end) + 20px); margin:0 0 1.4rem calc(var(--start) - 10px) }
+.line { justify-content:space-between; font-weight:650 }
+#retries { color:var(--muted); font-weight:400 }
+.answer, .assumptions {
+  padding-left:clamp(1rem,2.6vw,2.3rem); border-left:3px double color-mix(in srgb,var(--redraw) 50%,transparent);
+}
+.answer { grid-area:answer }
+#choice { margin:0; font:italic 600 clamp(1.4rem,2.2vw,1.95rem)/1.16 var(--display); letter-spacing:-.03em }
+#difference {
+  display:block; width:fit-content; position:relative; isolation:isolate; letter-spacing:-.06em;
+  font-size:clamp(2.8rem,5vw,4.2rem); font-style:normal;
+}
+#difference::before {
+  content:''; position:absolute; z-index:-1; inset:47% -5% 7% -4%; background:var(--marker);
+  clip-path:polygon(2% 16%,100% 0,98% 22%,100% 75%,96% 86%,0 100%,2% 68%,0 60%);
+}
+#note { margin:.6rem 0 1rem; color:var(--muted); line-height:1.4 }
+.assumptions { grid-area:assumptions }
+.setting { padding:.9rem 0; border-top:1px solid var(--rule) }
+.setting span { font:600 1.08rem var(--numbers) }
+.setting input { width:calc(100% - 4px); margin-inline:2px }
+.setting small { display:block; font:.8rem/1.4 var(--numbers); color:var(--muted) }
+#cost, .setting .redraw { color:var(--redraw) }
+#write, .setting .cached { color:var(--cache) }
+.presets { border-top:1px solid var(--ink) }
+.presets button {
+  display:grid; grid-template-columns:1rem 1fr auto; width:100%; gap:.55rem; align-items:center;
+  text-align:left; border-bottom:1px solid var(--rule); padding-inline:.2rem;
+}
+.presets button:last-child { border-bottom:0 }
+.presets button::before { content:''; width:.75rem; height:.75rem; border:1px solid currentColor; border-radius:50% }
+.presets button[aria-pressed=true] { color:var(--accent) }
+.presets button[aria-pressed=true]::before { background:currentColor; box-shadow:inset 0 0 0 2px var(--paper) }
+.presets span { font:.8rem/1.5 var(--numbers); text-align:right }
+footer { margin-top:1.5rem; padding-top:.9rem; border-top:1px solid var(--ink); color:var(--muted); font-size:.94rem }
+footer b { color:var(--ink) }
+@media (max-width:60rem) {
+  .keys b { flex-direction:column; align-items:flex-start; gap:.1rem }
+  .keys { font-size:.9rem }
+  .keys strong { font-size:1.45rem }
+}
+@media (max-width:45rem) {
+  main { padding-top:.8rem }
+  .title { margin-bottom:.8rem; padding-bottom:.65rem }
+  .worksheet { grid-template-columns:1fr; grid-template-areas:'answer' 'chart' 'assumptions' }
+  .answer, .assumptions { padding-left:0; border:0 }
+  #choice { font-size:1.26rem }
+  #difference { display:inline-block; font-size:1.65rem; margin-left:.15rem }
+  #note { margin:.3rem 0 .7rem; font-size:.92rem }
+  .grid { height:clamp(13rem,56vw,18rem) }
+  .assumptions { margin-top:1rem }
+  .keys strong { font-size:clamp(1.15rem,5.6vw,1.55rem) }
+}
+@media (max-width:26rem) {
+  .frames { width:2.6rem }
+  .title { column-gap:.5rem }
+  #theme { padding-inline:.15rem; font-size:.8rem }
+  .title p { font-size:.75rem }
+  #choice { font-size:1.08rem }
+  #difference { font-size:1.35rem }
+  .keys { font-size:.82rem }
+  .line { font-size:.94rem }
+}
 </style>
 <main>
-<header>J-417 / COST MODEL · FIXTURE<button id="theme">Theme</button></header>
-<h1>When does a key pay off?</h1>
-<p>Across 10,000 jobs, compare the cost of repeating an export with the cost of checking every dispatch. Change the assumptions to find the break-even point.</p>
-<nav aria-label="Assumption presets"><button id="rare">Rare restarts</button><button id="frequent">Frequent restarts</button></nav>
-<div class="model">
-<div class="controls">
-<label for="rate"><span class="row"><b>Retry rate</b><output id="rateValue" for="rate"></output></span>
-<input id="rate" type="range" min="0" max="10" step="0.1" value="0.5">
-<small id="retries"></small></label>
-<label for="cost"><span class="row"><b>Duplicate work</b><output id="costValue" for="cost"></output></span>
-<input id="cost" type="range" min="100" max="1000" step="50" value="500">
-<small>Worker time per extra export</small></label>
-<label for="lookup"><span class="row"><b>Key check</b><output id="lookupValue" for="lookup"></output></span>
-<input id="lookup" type="range" min="1" max="25" step="1" value="5">
-<small>Added time per attempt, including retries</small></label>
-</div>
-<figure>
-<div class="row"><small>EXTRA WORK / SECONDS</small><small id="ceiling"></small></div>
-<div class="costs">
-<div><div class="column"><div id="fresh"></div></div><b id="freshCost"></b><span>Fresh key</span></div>
-<div><div class="column"><div id="keyed"></div></div><b id="keyedCost"></b><span>Keyed insert</span></div>
-</div>
-<figcaption aria-live="polite"><h2 id="choice"></h2><p id="difference"></p></figcaption>
-</figure>
-</div>
-<footer><b>Model limits ·</b> Each affected job retries once after the queue write. Fresh keys repeat the work. Stable keys prevent duplicates. This comparison excludes the cost of incorrect results; where duplicates are unacceptable, require a stable key regardless of time.</footer>
+  <div class="title">
+    <svg class="frames" aria-hidden="true" viewBox="0 0 64 52" stroke="currentColor" stroke-width="2.2" fill="none">
+      <path d="M11 5V2h51v36h-3M6 10V7h51v36h-3"/>
+      <path d="M2 12h50v36H2zM2 18h50M2 42h50" fill="var(--panel)"/>
+      <path d="M6 15h43M6 45h43" stroke-dasharray="4 4"/>
+      <circle cx="35" cy="26" r="5" fill="var(--redraw)" stroke="none"/>
+      <path d="M3 40l15-17 11 13 9-5 13 10H3z" fill="var(--cache)" stroke="none"/>
+    </svg>
+    <div><h1>Render farm</h1><p>600-frame fixture</p></div>
+    <button id="theme">Theme</button>
+  </div>
+  <div class="worksheet">
+    <section class="answer" aria-live="polite" aria-atomic="true">
+      <h2 id="choice"><span id="finding"></span> <span id="difference"></span></h2>
+      <p id="note"></p>
+    </section>
+    <section class="chart" aria-label="Extra worker time by retry rate">
+      <div class="keys">
+        <div class="redraw">
+          <b><svg viewBox="0 0 40 22" aria-hidden="true"><path d="M0 11H40"/><circle cx="20" cy="11" r="4" fill="currentColor"/></svg>Rerender</b>
+          <strong id="renderCost"></strong>
+        </div>
+        <div class="cached">
+          <b><svg viewBox="0 0 40 22" aria-hidden="true"><path d="M0 11H9M31 11H40"/><rect x="15" y="6" width="10" height="10"/></svg>Cache</b>
+          <strong id="cacheCost"></strong>
+        </div>
+        <div>
+          <b><svg class="ring" viewBox="0 0 34 22" aria-hidden="true"><path id="loop" d="M28 4C18-1 1 4 2 13S32 23 32 10C32 2 16 0 7 6"/></svg>Break-even</b>
+          <strong id="threshold"></strong>
+        </div>
+      </div>
+      <div id="plot" class="grid" aria-hidden="true">
+        <div class="y">
+          <b>Extra minutes</b>
+          <span>60</span><span>50</span><span>40</span><span>30</span><span>20</span><span>10</span><span>0</span>
+        </div>
+        <div class="x"><span>0%</span><span>5%</span><span>10%</span><span>15%</span><span>20%</span></div>
+        <svg class="curves" viewBox="0 0 20 60" preserveAspectRatio="none">
+          <path id="renderLine"/><path id="cacheLine"/>
+        </svg>
+        <div id="cross"><svg viewBox="0 0 34 22"><use href="#loop"/></svg></div>
+        <div class="cursor"></div><span id="rateValue"></span>
+        <span class="point" id="cachePoint"></span><span class="point" id="renderPoint"></span>
+      </div>
+      <input id="rate" type="range" min="0" max="20" step="0.5" value="5" aria-describedby="retries">
+      <div class="line"><label for="rate">Retry rate</label><span id="retries"></span></div>
+    </section>
+    <div class="assumptions">
+      <div class="presets" role="group" aria-label="Presets: retry rate and cache write time">
+        <button id="rare">Rare retries <span>5% · 2 s</span></button>
+        <button id="frequent">Frequent retries <span>16% · 2 s</span></button>
+        <button id="slow">Slow writes <span>16% · 5 s</span></button>
+      </div>
+      <div class="setting">
+        <div class="line"><label for="cost">Rerender a frame</label><span id="costValue" class="redraw"></span></div>
+        <input id="cost" type="range" min="10" max="30" step="2" value="24">
+        <small id="renderWork"></small>
+      </div>
+      <div class="setting">
+        <div class="line"><label for="write">Write a frame to cache</label><span id="writeValue" class="cached"></span></div>
+        <input id="write" type="range" min="1" max="5" step="0.5" value="2">
+        <small id="cacheWork"></small>
+      </div>
+    </div>
+  </div>
+  <footer>
+    <b>Extra worker time.</b> A failed delivery triggers one retry. The farm can render that frame again
+    or cache all 600 frames and spend 4 seconds per read. Both options exclude the first render.
+  </footer>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -66,32 +251,76 @@ function theme(dark) {
 }
 theme(matchMedia('(prefers-color-scheme: dark)').matches);
 $('theme').onclick = () => theme(document.documentElement.dataset.theme !== 'dark');
-const presets = {rare:[0.5,500,5], frequent:[6,500,5]};
-const inputs = ['rate','cost','lookup'].map($);
-const seconds = ms => Number((ms / 1000).toFixed(2)) + ' s';
+
+const frameCount = 600, read = 4;
+const inputs = ['rate', 'cost', 'write'].map($);
+const presets = {rare:[5, 24, 2], frequent:[16, 24, 2], slow:[16, 24, 5]};
+const minutes = seconds => (seconds / 60) + ' min';
+// The plot spans 0 to 20% and 0 to 60 minutes, even at the largest costs.
+const x = rate => (rate / 20 * 100) + '%';
+const y = seconds => 60 - seconds / 60;
+const topAt = seconds => (y(seconds) / 60 * 100) + '%';
+
 function estimate() {
-  const [rate,cost,lookup] = inputs.map(el => el.valueAsNumber);
-  for (const [id,values] of Object.entries(presets)) $(id).setAttribute('aria-pressed', values.every((v,i) => v === inputs[i].valueAsNumber));
-  const retries = Math.round(10000 * rate / 100);
-  const fresh = retries * cost, keyed = (10000 + retries) * lookup;
-  const ceiling = Math.ceil(Math.max(fresh,keyed) / 50000) * 50000;
-  $('rateValue').textContent = rate.toFixed(1) + '%';
-  $('costValue').textContent = cost + ' ms';
-  $('lookupValue').textContent = lookup + ' ms';
-  $('retries').textContent = `${retries} retries per 10,000 jobs`;
-  $('ceiling').textContent = '0–' + seconds(ceiling);
-  $('fresh').style.height = fresh / ceiling * 100 + '%';
-  $('keyed').style.height = keyed / ceiling * 100 + '%';
-  $('freshCost').textContent = seconds(fresh);
-  $('keyedCost').textContent = seconds(keyed);
-  $('choice').textContent = fresh === keyed ? 'Equal time' : fresh > keyed ? 'Keyed insert wins' : 'Fresh key wins on time';
-  const threshold = 100 * lookup / (cost - lookup);
-  $('difference').textContent = `${seconds(Math.abs(fresh - keyed))} difference. Break-even at ${threshold.toFixed(2)}% retries; above that, checking the key costs less.`;
+  const [rate, cost, write] = inputs.map(el => el.valueAsNumber);
+  const retries = frameCount * rate / 100;
+  const render = retries * cost, cache = frameCount * write + retries * read;
+  const threshold = 100 * write / (cost - read);
+  const crossing = Number(threshold.toFixed(2)) + '%';
+  const offScale = threshold > 20;
+
+  const maxRetries = frameCount * .2;
+  $('renderLine').setAttribute('d', `M0 60L20 ${y(maxRetries * cost)}`);
+  $('cacheLine').setAttribute('d', `M0 ${y(frameCount * write)}L20 ${y(frameCount * write + maxRetries * read)}`);
+  $('cross').hidden = offScale;
+  $('cross').style.left = x(threshold);
+  $('cross').style.top = topAt(frameCount * threshold / 100 * cost);
+  $('plot').style.setProperty('--position', x(rate));
+  $('renderPoint').style.top = topAt(render);
+  $('cachePoint').style.top = topAt(cache);
+
+  $('renderCost').textContent = minutes(render);
+  $('cacheCost').textContent = minutes(cache);
+  $('threshold').textContent = crossing;
+  $('finding').textContent = render === cache ? 'Both take' : render < cache ? 'Rerendering saves' : 'Caching saves';
+  $('difference').textContent = minutes(render === cache ? render : Math.abs(cache - render));
+  $('note').textContent = offScale
+    ? 'Break-even is off the chart. Rerendering costs less through 20%.'
+    : `Caching costs less above ${crossing} retries.`;
+  $('retries').textContent = `${retries} of ${frameCount} frames`;
+  $('renderWork').textContent = `${retries} retries × ${cost} s`;
+  $('cacheWork').textContent = `${frameCount} writes × ${write} s + ${retries} reads × ${read} s`;
+  for (const [i, value] of [`${rate}%`, `${cost} s`, `${write} s`].entries()) {
+    $(inputs[i].id + 'Value').textContent = value;
+    inputs[i].setAttribute('aria-valuetext', value);
+  }
+  for (const [id, values] of Object.entries(presets)) {
+    $(id).setAttribute('aria-pressed', values.every((v, i) => v === inputs[i].valueAsNumber));
+  }
 }
 for (const input of inputs) input.oninput = estimate;
-for (const [id,values] of Object.entries(presets)) $(id).onclick = () => {
-  inputs.forEach((input,i) => input.value = values[i]);
+for (const [id, values] of Object.entries(presets)) {
+  $(id).onclick = () => {
+    inputs.forEach((input, i) => input.value = values[i]);
+    estimate();
+  };
+}
+const plot = $('plot');
+function drag(event) {
+  const box = plot.getBoundingClientRect();
+  // The range input clamps and snaps pointer coordinates to the same steps as the keyboard.
+  $('rate').value = (event.clientX - box.left) / box.width * 20;
   estimate();
+}
+plot.onpointerdown = event => {
+  if (!event.isPrimary || event.button !== 0) return;
+  event.preventDefault();
+  plot.setPointerCapture(event.pointerId);
+  $('rate').focus({preventScroll:true});
+  drag(event);
+};
+plot.onpointermove = event => {
+  if (plot.hasPointerCapture(event.pointerId)) drag(event);
 };
 estimate();
 </script>

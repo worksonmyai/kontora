@@ -52,7 +52,9 @@ function fileDeliverables({ artifacts, documents }, row, runsURL) {
       file: { output, kind, title, url: link, path: ref, mediaType, sha256, capture } });
   };
   if (Array.isArray(artifacts)) artifacts.forEach((a, i) => push('artifacts', i, a?.name, a?.url, a?.path, a?.media_type || '', 'Artifact', a?.sha256));
-  if (Array.isArray(documents)) documents.forEach((d, i) => push('documents', i, d?.title, d?.url, d?.path, '', d?.kind || 'Document'));
+  if (Array.isArray(documents)) documents.forEach((d, i) => {
+    if (d?.kind !== 'kontora-page-v1') push('documents', i, d?.title, d?.url, d?.path, '', d?.kind || 'Document');
+  });
   return out;
 }
 

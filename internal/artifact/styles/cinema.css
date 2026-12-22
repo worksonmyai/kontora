@@ -1,0 +1,16 @@
+/* Cinema — a widescreen title card. Frame the shot in letterbox rails and ease the viewer between scenes. */
+:root {
+  --body:system-ui,sans-serif; --display:var(--face),Georgia,serif; --control:var(--display);
+  --title:clamp(2.15rem,5.9vw,4.75rem); --subtitle:1.96rem; --weight:350; --tracking:-.03em;
+  --space:20px; --leading:1.6; --radius:50px; --tempo:600ms cubic-bezier(.65,0,.35,1);
+  --cap:round; --join:bevel; --dash:16 6; --point:50%;
+}
+body main > h1 { text-align:center }
+body main > h1:first-of-type::before { float:none; margin:0 auto 10px }
+body main > header { text-transform:uppercase; letter-spacing:.14em }
+body figure, body .scope, body .canvas {
+  border-block:12px solid var(--ink); border-radius:0; background:var(--panel); box-shadow:0 12px 24px var(--faint);
+}
+body figcaption { font-family:var(--display); text-align:center; font-style:italic }
+body .ka-bars dd span, body .run { border-radius:10px; box-shadow:0 3px 6px var(--rule) }
+body svg .box { rx:6px; stroke-width:1 }

@@ -3,14 +3,15 @@ import { layoutWorkflowGraph } from './workflow_layout.js';
 
 const failurePorts = new Set(['fail', 'failed', 'exhausted', 'timeout']);
 const edgeKey = ({ from, port, to }) => JSON.stringify([from, port, to]);
-const types = { agent: 'agent', check: 'check', action: 'action', condition: 'if', loop: 'loop', wait: 'wait', end: 'end' };
-const executable = new Set(['agent', 'check', 'action']);
+const types = { agent: 'agent', artifact: 'artifact', check: 'check', action: 'action', condition: 'if', loop: 'loop', wait: 'wait', end: 'end' };
+const executable = new Set(['agent', 'artifact', 'check', 'action']);
 export const workflowExecutable = type => executable.has(type);
 const descriptions = {
   agent: 'Runs the configured agent in the ticket worktree.',
+  artifact: 'Builds an offline page without replacing the preceding work result.',
   check: 'Runs the configured command. Exit code 0 passes; any other exit code fails.',
   action: 'Runs the configured plugin action and follows the port it returns. Errors and timeouts pause without taking an edge.',
-  condition: 'Compares one field from the last executable result.',
+  condition: 'Compares one field from the last work result.',
   loop: 'Allows a set number of repeats per execution. Restarting at entry resets the count.',
 };
 
@@ -177,7 +178,8 @@ function recordedVisits(execution, runs, liveExecutable, startedAt, runCost, now
 
 function configRows(node, ports, wait) {
   const config = [
-    ['stage', node.template], ['agent', node.agent], ['verdicts', node.verdicts?.join(', ')],
+    [node.type === 'artifact' ? 'template' : 'stage', node.template], ['style', node.style], ['runtime', node.runtime],
+    ['agent', node.agent], ['verdicts', node.verdicts?.join(', ')],
     ['command', node.command], ['timeout', node.timeout], ['when', node.when && conditionLabel(node)],
     ['max', node.type === 'loop' ? node.max : null], ['mode', node.mode], ['poll', node.poll], ['environment', node.environment],
     ['deadline', Number.isFinite(time(wait?.deadline)) ? wait.deadline : ''], ['evidence', node.handoff],
@@ -263,6 +265,12 @@ function buildTrace(transitions, routing, execution, nodes, visits, loops, runni
     for (let i = transitions.length - 1; i >= 0; i--) {
       const edge = transitions[i];
       if (edge.to !== target || edge.revision < override) break;
+      // A page is its own run, but not the work the next agent acts on.
+      if (nodes.get(edge.from)?.type === 'artifact') {
+        if (edge.port !== 'complete' && edge.port !== 'failed') break;
+        target = edge.from;
+        continue;
+      }
       if (workflowExecutable(nodes.get(edge.from)?.type) || matched.has(edge)) {
         const previous = matched.get(edge)?.attempts.at(-1);
         if (previous?.reason) workingOn = { node: edge.from, revision: edge.revision, reason: previous.reason, verdict: readableVerdict(previous.verdict) };

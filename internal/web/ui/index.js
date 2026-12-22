@@ -23,6 +23,7 @@ import { kontoraTicketFields } from './ticket_fields.js';
 import { kontoraCreate } from './create.js';
 import { kontoraCreateComposer } from './create_composer.js';
 import { kontoraCompanion } from './companion.js';
+import { kontoraArtifacts } from './artifacts.js';
 import { kontoraDetail } from './detail.js';
 import { kontoraDetailView } from './detail_view.js';
 import { kontoraDialogs } from './dialogs.js';
@@ -86,6 +87,7 @@ function kontora() {
     kontoraCreate(),
     kontoraCreateComposer(),
     kontoraAgentPicker(),
+    kontoraArtifacts(),
     kontoraDetail(),
     kontoraDetailView(),
     kontoraDialogs(),

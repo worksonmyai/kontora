@@ -1,5 +1,7 @@
 package cli
 
+import "github.com/worksonmyai/kontora/internal/artifact"
+
 const (
 	WorkflowScenarioHelp  = "Path to JSON scenario (command condition events require node and exit_code only)"
 	WorkflowTicketHelp    = "Ticket Markdown file for --scenario (uses saved execution fields, otherwise current selected fields)"
@@ -216,6 +218,7 @@ var Commands = []Command{
 	{Name: "review", Group: "Running work", Desc: "Open a ticket's diff in Plannotator on the daemon host", Config: true, Remote: true, TicketID: true},
 	{Name: "annotate", Group: "Running work", Desc: "Open a ticket's markdown in Plannotator on the daemon host", Config: true, Remote: true, TicketID: true},
 	{Name: "automation", Group: "Running work", Desc: "Manage and inspect agent automations", Subcommands: automationCommands()},
+	{Name: "artifact", Group: "Running work", Desc: "Author offline HTML and React pages locally", Args: "COMMAND", Subcommands: artifactCommands()},
 	{Name: "attach", Group: "Running work", Desc: "Attach to a running ticket or automation", Config: true, Store: true, Remote: true, TicketID: true, Flags: []Flag{
 		{Name: "rw", Desc: "Attach in read-write mode"},
 		{Name: "operator-token", Desc: "Operator credential (defaults to KONTORA_OPERATOR_TOKEN)", Value: "text"},
@@ -390,6 +393,25 @@ func templateCommands() []Command {
 		children[i].Remote = true
 	}
 	return children
+}
+
+const ArtifactDirHelp = "Output directory (default: KONTORA_ARTIFACT_DIR; use a private directory outside the checkout)"
+
+func artifactCommands() []Command {
+	dir := Flag{Name: "dir", Value: "path", Desc: ArtifactDirHelp}
+	build := []Flag{
+		dir,
+		{Name: "runtime", Value: "name", Desc: "Source runtime (default: auto; react requires a TSX default export)", Choices: []string{"auto", "html", "react"}},
+		{Name: "style", Value: "name", Desc: "Catalog style (default: native)", Choices: artifact.Styles},
+		{Name: "title", Value: "text", Desc: "Document title (fixed by the artifact node; default outside a workflow: Artifact)"},
+	}
+	return []Command{
+		{Name: "list", Args: "[TEMPLATE]", Desc: "List the offline catalog or show one recipe and its interaction checks"},
+		{Name: "init", Args: "TEMPLATE", Desc: "Create editable source.html from a catalog example without overwriting existing work", Flags: []Flag{dir}},
+		{Name: "build", Args: "[SOURCE]", Desc: "Compile SOURCE (default: source.html in the output directory) to page.html and print the outputs.documents entry as JSON", Flags: build},
+		{Name: "check", Args: "[SOURCE]", Desc: "Recompile with the same build options and compare page.html without executing it", Flags: build[:3:3]},
+		{Name: "gallery", Desc: "Generate gallery.html from the bundled examples", Flags: []Flag{dir}},
+	}
 }
 
 func automationCommands() []Command {

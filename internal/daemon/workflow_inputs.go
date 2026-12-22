@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/pipeline"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/runoutput"
 	"github.com/worksonmyai/kontora/internal/session"
@@ -34,6 +35,16 @@ func validateWaitReplayInputs(graph *config.WorkflowGraph, t *ticket.Ticket, aft
 	}
 	if !matchesWaitReplayProducers(before, after) {
 		return errors.New("workflow producer evidence changed after the release decision")
+	}
+	if before.WorkResult != nil || after.WorkResult != nil || before.WorkHandoff != nil || after.WorkHandoff != nil {
+		if err := pipeline.ValidateArtifactEvidence(t, graph); err != nil {
+			return err
+		}
+		replay := *t
+		replay.GraphState, replay.Stage = after, stage
+		if err := pipeline.ValidateArtifactEvidence(&replay, graph); err != nil {
+			return err
+		}
 	}
 	// A disarmed wait or paused action can record a missing input. Replay must preserve that decision.
 	if w := after.Wait; w != nil && !w.Disarmed {

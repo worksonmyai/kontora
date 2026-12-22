@@ -1,0 +1,16 @@
+/* Darkroom — contact sheet, registration holes and a single red exposure. Let the image develop gradually. */
+:root {
+  --body:var(--face),system-ui,sans-serif; --display:var(--body); --control:ui-monospace,monospace;
+  --title:clamp(2rem,4.9vw,4.15rem); --subtitle:1.65rem; --weight:500; --tracking:.015em;
+  --space:15px; --leading:1.55; --radius:1px; --tempo:440ms ease-in;
+  --cap:square; --join:bevel; --dash:12 4; --point:50%;
+}
+body h1 { font-style:italic }
+body main > header { border-bottom:6px dotted var(--muted) }
+body figure, body .scope, body .canvas {
+  background:radial-gradient(ellipse,var(--panel) 55%,var(--faint)),var(--paper);
+  border:5px solid var(--ink); border-radius:1px; box-shadow:inset 0 0 0 2px var(--panel);
+}
+body .ka-bars dd span { background:linear-gradient(to right,var(--muted),var(--accent)) }
+body svg .box { rx:1px; stroke-width:2.5 }
+body .pin { outline:1px solid var(--muted); outline-offset:3px }

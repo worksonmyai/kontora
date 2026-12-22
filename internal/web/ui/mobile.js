@@ -1617,6 +1617,23 @@ export function kontoraMobile() {
       return { terminal: 'Terminal', activity: 'Activity', logs: 'Logs' }[this.mobileFirstTab()];
     },
 
+    mobileTicketTabsStyle() {
+      if (!this.isMobile || !this.selectedTicket) return {};
+      const plugins = this.boardDetailOpen() && this.pluginTabs().length;
+      if (!plugins && !this.artifactGroups().length) return {};
+      return { gridTemplateColumns: 'none', gridAutoFlow: 'column', gridAutoColumns: 'minmax(84px, max-content)', overflowX: 'auto' };
+    },
+
+    // Workflow links and saved panes can select a tab outside the visible strip.
+    revealMobileTab(nav, tab) {
+      if (!tab) return;
+      this.$nextTick(() => {
+        if (nav.scrollWidth > nav.clientWidth) {
+          nav.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        }
+      });
+    },
+
     mobilePanel() {
       if (['terminal', 'activity', 'logs'].includes(this.detailTab)) return 'output';
       return this.detailTab === 'diff' ? 'changes' : this.detailTab;
@@ -1659,9 +1676,11 @@ export function kontoraMobile() {
     },
 
     mobileSwitchTab(tab, { logStage = null } = {}) {
-      if (!this.selectedTicket || (!['ticket', 'notes', 'diff', 'terminal', 'activity', 'logs'].includes(tab) && !this.pluginTabAvailable?.(tab)) ||
+      if (!this.selectedTicket || (!['ticket', 'notes', 'diff', 'terminal', 'activity', 'logs', 'artifacts'].includes(tab) && !this.pluginTabAvailable?.(tab)) ||
+          (tab === 'artifacts' && !this.artifactGroups().length) ||
           (this.isFolder(this.selectedTicket) && ['terminal', 'logs'].includes(tab)) ||
           (this.serverOffline(this.selectedTicket) && ['terminal', 'logs', 'activity', 'diff'].includes(tab))) return;
+      if (tab === 'artifacts' && this.detailTab === tab) return;
       if (tab === 'terminal' && !this.hasLiveTerminal(this.selectedTicket)) {
         if (this.executionActive(this.selectedTicket)) {
           this._resetActivity();
@@ -1672,6 +1691,7 @@ export function kontoraMobile() {
       if (tab !== this.detailTab) this.rememberDetailView();
       if (tab !== 'ticket' && this.editing) this.mobileFinishDescriptionEdit();
       if (tab !== this.detailTab) {
+        if (this.detailTab === 'artifacts') this.closeArtifact();
         this._invalidateStageLogs();
         this._invalidateRawLog();
       }

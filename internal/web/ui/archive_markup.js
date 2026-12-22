@@ -148,7 +148,8 @@ export const ARCHIVE_DETAIL = `
     </div>
   </template>
   <div class="archive-detail-body" :class="isMobile && 'mobile-detail-body'">
-    <nav class="archive-detail-tabs" :class="isMobile && 'mobile-detail-tabs'" aria-label="Archived ticket panels">
+    <nav class="archive-detail-tabs" :class="isMobile && 'mobile-detail-tabs'" aria-label="Archived ticket panels"
+         :style="mobileTicketTabsStyle()" x-effect="if (isMobile) revealMobileTab($el, archiveTab)">
       ${tab('summary', 'Summary', 'x-show="!isMobile"')}
       ${tab('ticket', '<span x-text="isMobile ? \'Ticket\' : \'Description\'"></span>')}
       ${tab('activity', '<span x-text="isMobile ? \'Output\' : \'Activity\'"></span>', 'x-show="isMobile"')}
@@ -156,6 +157,9 @@ export const ARCHIVE_DETAIL = `
       ${tab('activity', 'Activity <span class="mobile-tab-count" x-text="selectedTicket?.history?.length || \'\'"></span>', 'x-show="!isMobile"')}
       ${tab('details', '<span x-text="isMobile ? \'Changes\' : \'Details\'"></span>', 'data-archive-details-tab')}
       ${tab('workflow', 'Workflow', 'x-show="showWorkflowGraph(selectedTicket)"')}
+      <template x-if="artifactGroups().length">
+        ${tab('artifacts', 'Artifacts <span class="mobile-tab-count" x-text="artifactGroups().length"></span>')}
+      </template>
     </nav>
     <div x-ref="archiveContent" class="archive-detail-content">
       <div x-show="archiveDetailLoading" class="flex items-center gap-3 p-4 text-sm text-tx-3" role="status">
@@ -207,6 +211,9 @@ export const ARCHIVE_DETAIL = `
         </div>
       </template>
       <template x-if="archiveTab === 'workflow' && showWorkflowGraph(selectedTicket)"><div x-html="detailWorkflowMarkup"></div></template>
+      <template x-if="!archiveDetailLoading && archiveTab === 'artifacts'">
+        <div class="h-full" data-detail-scroll="artifacts" x-html="artifactPanelMarkup"></div>
+      </template>
       <template x-if="!archiveDetailLoading && archiveTab === 'activity'">
         <div class="archive-detail-inset flex flex-col gap-3">
           <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-[12px] text-tx-3">

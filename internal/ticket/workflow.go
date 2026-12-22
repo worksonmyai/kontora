@@ -18,16 +18,20 @@ type GraphState struct {
 	DefinitionFingerprint string                   `yaml:"definition_fingerprint" json:"definition_fingerprint"`
 	// StartNode is set only when an operator started the execution at a
 	// chosen node. Empty means entry or an older execution with unknown origin.
-	StartNode          string            `yaml:"start_node,omitempty" json:"start_node,omitempty"`
-	VisitID            string            `yaml:"visit_id,omitempty" json:"visit_id,omitempty"`
-	Visit              uint64            `yaml:"visit" json:"visit"`
-	NodeTemplates      map[string]string `yaml:"node_templates,omitempty" json:"node_templates,omitempty"`
-	LoopLimits         map[string]int    `yaml:"loop_limits,omitempty" json:"loop_limits,omitempty"`
-	LoopCounts         map[string]int    `yaml:"loop_counts,omitempty" json:"loop_counts,omitempty"`
-	Producer           *GraphResult      `yaml:"producer,omitempty" json:"producer,omitempty"`
-	Inputs             *WorkflowInputs   `yaml:"inputs,omitempty" json:"inputs,omitempty"`
-	LastResult         *GraphResult      `yaml:"last_result,omitempty" json:"last_result,omitempty"`
-	Handoff            *GraphHandoff     `yaml:"handoff,omitempty" json:"handoff,omitempty"`
+	StartNode     string            `yaml:"start_node,omitempty" json:"start_node,omitempty"`
+	VisitID       string            `yaml:"visit_id,omitempty" json:"visit_id,omitempty"`
+	Visit         uint64            `yaml:"visit" json:"visit"`
+	NodeTemplates map[string]string `yaml:"node_templates,omitempty" json:"node_templates,omitempty"`
+	LoopLimits    map[string]int    `yaml:"loop_limits,omitempty" json:"loop_limits,omitempty"`
+	LoopCounts    map[string]int    `yaml:"loop_counts,omitempty" json:"loop_counts,omitempty"`
+	Producer      *GraphResult      `yaml:"producer,omitempty" json:"producer,omitempty"`
+	Inputs        *WorkflowInputs   `yaml:"inputs,omitempty" json:"inputs,omitempty"`
+	LastResult    *GraphResult      `yaml:"last_result,omitempty" json:"last_result,omitempty"`
+	Handoff       *GraphHandoff     `yaml:"handoff,omitempty" json:"handoff,omitempty"`
+	// WorkResult and WorkHandoff retain the accepted work visit while an
+	// artifact has its own visit. Neither belongs to the artifact invocation.
+	WorkResult         *GraphResult      `yaml:"work_result,omitempty" json:"work_result,omitempty"`
+	WorkHandoff        *GraphHandoff     `yaml:"work_handoff,omitempty" json:"work_handoff,omitempty"`
 	Transitions        []GraphTransition `yaml:"transitions,omitempty" json:"transitions,omitempty"`
 	Overrides          []GraphOverride   `yaml:"overrides,omitempty" json:"overrides,omitempty"`
 	PreviousExecutions []GraphEvidence   `yaml:"previous_executions,omitempty" json:"previous_executions,omitempty"`
@@ -360,6 +364,8 @@ func (s *GraphState) Clone() *GraphState {
 	out.Transitions = cloneTransitions(s.Transitions)
 	out.Overrides = slices.Clone(s.Overrides)
 	out.Handoff = s.Handoff.Clone()
+	out.WorkResult = s.WorkResult.Clone()
+	out.WorkHandoff = s.WorkHandoff.Clone()
 	if p := s.PendingDeployment; p != nil {
 		out.PendingDeployment = new(*p)
 		out.PendingDeployment.LoopCountsBefore = maps.Clone(p.LoopCountsBefore)

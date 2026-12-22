@@ -159,6 +159,9 @@ func ValidateInvocationResult(result Result, inv Invocation) error {
 	if err := inv.validateVersionResult(result); err != nil {
 		return err
 	}
+	if err := inv.validateInvocationOutputs(result); err != nil {
+		return err
+	}
 	if inv.Version != WaitResultVersion && (inv.WakeMax != 0 || inv.CheckTimeout != 0) {
 		return fmt.Errorf("wait capabilities require version 3")
 	}
@@ -170,9 +173,6 @@ func ValidateInvocationResult(result Result, inv Invocation) error {
 			return fmt.Errorf("version 4 requires an epic supervisor ticket invocation")
 		}
 		return nil
-	}
-	if result.Outputs != nil && (!inv.AllowOutputs || inv.AutomationID != "" || inv.RunNumber != 0 || !safeInvocationComponent(inv.TicketID)) {
-		return fmt.Errorf("outputs require a graph agent invocation")
 	}
 	if inv.Version == WaitResultVersion {
 		if inv.WakeMax <= 0 || inv.CheckTimeout <= 0 || inv.AutomationID != "" || inv.RunNumber != 0 || !safeInvocationComponent(inv.TicketID) {

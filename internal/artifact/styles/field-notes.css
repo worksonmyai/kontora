@@ -1,0 +1,15 @@
+/* Field Notes — loose botanical notebook. Rule the page, file diagrams like specimens and annotate in italic. */
+:root {
+  --body:var(--face),Georgia,serif; --display:var(--body); --control:var(--body);
+  --title:clamp(2.2rem,5.6vw,4.5rem); --subtitle:1.72rem; --weight:550; --tracking:-.035em;
+  --space:16px; --leading:1.65; --radius:14px 5px 12px 4px; --tempo:340ms ease-in-out;
+  --cap:round; --join:round; --dash:5 5; --point:60% 0;
+}
+body h1, body figcaption, body output { font-style:italic }
+body figure, body .canvas, body .scope {
+  border-radius:var(--radius); border-left:4px solid var(--accent);
+  background:repeating-linear-gradient(transparent 0 25px,var(--faint) 25px 26px),var(--panel);
+  box-shadow:2px 3px 0 var(--rule);
+}
+body svg .box { rx:14px; stroke-dasharray:6 2 }
+body button { border-bottom-width:2px }

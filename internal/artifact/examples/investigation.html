@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>J-417 · Dispatch investigation</title>
+<style>
+:root{color-scheme:light dark}
+*{box-sizing:border-box;min-width:0}
+body{--bg:var(--paper,light-dark(#f8f3e7,#211e19));--fg:var(--ink,light-dark(#30291e,#f9f2df));--hi:var(--accent,light-dark(#9d3a18,#ffae76));--line:var(--rule,light-dark(#cfc5ac,#5b5244));--card:var(--panel,light-dark(#fffdf6,#302b22));--dim:var(--muted,light-dark(#645f53,#cdc3af));margin:0;color:var(--fg);background:var(--bg);font:17px/1.5 Georgia,serif;overflow-wrap:anywhere}
+main{max-width:1120px;padding:22px clamp(16px,5vw,60px);margin:auto}
+header,.bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header,small,time,button,label{font:600 13px/1.5 ui-monospace,monospace}
+header{border-block:3px double var(--fg);padding:9px 0;letter-spacing:.08em}header b{color:var(--hi)}
+h1,h2,p{margin:0}h1{font-size:clamp(38px,6vw,78px);letter-spacing:-.05em;line-height:1;margin:28px 0 12px;font-weight:400}
+.lead{font-size:20px;max-width:62ch;color:var(--dim)}
+button,label{color:inherit;border:1px solid var(--line);background:var(--card);cursor:pointer;padding:10px 12px;min-height:44px}
+fieldset{margin:24px 0;padding:0;border:0;display:flex;gap:8px;flex-wrap:wrap}legend{padding:0 0 8px}label{display:flex;align-items:center;gap:8px}input{width:18px;height:18px;margin:0;accent-color:var(--hi)}label:has(:checked){border-color:var(--hi)}
+button:hover,label:hover{border-color:var(--fg)}:focus-visible{outline:3px solid var(--hi);outline-offset:3px}
+.case{display:grid;grid-template-columns:1.55fr 1fr;gap:clamp(22px,4vw,48px);align-items:start}
+.bar{border-bottom:2px solid var(--fg);padding-bottom:10px}#count{color:var(--dim)}
+ol{padding:0;list-style:none;margin:0}li{display:grid;grid-template-columns:62px 1fr;gap:14px;padding:14px 0;border-bottom:1px solid var(--line)}
+li div{border-left:2px solid var(--line);padding-left:16px;position:relative}li div:before{content:'';position:absolute;top:7px;left:-6px;background:var(--hi);width:10px;height:10px;transform:rotate(45deg)}
+time{padding-top:2px;text-align:right}li small{color:var(--hi)}[hidden]{display:none!important}
+aside{border:1px solid var(--line);padding:24px;background:var(--card);box-shadow:5px 5px 0 var(--line)}
+aside small{color:var(--hi);letter-spacing:.08em}h2{font-size:clamp(26px,3vw,36px);line-height:1.12;letter-spacing:-.035em;margin:12px 0}hr{border:0;border-top:1px dashed var(--line);margin:18px 0}#next{color:var(--dim);margin-top:5px}#empty{padding:20px 0}
+@media(max-width:740px){.case{grid-template-columns:1fr}fieldset{margin-block:18px}label{flex:auto}header{font-size:11px;gap:6px}.lead{font-size:18px}aside{padding:16px}}
+@media(prefers-reduced-motion:no-preference){li:not([hidden]){animation:unseal .22s ease-out}@keyframes unseal{from{transform:translateY(-5px);opacity:.45}}}
+</style>
+<main>
+<header><b>CASE FILE 417</b> INCIDENT LAB · FIXTURE<button id="theme">Theme</button></header>
+<h1>Two invoices, one job.</h1>
+<p class="lead">A customer received two exports. Did a worker run twice, or did the queue accept J-417 twice? Reconstruct the run from independent records.</p>
+<fieldset>
+<legend><small>Include evidence</small></legend>
+<label><input id="worker" type="checkbox" checked>Worker output</label>
+<label><input id="daemon" type="checkbox" checked>Daemon log</label>
+<label><input id="audit" type="checkbox">Queue audit</label>
+</fieldset>
+<div class="case">
+<section>
+<div class="bar"><small>J-417 / ELAPSED</small><small id="count"></small></div>
+<ol>
+<li data-source="audit"><time>40 ms</time><div><small>QUEUE · A1</small><p>Inserted Q-81 with request key rq-a.</p></div></li>
+<li data-source="daemon"><time>60 ms</time><div><small>DAEMON · D1</small><p>Restarted before writing a local receipt.</p></div></li>
+<li data-source="daemon"><time>64 ms</time><div><small>DAEMON · D2</small><p>Retried J-417 with fresh request key rq-b.</p></div></li>
+<li data-source="audit"><time>70 ms</time><div><small>QUEUE · A2</small><p>Inserted Q-82 with request key rq-b.</p></div></li>
+<li data-source="worker"><time>91 ms</time><div><small>WORKER · W1</small><p>Export delivered, checksum 72af.</p></div></li>
+<li data-source="worker"><time>97 ms</time><div><small>WORKER · W2</small><p>Export delivered again, checksum 72af.</p></div></li>
+</ol>
+<p id="empty" hidden>No records selected. Include at least one source.</p>
+</section>
+<aside aria-live="polite"><small id="certainty"></small><h2 id="finding"></h2><p id="reason"></p><hr><small>NEXT CHECK</small><p id="next"></p></aside>
+</div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+function theme(dark) {
+  document.documentElement.style.colorScheme = document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  $('theme').textContent = dark ? 'Light theme' : 'Dark theme';
+}
+theme(matchMedia('(prefers-color-scheme: dark)').matches);
+$('theme').onclick = () => theme(document.documentElement.dataset.theme !== 'dark');
+function investigate() {
+  const audit = $('audit').checked, daemon = $('daemon').checked, worker = $('worker').checked;
+  const events = document.querySelectorAll('li');
+  for (const event of events) event.hidden = !$(event.dataset.source).checked;
+  const visible = document.querySelectorAll('li:not([hidden])').length;
+  $('count').textContent = `${visible} / ${events.length} records`;
+  $('empty').hidden = visible !== 0;
+  $('certainty').textContent = audit && daemon ? 'CAUSE ESTABLISHED' : visible ? 'OPEN QUESTION' : 'NO EVIDENCE';
+  $('finding').textContent = audit ? (daemon ? 'Two inserts, one retry.' : 'Two inserts, cause unknown.') : worker ? 'Two deliveries.' : daemon ? 'A retry was sent.' : 'Cannot conclude.';
+  $('reason').textContent = audit ? (daemon ? 'D2 and A2 share rq-b. The restart made the same job look new to the queue. Q-81 and Q-82 could both run.' : 'A1 and A2 confirm two queue rows with different keys. Neither record explains who requested the second row.') : daemon ? 'D2 proves a retry, not a second insert. The queue could have returned the original row.' : worker ? 'W1 and W2 confirm identical output, but not how many rows the queue accepted.' : 'The customer report alone does not distinguish the two hypotheses.';
+  $('next').textContent = !audit ? 'Inspect the queue audit for distinct rows keyed to J-417.' : !daemon ? 'Correlate A2 with the daemon log by request key.' : !worker ? 'Check worker output for customer impact.' : 'Replay the gap with a unique job key. Expect one row and one delivery.';
+}
+for (const input of document.querySelectorAll('input')) {
+  input.onchange = investigate;
+  input.onkeydown = event => {
+    if (event.key === 'Enter' && !event.repeat) input.click();
+  };
+}
+investigate();
+</script>
+</html>

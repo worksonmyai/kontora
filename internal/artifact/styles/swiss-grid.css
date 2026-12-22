@@ -1,0 +1,13 @@
+/* Swiss Grid — asymmetric typographic poster. Use heavy horizontal divisions and unbroken rectangular data marks. */
+:root {
+  --body:var(--face),system-ui,sans-serif; --display:var(--body); --control:var(--body);
+  --title:clamp(2.5rem,7vw,5.9rem); --subtitle:2.1rem; --weight:600; --tracking:-.07em;
+  --space:11px; --leading:1.4; --radius:0; --tempo:100ms cubic-bezier(.8,0,.2,1);
+  --cap:square; --join:miter; --dash:none; --point:0;
+}
+body main > header { border-top:10px solid var(--accent); padding-top:10px; border-bottom:0 }
+body h2 { letter-spacing:-.055em }
+body figure, body .canvas, body .scope { background:var(--panel); border:0; border-top:5px solid var(--ink); border-radius:0; box-shadow:none }
+body svg .box { rx:0; stroke-width:3 }
+body button { border:0; border-bottom:2px solid var(--ink); font-weight:600 }
+body .run, body .retry { height:8px; top:20px }

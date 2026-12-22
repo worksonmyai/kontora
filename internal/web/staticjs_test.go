@@ -17,6 +17,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/worksonmyai/kontora/internal/artifact"
 )
 
 func TestStaticIndexJS(t *testing.T) {
@@ -107,6 +109,27 @@ func TestMobileBrowserJS(t *testing.T) {
 			t.Fatalf("KONTORA_BROWSER_SHARD must be between 1 and %d, got %q", shards, raw)
 		}
 		first, last = n, n
+	}
+	gallery, err := artifact.Gallery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	galleryPath := filepath.Join(t.TempDir(), "gallery.html")
+	if err := os.WriteFile(galleryPath, gallery, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KONTORA_TEST_GALLERY", galleryPath)
+	page, err := artifact.Build([]byte(`import React, {useState} from 'react';
+import {Panel} from '@kontora/artifacts';
+export default function Sample() {
+  const [count, setCount] = useState<number>(0);
+  return <Panel><button onClick={() => setCount(count + 1)}>Count {count}</button></Panel>;
+}`), "react", "blueprint")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(galleryPath), "counter.html"), page, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	assets := serveBrowserAssets(t)
 	for _, engine := range []string{"chromium", "webkit"} {
@@ -213,6 +236,10 @@ func browserAssetHandler(s *Server, escaped *browserRequestLog) http.Handler {
 			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
 		}
+		if r.URL.Path == "/api/artifact-viewer" {
+			serveArtifactViewer(w, r)
+			return
+		}
 		s.serveAsset(w, r)
 	}))
 	deny := securityMiddleware(nil, bbFrame{}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -225,7 +252,7 @@ func browserAssetHandler(s *Server, escaped *browserRequestLog) http.Handler {
 		}
 		query := r.URL.Query()
 		query.Del("v")
-		if r.Method == http.MethodGet && r.Header.Get("Upgrade") == "" && ((s.assets[name] != nil && len(query) == 0) ||
+		if r.Method == http.MethodGet && r.Header.Get("Upgrade") == "" && (((s.assets[name] != nil || name == "api/artifact-viewer") && len(query) == 0) ||
 			(r.URL.Path == "/" && r.URL.RawQuery == "token=fixture-token") ||
 			(r.URL.Path == browserEscapedRequestsPath && r.Header.Get("X-Kontora-Visual-Diagnostics") == "1")) {
 			secured.ServeHTTP(w, r)

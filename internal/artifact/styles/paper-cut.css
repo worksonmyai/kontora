@@ -1,0 +1,14 @@
+/* Paper Cut — offset collage. Give cut edges asymmetrical corners, solid shadows and a spring on release. */
+:root {
+  --body:var(--face),system-ui,sans-serif; --display:var(--body); --control:var(--body);
+  --title:clamp(2.35rem,6.1vw,4.9rem); --subtitle:1.84rem; --weight:600; --tracking:-.06em;
+  --space:17px; --leading:1.58; --radius:22px 10px 24px 12px; --tempo:285ms cubic-bezier(.27,1.6,.47,1);
+  --cap:round; --join:round; --dash:7 4; --point:50% 20%;
+}
+body figure, body .scope, body .canvas {
+  background:linear-gradient(155deg,var(--faint) 24%,transparent 24% 84%,var(--faint) 84%),var(--panel);
+  border:2px solid var(--ink); border-radius:var(--radius); box-shadow:6px 6px var(--rule);
+}
+body .ka-bars dd span, body button { border-radius:var(--radius); box-shadow:2px 3px var(--ink) }
+body button:hover { box-shadow:3px 4px var(--accent) }
+body svg .box { rx:18px; filter:drop-shadow(3px 4px var(--rule)) }

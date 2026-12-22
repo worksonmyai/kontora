@@ -195,6 +195,7 @@ export function kontoraArchive() {
   const search = searchTiming(ARCHIVE_SEARCH_MAX_DELAY);
   let searchTimer;
   let watchesClock = false;
+  let workflowScroll = 0;
 
   function cancelRead() {
     clearTimeout(searchTimer);
@@ -284,7 +285,7 @@ export function kontoraArchive() {
       this.archiveLoading = false;
       this.archiveError = null;
       this.archiveMobileClosePicker();
-      if (this._archiveDetailId && this.selectedTicket && this.selectedTicket.id === this._archiveDetailId) {
+      if (this._archiveDetailId && this.sameTicket(this.selectedTicket, { id: this._archiveDetailId })) {
         this._archiveClearDetail();
       }
       this._archiveDetailId = null;
@@ -734,21 +735,22 @@ export function kontoraArchive() {
     archiveDetailOpen() {
       return this.currentView === 'archive'
         && !!this.selectedTicket
-        && this.selectedTicket.id === this._archiveDetailId;
+        && this.selectedTicket.id === this._archiveDetailId && !this.isSecondary(this.selectedTicket);
     },
 
     async archiveOpenRow(row, navigation = ++this._navigationSeq, lookupCurrent) {
       if (!row || !row.id || this.currentView !== 'archive' || navigation !== this._navigationSeq) return;
-      if (this.archiveDetailOpen() && this.selectedTicket.id === row.id && !this.isSecondary(this.selectedTicket)) return;
+      if (this.archiveDetailOpen() && this.selectedTicket.id === row.id) return;
       this.archiveMobileClosePicker();
       this.flushEditSave();
       this.noteResetDrafts();
       this.editing = false;
       this.editingBody = false;
       ++this._editorGeneration;
-      var detailSeq = ++this._ticketDetailSeq;
-      var updateSeq = this._selectedTicketUpdateSeq;
-      var mine = () => this.currentView === 'archive' && this._archiveDetailId === row.id && detailSeq === this._ticketDetailSeq;
+      ++this._ticketDetailSeq;
+      // The board can retain its selection while the Archive list is open.
+      // Replacing that owner must also retire its viewer and pending capture.
+      if (this.artifactSelection) this.closeArtifact();
       this.archiveTab = 'ticket';
       this._resetActivity();
       this._resetTicketCost();
@@ -761,6 +763,27 @@ export function kontoraArchive() {
       this.writeHash();
       this.fetchTicketCost(row.id);
       this.archiveDetailLoading = true;
+      return this._archiveReadDetail(row, lookupCurrent);
+    },
+
+    archiveReconnectDetail() {
+      if (!this.archiveDetailOpen()) return;
+      const row = this.selectedTicket;
+      if (!this.archiveDetailLoading && this.archiveTab === 'artifacts') {
+        // Refresh history in place. A loading placeholder would unmount the
+        // focused viewer, lose its scroll position and drop the pinned run.
+        ++this._ticketDetailSeq;
+        return this._archiveReadDetail(row);
+      }
+      this._archiveDetailId = null;
+      return this.archiveOpenRow(row);
+    },
+
+    async _archiveReadDetail(row, lookupCurrent) {
+      const detailSeq = this._ticketDetailSeq;
+      let updateSeq = this._selectedTicketUpdateSeq;
+      let missing = false;
+      const mine = () => this.archiveDetailOpen() && this.selectedTicket.id === row.id && detailSeq === this._ticketDetailSeq;
       try {
         // An off-board deep link may already have read the exact ticket to find its status.
         const reuse = lookupCurrent?.() && this.ticketDescriptionLoaded(row);
@@ -769,7 +792,8 @@ export function kontoraArchive() {
           const res = await fetch(this.ticketURL({ id: row.id }));
           if (!mine()) return;
           if (res.status === 401) this.needsAuth = true;
-          if (!res.ok) throw new Error(res.status === 404 ? 'Historical ticket ' + row.id + ' is missing. It may have been deleted.' : 'Failed to load ticket details (' + res.status + ')');
+          missing = res.status === 404;
+          if (!res.ok) throw new Error(missing ? 'Historical ticket ' + row.id + ' is missing. It may have been deleted.' : 'Failed to load ticket details (' + res.status + ')');
           const full = await res.json();
           if (!mine()) return;
           if (updateSeq !== this._selectedTicketUpdateSeq) {
@@ -788,6 +812,7 @@ export function kontoraArchive() {
       } catch (e) {
         if (mine()) {
           this.error = e.message;
+          if (!this.archiveDetailLoading && !missing) return;
           this.archiveCloseDetail(false);
           this.writeHash();
         }
@@ -810,6 +835,7 @@ export function kontoraArchive() {
     },
 
     _archiveClearDetail() {
+      if (this.archiveTab === 'artifacts') this.closeArtifact();
       this.editing = false;
       this.editingBody = false;
       ++this._editorGeneration;
@@ -823,8 +849,22 @@ export function kontoraArchive() {
     },
 
     archiveSelectTab(tab) {
+      if (tab === 'artifacts' && !this.artifactGroups().length) return;
+      const content = this.$refs.archiveContent;
+      const previous = this.archiveTab;
+      if (previous === 'artifacts' && tab !== previous) this.closeArtifact();
+      if (tab === 'artifacts' && tab !== previous) {
+        workflowScroll = previous === 'workflow' ? content?.scrollTop || 0 : 0;
+      }
       this.archiveTab = tab;
-      this.$refs.archiveContent?.scrollTo(0, 0);
+      content?.scrollTo(0, 0);
+      // Archive replaces the contents of a single scroller on each tab change.
+      if (previous === 'artifacts' && tab === 'workflow' && workflowScroll) {
+        const detail = this._ticketDetailSeq;
+        this.$nextTick(() => {
+          if (this._ticketDetailSeq === detail && this.archiveTab === tab) content.scrollTop = workflowScroll;
+        });
+      }
       if (tab === 'details') this.$refs.archiveRail?.scrollTo(0, 0);
     },
 

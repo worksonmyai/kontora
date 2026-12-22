@@ -139,6 +139,13 @@ func printWorkflow(w io.Writer, id, stage string, definition *app.GraphDefinitio
 	if execution.HasAttempt() {
 		fmt.Fprintf(w, "attempt:   %d (within this visit)\n", execution.Attempt+1)
 	}
+	if r := execution.WorkResult; r != nil {
+		fmt.Fprintf(w, "work:      %s · visit %s · invocation %s · %s", r.NodeID, r.VisitID, r.InvocationID, r.Outcome)
+		if r.Verdict != "" {
+			fmt.Fprintf(w, " · verdict %s", r.Verdict)
+		}
+		fmt.Fprintln(w)
+	}
 	printWorkflowWait(w, id, definition, execution, remoteView)
 	printWorkflowTrace(w, execution)
 	if definition != nil {
@@ -352,11 +359,27 @@ func printWorkflowOverrides(w io.Writer, executionID string, overrides []ticket.
 	}
 }
 
+// ArtifactNodeSettings renders the public recipe, not the agent's prompt.
+func ArtifactNodeSettings(node app.GraphNodeView) string {
+	var s strings.Builder
+	fmt.Fprintf(&s, "%q", node.Title)
+	if node.Template != "" {
+		fmt.Fprintf(&s, " template %s", node.Template)
+	}
+	if node.Style != "" {
+		fmt.Fprintf(&s, " style %s", node.Style)
+	}
+	fmt.Fprintf(&s, " runtime %s", node.Runtime)
+	return s.String()
+}
+
 func printWorkflowNodes(w io.Writer, definition *app.GraphDefinitionView) {
 	fmt.Fprintln(w, "Nodes (definition order):")
 	for _, node := range definition.Nodes {
 		fmt.Fprintf(w, "  %s (%s)", node.ID, node.Type)
-		if node.Template != "" {
+		if node.Type == "artifact" {
+			fmt.Fprintf(w, " %s", ArtifactNodeSettings(node))
+		} else if node.Template != "" {
 			fmt.Fprintf(w, " template %s", node.Template)
 		}
 		if node.Type == "loop" {

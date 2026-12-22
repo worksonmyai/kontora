@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Durable dispatch · Plan studio</title>
+<style>
+:root{color-scheme:light;--bg:#fcfbfe;--ink:#221c34;--muted:#665f77;--line:#dbd6e7;--panel:#fff;--purple:#6235c3;--wash:#ede5ff;--dot:#c6b6e4;--green:#09664a;--mint:#dff7e9;--red:#a53321;--peach:#ffebe3;--key:#ffdc76}
+:root[data-theme=dark]{color-scheme:dark;--bg:#181620;--ink:#f4efff;--muted:#c0b9d1;--line:#494357;--panel:#242130;--purple:#c7acff;--wash:#33274d;--dot:#594775;--green:#8ce8bf;--mint:#183d33;--red:#ffab94;--peach:#482921;--key:#ffe192}
+*{box-sizing:border-box}body{margin:0;color:var(--ink);background:var(--bg);font:16px/1.5 system-ui,sans-serif}main{max-width:1380px;margin:auto;padding:22px clamp(14px,4vw,54px) 36px}header,.row,.tools,.switch,.appbar,.job{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}header{font-weight:720;letter-spacing:-.02em}header svg{vertical-align:middle;margin-right:8px}header span{margin-right:auto;font-size:13px;color:var(--muted)}h1,h2,h3,p{margin:0}h1{font-size:clamp(34px,4.7vw,64px);letter-spacing:-.055em;line-height:1.07;margin:24px 0 10px}p{color:var(--muted)}button{min-height:44px;background:var(--panel);border:1px solid var(--line);border-radius:11px;color:inherit;font:inherit;font-size:14px;font-weight:650;cursor:pointer;padding:9px 14px}button:hover{border-color:var(--purple)}button:focus-visible{outline:3px solid var(--purple);outline-offset:3px}.tools{margin:22px 0 18px;justify-content:flex-start}.switch{gap:4px;padding:4px;background:var(--wash);border-radius:14px}.switch button{background:transparent;border-color:transparent}.switch [aria-pressed=true]{color:var(--purple);background:var(--panel);box-shadow:0 2px 6px #2914531a}.tools>button{margin-left:auto}.tools>button[aria-pressed=true]{color:var(--red);background:var(--peach);border-color:var(--red)}
+.workspace{display:grid;grid-template-columns:1.45fr 1fr;gap:clamp(22px,3vw,48px);align-items:start}.canvas{padding:18px clamp(12px,2.4vw,32px) 26px;background:radial-gradient(var(--dot) 1px,transparent 1.2px) 0 0/14px 14px,var(--wash);border-radius:22px;min-height:500px;display:flex;flex-direction:column;justify-content:space-between;gap:20px}small,.tag{font:650 12px/1.4 ui-monospace,monospace;text-transform:uppercase;letter-spacing:.06em}.canvas small{color:var(--purple);background:var(--wash);padding:3px 6px;border-radius:4px}.device{width:100%;margin:auto;border-radius:16px;background:var(--panel);box-shadow:0 16px 38px #25153b20,0 2px 5px #25153b0d;overflow:hidden;border:1px solid var(--line);container-type:inline-size}.phone{max-width:320px;border:6px solid #282338;border-radius:34px;min-height:434px}.phone:before,.phone:after{content:'';display:block;width:68px;height:7px;background:#282338;margin:10px auto 0;border-radius:8px}.phone:after{margin:18px auto 10px;height:4px;width:96px;background:var(--muted)}.appbar{padding:14px 20px;font-size:14px;border-bottom:1px solid var(--line)}.appbar b{letter-spacing:-.04em}.avatar{display:grid;place-items:center;background:var(--key);color:#32284b;border-radius:50%;width:30px;height:30px;font-weight:750;font-size:12px}.appbody{padding:20px}.appbody h2{font-size:21px;letter-spacing:-.04em}.job{margin-top:16px;padding:16px 0;border-top:1px solid var(--line);gap:10px}.job div{font-size:15px}.job p,.detail p{font-size:14px}.pill{background:var(--mint);color:var(--green);font-size:13px;padding:5px 10px;border-radius:30px;font-weight:650}.problem .pill{color:var(--red);background:var(--peach)}.detail{padding:16px;background:var(--bg);border:1px solid var(--line);border-radius:12px;font-size:15px}.problem .detail{background:var(--peach)}.detail p{margin:5px 0 10px}.primary{background:var(--purple);color:var(--panel);border:none}.detail .row{justify-content:flex-start;gap:6px}#log{font:13px/1.7 ui-monospace,monospace;margin:12px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}#hint{align-self:center;text-align:center}.drawer .appbody{display:grid;grid-template-columns: .9fr 1.2fr;gap:14px}.drawer .detail{grid-column:2;grid-row:1/3;align-self:start;border-radius:4px 14px 14px 4px;border-left:3px solid var(--purple)}.drawer .job{align-self:start;margin:0}.drawer .appbody h2{align-self:end}
+@container(max-width:480px){.appbar{padding:10px 14px}.appbody{padding:14px}.drawer .appbody{display:block}.drawer .detail{margin:0 -14px -14px;border-radius:18px 18px 0 0;border:none;border-top:3px solid var(--purple);box-shadow:0 -6px 14px #2315300d}.drawer .job{margin-top:10px}.detail{padding:13px}.detail button{padding:8px 10px}.job{padding:10px 0}}
+aside{padding:6px 0}aside h2{font-size:26px;letter-spacing:-.045em}.tag{color:var(--purple);background:var(--wash);padding:6px 9px;border-radius:7px}ol{list-style:none;padding:0;margin:12px 0;counter-reset:step}li{position:relative;padding:15px 0 15px 42px;border-top:1px solid var(--line);counter-increment:step}li:before{content:counter(step,decimal-leading-zero);position:absolute;left:0;top:15px;background:var(--bg);border:1px solid var(--line);border-radius:50%;width:30px;height:30px;text-align:center;font:600 13px/30px ui-monospace,monospace;color:var(--muted)}li.changed:before{background:var(--purple);border-color:var(--purple);color:var(--panel)}li.changed h3:after{content:' • Changed';color:var(--purple);font-size:12px}h3{font-size:16px;letter-spacing:-.02em}li p,aside>p{font-size:14px;margin:4px 0}code{font:600 13px/1.5 ui-monospace,monospace;color:var(--purple);overflow-wrap:anywhere}code:before{content:'↳ ';color:var(--muted)}[hidden]{display:none!important}
+@media(max-width:900px){.workspace{grid-template-columns:1fr}.canvas{min-height:0}.tools>button{margin-left:0}}@media(max-width:560px){header span{flex-basis:100%;order:3}h1{margin-top:16px}.tools{gap:8px}.switch:first-child{width:100%}.switch button{flex:auto;padding-inline:10px}.tools>button{padding-inline:10px}.canvas{gap:12px}.workspace{gap:14px}.canvas small{font-size:11px}}
+@media(prefers-reduced-motion:no-preference){.device{transition:max-width .25s ease;max-width:720px}.device.phone{max-width:320px}.drawer .detail{animation:slide .23s ease-out}@keyframes slide{from{transform:translateX(12px);opacity:.5}}}
+</style>
+<main>
+<header><b><svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="10" fill="#6636cb"/><path d="M6 19L17 13L28 19L17 26Z" fill="#ffdc76"/><path d="M6 13L17 7L28 13L17 20Z" fill="white"/></svg>Plan studio</b><span>Durable dispatch · J-417 · Fixture</span><button id="theme">Dark theme</button></header>
+<h1>Where should recovery live?</h1>
+<p>Try a receipt in the job row or a separate inspector. Simulate a missing receipt, then repair it without dispatching twice.</p>
+<div class="tools">
+<div class="switch" role="group" aria-label="Design"><button id="inline">A · Inline</button><button id="drawer">B · Inspector</button></div>
+<div class="switch" role="group" aria-label="Preview size"><button id="desktop">Desktop</button><button id="phone">Phone</button></div>
+<button id="error">Simulate error</button>
+</div>
+<div class="workspace">
+<section class="canvas" aria-label="Working prototype">
+<div class="row"><small>Local prototype</small><small id="variant"></small></div>
+<div id="device" class="device">
+<div class="appbar"><b>◈ &nbsp; Relay / Jobs</b><span class="avatar">AK</span></div>
+<div class="appbody">
+<h2>Dispatch queue</h2>
+<div class="job"><div><b>J-417</b><p>Export invoices</p></div><span class="pill" id="state"></span></div>
+<section class="detail" aria-live="polite">
+<b id="title"></b><p id="message"></p>
+<div class="row"><button id="repair" class="primary">Repair receipt</button><button id="trace" aria-expanded="false" aria-controls="log">Show trace</button></div>
+<pre id="log" hidden></pre>
+</section>
+</div>
+</div>
+<small id="hint">1 queue row · No live actions</small>
+</section>
+<aside aria-live="polite">
+<div class="row"><h2>Implementation</h2><span class="tag" id="changes"></span></div>
+<p>Compared with A · Desktop · Receipt saved</p>
+<ol>
+<li><h3>Key dispatch by job ID</h3><p>Insert or return Q-81 for J-417. Keep one queue row across restarts.</p><code>TestRetryReusesQueueRow</code></li>
+<li id="designStep"><h3></h3><p></p><code></code></li>
+<li id="sizeStep"><h3></h3><p></p><code></code></li>
+<li id="errorStep"><h3></h3><p></p><code></code></li>
+</ol>
+</aside>
+</div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+function theme(dark) {
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  $('theme').textContent = dark ? 'Light theme' : 'Dark theme';
+}
+theme(matchMedia('(prefers-color-scheme: dark)').matches);
+$('theme').onclick = () => theme(document.documentElement.dataset.theme !== 'dark');
+let drawer = false, phone = false, error = false, repaired = false;
+function step(id, changed, title, copy, test) {
+  const item = $(id);
+  item.classList.toggle('changed', changed);
+  item.querySelector('h3').textContent = title;
+  item.querySelector('p').textContent = copy;
+  item.querySelector('code').textContent = test;
+}
+function render() {
+  for (const [id,active] of Object.entries({inline:!drawer,drawer,desktop:!phone,phone,error:error || repaired})) $(id).setAttribute('aria-pressed',active);
+  $('device').className = 'device' + (phone ? ' phone' : '') + (drawer ? ' drawer' : '') + (error ? ' problem' : '');
+  $('variant').textContent = (drawer ? 'B' : 'A') + (phone ? ' / Phone' : ' / Desktop');
+  $('state').textContent = error ? 'Needs repair' : 'Queued';
+  $('title').textContent = error ? 'Receipt missing' : repaired ? 'Receipt repaired · Q-81' : 'Receipt saved · Q-81';
+  $('message').textContent = error ? 'Restart at 60 ms interrupted the save. Look up J-417 to recover its queue ID.' : repaired ? 'Reused Q-81. No extra job was queued.' : 'J-417 is linked to its original queue row.';
+  $('repair').hidden = !error;
+  $('log').textContent = '40 ms · Insert Q-81\n' + (error || repaired ? '60 ms · Restart before save' : '80 ms · Save receipt Q-81') + (repaired ? '\nRetry · Reuse Q-81\nSave receipt Q-81' : '');
+  $('changes').textContent = `${Number(drawer)+Number(drawer || phone)+Number(error || repaired)} / 4 changed`;
+  if (drawer) step('designStep',true,'Build a job inspector','Bind the inspector to the selected job and keep the queue visible.','TestInspectorFollowsJob');
+  else step('designStep',false,'Place receipt in the row','Expand the trace directly under the receipt without leaving the job.','TestInlineReceiptTrace');
+  if (drawer && phone) step('sizeStep',true,'Dock a bottom sheet','Move details below the job and keep recovery controls within reach.','TestPhoneReceiptSheet');
+  else if (drawer) step('sizeStep',true,'Reserve a side pane','Split wide previews; fall back to a sheet in narrow spaces.','TestDesktopReceiptPane');
+  else if (phone) step('sizeStep',true,'Stack row actions','Wrap receipt controls below the job ID at phone width.','TestPhoneReceiptActions');
+  else step('sizeStep',false,'Align the status badge','Keep queue status next to the job summary on wide screens.','TestDesktopReceiptRow');
+  if (error || repaired) step('errorStep',true,'Recover a missing receipt','Retry with J-417, persist the original Q-81 and announce success.','TestRestartRepairsReceipt');
+  else step('errorStep',false,'Read the saved receipt','Show Q-81 from the journal without contacting the queue.','TestSavedReceiptSkipsRetry');
+}
+$('inline').onclick = () => {drawer=false; render()};
+$('drawer').onclick = () => {drawer=true; render()};
+$('desktop').onclick = () => {phone=false; render()};
+$('phone').onclick = () => {phone=true; render()};
+$('error').onclick = () => {error=!(error || repaired); repaired=false; render()};
+$('repair').onclick = () => {error=false; repaired=true; render(); $('trace').focus()};
+$('trace').onclick = () => {
+  $('log').hidden = !$('log').hidden;
+  $('trace').setAttribute('aria-expanded',!$('log').hidden);
+  $('trace').textContent = $('log').hidden ? 'Show trace' : 'Hide trace';
+};
+render();
+</script>
+</html>

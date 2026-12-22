@@ -54,6 +54,7 @@ export function kontoraDetailView() {
       if (mode === 'summary') return !mobile && this.showSummaryTab() ? mode : 'ticket';
       if (mode?.startsWith('plugin:')) return this.pluginTabAvailable?.(mode) ? mode : 'ticket';
       if (mode === 'workflow') return !mobile && this.showWorkflowGraph(ticket) ? mode : 'ticket';
+      if (mode === 'artifacts') return this.artifactGroups(ticket).length ? mode : 'ticket';
       if (this.isFolder(ticket) || this.serverOffline(ticket)) {
         if (!mobile && !['ticket', 'notes'].includes(mode)) return 'ticket';
         if (['terminal', 'logs'].includes(mode)) return 'activity';

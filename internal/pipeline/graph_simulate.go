@@ -183,8 +183,8 @@ func SimulateGraphForTicket(graph *config.WorkflowGraph, events []GraphScenarioE
 			}
 			return result
 		default:
-			if a.Next != nil {
-				// A run without outputs also replaces the preceding report. Waits and conditions do not.
+			if a.Next != nil && a.Next.Type != "artifact" {
+				// Only another work executable replaces the preceding report.
 				report = simulationReport{a.Stage, a.State.VisitID, simulationInvocation(a.State), events[i].Outputs}
 			}
 			a = simulationStep(graph, a, events[i])
@@ -299,7 +299,12 @@ func simulationStep(graph *config.WorkflowGraph, a GraphAdvance, event GraphScen
 			completion.Outcome = "failed"
 		}
 	}
-	return trimSimulationHistory(AdvanceGraph(graph, a.Stage, s, completion))
+	next := AdvanceGraph(graph, a.Stage, s, completion)
+	if a.Next.Type != "artifact" && len(next.Edges) != 0 {
+		// A new work exit starts a new provenance path.
+		next.State.Transitions = next.Edges
+	}
+	return trimSimulationHistory(next)
 }
 
 func simulationWaitStep(graph *config.WorkflowGraph, a GraphAdvance, event GraphScenarioEvent, hasOutcomeOrVerdict, hasWait bool) GraphAdvance {
@@ -361,10 +366,12 @@ func (e GraphScenarioEvent) completionError(nodeType string, hasOutcomeOrVerdict
 	return ""
 }
 
-// Recorded history does not affect routing. Keep edges in the report rather
-// than repeatedly cloning an entire history at each interpreter step.
+// Keep the path from the latest work producer for artifact validation, not
+// the whole simulation history. The report retains every edge separately.
 func trimSimulationHistory(a GraphAdvance) GraphAdvance {
-	a.State.Transitions = nil
+	if a.Next != nil && a.Next.Type != "artifact" && a.State.WorkResult == nil {
+		a.State.Transitions = nil
+	}
 	a.State.WaitHistory = nil
 	return a
 }
@@ -426,7 +433,7 @@ func PreflightGraph(graph *config.WorkflowGraph, catalog config.Catalog, limit i
 			taken[config.WorkflowPort{Node: edge.From, Port: edge.Port}] = true
 		}
 		if a.Rejected || a.PausedInPlace {
-			producer := a.State.LastResult
+			producer := cmp.Or(a.State.WorkResult, a.State.LastResult)
 			key := [3]string{a.Stage, a.Reason, ""}
 			if producer != nil {
 				key[2] = producer.NodeID
@@ -620,7 +627,7 @@ func preflightCursorKey(a GraphAdvance) string {
 			fmt.Fprintf(&key, " %q:%d", id, count)
 		}
 	}
-	if r := a.State.LastResult; r != nil {
+	if r := cmp.Or(a.State.WorkResult, a.State.LastResult); r != nil {
 		fmt.Fprintf(&key, " result:%q:%q:%q:%d", r.NodeID, r.Outcome, r.Verdict, *r.ExitCode)
 	}
 	for _, id := range slices.Sorted(maps.Keys(a.State.PluginResults)) {
@@ -667,7 +674,7 @@ func representativeCheckCodes(graph *config.WorkflowGraph) map[string][]int {
 						}
 					}
 				}
-			case "loop", "wait":
+			case "loop", "wait", "artifact":
 			default:
 				return // Stop before another executable replaces the result.
 			}

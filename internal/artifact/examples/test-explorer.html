@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Durable dispatch · Test explorer</title>
+<style>
+:root{color-scheme:light dark}
+*{box-sizing:border-box;min-width:0}
+body{--bg:var(--paper,light-dark(#f5f7f5,#141a1b));--fg:var(--ink,light-dark(#1d282a,#f0f7f6));--hi:var(--accent,light-dark(#036951,#81e9c2));--line:var(--rule,light-dark(#cdd6d5,#374948));--card:var(--panel,light-dark(white,#202c2e));--dim:var(--muted,light-dark(#526364,#b8caca));--fail:light-dark(#a02e15,#ffac95);margin:0;color:var(--fg);background:var(--bg);font:16px/1.5 system-ui;overflow-wrap:anywhere}
+main{max-width:1180px;padding:20px clamp(16px,4vw,48px) 36px;margin:auto}
+header,nav,.group,.row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+header,small,code,pre{font:600 13px/1.6 ui-monospace,monospace}
+header{padding-bottom:12px;border-bottom:1px solid var(--line);color:var(--hi)}
+h1,p,h2{margin:0}h1{font-size:clamp(34px,5vw,60px);letter-spacing:-.055em;line-height:1.04;margin:26px 0 12px}
+p{color:var(--dim)}nav{margin:22px 0 16px}.group{gap:4px}
+button{border:1px solid var(--line);border-radius:6px;background:var(--card);color:inherit;min-height:44px;font:600 14px system-ui;padding:9px 14px;cursor:pointer}
+button[aria-pressed=true]{background:var(--fg);color:var(--bg)}button:hover{border-color:var(--hi)}button:focus-visible{outline:3px solid var(--hi);outline-offset:3px}
+.suite{display:grid;grid-template-columns:1fr 1.2fr;gap:24px;align-items:start}
+#cases{display:grid;gap:6px;margin-top:12px}#cases button{display:grid;grid-template-columns:5ch 1fr auto;align-items:center;gap:12px;text-align:left;padding-block:14px}
+#cases button[aria-pressed=true]{background:color-mix(in srgb,var(--hi) 9%,var(--card));border-color:var(--hi);box-shadow:inset 4px 0 var(--hi);color:var(--fg)}
+code,#state{color:var(--hi)}.failed code,#state.failed{color:var(--fail)}#cases small{color:var(--dim)}
+article{padding:clamp(16px,3vw,30px);background:var(--card);border:1px solid var(--line);border-radius:12px}
+h2{font-size:clamp(22px,2.4vw,30px);letter-spacing:-.045em;line-height:1.18;margin:18px 0 10px}
+pre{white-space:pre-wrap;background:var(--bg);padding:16px;margin:18px 0}
+.scale{display:flex;justify-content:space-between;font:12px ui-monospace,monospace;color:var(--dim)}
+.track{position:relative;background:var(--line);height:12px;border-radius:4px;margin:16px 0}.gap{position:absolute;inset:0 33.333%;background:repeating-linear-gradient(130deg,var(--dim) 0 2px,transparent 2px 6px)}
+#marker{position:absolute;top:-7px;height:26px;width:4px;background:var(--hi);transform:translateX(-2px);outline:2px solid var(--card)}
+#empty{border:1px dashed var(--line);padding:20px}#reset{margin-top:12px}[hidden]{display:none!important}
+@media(max-width:800px){.suite{grid-template-columns:1fr;gap:16px}#cases button{padding-block:10px}nav button{padding-inline:10px}.group{flex:auto}.group button{flex:auto}}
+@media(prefers-reduced-motion:no-preference){#marker{transition:left .2s ease-out}}
+</style>
+<main>
+<header>J-417 / TEST FIXTURE<button id="theme">Theme</button></header>
+<h1>Which boundaries break?</h1>
+<p>Five simulated restarts bracket the 40 ms queue write and the 80 ms receipt. Select a case to inspect its one-row assertion.</p>
+<nav aria-label="Suite controls">
+<div class="group" role="group" aria-label="Build"><button id="baseline">Baseline</button><button id="patched">Patched</button></div>
+<div class="group" role="group" aria-label="Filter"><button id="all">All cases</button><button id="failures">Failures</button></div>
+</nav>
+<div class="suite">
+<section><div class="row"><small id="count" aria-live="polite"></small><small id="summary"></small></div>
+<div id="cases"></div>
+<div id="empty" hidden><b>No failures in this build.</b><p>Show all cases to inspect the repaired boundary.</p><button id="reset">Clear filter</button></div>
+</section>
+<article id="detail" aria-live="polite">
+<div class="row"><small id="state"></small><small>recover_test.go · fixture</small></div>
+<h2 id="name"></h2><p id="reason"></p>
+<pre id="assertion"></pre>
+<small id="when"></small>
+<div class="track" aria-hidden="true"><div class="gap"></div><div id="marker"></div></div>
+<div class="scale"><span>0</span><span>40</span><span>80</span><span>120 ms</span></div>
+</article>
+</div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+function theme(dark) {
+  document.documentElement.style.colorScheme = document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  $('theme').textContent = dark ? 'Light theme' : 'Dark theme';
+}
+theme(matchMedia('(prefers-color-scheme: dark)').matches);
+$('theme').onclick = () => theme(document.documentElement.dataset.theme !== 'dark');
+const cases = [
+  {ms:39, name:'Before write'}, {ms:40, name:'At write'}, {ms:79, name:'Before receipt'},
+  {ms:80, name:'At receipt'}, {ms:81, name:'After receipt'}
+];
+let patched = false, failures = false, chosen = cases[1];
+for (const test of cases) {
+  const button = document.createElement('button');
+  const badge = document.createElement('code');
+  const time = document.createElement('small');
+  time.textContent = test.ms + ' ms';
+  button.append(badge, test.name, time);
+  button.onclick = () => {chosen = test; render()};
+  $('cases').append(button);
+  test.button = button;
+}
+const fails = test => !patched && test.ms >= 40 && test.ms < 80;
+function render() {
+  for (const [id,on] of Object.entries({baseline:!patched, patched, all:!failures, failures})) $(id).setAttribute('aria-pressed', on);
+  const broken = cases.filter(fails), visible = failures ? broken : cases;
+  if (visible.length && !visible.includes(chosen)) chosen = visible[0];
+  $('count').textContent = `${visible.length} of ${cases.length} shown`;
+  $('summary').textContent = `${cases.length - broken.length} passed · ${broken.length} failed`;
+  for (const test of cases) {
+    test.button.hidden = !visible.includes(test);
+    test.button.setAttribute('aria-pressed', chosen === test);
+    test.button.classList.toggle('failed', fails(test));
+    test.button.firstChild.textContent = fails(test) ? 'FAIL' : 'PASS';
+  }
+  $('empty').hidden = visible.length > 0;
+  $('detail').hidden = !visible.length;
+  if (!visible.length) return;
+  const {ms,name} = chosen;
+  const failed = fails(chosen);
+  $('state').textContent = failed ? 'FAIL / duplicate' : 'PASS / one row';
+  $('state').classList.toggle('failed', failed);
+  $('name').textContent = 'TestRestart/' + name.replaceAll(' ','');
+  $('reason').textContent = ms < 40 ? 'The first write never committed. Retry inserts Q-81.' : ms >= 80 ? 'The receipt exists. Recovery skips the queue.' : failed ? 'The missing receipt triggers a new request key. Q-82 is inserted beside Q-81.' : 'The job key resolves the retry to Q-81 and repairs the missing receipt.';
+  $('assertion').textContent = `restartAt(${ms} * time.Millisecond)\nwant: [Q-81]\n got: ${failed ? '[Q-81, Q-82]' : '[Q-81]'}`;
+  $('when').textContent = `Restart at ${ms} ms · hatched = gap`;
+  $('marker').style.left = ms / 120 * 100 + '%';
+}
+$('baseline').onclick = () => {patched = false; render()};
+$('patched').onclick = () => {patched = true; render()};
+$('failures').onclick = () => {failures = true; render()};
+$('all').onclick = () => {failures = false; render()};
+$('reset').onclick = () => {$('all').click(); $('all').focus()};
+render();
+</script>
+</html>

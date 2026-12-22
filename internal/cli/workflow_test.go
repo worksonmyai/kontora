@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/runoutput"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
 	"github.com/worksonmyai/kontora/internal/web"
@@ -107,6 +108,31 @@ func TestWorkflowViewUsesActualTransitions(t *testing.T) {
 	}
 	assert.NotContains(t, out.String(), "Transitions:\n  stop")
 	assert.NotContains(t, out.String(), "stage:     ")
+}
+
+func TestWorkflowArtifactProjection(t *testing.T) {
+	graph := &config.WorkflowGraph{Nodes: []config.WorkflowNode{{ID: "story", Type: "artifact", Title: "New title", Template: "feature-review", Style: "blueprint"}}}
+	opts := PluginAppOptions{Agent: "operator"}
+	require.NoError(t, opts.bindGraph(graph, nil))
+	require.Equal(t, "operator", graph.Nodes[0].Agent)
+	require.ErrorContains(t, opts.bindGraph(graph, nil), "operator-bound")
+	var out bytes.Buffer
+	PrintWorkflow(&out, "example", "story", app.BuildGraphDefinition(graph), &app.GraphExecutionView{
+		WorkResult: &ticket.GraphResult{NodeID: "review", InvocationID: "work", VisitID: "exec.1", Outcome: "complete", Verdict: "changes_requested"},
+	})
+	require.Contains(t, out.String(), `story (artifact) "New title" template feature-review style blueprint runtime auto`)
+	require.Contains(t, out.String(), "review · visit exec.1 · invocation work · complete · verdict changes_requested")
+	digest := strings.Repeat("a", 64)
+	h := ticket.HistoryEntry{Stage: "story", WorkflowExecutionID: "exec", NodeVisitID: "exec.2", InvocationID: "page", RunOutcome: ticket.RunOutcomeComplete,
+		Outputs:  &runoutput.Outputs{Documents: []runoutput.Document{{Kind: "kontora-page-v1", Path: "page.html", Title: "Old title", SHA256: digest}}},
+		Captures: []runoutput.Capture{{ID: "documents-0", Path: "page.html", Output: "documents", SHA256: digest}}}
+	out.Reset()
+	printArtifactRevision(&out, h)
+	require.Equal(t, ` · artifact "Old title" · capture documents-0`, out.String())
+	h.RunOutcome = ticket.RunOutcomeFailed
+	out.Reset()
+	printArtifactRevision(&out, h)
+	require.Empty(t, out.String())
 }
 
 func TestWorkflowDefinitionHasNoPositionalProgress(t *testing.T) {

@@ -62,7 +62,7 @@ func validateWorkflowFinalOutcomes(g *WorkflowGraph, nodes map[string]WorkflowNo
 		if !complete {
 			return fmt.Errorf("node %q: cannot verify final_outcome for constrained ticket fields", n.ID)
 		}
-		return fmt.Errorf("node %q: final_outcome requires a path from an accepted complete result to a non-paused end through only when conditions and loops", n.ID)
+		return fmt.Errorf("node %q: final_outcome requires a path from an accepted complete result to a non-paused end through only when conditions, loops and successful artifacts", n.ID)
 	}
 	return nil
 }
@@ -158,6 +158,10 @@ func (inputs finalOutcomeInputs) advance(at finalOutcomeState, node WorkflowNode
 			}
 			follow("complete")
 		}
+	case "artifact":
+		follow("complete")
+		at.finalAgent = ""
+		follow("failed")
 	case "check":
 		at.finalAgent = ""
 		for _, code := range inputs.checkCodes {

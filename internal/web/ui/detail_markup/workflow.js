@@ -2,7 +2,14 @@ import { deliverablesMarkup } from './deliverables.js';
 
 const TRACE_TEXT = 'whitespace-pre-wrap break-words';
 
-const RUN_ROWS = rows => `
+const ARTIFACT_LINK = `
+  <button type="button" class="workflow-link text-left font-semibold underline underline-offset-2 [overflow-wrap:anywhere]"
+          :class="isMobile && 'inline-flex min-h-11 items-center'"
+          :data-artifact-open="page.node" :data-artifact-invocation="page.invocation"
+          @click="openArtifact(page, { node: page.node, trigger: $event.currentTarget })" x-text="page.title"></button>
+  <span class="workflow-muted" x-text="'Run ' + page.run"></span>`;
+
+const RUN_ROWS = (rows, { artifacts = false } = {}) => `
   <ul>
     <template x-for="row in ${rows}" :key="row.key">
       <li class="py-1" data-workflow-run>
@@ -12,6 +19,9 @@ const RUN_ROWS = rows => `
         <span x-show="row.history.verdict" x-text="' · verdict ' + row.history.verdict"></span>
         <button type="button" x-show="workflowCanOpenRun(selectedTicket, row)" @click="openWorkflowRun(row)"
                 class="text-accent underline" :aria-label="'Open Activity: ' + row.label">Activity</button>
+        ${artifacts ? `<template x-for="page in [workflowRunArtifact(row)].filter(Boolean)" :key="page.key">
+          <div>${ARTIFACT_LINK}</div>
+        </template>` : ''}
         <p x-show="row.history.outcome_reason" x-text="row.history.outcome_reason"></p>
         ${deliverablesMarkup('isMobile ? runDeliverables(row) : []', { heading: 'h4', showSource: false })}
       </li>
@@ -35,7 +45,7 @@ const EXECUTION_HISTORY = `
         <summary>Full trace and runs</summary>
         <pre class="${TRACE_TEXT}" x-text="workflowTraceText(selectedTicket?.graph_execution) || 'No transitions recorded.'"></pre>
         ${deliverablesMarkup('isMobile ? waitDeliverables(selectedTicket?.graph_execution) : []', { heading: 'h4' })}
-        ${RUN_ROWS('workflowRunRows(selectedTicket, selectedTicket?.graph_execution)')}
+        ${RUN_ROWS('workflowRunRows(selectedTicket, selectedTicket?.graph_execution)', { artifacts: true })}
         ${PREVIOUS_RUNS()}
       </details>
     </template>`;
@@ -341,7 +351,8 @@ export const DETAIL_WORKFLOW = `
         <p x-show="selectedTicket?._graphDetailPending" x-text="ticketDetailRefreshError ? 'Execution detail unavailable.' : 'Recorded execution details have not loaded yet'"></p>
         <p x-show="!graph.nodes.length">No graph is configured for this pipeline.</p>
         <template x-for="node in [inspectedNode].filter(Boolean)" :key="node.id">
-          <div class="workflow-inspector-content" :data-state="node.state" :data-live="node.live">
+          <div class="workflow-inspector-content" :data-state="node.state" :data-live="node.live"
+               x-data="{ get latestPage() { return nodeArtifact(node) } }">
             <header class="workflow-inspector-header">
               <h3 x-text="node.id"></h3><span class="workflow-type" x-text="node.typeLabel"></span>
               <span class="waiting-chip"><span class="waiting-dot" aria-hidden="true"></span><span x-text="node.live ? 'running' : node.statusLabel.replaceAll('_', ' ')"></span></span>
@@ -360,6 +371,12 @@ export const DETAIL_WORKFLOW = `
               <div><h4 class="side-label">Outcome</h4><p class="workflow-outcome" x-text="node.last.reason"></p></div>
             </template>
             <p x-show="!node.last?.reason && (!node.live || !graph.trace.workingOn)" x-text="node.description"></p>
+            <template x-for="page in [latestPage].filter(Boolean)" :key="page.key">
+              <div>
+                <h4 class="side-label" x-text="node.last?.row?.history.invocation_id === page.invocation ? 'Artifact' : 'Last successful artifact'"></h4>
+                ${ARTIFACT_LINK}
+              </div>
+            </template>
             ${deliverablesMarkup('nodeDeliverables(node)', { heading: 'h4' })}
             ${FACTS('node.facts')}
             <section x-show="node.ports.length" class="workflow-port-section" aria-label="Exits">
@@ -402,6 +419,9 @@ export const DETAIL_WORKFLOW = `
                         <button type="button" x-show="a.row && workflowCanOpenRun(selectedTicket, a.row)" @click="openWorkflowRun(a.row)"
                                 :aria-label="a.row ? 'Open Activity: ' + a.row.label : null">activity ↗</button>
                       </div>
+                      <template x-for="page in [latestPage && a.row && a.row.history.invocation_id !== latestPage.invocation && workflowRunArtifact(a.row)].filter(Boolean)" :key="page.key">
+                        <div>${ARTIFACT_LINK}</div>
+                      </template>
                       <p x-show="a.reason" x-text="a.reason"></p>
                       <template x-if="a.evidence.length">
                         <details class="workflow-wait-evidence" :open="workflowWaitEvidenceOpen(a.wait)">

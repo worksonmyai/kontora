@@ -524,7 +524,7 @@ func (d *Daemon) releasePluginWait(t *ticket.Ticket, graph *config.WorkflowGraph
 	if after.Next != nil || after.Condition != nil {
 		after.State.Continuation = true
 	}
-	if after.Condition != nil || (after.Next != nil && after.Next.Type == "agent") {
+	if after.Condition != nil || (after.Next != nil && after.Next.RunsAgent()) {
 		after.State.Wake = &ticket.WakeContext{Reason: port, Output: w.Output, WaitID: w.ID}
 	}
 	err := d.finishControlAdvance(t, after)

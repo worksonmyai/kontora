@@ -217,12 +217,19 @@ func (d *Daemon) recordConditionLaunch(ctx context.Context, cfg *config.Config, 
 		if ctx.Err() != nil || st.FilePath != j.Path || !d.executionMatchesLocked(ctx, t, st.Ticket) {
 			return errExecutionChanged
 		}
+		if err := pipeline.ValidateArtifactEvidence(st.Ticket, cfg.Pipelines[t.Pipeline].Graph); err != nil {
+			return err
+		}
 		return saveWorkflowCondition(cfg, j)
 	})
 }
 
 func (d *Daemon) commitWorkflowCondition(t *ticket.Ticket, graph *config.WorkflowGraph, j *workflowConditionJournal) error {
-	if err := config.ValidateWorkflowFields(d.config().Pipelines[t.Pipeline].Graph, t.GraphState); err != nil {
+	err := config.ValidateWorkflowFields(d.config().Pipelines[t.Pipeline].Graph, t.GraphState)
+	if err == nil {
+		err = pipeline.ValidateArtifactEvidence(t, graph)
+	}
+	if err != nil {
 		if setErr := t.SetField("status", string(ticket.StatusPaused)); setErr != nil {
 			return setErr
 		}

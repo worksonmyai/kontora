@@ -459,6 +459,14 @@ func (m detailModel) selectedLogTarget() logTarget {
 	return logTarget{graph: isGraph(m.ticket)}
 }
 
+func writeGraphResult(b *strings.Builder, x *app.GraphExecutionView) {
+	if r := x.WorkResult; r != nil {
+		fmt.Fprintf(b, "work: %s · visit %s · invocation %s · %s · verdict %s\n", r.NodeID, r.VisitID, r.InvocationID, r.Outcome, r.Verdict)
+	} else if r := x.LastResult; r != nil {
+		fmt.Fprintf(b, "result: %s · visit %s · %s · verdict %s\n", r.NodeID, r.VisitID, r.Outcome, r.Verdict)
+	}
+}
+
 func (m detailModel) ticketContent() string {
 	body := m.pluginPanel + m.ticket.Body
 	if !isGraph(m.ticket) {
@@ -473,6 +481,8 @@ func (m detailModel) ticketContent() string {
 			switch n.Type {
 			case "agent":
 				fmt.Fprintf(&b, " template=%s", n.Template)
+			case "artifact":
+				fmt.Fprintf(&b, " · %s", cli.ArtifactNodeSettings(n))
 			case "wait", "action":
 				fmt.Fprintf(&b, " · mode %s", n.Mode)
 				if n.Mode == "deployment" {
@@ -499,9 +509,7 @@ func (m detailModel) ticketContent() string {
 	}
 	if x := m.ticket.GraphExecution; x != nil {
 		fmt.Fprintf(&b, "execution: %s · revision %d · visit %s\n", x.ExecutionID, x.Revision, x.VisitID)
-		if r := x.LastResult; r != nil {
-			fmt.Fprintf(&b, "result: %s · visit %s · %s · verdict %s\n", r.NodeID, r.VisitID, r.Outcome, r.Verdict)
-		}
+		writeGraphResult(&b, x)
 		fmt.Fprintf(&b, "wake count: %d · continuation=%t\n", x.WakeCount, x.Continuation)
 		if x.Wake != nil {
 			fmt.Fprintf(&b, "wake: %s · wait %s · count %d\n%s\nnext: %s\n", x.Wake.Reason, x.Wake.WaitID, x.Wake.Count, x.Wake.Output, x.Wake.Next)

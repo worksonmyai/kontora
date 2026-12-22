@@ -1,0 +1,9 @@
+/* Native — quiet workbench. Use open space and rounded, solid marks. */
+:root {
+  --body:var(--face),system-ui,sans-serif; --display:var(--body); --control:var(--body);
+  --title:clamp(2rem,4.6vw,3.8rem); --subtitle:1.55rem; --weight:600; --tracking:-.045em;
+  --space:12px; --leading:1.5; --radius:9px; --tempo:160ms ease-out;
+  --cap:round; --join:round; --dash:none; --point:50%;
+}
+body figure, body .scope { border-radius:var(--radius); box-shadow:0 6px 24px var(--faint) }
+body svg .box { rx:9px }

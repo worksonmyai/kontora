@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Durable dispatch · Decision simulator</title>
+<style>
+:root{color-scheme:light dark}
+*{box-sizing:border-box;min-width:0}
+body{--bg:var(--paper,light-dark(#f5f3ed,#1c1c19));--fg:var(--ink,light-dark(#2a2922,#f4f3e8));--hi:var(--accent,light-dark(#864312,#ffc187));--line:var(--rule,light-dark(#d4cdbf,#544e44));--card:var(--panel,light-dark(#fffefa,#292824));--dim:var(--muted,light-dark(#6a6056,#cfc3af));margin:0;color:var(--fg);background:var(--bg);font:16px/1.5 system-ui;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+main{max-width:1120px;padding:22px clamp(16px,4vw,48px) 36px;margin:auto}
+header,.row,nav{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+header,small,output{font:600 13px/1.5 ui-monospace,monospace}
+header{border-bottom:1px solid var(--line);padding-bottom:12px;color:var(--hi)}
+h1,p,h2,figure{margin:0}h1{font:normal clamp(38px,5.6vw,72px)/1.06 Georgia,serif;letter-spacing:-.05em;margin:26px 0 12px}
+p{color:var(--dim);max-width:74ch}nav{justify-content:flex-start;margin:22px 0 14px}
+button{border:1px solid var(--line);border-radius:24px;padding:9px 16px;min-height:44px;background:var(--card);color:inherit;cursor:pointer;font:600 14px system-ui}
+button[aria-pressed=true]{background:var(--fg);color:var(--bg)}button:hover{border-color:var(--hi)}:focus-visible{outline:3px solid var(--hi);outline-offset:3px}
+.model{display:grid;grid-template-columns:1fr 1.2fr;gap:clamp(22px,4vw,48px);align-items:center}
+.controls{border-top:2px solid var(--fg)}label{display:block;border-bottom:1px solid var(--line);padding:18px 0}
+output{font-size:18px;color:var(--hi)}input{display:block;width:100%;margin:0;accent-color:var(--hi);height:44px;cursor:ew-resize}
+label small{color:var(--dim);font-weight:400}
+figure{background:var(--card);padding:clamp(16px,3vw,32px);border:1px solid var(--line);border-radius:14px}
+.costs{display:grid;grid-template-columns:1fr 1fr;gap:22px;text-align:center;margin:20px auto}
+.column{height:150px;display:flex;align-items:flex-end;justify-content:center;background:repeating-linear-gradient(to top,var(--line) 0 1px,transparent 1px 25%)}
+.column div{width:58%;background:repeating-linear-gradient(45deg,var(--dim) 0 4px,var(--card) 4px 8px);border-inline:1px solid var(--dim)}
+.column #keyed{background:var(--hi);border:none}.costs b{display:block;font-size:clamp(22px,3vw,34px);letter-spacing:-.045em}.costs span{color:var(--dim);font-size:14px}
+figcaption{border-top:1px solid var(--line);padding-top:12px}
+h2{font-size:clamp(24px,3vw,34px);line-height:1.2;color:var(--hi);letter-spacing:-.04em;margin-bottom:6px}
+footer{margin-top:22px;color:var(--dim);font-size:14px;border-top:1px solid var(--line);padding-top:14px}
+@media(max-width:740px){.model{grid-template-columns:1fr;gap:16px}label{padding:10px 0}label small{font-size:12px}.column{height:86px}.costs{margin:12px auto}nav button{padding-inline:12px;flex:auto}}
+@media(prefers-reduced-motion:no-preference){.column div{transition:height .18s ease-out}}
+</style>
+<main>
+<header>J-417 / COST MODEL · FIXTURE<button id="theme">Theme</button></header>
+<h1>When does a key pay off?</h1>
+<p>Across 10,000 jobs, compare the cost of repeating an export with the cost of checking every dispatch. Change the assumptions to find the break-even point.</p>
+<nav aria-label="Assumption presets"><button id="rare">Rare restarts</button><button id="frequent">Frequent restarts</button></nav>
+<div class="model">
+<div class="controls">
+<label for="rate"><span class="row"><b>Retry rate</b><output id="rateValue" for="rate"></output></span>
+<input id="rate" type="range" min="0" max="10" step="0.1" value="0.5">
+<small id="retries"></small></label>
+<label for="cost"><span class="row"><b>Duplicate work</b><output id="costValue" for="cost"></output></span>
+<input id="cost" type="range" min="100" max="1000" step="50" value="500">
+<small>Worker time per extra export</small></label>
+<label for="lookup"><span class="row"><b>Key check</b><output id="lookupValue" for="lookup"></output></span>
+<input id="lookup" type="range" min="1" max="25" step="1" value="5">
+<small>Added time per attempt, including retries</small></label>
+</div>
+<figure>
+<div class="row"><small>EXTRA WORK / SECONDS</small><small id="ceiling"></small></div>
+<div class="costs">
+<div><div class="column"><div id="fresh"></div></div><b id="freshCost"></b><span>Fresh key</span></div>
+<div><div class="column"><div id="keyed"></div></div><b id="keyedCost"></b><span>Keyed insert</span></div>
+</div>
+<figcaption aria-live="polite"><h2 id="choice"></h2><p id="difference"></p></figcaption>
+</figure>
+</div>
+<footer><b>Model limits ·</b> Each affected job retries once after the queue write. Fresh keys repeat the work. Stable keys prevent duplicates. This comparison excludes the cost of incorrect results; where duplicates are unacceptable, require a stable key regardless of time.</footer>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+function theme(dark) {
+  document.documentElement.style.colorScheme = document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  $('theme').textContent = dark ? 'Light theme' : 'Dark theme';
+}
+theme(matchMedia('(prefers-color-scheme: dark)').matches);
+$('theme').onclick = () => theme(document.documentElement.dataset.theme !== 'dark');
+const presets = {rare:[0.5,500,5], frequent:[6,500,5]};
+const inputs = ['rate','cost','lookup'].map($);
+const seconds = ms => Number((ms / 1000).toFixed(2)) + ' s';
+function estimate() {
+  const [rate,cost,lookup] = inputs.map(el => el.valueAsNumber);
+  for (const [id,values] of Object.entries(presets)) $(id).setAttribute('aria-pressed', values.every((v,i) => v === inputs[i].valueAsNumber));
+  const retries = Math.round(10000 * rate / 100);
+  const fresh = retries * cost, keyed = (10000 + retries) * lookup;
+  const ceiling = Math.ceil(Math.max(fresh,keyed) / 50000) * 50000;
+  $('rateValue').textContent = rate.toFixed(1) + '%';
+  $('costValue').textContent = cost + ' ms';
+  $('lookupValue').textContent = lookup + ' ms';
+  $('retries').textContent = `${retries} retries per 10,000 jobs`;
+  $('ceiling').textContent = '0–' + seconds(ceiling);
+  $('fresh').style.height = fresh / ceiling * 100 + '%';
+  $('keyed').style.height = keyed / ceiling * 100 + '%';
+  $('freshCost').textContent = seconds(fresh);
+  $('keyedCost').textContent = seconds(keyed);
+  $('choice').textContent = fresh === keyed ? 'Equal time' : fresh > keyed ? 'Keyed insert wins' : 'Fresh key wins on time';
+  const threshold = 100 * lookup / (cost - lookup);
+  $('difference').textContent = `${seconds(Math.abs(fresh - keyed))} difference. Break-even at ${threshold.toFixed(2)}% retries; above that, checking the key costs less.`;
+}
+for (const input of inputs) input.oninput = estimate;
+for (const [id,values] of Object.entries(presets)) $(id).onclick = () => {
+  inputs.forEach((input,i) => input.value = values[i]);
+  estimate();
+};
+estimate();
+</script>
+</html>

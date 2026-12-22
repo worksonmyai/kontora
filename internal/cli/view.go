@@ -120,7 +120,7 @@ func View(cfg *config.Config, taskID string, w io.Writer) error {
 
 	if len(t.History) > 0 {
 		fmt.Fprintf(w, "\nHistory:\n")
-		for _, h := range t.History {
+		for i, h := range t.History {
 			outcome := string(h.RunOutcome)
 			if outcome == "" {
 				outcome = "unknown/unverified"
@@ -134,6 +134,9 @@ func View(cfg *config.Config, taskID string, w io.Writer) error {
 			}
 			if h.WorkflowExecutionID != "" {
 				fmt.Fprintf(w, " · execution %s · visit %s", h.WorkflowExecutionID, h.NodeVisitID)
+				if !t.IsImportedHistory(i) {
+					printArtifactRevision(w, h)
+				}
 			}
 			fmt.Fprintln(w)
 		}
@@ -145,6 +148,20 @@ func View(cfg *config.Config, taskID string, w io.Writer) error {
 
 	fmt.Fprintf(w, "\n%s", t.Body)
 	return nil
+}
+
+// Use the saved page, not today's definition: a restart can rename a node's
+// report or reuse the same filename for a different invocation.
+func printArtifactRevision(w io.Writer, h ticket.HistoryEntry) {
+	if h.Kind != "" || h.RunOutcome != ticket.RunOutcomeComplete || h.ExitCode != 0 || h.InvocationID == "" || h.NodeVisitID == "" ||
+		h.Outputs == nil || len(h.Outputs.Documents) != 1 || len(h.Captures) != 1 {
+		return
+	}
+	doc, capture := h.Outputs.Documents[0], h.Captures[0]
+	if doc.Kind == "kontora-page-v1" && capture.Output == "documents" && capture.Index == 0 && capture.Path == doc.Path &&
+		capture.ID != "" && capture.SHA256 != "" && strings.EqualFold(capture.SHA256, doc.SHA256) {
+		fmt.Fprintf(w, " · artifact %q · capture %s", doc.Title, capture.ID)
+	}
 }
 
 func ViewJSON(cfg *config.Config, taskID string, w io.Writer) error {

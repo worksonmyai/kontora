@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Durable dispatch · Benchmark report</title>
+<style>
+:root{color-scheme:light dark}
+*{box-sizing:border-box;min-width:0}
+body{--bg:var(--paper,light-dark(#f4f7f5,#101c1b));--fg:var(--ink,light-dark(#152e2d,#e3f6ee));--hi:var(--accent,light-dark(#006a53,#5de5ba));--line:var(--rule,light-dark(#b6cec6,#31514b));--card:var(--panel,light-dark(white,#1b2b28));--dim:var(--muted,light-dark(#4e645f,#b7cec7));margin:0;color:var(--fg);background:var(--bg);font:16px/1.5 system-ui;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+main{max-width:1180px;padding:22px clamp(16px,4vw,48px);margin:auto}
+header,nav,.group,.row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+header,small,.scale,.limit,code{font:600 13px/1.5 ui-monospace,monospace}
+header{border-bottom:1px solid var(--line);padding-bottom:12px;color:var(--hi)}
+h1,p,h2,figure{margin:0}h1{font-size:clamp(34px,5vw,62px);letter-spacing:-.06em;line-height:1.04;margin:26px 0 12px}
+p{color:var(--dim)}
+nav{margin:24px 0 16px}.group{gap:4px}button{border:1px solid var(--line);border-radius:6px;padding:9px 16px;background:var(--card);color:inherit;cursor:pointer;font:600 14px system-ui;min-height:44px}
+button[aria-pressed=true]{background:var(--fg);color:var(--bg)}button:hover{border-color:var(--hi)}button:focus-visible{outline:3px solid var(--hi);outline-offset:3px}
+.report{display:grid;grid-template-columns:1fr minmax(240px,30%);gap:clamp(18px,3vw,40px);align-items:center}
+figure{background:var(--card);padding:22px clamp(18px,3vw,36px);border:1px solid var(--line);border-radius:12px}
+.plot{margin:46px 8px 8px 0;position:relative;background:linear-gradient(to right,var(--line) 1px,transparent 1px) 0 0/25% 100%;border-right:1px solid var(--line);padding:16px 0}
+.limit{position:absolute;top:-30px;bottom:0;left:62.5%;border-left:2px dashed var(--fg);padding-left:6px;z-index:1;font-size:12px}
+.label{background:var(--card);padding:3px 6px 3px 0;display:inline-block;font-size:14px;font-weight:650}
+.bar{background:var(--hi);height:34px;margin:6px 0;position:relative}.baseline{background:repeating-linear-gradient(120deg,var(--dim) 0 4px,var(--card) 4px 7px);border:1px solid var(--dim);margin-bottom:20px}
+.scale{display:flex;justify-content:space-between;color:var(--dim);margin-right:8px}.scale span{width:0;display:grid;justify-content:center;white-space:nowrap}
+figcaption{display:flex;gap:12px 30px;flex-wrap:wrap;margin-top:22px;border-top:1px solid var(--line);padding-top:14px}
+figcaption b{font-size:22px;margin-left:6px}aside small,#keyed,#change{color:var(--hi)}
+#change{font-size:clamp(50px,6vw,82px);font-weight:750;line-height:1.2;letter-spacing:-.065em}
+h2{font-size:clamp(22px,2.4vw,30px);letter-spacing:-.035em;margin:8px 0;line-height:1.2}
+footer{margin-top:24px;border-top:1px solid var(--line);padding:16px 0;color:var(--dim);font-size:14px}
+@media(max-width:780px){.report{grid-template-columns:1fr}figure{padding:16px}nav button{padding-inline:12px}.bar{height:25px}figcaption b{font-size:18px}.limit{font-size:11px}aside{display:grid;grid-template-columns:auto 1fr;gap:4px 16px;align-items:center}aside p,aside small{grid-column:1/-1}#change{font-size:40px}}
+@media(prefers-reduced-motion:no-preference){.bar{transition:width .33s ease-out}}
+</style>
+<main>
+<header>PERF / DISPATCH · FIXTURE<button id="theme">Theme</button></header>
+<h1>What does a retry cost?</h1>
+<p>Compare time to receipt for a fresh request key and a stable job key. The keyed path must finish within 100 ms at the selected percentile.</p>
+<nav aria-label="Benchmark slice">
+<div class="group" role="group" aria-label="Load"><button id="steady">Steady</button><button id="burst">Burst</button></div>
+<div class="group" role="group" aria-label="Percentile"><button id="p50">p50</button><button id="p95">p95</button><button id="p99">p99</button></div>
+</nav>
+<div class="report">
+<figure>
+<div class="row"><small id="metric"></small><small id="load"></small></div>
+<div class="plot" aria-hidden="true">
+<div class="limit">100 ms cap</div>
+<div class="label">Fresh key</div><div class="bar baseline" id="freshBar"></div>
+<div class="label">Job key</div><div class="bar" id="jobBar"></div>
+</div>
+<div class="scale" aria-hidden="true"><span>0</span><span>40</span><span>80</span><span>120</span><span>160</span></div>
+<figcaption><span>Fresh key <b id="baseline"></b></span><span>Job key <b id="keyed"></b></span></figcaption>
+</figure>
+<aside aria-live="polite">
+<small>JOB KEY / VS FRESH</small>
+<div id="change"></div><h2 id="verdict"></h2><p id="note"></p>
+</aside>
+</div>
+<footer><b>Method ·</b> Synthetic J-417 retries, 10,000 independent trials per variant and load. Each trial starts with a committed queue row and no local receipt. Units: milliseconds. No live measurements.</footer>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+function theme(dark) {
+  document.documentElement.style.colorScheme = document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  $('theme').textContent = dark ? 'Light theme' : 'Dark theme';
+}
+theme(matchMedia('(prefers-color-scheme: dark)').matches);
+$('theme').onclick = () => theme(document.documentElement.dataset.theme !== 'dark');
+// Matching percentiles, in ms: [fresh key, stable job key].
+const samples = {
+  steady: {rate:50, p50:[47,35], p95:[92,74], p99:[109,93]},
+  burst: {rate:500, p50:[82,68], p95:[143,118], p99:[159,146]}
+};
+let load = 'steady', percentile = 'p95';
+function render() {
+  const data = samples[load];
+  const [fresh,job] = data[percentile];
+  for (const button of document.querySelectorAll('nav button')) button.setAttribute('aria-pressed', [load,percentile].includes(button.id));
+  $('metric').textContent = percentile + ' · latency (ms)';
+  $('load').textContent = data.rate + ' retries/s';
+  $('baseline').textContent = fresh + ' ms';
+  $('keyed').textContent = job + ' ms';
+  $('freshBar').style.width = fresh / 160 * 100 + '%';
+  $('jobBar').style.width = job / 160 * 100 + '%';
+  const percent = Math.round(100 * (job - fresh) / fresh);
+  $('change').textContent = (percent > 0 ? '+' : '') + percent + '%';
+  $('verdict').textContent = job > 100 ? `${job - 100} ms over budget` : `${100 - job} ms headroom`;
+  $('note').textContent = `At ${data.rate} retries/s the keyed ${percentile} is ${job} ms. ` + (job > 100 ? 'Inspect contention before increasing traffic.' : 'This slice passes. Check the tail under burst load before rollout.');
+}
+for (const id of ['steady','burst']) $(id).onclick = () => {load = id; render()};
+for (const id of ['p50','p95','p99']) $(id).onclick = () => {percentile = id; render()};
+render();
+</script>
+</html>

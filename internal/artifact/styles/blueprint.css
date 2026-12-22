@@ -1,0 +1,15 @@
+/* Blueprint — dimensioned drawing on squared stock. Break inactive wires into construction lines. */
+:root {
+  --mono:var(--face),monospace; --display:var(--mono); --control:var(--mono); --body:system-ui,sans-serif;
+  --title:clamp(1.85rem,4vw,3.35rem); --subtitle:1.4rem; --weight:500; --tracking:-.055em;
+  --space:14px; --leading:1.56; --radius:2px; --tempo:210ms linear;
+  --cap:butt; --join:miter; --dash:10 3 2 3; --point:0;
+}
+body figure, body .scope, body .canvas {
+  background:linear-gradient(var(--faint) 1px,transparent 1px) 0 0/18px 18px,
+    linear-gradient(90deg,var(--faint) 1px,transparent 1px) 0 0/18px 18px,var(--panel);
+  border:1px solid var(--accent); outline:1px solid var(--rule); outline-offset:-6px; border-radius:0;
+}
+body svg .box { rx:0; stroke:var(--accent); stroke-width:1 }
+body button { border-style:dashed }
+body .pin { transform:translateX(-50%) rotate(45deg) }

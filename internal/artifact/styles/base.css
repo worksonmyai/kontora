@@ -1,0 +1,49 @@
+/* The original three standalone examples also run without the kit. Match
+   their local names without replacing semantic success/error colors. */
+html:root, html:root[data-theme] {
+  --bg:var(--paper); --board:var(--panel); --line:var(--rule);
+  --purple:var(--accent); --blue:var(--accent);
+  --wash:color-mix(in srgb,var(--accent) 10%,var(--panel));
+  --dot:var(--rule); --knob:var(--panel);
+  --faint:color-mix(in srgb,var(--accent) 8%,transparent);
+}
+:root body {
+  color:var(--ink); background-color:var(--paper); accent-color:var(--accent);
+  font-family:var(--body); line-height:var(--leading); overflow-wrap:anywhere;
+}
+body :where(a,summary,input[type=range]) { color:var(--accent) }
+body :where(code,kbd,pre,samp) { font-family:var(--mono,ui-monospace,monospace) }
+body h1, body h2, body h3 { font-family:var(--display); text-wrap:balance }
+body h1 {
+  font-size:var(--title); letter-spacing:var(--tracking); font-weight:var(--weight);
+  line-height:1.08; margin-block:calc(var(--space)*2) var(--space);
+}
+body h2 { font-size:var(--subtitle); line-height:1.2 }
+body h1:first-of-type::before {
+  content:""; display:block; width:72px; height:24px; margin-bottom:var(--space);
+  background:var(--accent); mask:var(--plate) center/contain no-repeat;
+}
+@media (min-width:950px) {
+  body main > h1:first-of-type::before { float:right; width:120px; height:40px; margin:0 0 0 var(--space) }
+}
+:where(button,select,input,textarea) { font:inherit }
+body button { font-family:var(--control); border-radius:var(--radius); max-width:100%; cursor:pointer }
+:where(button) { padding:.55em .9em; border:1px solid var(--rule); background:var(--panel); color:var(--ink) }
+:where(button[aria-pressed=true],button[aria-selected=true]) { background:var(--accent); color:var(--panel) }
+body button:hover { border-color:var(--accent) }
+body :focus-visible { outline:3px solid var(--accent); outline-offset:3px }
+body :where(figure,.scope,.ka-panel) { border-radius:var(--radius) }
+body :where(svg) { stroke-linecap:var(--cap); stroke-linejoin:var(--join) }
+body :where(svg text,output,td) { font-variant-numeric:tabular-nums }
+body :where(svg text) { font-family:var(--control) }
+body svg .wire, body .ka-spark polyline { stroke-dasharray:var(--dash) }
+body .plot .bar:not(.baseline) { border-radius:var(--radius) }
+body .pin { border-radius:var(--point) }
+@media (prefers-reduced-motion:no-preference) {
+  body button { transition:background-color var(--tempo),color var(--tempo),border-color var(--tempo),box-shadow var(--tempo) }
+  body :where(svg rect,svg circle) { transition:fill var(--tempo),stroke var(--tempo) }
+  body button:active:not(:disabled) { box-shadow:inset 0 0 0 2px var(--accent) }
+}
+@media (prefers-reduced-motion:reduce) {
+  body button,body svg * { transition:none }
+}

@@ -158,7 +158,7 @@ func previewGraphRun(cfg *config.Config, t *ticket.Ticket, definition config.Pip
 		if err != nil {
 			return err
 		}
-		if resolved.Kind == "check" || resolved.Kind == "action" {
+		if resolved.Kind == "check" || resolved.Kind == "action" || resolved.Kind == "artifact" {
 			preview.Kind = resolved.Kind
 		}
 		if resolved.Kind == "action" {

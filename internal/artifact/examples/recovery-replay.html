@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>J-417 · Recovery replay</title>
+<style>
+:root{color-scheme:light;--bg:#edf3fa;--board:#f9fcff;--ink:#112f50;--muted:#48627f;--line:#c5d5e5;--blue:#125bd6;--marker:#733ad0;--bad:#b03014;--safe:#006c5f;--tint:#dce9ff;--knob:#fff}
+:root[data-theme=dark]{color-scheme:dark;--bg:#091525;--board:#0e2036;--ink:#eff7ff;--muted:#acc3df;--line:#2c4664;--blue:#79b8ff;--marker:#c4a2ff;--bad:#ff9878;--safe:#59dfc6;--tint:#1b3658;--knob:#0e2036}
+*{box-sizing:border-box}body{margin:0;color:var(--ink);background:var(--bg);font:16px/1.5 system-ui,sans-serif}main{max-width:1180px;margin:auto;padding:24px clamp(14px,4vw,48px) 42px}.row,header,nav,footer{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}header{color:var(--blue);border-bottom:1px solid var(--line);padding-bottom:14px}header b,small,time,.id,output,footer,button{font:600 13px/1.4 ui-monospace,monospace}header b,small,footer{text-transform:uppercase;letter-spacing:.07em}header svg{vertical-align:middle;margin-right:8px}button{background:var(--board);border:1px solid var(--line);border-radius:7px;color:var(--ink);min-height:44px;padding:8px 14px;cursor:pointer}button:hover,button[aria-pressed=true]{border-color:var(--blue);color:var(--blue)}:focus-visible{outline:3px solid var(--marker);outline-offset:3px}h1{font-size:clamp(34px,5vw,60px);letter-spacing:-.055em;line-height:1.04;margin:26px 0 10px}p{margin:0;color:var(--muted)}nav{margin:24px 0 14px;gap:8px}nav button{flex:auto}#play{background:var(--ink);color:var(--bg)}.scope{background:var(--board);border:1px solid var(--line);border-radius:14px;padding:18px clamp(16px,3vw,34px);box-shadow:0 12px 30px #002a5e0a}output{color:var(--marker);font-size:18px;font-variant-numeric:tabular-nums}.scope small{color:var(--muted)}.track{position:relative;margin:24px 8px 0;--at:50%;isolation:isolate;background:linear-gradient(to right,var(--line) 1px,transparent 1px) 0 0/8.33333% 100%;border-right:1px solid var(--line)}.window{position:absolute;inset:0 33.333%;background:repeating-linear-gradient(135deg,transparent 0 6px,var(--line) 6px 7px);opacity:.48;z-index:-1;border-inline:2px solid var(--blue)}
+.ticks{height:27px;position:relative}.ticks time{position:absolute;transform:translateX(-50%);background:var(--board);padding:0 3px;color:var(--muted);font-size:12px}.ticks time:last-child{transform:translateX(-70%)}.rail{height:44px;position:relative;display:flex;align-items:center}.rail:before{content:'';height:4px;background:var(--line);width:100%}input{appearance:none;-webkit-appearance:none;position:absolute;left:-14px;width:calc(100% + 28px);height:44px;margin:0;background:transparent;cursor:ew-resize;touch-action:pan-y;z-index:3}input::-webkit-slider-thumb{-webkit-appearance:none;width:28px;height:32px;border:3px solid var(--knob);border-radius:8px;background:linear-gradient(90deg,var(--marker) 36%,var(--knob) 36% 43%,var(--marker) 43% 57%,var(--knob) 57% 64%,var(--marker) 64%);box-shadow:0 2px 6px #0003}input::-moz-range-thumb{width:24px;height:30px;background:var(--marker);border:2px solid var(--knob);border-radius:6px}
+#cursor{position:absolute;top:48px;bottom:0;left:var(--at);width:2px;transform:translateX(-1px);background:var(--marker);pointer-events:none;z-index:2}#cursor:after{content:'';position:absolute;bottom:-4px;left:-4px;width:10px;height:10px;transform:rotate(45deg);background:var(--marker)}.lane{padding:18px 0 22px;--color:var(--safe)}.lane.duplicate{--color:var(--bad)}.lane .row{background:var(--board);margin:0 -6px;padding:0 6px;position:relative;z-index:2}.id{color:var(--muted)}.count{color:var(--color);font-weight:750}.signal{position:relative;height:48px;margin-top:8px}.signal:before,.run,.retry{position:absolute;top:22px;height:4px;left:0;right:0;background:var(--line);content:''}.run{right:auto;width:var(--at);background:var(--blue)}.retry{left:var(--at);background:var(--color)}.pin{position:absolute;width:14px;height:14px;top:17px;border-radius:50%;border:3px solid var(--muted);background:var(--board);transform:translateX(-50%)}.done{background:var(--blue);border-color:var(--blue)}.lane.duplicate .retry{box-shadow:0 9px var(--bad)}.event{display:block;color:var(--color);font:600 14px/1.5 ui-monospace,monospace;background:var(--board);position:relative;z-index:2;padding:3px 6px;margin:0 -6px}.legend{display:flex;justify-content:center;gap:18px;color:var(--muted);font-size:14px;flex-wrap:wrap;margin-top:18px}.legend span:before{content:'';display:inline-block;width:11px;height:11px;border:2px solid var(--blue);border-radius:100%;margin-right:6px;vertical-align:-2px}.legend span:first-child:before{background:var(--blue)}.analysis{display:grid;grid-template-columns:1fr 2fr;gap:20px;margin-top:24px;align-items:start}.analysis strong{font-size:23px;letter-spacing:-.04em;color:var(--safe)}.analysis strong.risk{color:var(--bad)}footer{margin-top:24px;color:var(--muted);border-top:1px solid var(--line);padding-top:16px;font-size:11px}
+@media(max-width:620px){main{padding-top:12px}header b{font-size:11px}button{padding:7px 9px}nav button{flex:1 1 43%}.analysis{grid-template-columns:1fr;gap:6px}.row{gap:5px}.scope small{font-size:11px}.scope{padding-inline:14px}.lane{padding:13px 0}.lane .row,.event{font-size:13px}.legend{font-size:12px;gap:10px}.ticks time{font-size:11px}.track{margin-top:18px}h1{margin-top:18px}}
+@media(prefers-reduced-motion:no-preference){.event{transition:color .18s}.count{transition:color .18s}}
+</style>
+<main>
+<header><b><svg width="32" height="24" viewBox="0 0 32 24" aria-hidden="true"><path d="M0 13H6L10 3L16 21L21 8L24 13H32" stroke="currentColor" stroke-width="2.5" fill="none"/></svg>Replay / J-417 · Fixture</b><button id="theme">Dark theme</button></header>
+<h1>Restart the daemon.</h1>
+<p>Drag the violet marker across the queue write at <b>40 ms</b> and the local receipt at <b>80 ms</b>. Both runs restart at the same instant.</p>
+<nav aria-label="Restart presets and playback">
+<button id="early">20 · Pre-write</button><button id="gap">60 · In gap</button><button id="late">100 · Saved</button><button id="play">▶ Sweep</button>
+</nav>
+<section class="scope" aria-label="Aligned execution traces">
+<div class="row"><label for="restart"><small>Restart at</small></label><output id="when" for="restart"></output></div>
+<div class="track" id="track">
+<div class="window"></div>
+<div class="ticks" aria-hidden="true"><time style="left:0">0</time><time style="left:33.333%">40</time><time style="left:66.667%">80</time><time style="left:100%">120</time></div>
+<div class="rail"><input type="range" id="restart" min="0" max="120" step="1" value="60" aria-label="Restart time in milliseconds"></div>
+<div id="cursor"></div>
+<div class="lane" id="legacy">
+<div class="row"><b>Before <span class="id">/ J-417</span></b><span class="count" id="beforeCount"></span></div>
+<div class="signal" aria-hidden="true"><div class="run"></div><div class="retry"></div><i class="pin write" style="left:33.333%"></i><i class="pin save" style="left:66.667%"></i></div>
+<span class="event" id="beforeEvent"></span>
+</div>
+<div class="lane">
+<div class="row"><b>After <span class="id">/ J-417</span></b><span class="count" id="afterCount"></span></div>
+<div class="signal" aria-hidden="true"><div class="run"></div><div class="retry"></div><i class="pin write" style="left:33.333%"></i><i class="pin save" style="left:66.667%"></i></div>
+<span class="event" id="afterEvent"></span>
+</div>
+</div>
+<div class="legend"><span>Committed</span><span>Not yet written</span></div>
+</section>
+<div class="analysis" aria-live="polite"><strong id="outcome"></strong><p id="reason"></p></div>
+<footer><span>Durable dispatch · simulated crash</span><span>Arrows step 1 ms · Home / End</span></footer>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+function theme(dark) {
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  $('theme').textContent = dark ? 'Light theme' : 'Dark theme';
+}
+theme(matchMedia('(prefers-color-scheme: dark)').matches);
+$('theme').onclick = () => theme(document.documentElement.dataset.theme !== 'dark');
+const presets = {early:20, gap:60, late:100};
+let timer, lastPhase;
+function render(ms) {
+  $('restart').value = ms;
+  $('when').textContent = ms + ' ms';
+  $('track').style.setProperty('--at', `${ms / 120 * 100}%`);
+  for (const [id,t] of Object.entries(presets)) $(id).setAttribute('aria-pressed', t === ms);
+  const phase = ms < 40 ? 0 : ms < 80 ? 1 : 2;
+  if (phase === lastPhase) return;
+  lastPhase = phase;
+  const risk = phase === 1;
+  document.querySelectorAll('.write').forEach(el => el.classList.toggle('done', phase > 0));
+  document.querySelectorAll('.save').forEach(el => el.classList.toggle('done', phase === 2));
+  $('legacy').classList.toggle('duplicate',risk);
+  $('beforeCount').textContent = risk ? '2 queue rows' : '1 queue row';
+  $('afterCount').textContent = '1 queue row';
+  const shared = phase === 0 ? 'Retry → insert Q-81' : 'Receipt Q-81 → skip retry';
+  $('beforeEvent').textContent = risk ? 'Q-81 + retry → Q-82' : shared;
+  $('afterEvent').textContent = risk ? 'Retry J-417 → reuse Q-81' : shared;
+  $('outcome').classList.toggle('risk',risk);
+  $('outcome').textContent = ['No write yet','One duplicate avoided','Receipt saved'][phase];
+  $('reason').textContent = [
+    'Neither run reached the queue. Recovery sends J-417 for the first time and saves the receipt for Q-81.',
+    'Q-81 exists, but its receipt is missing. Before, a fresh request ID creates Q-82. After, the unique job key J-417 returns Q-81 and repairs the receipt.',
+    'Both runs find Q-81 in the local journal. Recovery skips dispatch, so the queue still has one row for J-417.'
+  ][phase];
+}
+const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+function stop() {
+  clearInterval(timer);
+  timer = null;
+  $('play').textContent = reduced.matches ? 'Next phase →' : '▶ Sweep';
+}
+function seek(ms) {stop(); render(ms)}
+for (const [id,t] of Object.entries(presets)) $(id).onclick = () => seek(t);
+$('restart').oninput = e => seek(e.target.valueAsNumber);
+$('restart').onpointerdown = stop;
+$('play').onclick = () => {
+  if (timer) return stop();
+  let t = $('restart').valueAsNumber;
+  if (reduced.matches) return seek(t < 40 ? 60 : t < 80 ? 100 : 20);
+  if (t === 120) render(t = 0);
+  $('play').textContent = 'Ⅱ Pause';
+  timer = setInterval(() => {render(++t); if (t === 120) stop()},65);
+};
+reduced.addEventListener('change',stop);
+document.addEventListener('visibilitychange',stop);
+seek(60);
+</script>
+</html>

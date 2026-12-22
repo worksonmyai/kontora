@@ -42,6 +42,20 @@ function harness() {
   return state;
 }
 
+test('workflow and agent summaries distinguish artifact nodes using the same recipe', () => {
+  const state = harness();
+  state.createForm.pipeline = 'plain';
+  state.configCache.default_agent = 'writer';
+  state.configCache.pipeline_infos[0].graph_definition = { nodes: [
+    { id: 'review', type: 'agent', agent: 'reader' },
+    { id: 'before', type: 'artifact', template: 'feature-review' },
+    { id: 'after', type: 'artifact', template: 'feature-review', agent: 'designer' },
+    { id: 'done', type: 'end' },
+  ] };
+  assert.equal(state.createWorkflowSummary(), 'after, before, review · 3 stages');
+  assert.equal(state.createAgentSummary(), 'review: reader · before: writer · after: designer');
+});
+
 const labels = groups => groups.map(group => [group.label, group.rows.map(row => row.id)]);
 
 const studio = 'server-studio';

@@ -37,10 +37,15 @@ type executionIdentity struct {
 
 // Track the execution snapshot, never the editable plugin_fields subtree.
 func workflowFieldsDigest(s *ticket.GraphState) string {
-	if s == nil || len(s.TicketFields) == 0 {
+	if s == nil || len(s.TicketFields) == 0 && s.WorkResult == nil && s.WorkHandoff == nil {
 		return ""
 	}
-	data, _ := json.Marshal(s.TicketFields) // Only selected scalar values and their contracts.
+	// Keep the journal digest unchanged for graphs without artifact evidence.
+	var snapshot any = s.TicketFields
+	if s.WorkResult != nil || s.WorkHandoff != nil {
+		snapshot = []any{s.TicketFields, s.WorkResult, s.WorkHandoff}
+	}
+	data, _ := json.Marshal(snapshot)
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
@@ -152,6 +157,9 @@ func (d *Daemon) executionCurrent(ctx context.Context, snapshot *ticket.Ticket, 
 		}
 		if ctx.Err() != nil || st.FilePath != filePath || !d.executionMatchesLocked(ctx, snapshot, st.Ticket) {
 			return errExecutionChanged
+		}
+		if s := st.Ticket.GraphState; s != nil && s.WorkResult != nil {
+			return pipeline.ValidateArtifactEvidence(st.Ticket, d.config().Pipelines[st.Ticket.Pipeline].Graph)
 		}
 		return nil
 	})

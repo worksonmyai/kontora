@@ -125,6 +125,9 @@ func (d *Daemon) overrideWorkflowStageLocked(cfg *config.Config, repo app.Mutati
 	} else if state.DefinitionFingerprint != fingerprint {
 		return false, fmt.Errorf("%w: workflow definition changed; restore it or use workflow-restart", web.ErrInvalidState)
 	}
+	if err := pipeline.ValidateArtifactEvidence(t, graph); err != nil {
+		return false, fmt.Errorf("%w: %w", web.ErrInvalidState, err)
+	}
 	var selection pipeline.GraphSelection
 	if target == nil {
 		selection, err = pipeline.SkipGraphNode(graph, t.Stage, state)
@@ -143,13 +146,18 @@ func (d *Daemon) overrideWorkflowStageLocked(cfg *config.Config, repo app.Mutati
 		}
 	}
 	populateWorkflowDisplay(selection.State, graph)
+	return d.saveWorkflowSelection(cfg, repo, st, selection, target == nil)
+}
+
+func (d *Daemon) saveWorkflowSelection(cfg *config.Config, repo app.MutationRepository, st *app.StoredTicket, selection pipeline.GraphSelection, skip bool) (bool, error) {
+	t := st.Ticket
 	if err := t.SetField("graph_state", selection.State); err != nil {
 		return false, err
 	}
 	if err := t.SetField("stage", selection.Stage); err != nil {
 		return false, err
 	}
-	if target == nil {
+	if skip {
 		if err := d.applyWorkflowSkip(cfg, t, selection.Status); err != nil {
 			return false, err
 		}
@@ -157,7 +165,7 @@ func (d *Daemon) overrideWorkflowStageLocked(cfg *config.Config, repo app.Mutati
 	if err := repo.Save(st); err != nil {
 		return false, err
 	}
-	if target == nil {
+	if skip {
 		d.updateWorkflowSkipQueueLocked(cfg, repo, t, selection.Status)
 	}
 	return true, nil
@@ -289,6 +297,9 @@ func (d *Daemon) retryTicketRequest(ctx context.Context, id string, explicit boo
 				return fmt.Errorf("%w: workflow definition changed after accepting plugin results; restore the definition or use workflow-restart", app.ErrInvalidState)
 			}
 		}
+		if err := pipeline.ValidateArtifactEvidence(t, graph); err != nil {
+			return fmt.Errorf("%w: %w", app.ErrInvalidState, err)
+		}
 		if err := validateSavedActionInputs(t, graph); err != nil {
 			return fmt.Errorf("%w: %w", app.ErrInvalidState, err)
 		}
@@ -365,6 +376,12 @@ func savedDeploymentDestination(graph *config.WorkflowGraph, t *ticket.Ticket) *
 		h.InvocationID != p.InvocationID || h.RunOutcome == ticket.RunOutcomeComplete && h.ExitCode != 0 {
 		return nil
 	}
+	return replayDeploymentDestination(graph, t, h)
+}
+
+func replayDeploymentDestination(graph *config.WorkflowGraph, t *ticket.Ticket, h ticket.HistoryEntry) *config.WorkflowNode {
+	s := t.GraphState
+	p := s.PendingDeployment
 	first := len(s.Transitions)
 	for first > 0 && s.Transitions[first-1].Revision == s.Revision {
 		first--
@@ -373,6 +390,13 @@ func savedDeploymentDestination(graph *config.WorkflowGraph, t *ticket.Ticket) *
 	// same wait, including through conditions and loops in this revision.
 	before := &ticket.GraphState{Version: s.Version, ExecutionID: s.ExecutionID, DefinitionFingerprint: s.DefinitionFingerprint,
 		Visit: s.Visit, VisitID: s.VisitID, Revision: s.Revision - 1, LoopCounts: p.LoopCountsBefore, TicketFields: maps.Clone(s.TicketFields)}
+	if node, ok := graph.Node(h.Stage); ok && node.Type == "artifact" {
+		if pipeline.ValidateArtifactEvidence(t, graph) != nil {
+			return nil
+		}
+		before.WorkResult, before.WorkHandoff = s.WorkResult.Clone(), s.WorkHandoff.Clone()
+		before.Transitions, before.Overrides, before.PluginResults = s.Transitions[:first], s.Overrides, s.PluginResults
+	}
 	if node, ok := graph.Node(h.Stage); ok && len(node.Bindings) != 0 {
 		// Only control nodes ran between this invocation and the deployment wait.
 		before.PluginResults, before.Transitions, before.Overrides = s.PluginResults, s.Transitions[:first], s.Overrides
@@ -393,6 +417,7 @@ func savedDeploymentDestination(graph *config.WorkflowGraph, t *ticket.Ticket) *
 	}
 	after := pipeline.AdvanceGraph(graph, h.Stage, before, completion)
 	if after.Wait == nil || after.Wait.Mode != "deployment" || after.Stage != t.Stage || !reflect.DeepEqual(after.State.LastResult, s.LastResult) ||
+		!reflect.DeepEqual(after.State.WorkResult, s.WorkResult) || !reflect.DeepEqual(after.State.WorkHandoff, s.WorkHandoff) ||
 		!deploymentActionResultMatches(h, s, after.State) ||
 		!reflect.DeepEqual(after.Edges, s.Transitions[first:]) || !maps.Equal(after.State.LoopCounts, s.LoopCounts) {
 		return nil
@@ -610,6 +635,7 @@ func (d *Daemon) reconcileInvocationForRunLocked(cfg *config.Config, repo app.Mu
 		}
 		return nil
 	}
+	cleanupArtifactDir(rec)
 	d.removeResumeRecord(cfg, id, t.Stage)
 	return d.retireInterruptedWorkflowLocked(cfg, repo, st, rec)
 }

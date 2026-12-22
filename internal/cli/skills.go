@@ -31,6 +31,7 @@ var skillTopics = []skillTopic{
 	{"cli", "Every kontora verb, with common tasks, flags, examples and sample output", "skills/cli.md"},
 	{"tickets", "The ticket file: frontmatter fields, statuses and relations", "skills/tickets.md"},
 	{"pipelines", "Write and simulate workflow graphs, configure stages, inspect runs and worktrees", "skills/pipelines.md"},
+	{"artifacts", "Add workflow pages, build offline HTML or React and publish a verified revision", "skills/artifacts.md"},
 	{"config", "Config fields, including hooks, automations and notification channels", "skills/config.md"},
 	{"plugins", "Build and test Lua packages, configure Pi tools, inspect attempts and manage installed packages", "skills/plugins.md"},
 }

@@ -3,7 +3,7 @@ import { normalizeProjectPath } from './create.js';
 import { parsePRLink } from './pr_field.js';
 import { loadScreen } from './screens.js';
 import { storedTicketPR } from './ticket_inputs.js';
-import { buildWorkflowGraph, conditionLabel, isPluginWaitKind, pluginWaitDescription, workflowShortID as shortWorkflowID, workflowWaitOutput } from './workflow_graph.js';
+import { buildWorkflowGraph, conditionLabel, isPluginWaitKind, pluginWaitDescription, workflowExecutable, workflowShortID as shortWorkflowID, workflowWaitOutput } from './workflow_graph.js';
 
 // Ticket store and app lifecycle: the columns, the initial load, the SSE
 // stream that keeps them current, and the per-ticket presentation helpers.
@@ -1743,13 +1743,11 @@ export function kontoraTickets() {
         clearOpenWait();
         this.daemonConnected = true;
         this._ticketOffline = false;
+        // Invalidate pre-reconnect reads before starting the archive refresh.
+        if (!initialSnapshot) ++this._selectedTicketUpdateSeq;
         if (this.currentView === 'archive') {
           this.archiveLoad();
-          if (this.archiveDetailOpen()) {
-            const row = this.selectedTicket;
-            this._archiveDetailId = null;
-            this.archiveOpenRow(row);
-          }
+          this.archiveReconnectDetail();
         }
         // The first open only releases the board snapshot. Startup reads the
         // background resources after the board.
@@ -1767,7 +1765,6 @@ export function kontoraTickets() {
           this.invalidateConfigReads();
           void this.invalidateOwnerConfig?.();
           this._runOwnerIdentityStale = true;
-          ++this._selectedTicketUpdateSeq;
           this.now = Date.now();
           if (this.boardScoped) this.ticketLookupRefresh?.();
           else this.scheduleBoardFlush();
@@ -2313,7 +2310,9 @@ export function kontoraTickets() {
     workflowConfigText(d) {
       if (!d) return 'No graph is configured for this pipeline.';
       const lines = ['Entry: ' + d.entry];
-      for (const n of d.nodes || []) lines.push(n.id + ' [' + n.type + ']' + (n.template ? ' · template ' + n.template : '') + (n.agent ? ' · ' + n.agent : '') + (n.command ? ' · ' + n.command : '') + (n.when ? ' · ' + conditionLabel(n) : '') + (n.type === 'loop' ? ' · max ' + n.max : '') + (n.mode ? ' · mode ' + n.mode : '') + (n.environment ? ' · environment ' + n.environment : '') + (n.timeout ? ' · timeout ' + n.timeout : '') + (n.wake ? ' · wake max ' + n.wake.max + ' · check timeout ' + n.wake.check_timeout : '') + (n.final_outcome ? ' · final outcome' : '') + (n.status ? ' · ' + n.status : ''));
+      for (const n of d.nodes || []) lines.push(n.id + ' [' + n.type + ']' + (n.title ? ' · ' + n.title : '') +
+        (n.template ? ' · template ' + n.template : '') + (n.style ? ' · style ' + n.style : '') + (n.runtime ? ' · runtime ' + n.runtime : '') +
+        (n.agent ? ' · ' + n.agent : '') + (n.command ? ' · ' + n.command : '') + (n.when ? ' · ' + conditionLabel(n) : '') + (n.type === 'loop' ? ' · max ' + n.max : '') + (n.mode ? ' · mode ' + n.mode : '') + (n.environment ? ' · environment ' + n.environment : '') + (n.timeout ? ' · timeout ' + n.timeout : '') + (n.wake ? ' · wake max ' + n.wake.max + ' · check timeout ' + n.wake.check_timeout : '') + (n.final_outcome ? ' · final outcome' : '') + (n.status ? ' · ' + n.status : ''));
       for (const e of d.edges || []) lines.push(e.from.node + '.' + e.from.port + ' -> ' + e.to);
       return lines.join('\n');
     },
@@ -2321,6 +2320,14 @@ export function kontoraTickets() {
     workflowRunRows(t, execution) {
       if (!execution?.execution_id || t?._graphDetailPending) return [];
       return this.historyArtifactRuns(t).filter(({ history }) => history.workflow_execution_id === execution.execution_id && history.node_visit_id && !history.kind);
+    },
+
+    workflowRunArtifact(row) {
+      const t = this.selectedTicket;
+      const execution = t?.graph_execution?.execution_id;
+      if (!execution || t._graphDetailPending || !row?.history?.node_visit_id || row.history.workflow_execution_id !== execution ||
+          t.history?.[row.historyIndex] !== row.history) return null;
+      return this.artifactForRun(row);
     },
 
     workflowCanOpenRun(t, row) {
@@ -2345,7 +2352,7 @@ export function kontoraTickets() {
     // next transition, so the control is not offered then.
     workflowCanRestartFrom(node, t = this.selectedTicket) {
       const x = t?.graph_execution;
-      return !!node && ['agent', 'check', 'action', 'loop', 'wait'].includes(node.type) && this.canRestartGraph(t) &&
+      return !!node && (workflowExecutable(node.type) || ['loop', 'wait'].includes(node.type)) && this.canRestartGraph(t) &&
         !t._graphDetailPending && !!x?.execution_id && !x.wait_authority && !x.continuation && !t.invocation_id;
     },
 

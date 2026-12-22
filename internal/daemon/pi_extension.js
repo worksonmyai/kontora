@@ -23,6 +23,8 @@ export default function (pi) {
     KONTORA_RESULT_VERDICTS: process.env.KONTORA_RESULT_VERDICTS,
     KONTORA_ALLOW_STAGE_FAILURE: process.env.KONTORA_ALLOW_STAGE_FAILURE,
     KONTORA_RESULT_ALLOW_OUTPUTS: process.env.KONTORA_RESULT_ALLOW_OUTPUTS,
+    KONTORA_ARTIFACT_DIR: process.env.KONTORA_ARTIFACT_DIR,
+    KONTORA_ARTIFACT_TITLE: process.env.KONTORA_ARTIFACT_TITLE,
     KONTORA_EXIT_CODE_COMPLETION: process.env.KONTORA_EXIT_CODE_COMPLETION,
     KONTORA_WORKFLOW_EXECUTION_ID: process.env.KONTORA_WORKFLOW_EXECUTION_ID,
     KONTORA_NODE_VISIT_ID: process.env.KONTORA_NODE_VISIT_ID,
@@ -35,6 +37,8 @@ export default function (pi) {
   const GRAPH_RESULT = RESULT_CONTEXT.KONTORA_RESULT_VERSION === "2" || WAIT_RESULT;
   const GRAPH_AGENT = GRAPH_RESULT && !RESULT_CONTEXT.KONTORA_RESULT_AUTOMATION &&
     RESULT_CONTEXT.KONTORA_RESULT_ALLOW_OUTPUTS === "1";
+  const ARTIFACT = GRAPH_AGENT && !WAIT_RESULT && !!RESULT_CONTEXT.KONTORA_ARTIFACT_DIR;
+  const pageInstructions = " A complete result requires exactly one outputs.documents entry from kontora artifact build (title, kind, path and sha256). Do not edit the checkout or publish externally.";
   const SUPERVISOR_RESULT = RESULT_CONTEXT.KONTORA_RESULT_VERSION === "4";
   const ALLOW_STAGE_FAILURE = RESULT_CONTEXT.KONTORA_ALLOW_STAGE_FAILURE === "1";
   const EXIT_CODE_COMPLETION = RESULT_CONTEXT.KONTORA_EXIT_CODE_COMPLETION === "1";
@@ -58,6 +62,8 @@ export default function (pi) {
     if (RESULT_CONTEXT.KONTORA_RESULT_VERSION !== "1" && !GRAPH_RESULT && !SUPERVISOR_RESULT) {
       throw new Error("Unsupported KONTORA_RESULT_VERSION.");
     }
+    if (RESULT_CONTEXT.KONTORA_ARTIFACT_DIR && !ARTIFACT) throw new Error("Artifacts require a version 2 graph agent.");
+    if (ARTIFACT !== !!RESULT_CONTEXT.KONTORA_ARTIFACT_TITLE) throw new Error("KONTORA_ARTIFACT_DIR and KONTORA_ARTIFACT_TITLE must be supplied together.");
     if (SUPERVISOR_RESULT && automationContext) {
       throw new Error("Supervisor results require an epic ticket invocation.");
     }
@@ -626,6 +632,21 @@ export default function (pi) {
         additionalProperties: false,
       };
     }
+    if (ARTIFACT) {
+      resultProperties.outputs = {
+        type: "object", additionalProperties: false, required: ["documents"],
+        properties: { documents: {
+          type: "array", minItems: 1, maxItems: 1,
+          items: {
+            type: "object", additionalProperties: false, required: ["title", "kind", "path", "sha256"],
+            properties: {
+              title: { type: "string", enum: [RESULT_CONTEXT.KONTORA_ARTIFACT_TITLE] }, kind: { type: "string", enum: ["kontora-page-v1"] },
+              path: { type: "string", enum: ["page.html"] }, sha256: { type: "string", pattern: "^[0-9a-fA-F]{64}$" },
+            },
+          },
+        } },
+      };
+    }
     if (GRAPH_RESULT) {
       pi.on("before_agent_start", function (event) {
         var contract = EXIT_CODE_COMPLETION
@@ -645,6 +666,7 @@ export default function (pi) {
           contract += "This node declares no verdicts; omit verdict. ";
         }
         contract += failureInstructions + blockedInstructions;
+        if (ARTIFACT) contract += pageInstructions;
         if (WAIT_RESULT) contract += " Use kontora_wait to request a timer or condition wait with continuation instructions. Publication does not confirm daemon suspension.";
         return { systemPrompt: event.systemPrompt + "\n\n" + contract };
       });
@@ -653,6 +675,7 @@ export default function (pi) {
     function checkOutputTypes(value, schema, field) {
       if (schema.type === "string") {
         if (typeof value !== "string") throw new Error(field + " must be a string.");
+        if (schema.enum && !schema.enum.includes(value)) throw new Error(field + " must match " + JSON.stringify(schema.enum) + ".");
         return;
       }
       if (schema.type === "array") {
@@ -684,7 +707,7 @@ export default function (pi) {
         "Submits literal JSON without a shell. " +
         "The payload must fit 32,768 UTF-8 bytes and contain no NUL. " +
         "Reporting does not kill the agent. Do not retry automatically on uncertain submission." +
-        (GRAPH_AGENT ? " Complete results may include verified delivery outputs: commit, GitHub pull request, and lists of CI runs, artifacts, documents, issues, pushes, previews, deployments, and releases. Recheck existing deliveries before retrying. Reporting grants no write permission and cannot release a workflow wait." : "") +
+        (ARTIFACT ? pageInstructions : GRAPH_AGENT ? " Complete results may include verified delivery outputs: commit, GitHub pull request, and lists of CI runs, artifacts, documents, issues, pushes, previews, deployments, and releases. Recheck existing deliveries before retrying. Reporting grants no write permission and cannot release a workflow wait." : "") +
         (GRAPH_RESULT && declaredVerdicts.length
           ? " Complete results require one declared verdict: " + JSON.stringify(declaredVerdicts) + ". Blocked results may omit verdict."
           : ""),
@@ -697,6 +720,7 @@ export default function (pi) {
       executionMode: "sequential",
       prepareArguments: function (args) {
         checkFailureFields(args);
+        if (ARTIFACT && args?.outcome === "complete" && !args.outputs) throw new Error(pageInstructions.trim());
         if (args && Object.hasOwn(args, "outputs")) {
           if (!GRAPH_AGENT || args.outcome !== "complete") throw new Error("Outputs require a complete graph agent result.");
           checkOutputTypes(args.outputs, resultProperties.outputs, "outputs");

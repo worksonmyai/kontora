@@ -274,6 +274,18 @@ func TestGraphCreatePreviewUsesEntryNotFirstDefinitionNode(t *testing.T) {
 	assert.Equal(t, "repair", m.request().Pipeline)
 }
 
+func TestArtifactPreviewAndDetail(t *testing.T) {
+	info := tuiGraphTicket()
+	info.GraphDefinition.Nodes[1] = app.GraphNodeView{ID: "work", Type: "artifact", Title: "Replay", Runtime: "react"}
+	info.GraphExecution.WorkResult = &ticket.GraphResult{NodeID: "review", VisitID: "exec.1", InvocationID: "original", Outcome: "complete", Verdict: "approved"}
+	m := newCreateModel(web.ConfigInfo{PipelineInfos: []web.PipelineInfo{{Name: "report", GraphDefinition: info.GraphDefinition}}}, 160, 50)
+	m.fields[fieldPipeline].SetValue("report")
+	assert.Contains(t, m.View(), `artifact · "Replay" runtime react`)
+	detail := newDetailModel(info, 160, 60).ticketContent()
+	assert.Contains(t, detail, `work [artifact] · "Replay" runtime react`)
+	assert.Contains(t, detail, "work: review · visit exec.1 · invocation original · complete · verdict approved")
+}
+
 func TestGraphFileLogsNeverSubstituteSharedStageLog(t *testing.T) {
 	dir := t.TempDir()
 	ticketsDir := t.TempDir()

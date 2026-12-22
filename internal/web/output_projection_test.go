@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/runoutput"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
@@ -56,6 +57,59 @@ func TestOutputEvents(t *testing.T) {
 	after, err := json.Marshal(detail)
 	require.NoError(t, err)
 	require.Equal(t, before, after)
+}
+
+func TestArtifactProjection(t *testing.T) {
+	cfg, err := config.LoadReader(strings.NewReader(`
+tickets_dir: /tmp/tasks
+default_agent: writer
+agents:
+  writer: {binary: pi}
+  alternate: {binary: pi}
+pipelines:
+  work:
+    version: 2
+    entry: replay-job
+    nodes:
+      - {id: replay-job, type: artifact, template: recovery-replay, style: blueprint, prompt: private-brief}
+      - {id: done, type: end, status: done}
+    edges:
+      - {from: {node: replay-job, port: complete}, to: done}
+`))
+	require.NoError(t, err)
+	digest := strings.Repeat("a", 64)
+	tk := &ticket.Ticket{Pipeline: "work", Stage: "replay-job", Agent: "alternate",
+		GraphState: &ticket.GraphState{ExecutionID: "exec", WorkResult: &ticket.GraphResult{NodeID: "review", InvocationID: "original"},
+			WorkHandoff: &ticket.GraphHandoff{Summary: "private-handoff"}},
+		History: []ticket.HistoryEntry{{WorkflowExecutionID: "exec", Stage: "replay-job", NodeVisitID: "exec.2", InvocationID: "report", RunOutcome: ticket.RunOutcomeComplete,
+			Outputs:  &runoutput.Outputs{Documents: []runoutput.Document{{Kind: "kontora-page-v1", Path: "page.html", Title: "Saved page", SHA256: digest}}},
+			Captures: []runoutput.Capture{{ID: "documents-0", Path: "page.html", Output: "documents", SHA256: digest}},
+		}},
+	}
+	info := TicketInfoFromView(app.BuildView(cfg, tk, true))
+	require.Equal(t, "alternate", info.Agent)
+	node := info.GraphDefinition.Nodes[0]
+	require.True(t, node.Executable())
+	require.Equal(t, "writer", node.Agent)
+	require.Equal(t, "Replay Job", node.Title)
+	require.Equal(t, "recovery-replay", node.Template)
+	require.Equal(t, "auto", node.Runtime)
+	require.Equal(t, "blueprint", node.Style)
+	data, err := json.Marshal(info)
+	require.NoError(t, err)
+	require.NotContains(t, string(data), "private-")
+	var detail TicketInfo
+	require.NoError(t, json.Unmarshal(data, &detail))
+	require.Equal(t, "original", detail.GraphExecution.WorkResult.InvocationID)
+	require.Equal(t, "report", detail.History[0].InvocationID)
+	require.Equal(t, tk.History[0].Outputs, detail.History[0].Outputs)
+	require.Equal(t, tk.History[0].Captures, detail.History[0].Captures)
+	detail.trimEventOutputs()
+	require.Empty(t, detail.History[0].Captures)
+	require.Nil(t, detail.History[0].Outputs)
+	require.Equal(t, info.OutputsRevision, detail.OutputsRevision)
+	info.History[0].Imported = true
+	require.NotEqual(t, detail.OutputsRevision, info.outputsRevision())
 }
 
 func TestEventCommitBudget(t *testing.T) {

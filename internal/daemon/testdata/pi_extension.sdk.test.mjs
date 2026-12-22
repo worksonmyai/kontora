@@ -45,7 +45,7 @@ function fixture(t, automation = false, graph = false, wait = false, overrides =
     KONTORA_RESULT_TICKET: automation ? "" : "sdk-ticket", KONTORA_RESULT_STAGE: automation ? "" : "review", KONTORA_RESULT_FILE: resultFile,
     KONTORA_RESULT_AUTOMATION: automation ? "sdk-automation" : "", KONTORA_RESULT_RUN_NUMBER: automation ? "7" : "",
     KONTORA_RESULT_VERDICTS: graph ? '["approve","changes"]' : "",
-    KONTORA_RESULT_ALLOW_OUTPUTS: graph && !automation ? "1" : "",
+    KONTORA_RESULT_ALLOW_OUTPUTS: graph && !automation ? "1" : "", KONTORA_ARTIFACT_DIR: "", KONTORA_ARTIFACT_TITLE: "",
     KONTORA_PLUGIN_TOOLS: "", KONTORA_PLUGIN_TOOL_TOKEN: "", KONTORA_PLUGIN_TOOL_URL: "",
     KONTORA_WORKFLOW_EXECUTION_ID: graph ? "workflow-1" : "", KONTORA_NODE_VISIT_ID: graph ? "visit-2" : "",
     KONTORA_DEFINITION_FINGERPRINT: graph ? "abc123" : "",
@@ -346,6 +346,21 @@ const requiredOutputFields = {
   issues: ["title", "url"], pushes: ["repository", "branch", "sha"], previews: ["url", "sha"],
   deployments: ["environment", "sha", "url"], releases: ["tag", "sha", "url"],
 };
+
+test(`installed SDK ${sdkVersion}: artifact document schema`, (t) => {
+  fixture(t, false, true, false, { KONTORA_ARTIFACT_DIR: '/private/output', KONTORA_ARTIFACT_TITLE: 'Review', KONTORA_RESULT_VERDICTS: '[]' });
+  const tools = {};
+  factory({ on() {}, registerTool: tool => { tools[tool.name] = tool; } });
+  const tool = tools.kontora_result;
+  const page = { title: 'Review', path: 'page.html', kind: 'kontora-page-v1', sha256: 'a'.repeat(64) };
+  const validate = documents => validateToolArguments(tool, { name: tool.name, arguments: {
+    outcome: 'complete', summary: 'Review', outputs: { documents },
+  } });
+  assert.deepEqual(validate([page]).outputs.documents, [page]);
+  for (const documents of [[], [page, page], [{ ...page, title: 'Other' }], [{ ...page, sha256: 'bad' }], [{ ...page, path: '../page.html' }]]) {
+    assert.throws(() => validate(documents), /Validation failed for tool/);
+  }
+});
 
 for (const version of [2, 3]) {
   test(`installed SDK ${sdkVersion}: graph v${version} typed output schema`, (t) => {

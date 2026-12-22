@@ -1155,11 +1155,12 @@ For other tickets, `review` opens the diff in `human_review` and `annotate` open
 Otherwise, the commands that write or check files use `KONTORA_ARTIFACT_DIR`.
 See [Artifacts](artifacts.md) for a complete example and the source-only viewer.
 
-### `kontora artifact list [TEMPLATE|STYLE|library]`
+### `kontora artifact list [NAME|STYLE|library]`
 
-List the catalog version, template purposes, styles, components and motion patterns.
+List the catalog version, templates, specialized examples, formats, styles, components and motion patterns.
 
-- `kontora artifact list recovery-replay` shows the interaction, expected result, narrow layout and keyboard controls for one template.
+- `kontora artifact list feature-overview` shows how to try the main example, including the keyboard controls and narrow layout.
+- `kontora artifact list recovery-replay` shows a specialized example of `scenario-simulator`.
 - `kontora artifact list blueprint` shows the art direction for one style.
 - `kontora artifact list library` prints the HTML and TSX examples and the motion reference.
 
@@ -1168,9 +1169,9 @@ List the catalog version, template purposes, styles, components and motion patte
 Write `gallery.html` with the bundled examples and print its path. This replaces
 any previous gallery in that directory. The gallery does not load ticket data.
 
-### `kontora artifact init [--dir PATH] TEMPLATE`
+### `kontora artifact init [--dir PATH] NAME`
 
-Create `source.html` from the named template. The command refuses to overwrite
+Create `source.html` from a template, specialized example or `presentation-deck`. The command refuses to overwrite
 an existing source. Replace the sample data before submitting a page.
 
 ### `kontora artifact build [--dir PATH] [--runtime NAME] [--style NAME] [--title TEXT] [SOURCE]`

@@ -31,10 +31,20 @@ func TestArtifactGuide(t *testing.T) {
 	var catalog strings.Builder
 	fmt.Fprintf(&catalog, "\nVersion `%s`. Choose a template for the task and a style for its appearance.\n\n", artifact.Version)
 	catalog.WriteString("| Template | Suggested style | Use it to | Try this | Expected result |\n|---|---|---|---|---|\n")
-	require.ElementsMatch(t, artifact.Templates, slices.Collect(maps.Keys(artifact.Recipes)))
 	for _, name := range artifact.Templates {
 		r := artifact.Recipes[name]
 		fmt.Fprintf(&catalog, "| `%s` | `%s` | %s | %s | %s |\n", name, r.Style, r.Use, r.Try, r.Expect)
+	}
+	catalog.WriteString("\n| Specialized example | Template | Use it to | Try this | Expected result |\n|---|---|---|---|---|\n")
+	for _, name := range artifact.Specialized {
+		r := artifact.Recipes[name]
+		fmt.Fprintf(&catalog, "| `%s` | `%s` | %s | %s | %s |\n", name, r.Template, r.Use, r.Try, r.Expect)
+	}
+	deck := artifact.Recipes[artifact.Deck]
+	fmt.Fprintf(&catalog, "\nSlide example (`%s`): %s %s\n", artifact.Deck, deck.Try, deck.Expect)
+
+	require.ElementsMatch(t, artifact.ExampleNames(), slices.Collect(maps.Keys(artifact.Recipes)))
+	for _, name := range artifact.ExampleNames() {
 		source, err := artifact.Example(name)
 		require.NoError(t, err)
 		for _, style := range artifact.Styles {

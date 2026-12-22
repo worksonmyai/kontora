@@ -70,6 +70,7 @@ func workflowFingerprint(cfg *config.Config, t *ticket.Ticket, graph *config.Wor
 		if node.Type == "artifact" {
 			catalog = artifact.Version
 			node.Title = node.ArtifactTitle()
+			node.Format = node.ArtifactFormat()
 			node.Agent = cmp.Or(t.Agent, node.Agent, cfg.DefaultAgent)
 			node.Runtime = cmp.Or(node.Runtime, "auto")
 			node.Style = cmp.Or(node.Style, "native")

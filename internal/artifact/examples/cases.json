@@ -1,6 +1,6 @@
 {
   "fixtures": {
-    "feature-review": {"width":1200, "cropWidth":400, "lighthouseX":180, "sailboatX":1020},
+    "change-review": {"width":1200, "cropWidth":400, "lighthouseX":180, "sailboatX":1020},
     "recovery-replay": {"job":"J-417", "writeMs":40, "receiptMs":80, "firstRow":"Q-81", "duplicateRow":"Q-82"},
     "plan-studio": {"coach":3, "windows":["6A","7D","9A","10D"]}
   },
@@ -8,7 +8,19 @@
   "instructions": "Start each case from a fresh page. Use CSS selectors in the page, not the viewer. Run steps in order. Text matches trimmed textContent exactly; visible and hidden check rendering. Compare stable bounding boxes to the initial page at the same width. For setRange, set value and dispatch input. Test offline with no horizontal page overflow. Toggle #theme twice and verify html[data-theme] changes and returns without losing selection.",
   "cases": [
     {
-      "file":"feature-review.html",
+      "file":"feature-overview.html",
+      "name":"A disconnected board shows only the last known state of a Studio run",
+      "steps":[
+        {"click":"#run","text":{"#outcome":"Running on Studio"}},
+        {"click":"#disconnect","text":{"#outcome":"Last known: running","#board":"Read-only card","#worker":"Status unknown"}},
+        {"click":"#disconnect","text":{"#outcome":"Finished on Studio"}},
+        {"click":"#view","visible":"#preview"},
+        {"click":"#close","hidden":"#preview"},
+        {"click":"#reset","text":{"#outcome":"Ready to run"}}
+      ]
+    },
+    {
+      "file":"change-review.html",
       "name":"Keep the focal point and image positions while comparing crop algorithms",
       "stable":["#source","#preview"],
       "steps":[

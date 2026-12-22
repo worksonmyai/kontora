@@ -8,13 +8,32 @@ import (
 
 // Version identifies the authoring kit in workflow fingerprints. Bump when
 // changing the templates, styles or library supplied to an artifact agent.
-const Version string = "2"
+const Version string = "3"
 
-// Templates is the gallery order, independent of the selected style pack.
+const Deck = "presentation-deck"
+
 var Templates = []string{
-	"feature-review", "architecture-explorer", "recovery-replay", "plan-studio",
-	"design-comparison", "investigation", "benchmark-report", "api-migration",
-	"test-explorer", "release-walkthrough", "decision-simulator", "presentation-deck",
+	"feature-overview", "change-review", "architecture-explorer", "scenario-simulator",
+	"investigation", "plan-studio", "benchmark-report",
+}
+
+var Specialized = []string{
+	"design-comparison", "api-migration", "test-explorer", "recovery-replay", "release-walkthrough",
+}
+
+func ExampleNames() []string {
+	return slices.Concat(Templates, Specialized, []string{Deck})
+}
+
+// Catalog v2 names remain valid in saved workflows and local CLI commands.
+func RecipeName(name string) string {
+	switch name {
+	case "feature-review":
+		return "change-review"
+	case "decision-simulator":
+		return "scenario-simulator"
+	}
+	return name
 }
 
 //go:embed examples/*.html
@@ -22,8 +41,9 @@ var examples embed.FS
 
 // Example returns an editable, standalone page with illustrative data.
 func Example(name string) ([]byte, error) {
-	if !slices.Contains(Templates, name) {
-		return nil, fmt.Errorf("unknown artifact template %q", name)
+	name = RecipeName(name)
+	if _, ok := Recipes[name]; !ok {
+		return nil, fmt.Errorf("unknown artifact example %q", name)
 	}
 	return examples.ReadFile("examples/" + name + ".html")
 }
@@ -31,14 +51,25 @@ func Example(name string) ([]byte, error) {
 // Recipe describes the manual preview case. From a fresh page, activating
 // Selector must change the text of Result to include Contains.
 type Recipe struct {
+	// Specialized examples supply a brief for their parent template.
+	Template                                  string
 	Style, Use, Try, Expect, Narrow, Keyboard string
 	Selector, Result, Contains                string
 }
 
 var Recipes = map[string]Recipe{
-	"feature-review": {
+	"feature-overview": {
+		Style:    "paper-cut",
+		Use:      "Let the reader try one useful task from start to finish. Label simulated behavior and show what the feature cannot do.",
+		Try:      "Run the ticket on Studio. Disconnect Studio, reconnect and open the wallpaper.",
+		Expect:   "While disconnected, the board shows only the last known state. Reconnecting reveals the finished job on Studio.",
+		Narrow:   "Both machines appear above the ticket and its controls.",
+		Keyboard: "Use Tab and Enter to run, disconnect, reconnect and reset.",
+		Selector: "#run", Result: "#outcome", Contains: "Running on Studio",
+	},
+	"change-review": {
 		Style:    "darkroom",
-		Use:      "Compare behavior on the same input and connect each finding to code and tests.",
+		Use:      "Compare behavior on the same input. Connect each finding to code and tests. Distinguish reported fixes from verified outcomes and open questions.",
 		Try:      "Select Sailboat. Switch to Before, then back to After.",
 		Expect:   "The old crop shows the lighthouse. Converting the focus to pixels moves the crop 800 px right and brings the boat into frame.",
 		Narrow:   "The portrait and revision controls sit below the full image.",
@@ -47,7 +78,7 @@ var Recipes = map[string]Recipe{
 	},
 	"architecture-explorer": {
 		Style:    "paper-cut",
-		Use:      "Trace how a failure in one layer affects the rest of a system.",
+		Use:      "Follow one operation through the system. Select a component to see what it owns, what it depends on and what happens if it fails.",
 		Try:      "Select Lose tile C3. Inspect the offline reader, then turn off Start with edition 7.",
 		Expect:   "The phone keeps the longer route until the new map is complete. Without a previous edition, it has no offline route.",
 		Narrow:   "The map layers stack between the result and the inspection controls.",
@@ -55,6 +86,7 @@ var Recipes = map[string]Recipe{
 		Selector: "#drop", Result: "#route", Contains: "2.6 km via the ford",
 	},
 	"recovery-replay": {
+		Template: "scenario-simulator",
 		Style:    "blueprint",
 		Use:      "Move a failure across a boundary and compare recovery on a shared timeline.",
 		Try:      "Select 100 · Saved, then drag the restart back across 80 and 40 ms.",
@@ -73,6 +105,7 @@ var Recipes = map[string]Recipe{
 		Selector: "#drawer", Result: "#changes", Contains: "2 / 4 changed",
 	},
 	"design-comparison": {
+		Template: "change-review",
 		Style:    "swiss-grid",
 		Use:      "Compare two designs at the same scale without losing landmarks.",
 		Try:      "Switch to Grayscale. Drag the divider across both junctions and compare the routes.",
@@ -92,7 +125,7 @@ var Recipes = map[string]Recipe{
 	},
 	"benchmark-report": {
 		Style:    "signal",
-		Use:      "Compare latency distributions and check a performance budget under different loads.",
+		Use:      "Compare measurements under matched conditions. Inspect individual cases and flag missing or incomparable trials before drawing conclusions.",
 		Try:      "Choose 16 tracks, then change the percentile from p95 to p50.",
 		Expect:   "At p95, serial mixing takes exactly 4 ms. The pool exceeds the budget by 0.6 ms. At p50, the pool is 1 ms faster.",
 		Narrow:   "Both plots keep a shared time axis. The percentile table follows the chart.",
@@ -100,6 +133,7 @@ var Recipes = map[string]Recipe{
 		Selector: "#burst", Result: "#verdict", Contains: "0.6 ms over budget",
 	},
 	"api-migration": {
+		Template: "change-review",
 		Style:    "technical-manual",
 		Use:      "Rehearse a client upgrade against old and new request contracts.",
 		Try:      "Choose v2, check Past end, then restore the preview.",
@@ -109,6 +143,7 @@ var Recipes = map[string]Recipe{
 		Selector: "#v2", Result: "#status", Contains: "206 Partial Content",
 	},
 	"test-explorer": {
+		Template: "change-review",
 		Style:    "pixel-lab",
 		Use:      "Filter a regression suite and inspect the failing assertion and its boundary inputs.",
 		Try:      "Show Failures. Increase the top padding twice, then reset and compare with Patched.",
@@ -118,6 +153,7 @@ var Recipes = map[string]Recipe{
 		Selector: "#failures", Result: "#count", Contains: "2 of 5",
 	},
 	"release-walkthrough": {
+		Template: "scenario-simulator",
 		Style:    "observatory",
 		Use:      "Rehearse a staged deployment and decide when to roll back.",
 		Try:      "Select Expand, fill the buffer, then roll back.",
@@ -126,18 +162,18 @@ var Recipes = map[string]Recipe{
 		Keyboard: "Select a stage with Enter. After a buffer failure, press Space to roll back.",
 		Selector: "#expand", Result: "#stage", Contains: "Expansion passed",
 	},
-	"decision-simulator": {
+	"scenario-simulator": {
 		Style:    "newsprint",
-		Use:      "Find the break-even point between two strategies as assumptions change.",
+		Use:      "Change one condition at a time and see how the outcome changes. Keep a baseline in view and let the reader undo the experiment.",
 		Try:      "Select Frequent retries, then Slow writes. Drag the cursor to compare costs.",
 		Expect:   "Caching saves 12 minutes at 16% retries. Slower writes move the crossing from 10% to 25%, outside the chart.",
 		Narrow:   "The assumptions move below the plot. Both totals stay above it.",
 		Keyboard: "Press Enter for a preset and use the arrow keys on each slider.",
 		Selector: "#frequent", Result: "#choice", Contains: "Caching saves 12 min",
 	},
-	"presentation-deck": {
+	Deck: {
 		Style:    "cinema",
-		Use:      "Present a short technical argument with diagrams and optional speaker notes.",
+		Use:      "Arrange the interaction as a short slide deck. Keep the reader’s choices across slides. Provide keyboard navigation, a position indicator and optional speaker notes.",
 		Try:      "Advance to Photos, mark lost detail, then jump to Result. Show the first blend.",
 		Expect:   "The exposures preserve different details. The first blend shows the same gull twice. The final blend keeps one gull and the steps.",
 		Narrow:   "The artwork and explanation stack. Speaker notes remain below the controls.",

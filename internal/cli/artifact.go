@@ -33,7 +33,7 @@ func Artifact(sub string, args []string, opts ArtifactOptions, out io.Writer) er
 	switch sub {
 	case "init":
 		if len(args) != 1 {
-			return fmt.Errorf("artifact init requires a template; see kontora artifact list")
+			return fmt.Errorf("artifact init requires an example name; see kontora artifact list")
 		}
 		data, err := artifact.Example(args[0])
 		if err != nil {
@@ -72,7 +72,13 @@ func listArtifacts(args []string, out io.Writer) error {
 		for _, name := range artifact.Templates {
 			fmt.Fprintf(&index, "  %s: %s\n", name, artifact.Recipes[name].Use)
 		}
-		_, err := fmt.Fprintf(out, "%sStyles: %s\nComponents: %s\nMotion: %s\nRun kontora artifact list TEMPLATE for an interaction, STYLE for art direction, or library for usage examples.\n",
+		index.WriteString("Specialized examples:\n")
+		for _, name := range artifact.Specialized {
+			r := artifact.Recipes[name]
+			fmt.Fprintf(&index, "  %s (%s): %s\n", name, r.Template, r.Use)
+		}
+		fmt.Fprintf(&index, "Formats: page (default), %s\n", artifact.Deck)
+		_, err := fmt.Fprintf(out, "%sStyles: %s\nComponents: %s\nMotion: %s\nRun kontora artifact list NAME for an example, STYLE for art direction, or library for usage examples.\n",
 			index.String(), strings.Join(artifact.Styles, ", "), strings.Join(artifact.Components, ", "), strings.Join(artifact.Motions, ", "))
 		return err
 	}
@@ -85,9 +91,12 @@ func listArtifacts(args []string, out io.Writer) error {
 		_, err := fmt.Fprintf(out, "%s: %s\n", name, direction)
 		return err
 	}
-	r, ok := artifact.Recipes[name]
+	r, ok := artifact.Recipes[artifact.RecipeName(name)]
 	if !ok {
-		return fmt.Errorf("unknown template or style %q; see kontora artifact list", name)
+		return fmt.Errorf("unknown example or style %q; see kontora artifact list", name)
+	}
+	if r.Template != "" {
+		name += " (" + r.Template + " example)"
 	}
 	_, err := fmt.Fprintf(out, "%s: %s\nTry: %s\nExpect: %s\nNarrow: %s\nKeyboard: %s\n", name, r.Use, r.Try, r.Expect, r.Narrow, r.Keyboard)
 	return err

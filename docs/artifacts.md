@@ -59,10 +59,10 @@ pipelines:
         verdicts: [approve, changes]
       - id: walkthrough
         type: artifact
-        template: feature-review
+        template: change-review
       - id: recovery
         type: artifact
-        template: recovery-replay
+        template: scenario-simulator
         style: blueprint
         prompt: |
           Follow one job through a daemon restart.
@@ -99,15 +99,29 @@ dir=$(mktemp -d)
 kontora artifact gallery --dir "$dir"
 ```
 
-Select `recovery-replay`. Move the restart across the write at 40 ms. Compare the queue rows before and after the fix. Select **Phone** to check the narrow layout.
+Start with `feature-overview`. Run the sample ticket on Studio. Disconnect Studio and check what the board can still tell you. Reconnect to see the result. The demo never contacts a server.
 
-**Suggested** pairs each example with a style. Choose a specific style to keep it as you switch examples. Changing the style restarts the example. **Copy YAML** copies the node with the displayed style. Add it under `nodes` and connect its `complete` edge. If you omit `style` in a workflow, Kontora still uses `native`.
+For a failure simulation, select `scenario-simulator`, then choose `recovery-replay` under **Example**. Move the restart across the write at 40 ms. Compare the queue rows before and after the fix. Select **Phone** to check the narrow layout.
+
+**Suggested** pairs each example with a style. Choose a specific style to keep it as you switch examples. Changing the style restarts the example. **Copy YAML** copies the node with the selected example's style. For a specialized example it copies the parent template and a short `prompt`. Add the node under `nodes` and connect its `complete` edge. If you omit `style` in a workflow, Kontora still uses `native`.
 
 ## Choose what to show
 
-A template suggests an interaction. For example, `feature-review` compares the same input before and after a change. The agent can replace the layout and artwork. Without a template, it can also design a new interaction. Give the agent the question you need to answer, the evidence to use and anything that should stay fixed.
+Choose a template for the task. Use `feature-overview` to let someone try the feature. Use `change-review` to compare the same input before and after a change. The agent can combine techniques. A demo can reveal the architecture when a reader disconnects a machine, for example. It need not follow a fixed layout. Without a template, the agent chooses the interaction.
 
-For example, to review a cache change, ask the agent to plot the cost of both strategies against hit rate. Let the reader change the cost of a miss and see where the lines cross. Keep the axes fixed while the reader moves the hit rate. Label estimates separately from measurements.
+Choose the format separately. **Slide deck** requests slides with keyboard navigation inside the same offline HTML file. The gallery shows a bundled example, not a conversion of your page. Select **Preview slide sample** to try the controls without changing the workflow node. This example combines a feature demo with slides. Omit `template` to let the agent choose what goes on the slides.
+
+```yaml
+- id: demo
+  type: artifact
+  template: feature-overview
+  format: presentation-deck
+  prompt: Let me try a remote run and see who owns the ticket after a disconnect.
+```
+
+Catalog version 3 still accepts `feature-review` for `change-review`, `decision-simulator` for `scenario-simulator`, and all previous example names. `template: presentation-deck` still requests slides. Check [active workflows before upgrading](configuration.md#artifact-nodes).
+
+Give the agent the question, evidence and anything that should stay fixed. To review a cache change, ask for a plot of both strategies against hit rate. Let the reader change the cost of a miss and see where the lines cross. Keep the axes fixed. Label estimates separately from measurements.
 
 The style supplies both a stylesheet and art direction. The agent compares the initial view with the state that explains the change. Browser checks depend on the tools available to the agent.
 
@@ -139,22 +153,27 @@ For a successful version 2 [result](cli.md#supervised-results), copy the final b
 
 <!-- BEGIN generated artifact catalog -->
 
-Version `2`. Choose a template for the task and a style for its appearance.
+Version `3`. Choose a template for the task and a style for its appearance.
 
 | Template | Suggested style | Use it to | Try this | Expected result |
 |---|---|---|---|---|
-| `feature-review` | `darkroom` | Compare behavior on the same input and connect each finding to code and tests. | Select Sailboat. Switch to Before, then back to After. | The old crop shows the lighthouse. Converting the focus to pixels moves the crop 800 px right and brings the boat into frame. |
-| `architecture-explorer` | `paper-cut` | Trace how a failure in one layer affects the rest of a system. | Select Lose tile C3. Inspect the offline reader, then turn off Start with edition 7. | The phone keeps the longer route until the new map is complete. Without a previous edition, it has no offline route. |
-| `recovery-replay` | `blueprint` | Move a failure across a boundary and compare recovery on a shared timeline. | Select 100 · Saved, then drag the restart back across 80 and 40 ms. | Both runs skip retry at 100 ms. Only Before duplicates J-417 from 40 through 79 ms. |
-| `plan-studio` | `native` | Explore a working design alongside the implementation steps it changes. | Choose Together, Phone and Simulate sale. Move both riders. | Three plan steps change. When 6A sells, the two riders can stay together in 7D and 7C. |
-| `design-comparison` | `swiss-grid` | Compare two designs at the same scale without losing landmarks. | Switch to Grayscale. Drag the divider across both junctions and compare the routes. | Only the second turn is marked in Split. Revised shows both turns and a solid route to the dome even without color. |
+| `feature-overview` | `paper-cut` | Let the reader try one useful task from start to finish. Label simulated behavior and show what the feature cannot do. | Run the ticket on Studio. Disconnect Studio, reconnect and open the wallpaper. | While disconnected, the board shows only the last known state. Reconnecting reveals the finished job on Studio. |
+| `change-review` | `darkroom` | Compare behavior on the same input. Connect each finding to code and tests. Distinguish reported fixes from verified outcomes and open questions. | Select Sailboat. Switch to Before, then back to After. | The old crop shows the lighthouse. Converting the focus to pixels moves the crop 800 px right and brings the boat into frame. |
+| `architecture-explorer` | `paper-cut` | Follow one operation through the system. Select a component to see what it owns, what it depends on and what happens if it fails. | Select Lose tile C3. Inspect the offline reader, then turn off Start with edition 7. | The phone keeps the longer route until the new map is complete. Without a previous edition, it has no offline route. |
+| `scenario-simulator` | `newsprint` | Change one condition at a time and see how the outcome changes. Keep a baseline in view and let the reader undo the experiment. | Select Frequent retries, then Slow writes. Drag the cursor to compare costs. | Caching saves 12 minutes at 16% retries. Slower writes move the crossing from 10% to 25%, outside the chart. |
 | `investigation` | `field-notes` | Reconstruct an incident from independent sources and rewind to check what was known. | Include the roof camera. Rewind to 12:10, then advance five minutes. | The alarm sounded at 12:10. The first photo showing the east vent shut arrives at 12:15. |
-| `benchmark-report` | `signal` | Compare latency distributions and check a performance budget under different loads. | Choose 16 tracks, then change the percentile from p95 to p50. | At p95, serial mixing takes exactly 4 ms. The pool exceeds the budget by 0.6 ms. At p50, the pool is 1 ms faster. |
-| `api-migration` | `technical-manual` | Rehearse a client upgrade against old and new request contracts. | Choose v2, check Past end, then restore the preview. | The server returns 16 kB instead of the full 64 kB loop. A range past the end returns 416. Restoring the preview returns 206. |
-| `test-explorer` | `pixel-lab` | Filter a regression suite and inspect the failing assertion and its boundary inputs. | Show Failures. Increase the top padding twice, then reset and compare with Patched. | At 3 px, two accents lose pixels. Both fit with 5 px. The patch reserves enough space at 3 px too. |
-| `release-walkthrough` | `observatory` | Rehearse a staged deployment and decide when to roll back. | Select Expand, fill the buffer, then roll back. | Frame loss reaches 8.6%, above the 1% limit. The rollout stops. Rolling back returns all 24 cameras to version 4.1. |
-| `decision-simulator` | `newsprint` | Find the break-even point between two strategies as assumptions change. | Select Frequent retries, then Slow writes. Drag the cursor to compare costs. | Caching saves 12 minutes at 16% retries. Slower writes move the crossing from 10% to 25%, outside the chart. |
-| `presentation-deck` | `cinema` | Present a short technical argument with diagrams and optional speaker notes. | Advance to Photos, mark lost detail, then jump to Result. Show the first blend. | The exposures preserve different details. The first blend shows the same gull twice. The final blend keeps one gull and the steps. |
+| `plan-studio` | `native` | Explore a working design alongside the implementation steps it changes. | Choose Together, Phone and Simulate sale. Move both riders. | Three plan steps change. When 6A sells, the two riders can stay together in 7D and 7C. |
+| `benchmark-report` | `signal` | Compare measurements under matched conditions. Inspect individual cases and flag missing or incomparable trials before drawing conclusions. | Choose 16 tracks, then change the percentile from p95 to p50. | At p95, serial mixing takes exactly 4 ms. The pool exceeds the budget by 0.6 ms. At p50, the pool is 1 ms faster. |
+
+| Specialized example | Template | Use it to | Try this | Expected result |
+|---|---|---|---|---|
+| `design-comparison` | `change-review` | Compare two designs at the same scale without losing landmarks. | Switch to Grayscale. Drag the divider across both junctions and compare the routes. | Only the second turn is marked in Split. Revised shows both turns and a solid route to the dome even without color. |
+| `api-migration` | `change-review` | Rehearse a client upgrade against old and new request contracts. | Choose v2, check Past end, then restore the preview. | The server returns 16 kB instead of the full 64 kB loop. A range past the end returns 416. Restoring the preview returns 206. |
+| `test-explorer` | `change-review` | Filter a regression suite and inspect the failing assertion and its boundary inputs. | Show Failures. Increase the top padding twice, then reset and compare with Patched. | At 3 px, two accents lose pixels. Both fit with 5 px. The patch reserves enough space at 3 px too. |
+| `recovery-replay` | `scenario-simulator` | Move a failure across a boundary and compare recovery on a shared timeline. | Select 100 · Saved, then drag the restart back across 80 and 40 ms. | Both runs skip retry at 100 ms. Only Before duplicates J-417 from 40 through 79 ms. |
+| `release-walkthrough` | `scenario-simulator` | Rehearse a staged deployment and decide when to roll back. | Select Expand, fill the buffer, then roll back. | Frame loss reaches 8.6%, above the 1% limit. The rollout stops. Rolling back returns all 24 cameras to version 4.1. |
+
+Slide example (`presentation-deck`): Advance to Photos, mark lost detail, then jump to Result. Show the first blend. The exposures preserve different details. The first blend shows the same gull twice. The final blend keeps one gull and the steps.
 
 | Style | Art direction |
 |---|---|

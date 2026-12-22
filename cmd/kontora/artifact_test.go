@@ -22,10 +22,12 @@ func TestArtifactAuthoringOffline(t *testing.T) {
 		return out
 	}
 	index := run("list")
-	for _, want := range []string{"feature-review", "blueprint", "Components:", "Motion:"} {
+	for _, want := range []string{"feature-overview", "change-review", "scenario-simulator", "Specialized examples:", "Formats: page (default), presentation-deck", "blueprint", "Components:", "Motion:"} {
 		require.Contains(t, index, want)
 	}
-	require.Contains(t, index, artifact.Recipes["feature-review"].Use)
+	require.Contains(t, index, artifact.Recipes["change-review"].Use)
+	require.NotContains(t, index, "feature-review")
+	require.Contains(t, run("list", "feature-review"), artifact.Recipes["change-review"].Use)
 	require.Contains(t, run("list", "blueprint"), artifact.StyleDirection("blueprint"))
 	library := run("list", "library")
 	require.Contains(t, library, "KontoraMotion.play(")
@@ -47,7 +49,7 @@ func TestArtifactAuthoringOffline(t *testing.T) {
 	require.Contains(t, run("gallery"), filepath.Join(dir, "gallery.html"))
 	gallery, err := os.ReadFile(filepath.Join(dir, "gallery.html"))
 	require.NoError(t, err)
-	require.Contains(t, string(gallery), "feature-review")
+	require.Contains(t, string(gallery), "feature-overview")
 	files, err := os.ReadDir(checkout)
 	require.NoError(t, err)
 	require.Empty(t, files)

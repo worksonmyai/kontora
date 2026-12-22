@@ -1664,7 +1664,8 @@ invalid page cannot count as success.
 | Optional field | Meaning |
 |---|---|
 | `title` | Single line for the reader. By default, `job-recovery` becomes `Job Recovery`. |
-| `template` | An interaction to adapt, such as `feature-review`. Without a template, the agent can choose a [recipe](artifacts.md#catalog) or design a custom interaction. |
+| `template` | A starting point such as `feature-overview` or `change-review`. The agent can combine techniques. Omit it to let the agent choose. See the [catalog](artifacts.md#catalog) for templates and examples. |
+| `format` | `page` (default) or `presentation-deck`. Request slides with any template or none. Both formats produce one interactive HTML file. |
 | `style` | Art direction and a bundled stylesheet, independent of the template. Defaults to `native`. |
 | `runtime` | `auto` (default), `html` or `react`. Both HTML and React produce one offline file. |
 | `prompt` | Literal task brief. Replaces only the default brief. Kontora still supplies the ticket, available evidence and output rules. |

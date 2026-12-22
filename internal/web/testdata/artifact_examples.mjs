@@ -3,7 +3,25 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 const examples = {
-  async 'feature-review'(page, capture) {
+  async 'feature-overview'(page, capture) {
+    const opening = await page.textContent('#outcome');
+    await page.press('#run', 'Enter');
+    assert.match(await page.textContent('#outcome'), /Running on Studio/);
+    await page.press('#disconnect', 'Space');
+    assert.match(await page.textContent('#outcome'), /Last known/);
+    assert.equal(await page.textContent('#board'), 'Read-only card');
+    assert.equal(await page.textContent('#worker'), 'Status unknown');
+    await capture();
+    await page.press('#disconnect', 'Enter');
+    assert.match(await page.textContent('#outcome'), /Finished on Studio/);
+    await page.press('#view', 'Enter');
+    assert.equal(await page.isVisible('#preview'), true);
+    await page.keyboard.press('Escape');
+    await page.locator('#preview').waitFor({ state: 'hidden', timeout: 5000 });
+    await page.press('#reset', 'Enter');
+    assert.equal(await page.textContent('#outcome'), opening);
+  },
+  async 'change-review'(page, capture) {
     await page.press('#sailboat', 'Enter');
     const pictures = () => page.locator('#source, #preview').evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().toJSON()));
     const start = await pictures();
@@ -132,7 +150,7 @@ const examples = {
     assert.match(await page.textContent('#share'), /^0 of 24/);
     assert.equal(await page.textContent('#stage'), 'Rolled back to 4.1');
   },
-  async 'decision-simulator'(page, capture) {
+  async 'scenario-simulator'(page, capture) {
     const cursor = () => page.locator('#plot').evaluate(plot => {
       const {x, y, width, height} = plot.getBoundingClientRect();
       const point = plot.querySelector('#renderPoint').getBoundingClientRect();
@@ -198,28 +216,48 @@ export function registerArtifactExamples(test, browser) {
           recipes: catalog.Examples.map(({ Name, Recipe }) => ({ Name, ...Recipe })), styles: Object.keys(catalog.Styles),
         }));
         assert.equal(styles.length, 12);
+        const templates = await page.locator('#template option').evaluateAll(nodes => nodes.map(n => n.value));
+        assert.deepEqual(templates, ['feature-overview', 'change-review', 'architecture-explorer', 'scenario-simulator', 'investigation', 'plan-studio', 'benchmark-report']);
         assert.deepEqual(recipes.map(r => r.Name).sort(), Object.keys(examples).sort());
         for (const [i, recipe] of recipes.entries()) {
-          const { Name, Style, Selector, Result, Contains } = recipe;
-          const cases = [['', 'light'], [styles[i], 'light'], [styles[(i + 5) % styles.length], 'dark']];
+          const { Name, Style, Selector, Result, Contains, Template } = recipe;
+          const isDeck = Name === 'presentation-deck';
+          const primary = isDeck ? 'change-review' : Template || Name;
+          const cases = [['', 'light'], [styles[i % styles.length], 'light'], [styles[(i + 5) % styles.length], 'dark']];
           for (const [choice, theme] of cases) {
             const style = choice || Style;
             await page.emulateMedia({ colorScheme: theme, reducedMotion: theme === 'light' ? 'reduce' : 'no-preference' });
             await page.selectOption('#style', choice);
-            await page.selectOption('#recipe', Name);
+            await page.selectOption('#template', primary);
+            if (Template) await page.selectOption('#recipe', Name);
+            if (isDeck) {
+              await page.selectOption('#recipe', 'api-migration');
+              await page.selectOption('#format', 'presentation-deck');
+              const selected = await page.inputValue('textarea');
+              await page.click('#slides');
+              assert.equal(await page.inputValue('textarea'), selected);
+            }
             const frame = page.frameLocator('iframe');
             await frame.locator(`#gallery-${Name}-${style}`).waitFor({ state: 'attached' });
             assert.equal(await page.inputValue('#style'), choice);
-            assert.ok((await page.inputValue('textarea')).includes(`template: ${Name}\n  style: ${style}`));
+            const node = await page.inputValue('textarea');
+            assert.ok(node.includes(`template: ${primary}\n`));
+            if (!isDeck) assert.ok(node.includes(`style: ${style}`));
+            if (Template) assert.ok(node.includes(`prompt: ${JSON.stringify(recipe.Use)}`));
+            if (isDeck) assert.ok(node.includes('format: presentation-deck'));
+            assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
             assert.equal(await page.textContent('#direction'), await page.evaluate(id => catalog.Styles[id].Direction, style));
             const fits = () => frame.locator('html').evaluate(async el => {
               await document.fonts.ready;
               return el.scrollWidth <= el.clientWidth + 1;
             });
             assert.ok(await fits(), `${Name} / ${style} initial overflow`);
+            if (Name === 'feature-overview' && width === 390 && !choice) {
+              assert.ok(await frame.locator('#run').evaluate(el => el.getBoundingClientRect().bottom <= innerHeight), 'Run fits in the phone preview');
+            }
             const ticks = {
               'recovery-replay': '.ticks time',
-              'decision-simulator': '.y span',
+              'scenario-simulator': '.y span',
               'benchmark-report': '.count',
             }[Name];
             if (ticks) {
@@ -240,6 +278,13 @@ export function registerArtifactExamples(test, browser) {
             assert.ok(await fits(), `${Name} / ${style} overflow`);
             assert.deepEqual(errors, [], `${Name} / ${style}: ${errors.join(', ')}`);
           }
+        }
+        for (const name of templates) {
+          await page.selectOption('#template', name);
+          await page.selectOption('#format', 'presentation-deck');
+          assert.ok((await page.inputValue('textarea')).includes(`template: ${name}\n  format: presentation-deck`));
+          await page.selectOption('#format', 'page');
+          assert.doesNotMatch(await page.inputValue('textarea'), /format:/);
         }
         await page.check('#phone');
         assert.ok((await page.locator('iframe').boundingBox()).width <= 390);

@@ -102,7 +102,7 @@ test('artifact links use only the displayed execution and the exact successful a
 test('artifact nodes show execution state and recipe details without replacing the work result', () => {
   const t = graphTicket();
   const nodes = [{ id: 'review', type: 'agent' },
-    { id: 'report', type: 'artifact', template: 'feature-review', runtime: 'react', style: 'native' },
+    { id: 'report', type: 'artifact', template: 'change-review', runtime: 'react', style: 'native', format: 'presentation-deck' },
     { id: 'repair', type: 'agent' }];
   const edges = ['review', 'report'].map((node, i) => ({ from: { node, port: 'complete' }, to: nodes[i + 1].id }));
   t.graph_definition = { entry: 'review', nodes, edges };
@@ -116,7 +116,7 @@ test('artifact nodes show execution state and recipe details without replacing t
   assert.equal(report.typeLabel, 'artifact');
   assert.equal(report.live, true);
   assert.equal(report.detail, 'running · attempt 1');
-  assert.deepEqual(report.facts.slice(0, 3), [['template', 'feature-review'], ['style', 'native'], ['runtime', 'react']]);
+  assert.deepEqual(report.facts.slice(0, 4), [['template', 'change-review'], ['style', 'native'], ['runtime', 'react'], ['format', 'presentation-deck']]);
   t.graph_execution = { ...t.graph_execution, current_node: 'repair', visit_id: 'exec.3',
     transitions: [...t.graph_execution.transitions, { from: 'report', port: 'complete', to: 'repair', revision: 2 }] };
   t.history = [...t.history, { ...history[2], stage: 'report', run_outcome: 'complete', outcome_reason: 'Built page' }];

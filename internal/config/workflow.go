@@ -148,6 +148,7 @@ type WorkflowNode struct {
 	Agent        string             `yaml:"agent,omitempty"`
 	Title        string             `yaml:"title,omitempty" json:",omitempty"`
 	Template     string             `yaml:"template,omitempty" json:",omitempty"`
+	Format       string             `yaml:"format,omitempty" json:",omitempty"`
 	Style        string             `yaml:"style,omitempty" json:",omitempty"`
 	Runtime      string             `yaml:"runtime,omitempty" json:",omitempty"`
 	Prompt       string             `yaml:"prompt,omitempty" json:",omitempty"`
@@ -287,7 +288,7 @@ type workflowNodePlain WorkflowNode
 
 var workflowNodeFields = map[string][]string{
 	"agent":     {"stage", "agent", "verdicts", "wake", "handoff", "final_outcome", "completion", "bindings"},
-	"artifact":  {"title", "template", "style", "runtime", "prompt", "agent", "timeout"},
+	"artifact":  {"title", "template", "format", "style", "runtime", "prompt", "agent", "timeout"},
 	"wait":      {"mode", "timeout", "environment", "poll", "inputs", "bindings", "with"},
 	"check":     {"command", "timeout"},
 	"action":    {"mode", "timeout", "inputs", "bindings", "with"},
@@ -1067,7 +1068,7 @@ func validateWorkflowCycles(g *WorkflowGraph, nodes map[string]WorkflowNode, adj
 
 func (n WorkflowNode) hasUnsupportedAgentFields() bool {
 	return !n.RunsAgent() && n.Agent != "" ||
-		n.Type != "artifact" && (n.Title != "" || n.Template != "" || n.Style != "" || n.Runtime != "" || n.Prompt != "") ||
+		n.Type != "artifact" && (n.Title != "" || n.Template != "" || n.Format != "" || n.Style != "" || n.Runtime != "" || n.Prompt != "") ||
 		n.Type != "agent" && (n.Stage != "" || len(n.Verdicts) != 0 || n.Wake != nil || n.Handoff != "")
 }
 

@@ -2312,6 +2312,7 @@ export function kontoraTickets() {
       const lines = ['Entry: ' + d.entry];
       for (const n of d.nodes || []) lines.push(n.id + ' [' + n.type + ']' + (n.title ? ' · ' + n.title : '') +
         (n.template ? ' · template ' + n.template : '') + (n.style ? ' · style ' + n.style : '') + (n.runtime ? ' · runtime ' + n.runtime : '') +
+        (n.format ? ' · format ' + n.format : '') +
         (n.agent ? ' · ' + n.agent : '') + (n.command ? ' · ' + n.command : '') + (n.when ? ' · ' + conditionLabel(n) : '') + (n.type === 'loop' ? ' · max ' + n.max : '') + (n.mode ? ' · mode ' + n.mode : '') + (n.environment ? ' · environment ' + n.environment : '') + (n.timeout ? ' · timeout ' + n.timeout : '') + (n.wake ? ' · wake max ' + n.wake.max + ' · check timeout ' + n.wake.check_timeout : '') + (n.final_outcome ? ' · final outcome' : '') + (n.status ? ' · ' + n.status : ''));
       for (const e of d.edges || []) lines.push(e.from.node + '.' + e.from.port + ' -> ' + e.to);
       return lines.join('\n');

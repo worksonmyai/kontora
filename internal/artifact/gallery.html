@@ -19,6 +19,9 @@
   svg { color:var(--mark) }
   label, #version, #number { font-size:13px; color:var(--muted) }
   #number { font-variant-numeric:tabular-nums }
+  header [hidden] { display:none }
+  #formatHint { color:var(--muted); font-size:13px; margin:8px 0 }
+  .node label { justify-content:space-between; margin:10px 0 }
   button, select, textarea { font:inherit; border:1px solid var(--edge); border-radius:7px; color:var(--ink); background:var(--paper) }
   button, select, label:has(input) { min-height:44px; cursor:pointer; padding:6px 11px }
   button, select { font-size:14px; font-weight:550 }
@@ -42,7 +45,7 @@
   section { min-width:0; background:var(--well) }
   iframe { display:block; width:100%; height:calc(100dvh - 69px); min-height:690px; border:0; margin:auto; background:Canvas }
   iframe.phone { max-width:390px }
-  @media(max-width:1020px) {
+  @media(max-width:1220px) {
     header { gap:10px; padding:10px 14px }
     strong { flex-basis:100% }
     main { grid-template-columns:16rem minmax(0,1fr) }
@@ -54,7 +57,7 @@
     label:has(select) { flex:1 1 43%; display:grid; min-width:0; gap:3px }
     select { width:100%; min-width:0; padding:5px }
     aside { border:0; padding:18px }
-    iframe { height:76dvh; min-height:480px }
+    iframe { height:76dvh; min-height:710px }
   }
 </style>
 <header>
@@ -64,7 +67,8 @@
     </svg>
     Artifact gallery
   </strong>
-  <label>Template <select id="recipe"></select></label>
+  <label>Template <select id="template"></select></label>
+  <label id="preview">Example <select id="recipe"></select></label>
   <label>Style <select id="style"><option value="">Suggested</option></select></label>
   <label><input id="phone" type="checkbox"> Phone</label>
   <button id="reset">Restart example</button>
@@ -79,6 +83,9 @@
     <details><summary>Keyboard and phone</summary><p id="keyboard"></p><p id="narrow"></p></details>
     <div class="node">
       <h2>Workflow node</h2>
+      <label>Format <select id="format"><option value="page">Page</option><option value="presentation-deck">Slide deck</option></select></label>
+      <p id="formatHint">Format changes the workflow instructions. The slide sample uses a separate demo.</p>
+      <button id="slides" aria-pressed="false">Preview slide sample</button>
       <textarea readonly rows="4" aria-label="Workflow YAML"></textarea>
       <div class="row"><button id="copy">Copy YAML</button><span role="status"></span></div>
     </div>
@@ -91,28 +98,59 @@ const get = id => document.getElementById(id);
 const frame = document.querySelector('iframe');
 const yaml = document.querySelector('textarea');
 const statusLabel = document.querySelector('[role=status]');
-const recipe = get('recipe'), styles = get('style');
+const template = get('template'), recipe = get('recipe'), styles = get('style'), format = get('format');
+const deck = 'presentation-deck', slides = get('slides');
+const examples = new Map(catalog.Examples.map(item => [item.Name, item]));
 get('version').textContent = `Catalog v${catalog.Version}`;
-for (const {Name} of catalog.Examples) recipe.add(new Option(Name, Name));
+for (const {Name, Recipe} of catalog.Examples) {
+  if (!Recipe.Template && Name !== deck) template.add(new Option(Name, Name));
+}
 for (const name of Object.keys(catalog.Styles)) styles.add(new Option(name, name));
+function chooseTemplate() {
+  recipe.replaceChildren(new Option('Main example', template.value));
+  for (const {Name, Recipe} of catalog.Examples) {
+    if (Recipe.Template === template.value) recipe.add(new Option(Name, Name));
+  }
+  get('preview').hidden = recipe.length === 1;
+  showSample(false);
+}
+function updateNode() {
+  const {Name, Recipe} = examples.get(recipe.value);
+  const lines = [`- id: ${Name}`, '  type: artifact', `  template: ${template.value}`];
+  if (format.value === deck) lines.push(`  format: ${deck}`);
+  lines.push(`  style: ${styles.value || Recipe.Style}`);
+  if (Recipe.Template) lines.push(`  prompt: ${JSON.stringify(Recipe.Use)}`);
+  yaml.value = lines.join('\n');
+  yaml.rows = lines.length + (Recipe.Template ? 4 : 0);
+  statusLabel.textContent = '';
+}
+function showSample(active) {
+  slides.setAttribute('aria-pressed', String(active));
+  slides.textContent = active ? 'Back to example' : 'Preview slide sample';
+  render();
+}
 function render() {
-  const {Name, HTML, Recipe} = catalog.Examples[recipe.selectedIndex];
+  const sample = slides.getAttribute('aria-pressed') === 'true';
+  const {Name, HTML, Recipe} = examples.get(sample ? deck : recipe.value);
   const style = styles.value || Recipe.Style;
   const {CSS, Direction} = catalog.Styles[style];
-  get('number').textContent = `Example ${recipe.selectedIndex + 1} of ${catalog.Examples.length}`;
+  get('number').textContent = sample ? 'Slide sample' : `Template ${template.selectedIndex + 1} of ${template.length}`;
   get('styleName').textContent = `Art direction: ${style}`;
   get('direction').textContent = Direction;
   for (const key of ['Use', 'Try', 'Expect', 'Keyboard', 'Narrow']) get(key.toLowerCase()).textContent = Recipe[key];
-  yaml.value = `- id: ${Name}\n  type: artifact\n  template: ${Name}\n  style: ${style}`;
-  statusLabel.textContent = '';
+  updateNode();
   frame.srcdoc = HTML.replace('/*style-pack*/', () => CSS) + `<span hidden id="gallery-${Name}-${style}"></span>`;
 }
-recipe.onchange = styles.onchange = get('reset').onclick = render;
+template.onchange = chooseTemplate;
+recipe.onchange = () => showSample(false);
+slides.onclick = () => showSample(slides.getAttribute('aria-pressed') !== 'true');
+format.onchange = updateNode;
+styles.onchange = get('reset').onclick = render;
 get('phone').onchange = event => frame.classList.toggle('phone', event.target.checked);
 get('copy').onclick = async () => {
   try { await navigator.clipboard.writeText(yaml.value); statusLabel.textContent = 'Copied'; }
   catch { yaml.select(); statusLabel.textContent = 'Copy the selected text.'; }
 };
-render();
+chooseTemplate();
 </script>
 </html>

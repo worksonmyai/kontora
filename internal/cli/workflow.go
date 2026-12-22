@@ -370,6 +370,9 @@ func ArtifactNodeSettings(node app.GraphNodeView) string {
 		fmt.Fprintf(&s, " style %s", node.Style)
 	}
 	fmt.Fprintf(&s, " runtime %s", node.Runtime)
+	if node.Format != "" {
+		fmt.Fprintf(&s, " format %s", node.Format)
+	}
 	return s.String()
 }
 

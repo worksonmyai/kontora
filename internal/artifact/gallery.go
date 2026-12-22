@@ -29,7 +29,7 @@ func Gallery() ([]byte, error) {
 		}
 		catalog.Styles[name] = style{css, StyleDirection(name)}
 	}
-	for _, name := range Templates {
+	for _, name := range ExampleNames() {
 		source, err := Example(name)
 		if err != nil {
 			return nil, err

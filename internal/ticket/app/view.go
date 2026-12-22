@@ -151,6 +151,7 @@ type GraphNodeView struct {
 	Title        string              `json:"title,omitempty"`
 	Style        string              `json:"style,omitempty"`
 	Runtime      string              `json:"runtime,omitempty"`
+	Format       string              `json:"format,omitempty"`
 	Agent        string              `json:"agent,omitempty"`
 	Verdicts     []string            `json:"verdicts,omitempty"`
 	Command      string              `json:"command,omitempty"`
@@ -278,6 +279,7 @@ func BuildGraphDefinitionWithCatalog(graph *config.WorkflowGraph, catalog config
 		if n.Type == "artifact" {
 			// As with stage prompts, keep the authoring brief out of board data.
 			node.Title, node.Template = n.ArtifactTitle(), n.Template
+			node.Format = n.ArtifactFormat()
 			node.Style, node.Runtime = n.Style, cmp.Or(n.Runtime, "auto")
 		}
 		if n.Type == "action" || (n.Type == "wait" && ticket.IsPluginWaitKind(n.Mode)) {

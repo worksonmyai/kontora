@@ -178,7 +178,7 @@ function recordedVisits(execution, runs, liveExecutable, startedAt, runCost, now
 
 function configRows(node, ports, wait) {
   const config = [
-    [node.type === 'artifact' ? 'template' : 'stage', node.template], ['style', node.style], ['runtime', node.runtime],
+    [node.type === 'artifact' ? 'template' : 'stage', node.template], ['style', node.style], ['runtime', node.runtime], ['format', node.format],
     ['agent', node.agent], ['verdicts', node.verdicts?.join(', ')],
     ['command', node.command], ['timeout', node.timeout], ['when', node.when && conditionLabel(node)],
     ['max', node.type === 'loop' ? node.max : null], ['mode', node.mode], ['poll', node.poll], ['environment', node.environment],

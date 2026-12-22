@@ -708,7 +708,12 @@ async function newTicketPickerScene(page) {
 // The browser suite rotates styles in the gallery. Open the bundled examples
 // directly here so the gallery sidebar doesn't reduce the tested viewport.
 const artifactScenes = {
-  async 'feature-review'(page) {
+  async 'feature-overview'(page) {
+    await page.locator('#run').press('Enter');
+    await page.locator('#disconnect').press('Space');
+    await expect(page.locator('#outcome')).toContainText('Last known');
+  },
+  async 'change-review'(page) {
     await page.locator('#sailboat').press('Enter');
     const crop = page.locator('#preview');
     await expect(crop).toHaveAccessibleName(/Sailboat in frame/);

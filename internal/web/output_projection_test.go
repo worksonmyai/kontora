@@ -71,7 +71,7 @@ pipelines:
     version: 2
     entry: replay-job
     nodes:
-      - {id: replay-job, type: artifact, template: recovery-replay, style: blueprint, prompt: private-brief}
+      - {id: replay-job, type: artifact, template: recovery-replay, format: presentation-deck, style: blueprint, prompt: private-brief}
       - {id: done, type: end, status: done}
     edges:
       - {from: {node: replay-job, port: complete}, to: done}
@@ -93,6 +93,7 @@ pipelines:
 	require.Equal(t, "writer", node.Agent)
 	require.Equal(t, "Replay Job", node.Title)
 	require.Equal(t, "recovery-replay", node.Template)
+	require.Equal(t, "presentation-deck", node.Format)
 	require.Equal(t, "auto", node.Runtime)
 	require.Equal(t, "blueprint", node.Style)
 	data, err := json.Marshal(info)

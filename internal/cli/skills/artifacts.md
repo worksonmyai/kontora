@@ -24,7 +24,8 @@ In a version 2 graph, only `id` and `type` are required. No stage is needed. For
 ```yaml
 - id: walkthrough
   type: artifact
-  template: feature-review
+  template: feature-overview
+  format: presentation-deck
   style: native
   runtime: auto
 ```
@@ -41,13 +42,15 @@ Compose the state where the answer changes first. Keep reference points fixed. P
 
 ```sh
 kontora artifact list
-kontora artifact list feature-review
+kontora artifact list feature-overview
 kontora artifact list native
 kontora artifact list library
-kontora artifact init feature-review
+kontora artifact init feature-overview
 ```
 
-Use the specified template's interaction. You can change the layout or write your own source. Without a template, choose a recipe or design a custom interaction. Use `list STYLE` for art direction and `list library` for working HTML, motion and TSX examples.
+Treat the template as a starting point. For `feature-overview`, let the reader try a real task and label simulations. For `change-review`, compare behavior and connect each finding to its evidence. Combine techniques if they clarify the same task. A demo can expose a system boundary when a connection drops. Without a template, choose the interaction yourself.
+
+Use `format: presentation-deck` with any template to present the interaction in slides. Keep the reader's choices across slides and support keyboard navigation. The default format is `page`. Both produce one HTML file. Use `list presentation-deck` for the slide example, `list STYLE` for art direction and `list library` for HTML, motion and TSX examples.
 
 `init` optionally creates `source.html` without replacing existing work. For local practice outside a run, pass `--dir` with a private absolute directory outside the checkout. `kontora artifact gallery --dir /absolute/private/directory` builds `gallery.html` from bundled examples.
 

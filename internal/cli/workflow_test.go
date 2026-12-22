@@ -111,7 +111,7 @@ func TestWorkflowViewUsesActualTransitions(t *testing.T) {
 }
 
 func TestWorkflowArtifactProjection(t *testing.T) {
-	graph := &config.WorkflowGraph{Nodes: []config.WorkflowNode{{ID: "story", Type: "artifact", Title: "New title", Template: "feature-review", Style: "blueprint"}}}
+	graph := &config.WorkflowGraph{Nodes: []config.WorkflowNode{{ID: "story", Type: "artifact", Title: "New title", Template: "feature-overview", Style: "blueprint", Format: "presentation-deck"}}}
 	opts := PluginAppOptions{Agent: "operator"}
 	require.NoError(t, opts.bindGraph(graph, nil))
 	require.Equal(t, "operator", graph.Nodes[0].Agent)
@@ -120,7 +120,7 @@ func TestWorkflowArtifactProjection(t *testing.T) {
 	PrintWorkflow(&out, "example", "story", app.BuildGraphDefinition(graph), &app.GraphExecutionView{
 		WorkResult: &ticket.GraphResult{NodeID: "review", InvocationID: "work", VisitID: "exec.1", Outcome: "complete", Verdict: "changes_requested"},
 	})
-	require.Contains(t, out.String(), `story (artifact) "New title" template feature-review style blueprint runtime auto`)
+	require.Contains(t, out.String(), `story (artifact) "New title" template feature-overview style blueprint runtime auto format presentation-deck`)
 	require.Contains(t, out.String(), "review · visit exec.1 · invocation work · complete · verdict changes_requested")
 	digest := strings.Repeat("a", 64)
 	h := ticket.HistoryEntry{Stage: "story", WorkflowExecutionID: "exec", NodeVisitID: "exec.2", InvocationID: "page", RunOutcome: ticket.RunOutcomeComplete,

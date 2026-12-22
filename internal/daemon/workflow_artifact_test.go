@@ -67,6 +67,7 @@ func TestWorkflowArtifactFingerprintAndPreview(t *testing.T) {
 		func(n *config.WorkflowNode) { n.Title = "Other" },
 		func(n *config.WorkflowNode) { n.Prompt = "Other" },
 		func(n *config.WorkflowNode) { n.Runtime = "react" },
+		func(n *config.WorkflowNode) { n.Format = "presentation-deck" },
 		func(n *config.WorkflowNode) { n.Style = "blueprint" },
 		func(n *config.WorkflowNode) { n.Template = "plan-studio" },
 		func(n *config.WorkflowNode) { n.Agent = "agent2" },
@@ -198,7 +199,7 @@ func TestWorkflowArtifactExecution(t *testing.T) {
 						assert.Contains(t, args, artifact.StyleDirection("blueprint"))
 					} else {
 						assert.Contains(t, args, artifact.StyleDirection("native"))
-						assert.Contains(t, args, artifact.Recipes["feature-review"].Use)
+						assert.Contains(t, args, artifact.Recipes["change-review"].Use)
 						assert.Equal(t, "agent1", p.Env[config.AgentEnvVar])
 					}
 					report = artifactReport(title, page)

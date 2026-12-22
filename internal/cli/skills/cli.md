@@ -1744,11 +1744,11 @@ Proxy deployment. See
 
 ## kontora artifact
 
-Use `kontora artifact list [TEMPLATE|STYLE|library]` for the index, a template's interaction checks, art direction or library examples. Set
+Use `kontora artifact list [NAME|STYLE|library]` for the index, an example's interaction checks, art direction or library examples. Set
 `KONTORA_ARTIFACT_DIR` to a private absolute path outside the checkout or pass
 `--dir PATH`. An artifact node supplies the directory for its invocation.
 
-- `kontora artifact init TEMPLATE` creates `source.html`.
+- `kontora artifact init NAME` creates `source.html` from a template, specialized example or `presentation-deck`.
 - `kontora artifact build --title TITLE [--runtime auto|html|react] [--style STYLE] [SOURCE]` writes `page.html` and prints the document metadata.
 - `kontora artifact check [--runtime auto|html|react] [--style STYLE] [SOURCE]` compares a fresh build with the saved page. Use the same options and source. This does not run the page or check TypeScript types.
 - `kontora artifact gallery` writes `gallery.html` with the bundled examples.

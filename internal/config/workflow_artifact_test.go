@@ -38,13 +38,14 @@ func TestWorkflowArtifactResolution(t *testing.T) {
 	require.Equal(t, "Feature Tour", n.Title)
 	require.Equal(t, "auto", n.Runtime)
 	require.Equal(t, "native", n.Style)
+	require.Equal(t, "page", n.Format)
 	require.Contains(t, n.ArtifactPrompt(), artifact.StyleDirection("native"))
 	require.Contains(t, n.ArtifactPrompt(), "design your own")
 	require.Equal(t, "pi", n.Agent)
 	require.NoError(t, def.Graph.ValidateStart(n.ID))
 
 	const brief = "Compare {{ticket_fields.foo}} at 50% progress."
-	input := strings.Replace(artifactWorkflowConfig, "type: artifact", `type: artifact, title: Tour, template: feature-review, style: blueprint, runtime: react, agent: claude, timeout: 5m, prompt: '`+brief+`'`, 1)
+	input := strings.Replace(artifactWorkflowConfig, "type: artifact", `type: artifact, title: Tour, template: change-review, format: presentation-deck, style: blueprint, runtime: react, agent: claude, timeout: 5m, prompt: '`+brief+`'`, 1)
 	cfg, err = LoadReader(strings.NewReader(input))
 	require.NoError(t, err)
 	def = cfg.Pipelines["work"]
@@ -54,14 +55,15 @@ func TestWorkflowArtifactResolution(t *testing.T) {
 	for override, agent := range map[string]string{"": "claude", "pi": "pi"} {
 		resolved, err := def.Resolve(n.ID, override)
 		require.NoError(t, err)
-		require.Equal(t, ResolvedNode{ID: n.ID, Kind: "artifact", Agent: agent, Template: "feature-review"}, resolved)
+		require.Equal(t, ResolvedNode{ID: n.ID, Kind: "artifact", Agent: agent, Template: "change-review"}, resolved)
 	}
 	prompt := n.ArtifactPrompt()
 	require.NotContains(t, prompt, artifact.StyleDirection("native"))
 	require.NotContains(t, prompt, "design your own")
 	for _, part := range []string{
-		brief, "Tour", "feature-review", "blueprint", "react", "plan-studio", "newsprint",
-		artifact.StyleDirection("blueprint"), artifact.Recipes["feature-review"].Use,
+		brief, "Tour", "change-review", "blueprint", "react", "plan-studio", "newsprint",
+		artifact.StyleDirection("blueprint"), artifact.Recipes["change-review"].Use,
+		artifact.Recipes[artifact.Deck].Use, "Combine techniques", "feature-overview",
 		"compare three ideas", "Compare the opening", "desktop and phone", "kontora artifact list library",
 		"KONTORA_ARTIFACT_DIR", "do not write to the checkout", "kontora artifact init",
 		"kontora artifact build", "kontora artifact check", "--title", "--runtime", "--style",
@@ -77,8 +79,23 @@ func TestWorkflowArtifactResolution(t *testing.T) {
 }
 
 func TestWorkflowArtifactValidation(t *testing.T) {
+	for _, name := range append(artifact.ExampleNames(), "feature-review", "decision-simulator") {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := LoadReader(strings.NewReader(strings.Replace(artifactWorkflowConfig, "type: artifact", "type: artifact, template: "+name, 1)))
+			require.NoError(t, err)
+			n, _ := cfg.Pipelines["work"].Graph.Node("feature-tour")
+			require.Contains(t, n.ArtifactPrompt(), artifact.Recipes[artifact.RecipeName(name)].Use)
+			if name == artifact.Deck {
+				require.Equal(t, artifact.Deck, n.Format)
+			} else {
+				require.NotContains(t, n.ArtifactPrompt(), artifact.Recipes[artifact.Deck].Use)
+			}
+		})
+	}
 	for _, tc := range []struct{ field, want string }{
 		{"agent: missing", "unknown agent"}, {"runtime: tsx", "unknown artifact runtime"},
+		{"format: pdf", "unknown artifact format"}, {"format: null", "format must be"},
+		{"template: presentation-deck, format: page", "requires format"},
 		{"template: dashboard", "unknown artifact template"}, {"style: neon", "unknown artifact style"},
 		{"title: ' '", "title must be"}, {"prompt: null", "prompt must be"}, {"style: true", "style must be"},
 		{"timeout: 0s", "timeout must be positive"}, {"timeout: -1s", "timeout must be positive"},

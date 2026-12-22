@@ -148,8 +148,8 @@ Report complete with verdict approve only after verifying and inspecting the can
 		Nodes: []config.WorkflowNode{
 			{ID: "implement", Type: "agent", Stage: "pages-implement", Agent: agent},
 			{ID: "review", Type: "agent", Stage: "pages-review", Agent: agent, Verdicts: []string{"approve", "changes"}},
-			{ID: "walkthrough", Type: "artifact", Agent: agent, Template: "feature-review", Prompt: "Let me switch between the old and new behavior for the same input. Link each difference to the relevant code and tests. Distinguish unresolved findings from fixes."},
-			{ID: "recovery", Type: "artifact", Agent: agent, Template: "recovery-replay", Style: "blueprint", Prompt: "Follow one operation through the failure most relevant to this change. Let me move the failure across a boundary and compare outcomes on a shared scale. If timing is unknown, use ordered steps."},
+			{ID: "walkthrough", Type: "artifact", Agent: agent, Template: "change-review", Prompt: "Let me switch between the old and new behavior for the same input. Link each difference to the relevant code and tests. Distinguish unresolved findings from fixes."},
+			{ID: "recovery", Type: "artifact", Agent: agent, Template: "scenario-simulator", Style: "blueprint", Prompt: "Follow one operation through the failure most relevant to this change. Let me move the failure across a boundary and compare outcomes on a shared scale. If timing is unknown, use ordered steps."},
 			{ID: "approved", Type: "condition", When: &config.WorkflowCondition{Field: "verdict", Equals: "approve"}},
 			{ID: "repairs", Type: "loop", Max: 1},
 			{ID: "fix-review", Type: "agent", Stage: "pages-fix-review", Agent: agent, Handoff: config.WorkflowHandoffPrevious},

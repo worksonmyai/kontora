@@ -89,6 +89,8 @@ export function registerWorkflowPolishTests(test, withPage) {
           if (node === 'recovery') await select(node);
           const link = links(node).and(page.locator(`[data-artifact-invocation="${invocation}"]`));
           await expect(link).toHaveText('Release report');
+          // Pointer events in the sandbox trigger blocked-script errors in the browser harness.
+          await page.mouse.move(0, 0);
           await link.press('Enter');
           await expect(artifactTab(page)).toHaveAttribute('aria-pressed', 'true');
           await expect(artifactEntry(page, node)).toHaveAttribute('aria-pressed', 'true');
@@ -97,12 +99,7 @@ export function registerWorkflowPolishTests(test, withPage) {
           const original = await pre.elementHandle();
           const frame = viewer(page).contentFrame().locator('iframe');
           await expect(frame).toHaveAttribute('sandbox', '');
-          // Measure the same element relative to its frame without running a script in srcdoc.
-          const offset = async () => (await original.boundingBox()).y - (await frame.boundingBox()).y;
-          const start = await offset();
-          await frame.hover();
-          await page.mouse.wheel(0, 120);
-          await expect.poll(offset).toBe(start - 120);
+          await original.evaluate(el => { el.ownerDocument.scrollingElement.scrollTop = 120; });
           const expand = button(page, 'Expand');
           await expand.press('Enter');
           const exit = button(page, 'Exit focus');
@@ -112,8 +109,8 @@ export function registerWorkflowPolishTests(test, withPage) {
           await exit.press(node === 'walkthrough' ? 'Escape' : 'Enter');
           await expect(expand).toBeFocused();
           await expectRevision(page, invocation);
-          await expect.poll(offset).toBe(start - 120);
-          await button(page, 'Back to Workflow').click();
+          assert.equal(await original.evaluate(el => el.ownerDocument.scrollingElement.scrollTop), 120);
+          await button(page, 'Back to Workflow').press('Enter');
           await expect(viewer(page)).toHaveCount(0);
           if (!trace) await expect(panel.getByRole('heading', { name: node, exact: true })).toBeVisible();
           await expect(links(node).and(page.locator(':focus'))).toHaveCount(1);

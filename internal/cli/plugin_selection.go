@@ -59,6 +59,10 @@ func ExportPlugins(path, output string) (string, error) {
 				item.Requires = append(item.Requires, name)
 			}
 		}
+		for _, target := range cfg.Plugins[d.Name].CollectionReads {
+			name, _, _ := strings.Cut(target, "/")
+			item.Requires = append(item.Requires, name)
+		}
 		slices.Sort(item.Requires)
 		item.Requires = slices.Compact(item.Requires)
 		selection.Instances = append(selection.Instances, item)

@@ -27,6 +27,8 @@ func ValidPermission(permission string) bool {
 	switch kind {
 	case "tickets.fields.read", "tickets.fields.write":
 		return validTicketFieldKey(value)
+	case recordReadGrant, recordWriteGrant:
+		return ValidLocalID(value)
 	case "events.publish", "events.subscribe":
 		return ValidTopic(value)
 	case "provider.http", "provider.exec":

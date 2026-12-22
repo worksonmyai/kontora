@@ -142,6 +142,30 @@ For the [ticket note callback](plugin-development.md#api-2-permissions-and-resou
 
 Except for creation, the fixture requires `id`, `source: "primary"`, `revision` and `request_id` on writes. A note accepts exactly one nonblank `text` or `body` and an optional `parent`. The fixture rejects unknown note fields. It does not change a ticket or compare the revision with a live board. To model a conflict, replace `result` with `"error": {"code":"conflict","message":"revision changed"}`. Check how the callback handles it. To test permission denial, remove the grant and omit the expectation. The worker refuses the call before it reaches the scripted host.
 
+### Script a record call
+
+`k.records` calls use the same format. Include `records.read:issues` or `records.write:issues` in the fixture `grants`:
+
+```json
+[
+  {
+    "op": "records.get",
+    "request": {"collection": "issues", "id": "acme/app#7"},
+    "error": {"code": "not_found", "message": "record not found"}
+  },
+  {
+    "op": "records.put",
+    "request": {
+      "collection": "issues", "id": "acme/app#7", "request_id": "first", "create": true,
+      "data": {"title": "Login fails", "status": "open"}
+    },
+    "result": {"id": "acme/app#7", "revision": "r1"}
+  }
+]
+```
+
+The fixture checks the request, the shape of the result and the exact grants. It rejects `tickets` in a result, `link`, `unlink` and the `ticket` filter without `tickets.read`. It does not store records, sort them or check `data` against the collection's declaration. Use `conflict`, `uncertain` and `unavailable` errors to test those cases. The [tracker](examples/plugins/tracker/tests/publish.json) and [triage-reader](examples/plugins/triage-reader/tests/next.json) fixtures are complete examples.
+
 The table below describes the legacy call shapes.
 
 ## Ticket and automation hosts

@@ -397,7 +397,7 @@ kontora plugin uninstall "$DIGEST" --plugins-dir "$STORE" --config a.yaml --conf
 kontora plugin uninstall "$DIGEST" --plugins-dir "$STORE" --config a.yaml --config b.yaml --apply --exclusive --backup /backups/forge.tar
 ```
 
-Without `--apply`, each command previews the change. Disable saves a private backup beside the first config and removes only that API 2 entry. Protect the backup like the original config. Resolve ambiguous YAML anchors or merges before retrying. Uninstall refuses any remaining reference, including one in `b.yaml`. `--exclusive` confirms you supplied every config and stopped every consumer. Choose a new backup file outside the store. Kontora verifies and syncs the backup before removal. Neither command deletes plugin state, logs, receipts, schedules or delivery history.
+Without `--apply`, each command previews the change. Disable saves a private backup beside the first config and removes only that API 2 entry. Protect the backup like the original config. Resolve ambiguous YAML anchors or merges before retrying. Uninstall refuses any remaining reference, including one in `b.yaml`. `--exclusive` confirms you supplied every config and stopped every consumer. Choose a new backup file outside the store. Kontora verifies and syncs the backup before removal. Neither command deletes plugin state, [records](configuration.md#plugin-records), logs, receipts, schedules or delivery history.
 
 To restore the archive, run `kontora plugin install /backups/forge.tar --sha256 "$DIGEST" --plugins-dir "$STORE"`. Restore the saved config separately, preserving any later edits. Restart and check `plugin inspect`.
 
@@ -409,7 +409,7 @@ Run `kontora plugin export --config a.yaml --output selection.json`. Send the pr
 kontora plugin import selection.json --archives-dir /transfer/packages --plugins-dir /new/store --sha256 "$MANIFEST_SHA256"
 ```
 
-Use a fresh directory that no daemon watches. Import checks the selection and all required archives before installing. After an I/O failure, retry the same import. It reuses verified files. The manifest lists package digests, libraries, routed instance dependencies and provider binding names. Set up development sources and legacy scripts manually. Supply local settings, credentials, grants, providers, routes and webhooks before activation. Import does not edit config, run Lua or copy runtime data.
+Use a fresh directory that no daemon watches. Import checks the selection and all required archives before installing. After an I/O failure, retry the same import. It reuses verified files. The manifest lists package digests, libraries, provider binding names and the instances that each plugin sends events to or reads records from. Set up development sources and legacy scripts manually. Supply local settings, credentials, grants, providers, routes, webhooks, datasets and collection bindings before activation. Import does not edit config, run Lua or copy runtime data.
 
 ## Inspect plugin attempts
 

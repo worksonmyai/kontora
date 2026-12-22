@@ -37,15 +37,16 @@ func (c Contract) validate(v *fieldValidator) error {
 
 // Documentation and declaration order do not change the set of accepted objects.
 func (c Contract) Equal(other Contract) bool {
-	if c.Version != other.Version {
-		return false
-	}
-	a, err := json.Marshal(contractFields(c.Fields))
+	return c.Version == other.Version && sameFields(c.Fields, other.Fields)
+}
+
+func sameFields(a, b []Field) bool {
+	x, err := json.Marshal(contractFields(a))
 	if err != nil {
 		return false
 	}
-	b, err := json.Marshal(contractFields(other.Fields))
-	return err == nil && bytes.Equal(a, b)
+	y, err := json.Marshal(contractFields(b))
+	return err == nil && bytes.Equal(x, y)
 }
 
 func contractFields(fields []Field) []Field {

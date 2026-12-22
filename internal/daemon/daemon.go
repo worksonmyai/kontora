@@ -549,6 +549,7 @@ type Daemon struct {
 	pluginRuntime  atomic.Pointer[registry.Registry]
 	pluginViews    pluginViewCache
 	pluginJobs     pluginJobQueue
+	pluginRecords  pluginRecordStore
 	pluginOverride registry.Caller
 
 	// reloadMu serializes reloads from SIGHUP, the watcher, config saves, and

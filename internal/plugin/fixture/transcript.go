@@ -177,6 +177,9 @@ func (e entry) validateResourceRequest(def pluginwire.ResourceDefinition, versio
 	if err := lua.ValidateResourceRequest(e.Op, e.Request); err != nil {
 		return err
 	}
+	if def.Records() {
+		return def.ValidateRequest(e.Request)
+	}
 	if def.Mutation {
 		if _, err := pluginwire.DecodeResourceWrite(e.Op, e.Request); err != nil {
 			return err
@@ -225,6 +228,9 @@ func (e entry) validateTicketRead() ([]string, error) {
 // A sequence has no installed instance, but even offline a successful patch
 // must target one owner and have the exact grant for every changed field.
 func (e expectation) validateFieldGrants(grants []string) error {
+	if def, ok := pluginwire.LookupResource(e.op); ok && def.Records() {
+		return e.validateRecordGrants(def, grants)
+	}
 	for _, key := range e.readKeys {
 		if !slices.Contains(grants, "tickets.read") || !slices.Contains(grants, "tickets.fields.read:"+key) {
 			return fmt.Errorf("%s requires tickets.read and tickets.fields.read:%s", e.op, key)
@@ -232,6 +238,44 @@ func (e expectation) validateFieldGrants(grants []string) error {
 	}
 	if e.op == "tickets.patch_fields" && e.err == nil {
 		return e.validatePatchGrants(grants)
+	}
+	return nil
+}
+
+func (e expectation) validateRecordGrants(def pluginwire.ResourceDefinition, grants []string) error {
+	allowed := make(map[string]bool, len(grants))
+	for _, grant := range grants {
+		allowed[grant] = true
+	}
+	request, err := json.Marshal(e.request)
+	if err != nil {
+		return err
+	}
+	if err := def.ValidateReadOptions(request, allowed); err != nil {
+		return err
+	}
+	if e.err == nil && !def.Mutation && !allowed["tickets.read"] {
+		return e.validateNoRecordTickets(def)
+	}
+	return nil
+}
+
+func (e expectation) validateNoRecordTickets(def pluginwire.ResourceDefinition) error {
+	var err error
+	var page pluginwire.RecordPage
+	if def.Name == "records.query" {
+		err = jsonv2.Unmarshal(e.result.host, &page)
+	} else {
+		page.Records = make([]pluginwire.RecordInfo, 1)
+		err = jsonv2.Unmarshal(e.result.host, &page.Records[0])
+	}
+	if err != nil {
+		return err
+	}
+	for _, r := range page.Records {
+		if len(r.Tickets) != 0 {
+			return fmt.Errorf("%s returns ticket references only with tickets.read", def.Name)
+		}
 	}
 	return nil
 }

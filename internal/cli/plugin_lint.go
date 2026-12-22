@@ -227,8 +227,8 @@ func (c *pluginChanges) members(path, key string, old, next any) {
 		p := fmt.Sprintf("%s[%q]", path, name)
 		switch {
 		case !b[name]:
-			// Removing a provider or topic permission can invalidate operator bindings.
-			bound := strings.HasPrefix(name, "provider.") || strings.HasPrefix(name, "events.")
+			// Removing a provider, topic or record permission can invalidate operator bindings.
+			bound := strings.HasPrefix(name, "provider.") || strings.HasPrefix(name, "events.") || strings.HasPrefix(name, "records.")
 			c.report("removed", p, !feature && (key != "permissions" || bound))
 		case !a[name]:
 			c.report("added", p, feature || key == "permissions" || key == "ports")

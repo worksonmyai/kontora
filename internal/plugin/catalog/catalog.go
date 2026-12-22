@@ -44,6 +44,7 @@ type entry struct {
 	waits        map[string]config.PluginWaitMode
 	actions      map[string]config.PluginActionMode
 	tools        map[string]config.PluginTool
+	telegram     map[string]pluginwire.TelegramHandlerDescriptor
 	webViews     map[string]pluginwire.WebViewDescriptor
 	ticketFields pluginwire.TicketFieldCatalog
 }
@@ -213,6 +214,12 @@ func describeEntry(d pluginwire.Descriptor) (entry, error) {
 			p.tools[tool.ID] = config.PluginTool{ToolDescriptor: copyTool(tool), PackageIdentity: d.PackageIdentity}
 		}
 	}
+	if len(d.TelegramHandlers) > 0 {
+		p.telegram = make(map[string]pluginwire.TelegramHandlerDescriptor, len(d.TelegramHandlers))
+		for _, handler := range d.TelegramHandlers {
+			p.telegram[handler.ID] = handler
+		}
+	}
 	if len(d.WebViews) > 0 {
 		p.webViews = make(map[string]pluginwire.WebViewDescriptor, len(d.WebViews))
 		for _, view := range d.WebViews {
@@ -346,6 +353,18 @@ func (c catalog) Tool(name string) (*config.PluginTool, error) {
 		return &tool, nil
 	}
 	return nil, unknownType(name, key, "tool", slices.Sorted(maps.Keys(p.tools)))
+}
+
+func (c catalog) TelegramHandler(name string) (*pluginwire.TelegramHandlerDescriptor, error) {
+	key, id, _ := strings.Cut(name, "/")
+	p, ok := c[key]
+	if !ok {
+		return nil, fmt.Errorf("%q: plugin %q is not configured", name, key)
+	}
+	if handler, ok := p.telegram[id]; ok {
+		return &handler, nil
+	}
+	return nil, unknownType(name, key, "Telegram handler", slices.Sorted(maps.Keys(p.telegram)))
 }
 
 func (c catalog) TicketFields() pluginwire.TicketFieldCatalog {

@@ -1,0 +1,25 @@
+{
+  "version": 2,
+  "steps": [
+    {
+      "method": "telegram_render",
+      "id": "outcome",
+      "input": {
+        "ticket": { "id": "demo-1", "title": "Add search" },
+        "outcome": "Search works on every page.",
+        "can_complete": true
+      },
+      "result": { "heading": "Ready for review", "done": true }
+    },
+    {
+      "method": "telegram_click",
+      "id": "outcome",
+      "input": {
+        "ticket": { "id": "demo-1", "title": "Add search" },
+        "outcome": "Search works on every page.",
+        "user_id": "123456"
+      },
+      "result": { "complete": true }
+    }
+  ]
+}

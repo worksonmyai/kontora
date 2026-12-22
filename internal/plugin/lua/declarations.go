@@ -236,7 +236,7 @@ func (v *vm) describePackage(d *declaration, desc *pluginwire.Descriptor, names 
 			v.callbacks[callbackKey{group.kind, id}] = handler
 		}
 	}
-	return nil
+	return v.describeTelegramHandlers(d, desc, names)
 }
 
 func stringMap(d *declaration, key string) map[string]string {

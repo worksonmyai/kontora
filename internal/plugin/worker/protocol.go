@@ -107,11 +107,11 @@ func (m message) callbackResult(req request, entered, possibleEffect bool) (mess
 		if req.Method == "job" && m.Code == "" && (!entered || m.Reset || m.Error != "" || m.Resource != nil) {
 			return message{}, errors.New("unexpected worker job result")
 		}
-		if req.Method == "invoke" && req.Kind == "tool" && m.Code == "" && m.Resource == nil {
+		if req.Method == "invoke" && isolatedKind(req.Kind) && m.Code == "" && m.Resource == nil {
 			if !entered || m.Reset || m.Error != "" {
-				return message{}, errors.New("unexpected worker tool result")
+				return message{}, fmt.Errorf("unexpected worker %s result", req.Kind)
 			}
-			if err := checkToolResult(m.Data); err != nil {
+			if err := checkIsolatedResult(req.Kind, m.Data); err != nil {
 				return message{}, err
 			}
 		}

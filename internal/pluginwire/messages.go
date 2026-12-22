@@ -7,32 +7,33 @@ import (
 )
 
 type Descriptor struct {
-	PackageIdentity  string                   `json:"-"`
-	Name             string                   `json:"name"`
-	Version          string                   `json:"version"`
-	APIVersion       int                      `json:"api_version,omitempty"`
-	StateVersion     int                      `json:"state_version,omitempty"`
-	MinHostVersion   string                   `json:"min_host_version,omitempty"`
-	RequiredFeatures []string                 `json:"required_features,omitempty"`
-	Permissions      []string                 `json:"permissions,omitempty"`
-	Settings         []Field                  `json:"settings"`
-	TicketFields     []TicketField            `json:"ticket_fields,omitempty"`
-	Collections      []CollectionDescriptor   `json:"collections,omitempty"`
-	CollectionReads  map[string]Contract      `json:"collection_reads,omitempty"`
-	ChannelTypes     []ChannelTypeDescriptor  `json:"channel_types"`
-	WaitModes        []WaitModeDescriptor     `json:"wait_modes"`
-	Actions          []ActionDescriptor       `json:"actions"`
-	WebViews         []WebViewDescriptor      `json:"web_views,omitempty"`
-	Events           []string                 `json:"events,omitempty"`
-	Topics           map[string]Contract      `json:"topics,omitempty"`
-	Commands         []CommandDescriptor      `json:"commands,omitempty"`
-	Jobs             []JobDescriptor          `json:"jobs,omitempty"`
-	Tools            []ToolDescriptor         `json:"tools,omitempty"`
-	Views            []ViewDescriptor         `json:"views,omitempty"`
-	Hooks            []HookDescriptor         `json:"hooks,omitempty"`
-	Schedules        []ScheduleDescriptor     `json:"schedules,omitempty"`
-	Subscriptions    []SubscriptionDescriptor `json:"subscriptions,omitempty"`
-	Capabilities     []string                 `json:"capabilities"`
+	PackageIdentity  string                      `json:"-"`
+	Name             string                      `json:"name"`
+	Version          string                      `json:"version"`
+	APIVersion       int                         `json:"api_version,omitempty"`
+	StateVersion     int                         `json:"state_version,omitempty"`
+	MinHostVersion   string                      `json:"min_host_version,omitempty"`
+	RequiredFeatures []string                    `json:"required_features,omitempty"`
+	Permissions      []string                    `json:"permissions,omitempty"`
+	Settings         []Field                     `json:"settings"`
+	TicketFields     []TicketField               `json:"ticket_fields,omitempty"`
+	Collections      []CollectionDescriptor      `json:"collections,omitempty"`
+	CollectionReads  map[string]Contract         `json:"collection_reads,omitempty"`
+	ChannelTypes     []ChannelTypeDescriptor     `json:"channel_types"`
+	WaitModes        []WaitModeDescriptor        `json:"wait_modes"`
+	Actions          []ActionDescriptor          `json:"actions"`
+	WebViews         []WebViewDescriptor         `json:"web_views,omitempty"`
+	Events           []string                    `json:"events,omitempty"`
+	Topics           map[string]Contract         `json:"topics,omitempty"`
+	Commands         []CommandDescriptor         `json:"commands,omitempty"`
+	Jobs             []JobDescriptor             `json:"jobs,omitempty"`
+	Tools            []ToolDescriptor            `json:"tools,omitempty"`
+	TelegramHandlers []TelegramHandlerDescriptor `json:"telegram_handlers,omitempty"`
+	Views            []ViewDescriptor            `json:"views,omitempty"`
+	Hooks            []HookDescriptor            `json:"hooks,omitempty"`
+	Schedules        []ScheduleDescriptor        `json:"schedules,omitempty"`
+	Subscriptions    []SubscriptionDescriptor    `json:"subscriptions,omitempty"`
+	Capabilities     []string                    `json:"capabilities"`
 }
 
 func (d Descriptor) ValidateStateVersion() error {

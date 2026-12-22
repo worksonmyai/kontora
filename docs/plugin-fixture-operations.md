@@ -32,6 +32,7 @@ Set `version` to `2` and supply `steps` (1 to 256). Optional fields are `plugin_
 | `command` | Set `id` to the local command ID. Put `request_id`, `args` and, for ticket commands, `ticket_id` and `revision` inside `input`. Set `input.confirmed` if required. See the [command and panel fixture](plugin-development.md#test-the-command-and-panel-together). |
 | `view` | Give the view `id` and `input.tickets` snapshot. Use one primary ticket for a panel or tab. Supply only evidence permitted by the grants. |
 | `job` | Set `id` to the local job name. Supply `input.args`, a positive `input.attempt` and an optional `input.checkpoint` object. See [job fixtures](#test-a-page-and-a-job). |
+| `telegram_render`, `telegram_click` | Set `id` to the local handler name. Supply the [callback input](plugin-development.md#handle-a-telegram-review). Check `result.heading` and `result.done`, or `result.complete`. A declined render returns `{"declined": true, "done": false}`. No host calls are allowed. |
 | `tool` | Set `id` to the local tool name. Supply `input.snapshot` and `input.args` as objects. Check `result.text`. No host calls are allowed. See [Forge CI](examples/plugins/forge-ci/tests/explain.json). |
 | `hook`, `schedule` | Set `id` to a declared callback. Supply hook context in `input`. The schedule uses the fixture clock. |
 | `subscription` | Set the step `id` to the local subscription ID. Put the event fields directly in `input`, including `input.id` for the event ID. Lua receives `input.event`. |

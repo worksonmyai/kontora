@@ -172,6 +172,27 @@ func (r *pluginTestRunner) tool(ctx context.Context, step fixture.Step) error {
 	return r.seq.CheckStep(ctx, step, result, err)
 }
 
+func (r *pluginTestRunner) telegram(ctx context.Context, step fixture.Step) error {
+	id, _, err := selectFixtureType(r.plugin.Name, step.ID, "id", r.plugin.Descriptor.TelegramHandlers, func(d pluginwire.TelegramHandlerDescriptor) string { return d.ID })
+	if err != nil {
+		return err
+	}
+	if step.Method == pluginwire.TelegramClick {
+		var input pluginwire.TelegramClickInput
+		if err := decodeFixtureObject(r.seq.Input, "input", &input); err != nil {
+			return err
+		}
+		result, err := r.registry.ClickTelegramReview(ctx, id, r.plugin.Generation, input)
+		return r.seq.CheckStep(ctx, step, result, err)
+	}
+	var input pluginwire.TelegramRenderInput
+	if err := decodeFixtureObject(r.seq.Input, "input", &input); err != nil {
+		return err
+	}
+	result, err := r.registry.RenderTelegramReview(ctx, id, r.plugin.Generation, input)
+	return r.seq.CheckStep(ctx, step, result, err)
+}
+
 type fixtureViewInput struct {
 	Tickets []pluginwire.ViewTicket `json:"tickets"`
 	Page    *pluginwire.ViewPage    `json:"page,omitempty"`

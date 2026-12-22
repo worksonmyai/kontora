@@ -584,7 +584,7 @@ Apply the changes and continue the work.`;
       }
       const { keys, value } = settingsNodeFor(path, cfg);
       if (keys[0] === 'notifications' && keys[1] === 'channels') {
-        settingsApplyNotifChannel(yaml, doc, keys[2], value, baseline.notifications.channels[keys[2]]);
+        settingsApplyNotifChannel(yaml, doc, keys[2], value, baseline.notifications.channels[keys[2]], cfg.notifications.channels[keys[2]]?.review);
         continue;
       }
       if (keys[0] === 'agents') {
@@ -636,7 +636,7 @@ Apply the changes and continue the work.`;
     }
   }
 
-  function settingsApplyNotifChannel(yaml, doc, name, value, baseline) {
+  function settingsApplyNotifChannel(yaml, doc, name, value, baseline, keepReview) {
     const at = `notifications.channels ${JSON.stringify(name)}`;
     if (doc.get('notifications') == null) {
       settingsWriteValue(yaml, doc, doc, ['notifications'], {}, settingsCopyYAMLComments);
@@ -684,6 +684,13 @@ Apply the changes and continue the work.`;
       } else {
         channel.set(key, doc.createNode(next));
       }
+    }
+    // Approval by Telegram users must not follow the channel to another type
+    // or to a new channel with the same name.
+    if (before.type !== value.type || !keepReview) {
+      const review = literals.get('review');
+      if (review) channel.items.splice(channel.items.indexOf(review), 1);
+      if (inherited.has('review')) channel.set('review', doc.createNode(null));
     }
   }
 

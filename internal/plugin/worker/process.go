@@ -142,8 +142,8 @@ func (p *Plugin) serve(ctx context.Context, req request, m message, in io.Writer
 	if kind == "invoke" {
 		kind = req.Kind
 	}
-	// A tool has no host operations. Reject the frame before dispatch, including logs.
-	if kind == "tool" || kind == "job" && (req.Method != "job" || !p.allowed["jobs.run"] || m.Op != "provider.http") {
+	// Tools and Telegram handlers have no host operations. Reject the frame before dispatch, including logs.
+	if isolatedKind(kind) || kind == "job" && (req.Method != "job" || !p.allowed["jobs.run"] || m.Op != "provider.http") {
 		return errDenied
 	}
 	allowed := p.allowed

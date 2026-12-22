@@ -1,0 +1,25 @@
+{
+  "version": 2,
+  "steps": [
+    {
+      "method": "telegram_render",
+      "id": "outcome",
+      "input": {
+        "ticket": { "id": "demo-2", "title": "Add search" },
+        "outcome": "The index is built.\nBlocked: choose a retention period.",
+        "can_complete": true
+      },
+      "result": { "heading": "Blocked: open Kontora to reply", "done": false }
+    },
+    {
+      "method": "telegram_click",
+      "id": "outcome",
+      "input": {
+        "ticket": { "id": "demo-2", "title": "Add search" },
+        "outcome": "Blocked: choose a retention period.",
+        "user_id": "123456"
+      },
+      "result": { "complete": false }
+    }
+  ]
+}

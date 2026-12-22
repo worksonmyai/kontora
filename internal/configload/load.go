@@ -448,6 +448,9 @@ func (remoteCatalog) WaitModes() []config.PluginWaitModeInfo                { re
 func (remoteCatalog) ActionMode(string) (*config.PluginActionMode, error)   { return nil, nil }
 func (remoteCatalog) ActionModes() []config.PluginActionModeInfo            { return nil }
 func (remoteCatalog) Tool(string) (*config.PluginTool, error)               { return nil, nil }
+func (remoteCatalog) TelegramHandler(string) (*pluginwire.TelegramHandlerDescriptor, error) {
+	return nil, nil
+}
 func (c remoteCatalog) TicketFields() pluginwire.TicketFieldCatalog {
 	if c.fields == nil {
 		return nil

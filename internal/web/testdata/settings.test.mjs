@@ -1053,6 +1053,69 @@ test('changing a plugin credential source keeps the with mapping', async () => {
   assert.match(raw, /channel: 'C001' # keep channel ID/);
 });
 
+for (const inherited of [false, true]) {
+  test(`credential edits keep the Telegram review block and a type change drops it (merged: ${inherited})`, async () => {
+    const review = `review: # who can approve
+        allowed_user_ids: ['123456'] # keep quoted
+        handler: reviews/outcome`;
+    const text = inherited ? `notifications:
+  channels:
+    team:
+      <<:
+        type: telegram
+        secret_env: BOT_TOKEN
+        chat_id: '5'
+        ${review.replaceAll('\n', '\n  ')}
+` : `notifications:
+  channels:
+    team:
+      type: telegram
+      secret_env: BOT_TOKEN
+      chat_id: '5'
+      ${review}
+`;
+    const team = source => yaml.parse(source, { merge: true }).notifications.channels.team;
+    const want = { allowed_user_ids: ['123456'], handler: 'reviews/outcome' };
+    const state = await settingsState(text);
+    state.settingsNotifSetSecretMode('team', 'file');
+    state.settingsNotifChannel('team').secret_file = '/run/bot-token';
+    const credential = await state._settingsWrite();
+    assert.equal(team(credential).secret_file, '/run/bot-token');
+    assert.deepEqual(team(credential).review, want);
+    assert.match(credential, /review:\s+# who can approve\s+allowed_user_ids: \[ ?'123456' ?\] # keep quoted/);
+
+    state.settingsNotifChannel('team').type = 'mattermost';
+    assert.equal(team(await state._settingsWrite()).review ?? null, null);
+    state.settingsNotifChannel('team').type = 'telegram';
+    assert.deepEqual(team(await state._settingsWrite()).review, want);
+  });
+
+  test(`a Telegram channel added again under the same name does not keep the approvers (inherited: ${inherited})`, async () => {
+    const fields = `type: telegram
+      secret_env: BOT_TOKEN
+      chat_id: '5'
+      review: { allowed_user_ids: ['123456'] }`;
+    const text = `notifications:
+  channels:
+    team:
+      ${inherited ? '<<:\n        ' + fields.replaceAll('\n', '\n  ') : fields}
+`;
+    for (const chat of ['5', '6']) {
+      const state = await settingsState(text);
+      state.settingsNotifRemoveChannel('team');
+      state.settingsNewChannelName = 'team';
+      state.settingsNotifAddChannel();
+      Object.assign(state.settingsNotifChannel('team'), { secret_env: 'BOT_TOKEN', chat_id: chat });
+      assert.deepEqual([...state.settingsChangedPaths()], ['notifications.channels.team']);
+      const hunk = state.settingsDiffHunks().find(({ path }) => path === 'notifications.channels.team');
+      assert.ok(hunk.lines.some(({ kind, text }) => kind === 'del' && text.startsWith('review:')));
+      const saved = yaml.parse(await state._settingsWrite(), { merge: true }).notifications.channels.team;
+      assert.equal(saved.review ?? null, null);
+      assert.equal(saved.chat_id, chat);
+    }
+  });
+}
+
 test('plugin type lookup and credential edits preserve exact catalog names', async () => {
   const type = 'slack/message ';
   const raw = pluginChannelYAML.replace('type: slack/message', `type: '${type}'`);

@@ -188,6 +188,7 @@ func newPluginSchema() pluginSchema {
 	for _, v := range []any{pluginwire.ProbeInput{}, pluginwire.ActionInput{}, pluginwire.ActionResult{}, pluginwire.Channel{},
 		pluginwire.Event{}, event.Event{}, pluginwire.EmitRequest{}, pluginwire.EventAcceptance{},
 		pluginwire.ToolInput{}, pluginwire.ToolResult{}, pluginwire.JobInput{}, pluginwire.JobStep{},
+		pluginwire.TelegramRenderInput{}, pluginwire.TelegramRenderResult{}, pluginwire.TelegramClickInput{}, pluginwire.TelegramClickResult{},
 		pluginwire.DoctorRow{}, pluginwire.ViewModel{}, pluginwire.ResourceError{}, lua.ExecResult{}} {
 		defs.wire(reflect.TypeOf(v))
 	}
@@ -221,6 +222,7 @@ func (defs pluginDefs) declarations() {
 	p["commands"].Description = "Supply run or name a job. A run callback returns declared result fields or k.refuse(id) before any possible effect."
 	p["jobs"].Description = "Request jobs and jobs.run. Steps may repeat. Only read-only GET and HEAD requests to named providers are allowed."
 	p["tools"].Description = "Request plugin_tools. A tool gets only the frozen snapshot and arguments. Host calls are forbidden. Return up to 8 KiB of plain text."
+	p["telegram_handlers"].Description = "Request telegram_handlers. Name a handler in notifications.channels.KEY.review.handler. Host calls are forbidden. Go inserts the Final Outcome and completes the review."
 	p["views"].Description = "Render components from a ticket snapshot and granted state. No live requests or writes."
 	p["hooks"].Description = "Make a synchronous decision. Return true or nil to allow, false to refuse."
 	p["topics"].Description = "Map topic names to versioned public data contracts. Request plugin_events and events.publish:TOPIC or events.subscribe:TOPIC."
@@ -275,6 +277,7 @@ func (defs pluginDefs) declarations() {
 	defs.viewDeclarations()
 	root.AllOf = []*pluginType{
 		requireSchemaFeature(schemaProperty("tools", &pluginType{MinItems: new(1)}), "plugin_tools"),
+		requireSchemaFeature(schemaProperty("telegram_handlers", &pluginType{MinItems: new(1)}), "telegram_handlers"),
 		requireSchemaFeature(schemaProperty("ticket_fields", &pluginType{MinItems: new(1)}), "ticket_fields"),
 		requireSchemaFeature(schemaProperty("collections", &pluginType{MinItems: new(1)}), "collections"),
 		requireSchemaFeature(schemaProperty("collection_reads", &pluginType{Type: "object"}), "collections"),
@@ -287,6 +290,7 @@ func (defs pluginDefs) declarations() {
 	defs["HookDescriptor"].Properties["event"].Enum = []string{"worktree_created", "stage_start", "stage_end"}
 	defs["HookDescriptor"].Properties["on_failure"].Enum = []string{"warn", "pause"}
 	defs.toolDeclarations()
+	defs.telegramDeclarations()
 	defs.ticketFieldDeclarations()
 	defs.collectionDeclarations()
 	defs.eventDeclarations()
@@ -361,6 +365,14 @@ func (defs pluginDefs) toolDeclarations() {
 	defs["ToolResult"].Description = "Expected result in a tool fixture. The Lua callback returns the text string."
 }
 
+func (defs pluginDefs) telegramDeclarations() {
+	id := defs["TelegramHandlerDescriptor"].Properties["id"]
+	id.Pattern, id.MaxLength = pluginwire.LocalIDPattern, new(pluginwire.MaxLocalIDLength)
+	defs["TelegramRenderInput"].Properties["can_complete"].Description = "False if the review cannot be completed from Telegram. Go then omits Done, whatever the layout requests."
+	defs["TelegramRenderResult"].Description = "Expected result in a telegram_render fixture. The Lua callback returns k.telegram.review{...}, or nil to decline."
+	defs["TelegramClickResult"].Description = "Expected result in a telegram_click fixture. The Lua callback returns k.telegram.complete_review(), or nil to decline."
+}
+
 func (defs pluginDefs) eventDeclarations() {
 	sub := defs["SubscriptionDescriptor"]
 	lifecycle := []string{
@@ -413,6 +425,8 @@ func (defs pluginDefs) callbacks() {
 	callback("Job", "step", "fun(input: Kontora.JobInput): Kontora.JobStep", "name")
 	defs.jobDeclarations()
 	callback("Tool", "run", "fun(input: Kontora.ToolInput): string", "id", "label", "description", "snapshot")
+	callback("TelegramHandler", "render", "fun(input: Kontora.TelegramRenderInput): userdata?", "id")
+	callback("TelegramHandler", "on_click", "fun(input: Kontora.TelegramClickInput): userdata?", "id", "render")
 	callback("View", "render", "fun(input: Kontora.ViewInput): Kontora.ViewModel", "id", "label", "kind")
 	callback("Hook", "run", "fun(input: Kontora.HookInput): boolean?", "id", "event")
 	callback("Schedule", "run", "fun(input: Kontora.ScheduleInput)", "id", "schedule")

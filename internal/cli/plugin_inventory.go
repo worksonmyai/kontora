@@ -155,6 +155,9 @@ func pluginConsumers(cfg *config.Config, name string) []string {
 	}
 	for key, ch := range cfg.Notifications.Channels {
 		add(ch.Type, "notifications.channels."+key)
+		if ch.Review != nil {
+			add(ch.Review.Handler, "notifications.channels."+key+".review.handler")
+		}
 	}
 	for key, s := range cfg.Stages {
 		for alias, target := range s.PluginTools {

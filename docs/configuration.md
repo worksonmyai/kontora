@@ -3447,6 +3447,7 @@ Older writers can delete `notify: []`; older config loaders reject `default_stat
 | `secret_file` | all | File holding the credential, read and trimmed. At most one of `secret_env` and `secret_file`. |
 | `with` | plugin | Settings declared by the channel type. Omit only if the channel type has no required settings. Plugin channels accept only `type`, `secret_env`, `secret_file`, and `with`. |
 | `chat_id` | telegram | Chat the bot posts to. Required. |
+| `review` | telegram | Send the Final Outcome with a **Done** button. See [Review from Telegram](#review-from-telegram). |
 | `channel` | mattermost | Overrides the channel the incoming webhook was created against. |
 | `url` | webhook | Endpoint the event is posted to. Required, `http` or `https`. |
 | `method` | webhook | HTTP method, default `POST`. One of `POST`, `PUT`, `PATCH`; case does not matter. |
@@ -3481,6 +3482,58 @@ and never a `url`.
 
 A channel whose credential will not resolve is dropped at startup with a warning
 and the rest keep working.
+
+### Review from Telegram
+
+Add `review` to a Telegram channel to read the Final Outcome and mark the ticket
+done from its `human_review` message:
+
+```yaml
+notifications:
+  channels:
+    personal:
+      type: telegram
+      secret_env: KONTORA_TELEGRAM_TOKEN
+      chat_id: "123456"
+      review:
+        allowed_user_ids: ["123456"]
+```
+
+| Field | Required | Description |
+|-------|----------|-------------|
+| `allowed_user_ids` | yes | Numeric IDs of the Telegram users who can press **Done**. Usernames are not accepted. |
+| `handler` | no | `<plugin-key>/<handler>` from an API 2 package. The handler can set a heading and withhold **Done**. See [Handle a Telegram review](plugin-development.md#handle-a-telegram-review). |
+
+`chat_id` must be numeric on this channel. Everyone in the chat can read the
+Final Outcome, but only the listed users can approve it.
+
+**Use a bot that nothing else reads.** The daemon receives button taps with
+`getUpdates`, and Telegram allows one reader per bot. If the bot has a webhook or
+another program reads its updates, messages still arrive but **Done** does not
+work. The daemon logs the conflict, keeps retrying, and never removes the webhook.
+Several channels of one daemon can share a bot. Taps do not need the web listener
+or a public address.
+
+Kontora waits for the Final Outcome, for at most 2 minutes and 10 seconds. Other
+channels get their message at once. Other statuses on this channel use the normal
+message. The review message depends on the outcome:
+
+| Final Outcome | Message |
+|---------------|---------|
+| Available | The outcome with **Done**. |
+| Missing, or the summary failed | The ticket and `Final Outcome unavailable`. No button. |
+| Longer than one Telegram message | The start of the outcome and a truncation notice. No button. |
+| Available, but the ticket cannot be completed | The outcome. No button. |
+
+If the ticket leaves review or the channel changes during the wait, Kontora sends
+nothing.
+
+**Done** applies to the outcome shown in the message. Kontora refuses the tap if
+the ticket file changed, if the ticket left review and came back, or if the
+channel changed. The button expires after 24 hours and when the daemon restarts.
+Use the web board after that. While an open review session or a pending workflow
+action holds the ticket, the tap changes nothing and the button stays. Try again
+when it ends.
 
 ### Which channels a notification goes to
 

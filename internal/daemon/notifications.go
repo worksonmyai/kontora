@@ -127,6 +127,7 @@ func (d *Daemon) observe(t *ticket.Ticket, origin notify.Origin) {
 // remembers the status for the next transition.
 func (d *Daemon) observeTicket(t *ticket.Ticket, origin notify.Origin, write ticketWrite, deltas []event.Event) {
 	d.observePlannotatorTarget(t.ID, t)
+	d.telegramReviews.observe(t.ID, t.Status)
 	status := string(t.Status)
 	e := ticketLifecycleEvent(d.config(), t, config.ExpandTilde(t.Path))
 	// Keep legacy status diffing, but share the durable event ID and revision.
@@ -245,6 +246,7 @@ func validateNotifyFields(cfg *config.Config, statuses, channels []string) error
 // event that follows finds nothing left to match. Caller holds d.mu.
 func (d *Daemon) forgetNotifyLocked(id string) {
 	d.observePlannotatorTarget(id, nil)
+	d.telegramReviews.observe(id, "")
 	d.events.Forget(id)
 	d.notifier.Forget(id)
 	delete(d.notifyWarned, id)
@@ -263,6 +265,7 @@ func (d *Daemon) initNotifications() {
 			OnResult: func(channel, result string) {
 				d.metrics.Notification(context.Background(), channel, result)
 			},
+			Divert: d.telegramReviews.divert,
 		}),
 		state: &notificationState{channels: make(map[string]builtNotifyChannel)},
 	}
@@ -290,6 +293,7 @@ func (d *Daemon) applyNotifications(cfg *config.Config, plugins map[string]regis
 	var channels []notify.Channel
 	pluginChannels := make(map[string]*pluginwire.Channel)
 	next := make(map[string]builtNotifyChannel)
+	reviews := make(map[string]*telegramRoute)
 	enabled := cfg.Notifications.Enabled == nil || *cfg.Notifications.Enabled
 	for _, name := range slices.Sorted(maps.Keys(cfg.Notifications.Channels)) {
 		definition := cfg.Notifications.Channels[name]
@@ -306,6 +310,9 @@ func (d *Daemon) applyNotifications(cfg *config.Config, plugins map[string]regis
 				definition.Headers = maps.Clone(definition.Headers)
 			}
 			ch, err := buildNotifyChannel(name, definition, d.plugins())
+			if telegram, ok := ch.(*notify.Telegram); ok {
+				telegram.BaseURL = d.telegramAPI
+			}
 			built = builtNotifyChannel{definition: definition, channel: ch}
 			if err != nil {
 				d.log.Warn("notification channel dropped", "channel", name, "err", err)
@@ -322,6 +329,9 @@ func (d *Daemon) applyNotifications(cfg *config.Config, plugins map[string]regis
 		if ch, ok := built.channel.(pluginChannel); ok {
 			pluginChannels[name] = ch.channel
 		}
+		if telegram, ok := built.channel.(*notify.Telegram); ok && definition.Review != nil {
+			reviews[name] = &telegramRoute{name: name, bot: telegram, review: *definition.Review}
+		}
 	}
 	var attempts int
 	if a := cfg.Notifications.Attempts; a != nil {
@@ -335,12 +345,14 @@ func (d *Daemon) applyNotifications(cfg *config.Config, plugins map[string]regis
 				channels[i] = plugin
 			}
 		}
-		n.Apply(notify.Options{
+		opts := notify.Options{
 			Channels: channels,
 			Attempts: attempts,
 			Backoff:  cfg.Notifications.Backoff.Duration,
 			Timeout:  cfg.Notifications.Timeout.Duration,
-		})
+		}
+		n.Apply(opts)
+		d.telegramReviews.setRoutes(reviews, opts)
 		n.state.channels = next
 	}
 	if r != nil {

@@ -119,6 +119,9 @@ type Options struct {
 	Log      *slog.Logger
 	// OnResult reports delivery outcomes for metrics.
 	OnResult func(channel, result string)
+	// Divert takes over an event for some of its channels and returns the rest.
+	// Observe can run under the daemon lock, so Divert must not block or do I/O.
+	Divert func(e Event, channels []string) []string
 }
 
 // Dispatcher remembers the last status it saw per ticket, decides whether a new
@@ -144,6 +147,7 @@ type Dispatcher struct {
 	client   *http.Client
 	log      *slog.Logger
 	onResult func(channel, result string)
+	divert   func(e Event, channels []string) []string
 
 	// missing records the channel names already warned about, so an
 	// unconfigured name in a ticket does not warn on every transition.
@@ -204,6 +208,7 @@ func New(opts Options) *Dispatcher {
 		client:   opts.Client,
 		log:      opts.Log,
 		onResult: opts.OnResult,
+		divert:   opts.Divert,
 	}
 	if d.client == nil {
 		d.client = &http.Client{}
@@ -217,8 +222,8 @@ func New(opts Options) *Dispatcher {
 
 // Apply replaces channels and delivery settings while keeping ticket statuses
 // and queues for retained channel names. Existing deliveries keep their settings.
-// Queue sets the capacity of added channels only. Client, Log and OnResult
-// remain fixed by New.
+// Queue sets the capacity of added channels only. Client, Log, OnResult and
+// Divert remain fixed by New.
 func (d *Dispatcher) Apply(opts Options) {
 	if d == nil {
 		return
@@ -333,7 +338,7 @@ func (d *Dispatcher) Observe(obs Observation) {
 	if !ShouldSend(obs, prev, seen) {
 		return
 	}
-	d.enqueue(Event{
+	e := Event{
 		Kind:     EventStatus,
 		TicketID: obs.ID,
 		// From is advisory. Concurrent unlocked writes to one ticket can
@@ -342,7 +347,12 @@ func (d *Dispatcher) Observe(obs Observation) {
 		To:     obs.Status,
 		At:     time.Now(),
 		Fields: obs.Fields,
-	}, obs.Channels)
+	}
+	channels := obs.Channels
+	if d.divert != nil {
+		channels = d.divert(e, channels)
+	}
+	d.enqueue(e, channels)
 }
 
 // Waiting sends the pseudo-status notification for an agent that just blocked

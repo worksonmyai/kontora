@@ -137,6 +137,10 @@ func (s *Sequence) Begin(step Step) error {
 		if len(expect) != 0 {
 			return errors.New("tool fixtures cannot expect host calls")
 		}
+	case pluginwire.TelegramRender, pluginwire.TelegramClick:
+		if len(expect) != 0 {
+			return errors.New("fixtures for Telegram handlers cannot expect host calls")
+		}
 	case "job":
 		if err := step.validateJob(s.Grants, expect); err != nil {
 			return err

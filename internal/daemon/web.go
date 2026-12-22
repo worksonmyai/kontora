@@ -1516,6 +1516,11 @@ func (d *Daemon) moveTicket(ctx context.Context, id string, newStatus string) er
 }
 
 func (d *Daemon) CompleteReview(ctx context.Context, id string, req web.ReviewCompleteRequest) (web.TicketInfo, error) {
+	return d.completeReview(ctx, id, req, nil)
+}
+
+// completeReview runs authorize, if set, inside the mutation with d.mu held.
+func (d *Daemon) completeReview(ctx context.Context, id string, req web.ReviewCompleteRequest, authorize func() error) (web.TicketInfo, error) {
 	if !ticket.IsSafeID(id) {
 		return web.TicketInfo{}, fmt.Errorf("%w: invalid ticket ID", web.ErrInvalidConfig)
 	}
@@ -1537,7 +1542,14 @@ func (d *Daemon) CompleteReview(ctx context.Context, id string, req web.ReviewCo
 		},
 	})
 	svc := app.New(d.config, repo, &daemonRuntime{d: d})
-	_, err := svc.CompleteReview(id, req.ReviewRevision, d.checkReviewExecutionLocked)
+	_, err := svc.CompleteReview(id, req.ReviewRevision, func(t *ticket.Ticket) error {
+		if authorize != nil {
+			if err := authorize(); err != nil {
+				return err
+			}
+		}
+		return d.checkReviewExecutionLocked(t)
+	})
 	switch {
 	case errors.Is(err, app.ErrNotFound):
 		return web.TicketInfo{}, fmt.Errorf("%w: ticket %s is no longer on the primary board", web.ErrInvalidState, id)
@@ -1550,6 +1562,9 @@ func (d *Daemon) CompleteReview(ctx context.Context, id string, req web.ReviewCo
 	return info, nil
 }
 
+// errReviewHeld marks a refusal that can end without a change to the ticket.
+var errReviewHeld = errors.New("review held")
+
 func (d *Daemon) checkReviewExecutionLocked(t *ticket.Ticket) error {
 	id := t.ID
 	_, running := d.running[id]
@@ -1561,10 +1576,10 @@ func (d *Daemon) checkReviewExecutionLocked(t *ticket.Ticket) error {
 	if d.claimedElsewhere(t) || running || live || recovering || waiting || reviewing || d.executions[id] != nil ||
 		d.workflowProbeActiveLocked(id) || d.workflowPluginPolls[id] != nil || d.workflowProbeRecoveryPendingLocked(id) ||
 		workflowConditionJournalExists(cfg, id) || workflowControlPending(cfg, id) {
-		return fmt.Errorf("%w: execution or a wait still owns ticket %s", web.ErrInvalidState, id)
+		return &mappedError{errReviewHeld, fmt.Errorf("%w: execution or a wait still owns ticket %s", web.ErrInvalidState, id)}
 	}
 	if _, err := os.Lstat(executionPath(cfg, id)); !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("%w: ticket %s has an unresolved invocation", web.ErrInvalidState, id)
+		return &mappedError{errReviewHeld, fmt.Errorf("%w: ticket %s has an unresolved invocation", web.ErrInvalidState, id)}
 	}
 	return nil
 }

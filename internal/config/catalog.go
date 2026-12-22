@@ -23,6 +23,7 @@ type Catalog interface {
 	ActionMode(name string) (*PluginActionMode, error)
 	ActionModes() []PluginActionModeInfo
 	Tool(name string) (*PluginTool, error)
+	TelegramHandler(name string) (*pluginwire.TelegramHandlerDescriptor, error)
 	TicketFields() pluginwire.TicketFieldCatalog
 }
 

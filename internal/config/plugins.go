@@ -536,7 +536,7 @@ type notifyChannelYAML struct {
 var notifyPluginFields = map[string]bool{"type": true, "secret_env": true, "secret_file": true, "with": true}
 var notifyBuiltinFields = map[string]bool{
 	"type": true, "secret_env": true, "secret_file": true, "url": true,
-	"method": true, "headers": true, "chat_id": true, "channel": true, "secret": true,
+	"method": true, "headers": true, "chat_id": true, "channel": true, "secret": true, "review": true,
 }
 
 func (c *NotifyChannel) UnmarshalYAML(node *yaml.Node) error {

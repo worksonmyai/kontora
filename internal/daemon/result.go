@@ -1708,6 +1708,7 @@ func (d *Daemon) releaseRecoveredExecutionLocked(id string) {
 	delete(d.recoveredReservations, id)
 	delete(d.executions, id)
 	delete(d.running, id)
+	d.telegramReviews.wake(id)
 	delete(d.liveRuns, id)
 	for key, holder := range d.runningBranches {
 		if holder == id {

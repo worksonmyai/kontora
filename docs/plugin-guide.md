@@ -23,6 +23,7 @@ Check `kontora plugin new -h` separately. Older versions can run packages but on
 | Send Slack notifications | [Configure the bundled Slack channel](plugins.md#send-notifications-to-slack) |
 | Wait for CI before advancing a workflow | [Wait for checks on a fixed commit](plugins.md#wait-for-github-checks) |
 | Compare saved review evidence with current GitHub checks | [Set up GitHub Review](plugins.md#github-review). Refreshing checks does not advance a workflow. |
+| Read and approve a Final Outcome from Telegram | [Add `review` to a Telegram channel](configuration.md#review-from-telegram). Lua is optional. |
 | Show another server's views and commands | [Configure access on the ticket owner](remote.md#use-studios-plugins-on-macbook) |
 
 ## Try API 2 offline

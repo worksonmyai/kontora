@@ -2724,6 +2724,7 @@ function settingsNotifChannelModel(raw) {
     channel: str(raw?.channel),
     url: str(raw?.url),
     method: str(raw?.method),
+    review: raw?.review != null,
     headers,
   };
 }
@@ -2770,6 +2771,8 @@ function settingsNotifChannelFlat(ch) {
     }
     lines.push(`${k}: ${v}`);
   }
+  // Settings cannot edit the review block. Show that a save would remove it.
+  if (ch.review && value.type === 'telegram') lines.push('review: (users who can approve)');
   return lines.join('\n');
 }
 

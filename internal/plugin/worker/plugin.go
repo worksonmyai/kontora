@@ -40,6 +40,7 @@ type Plugin struct {
 	viewSlot       chan struct{}
 	toolSlot       chan struct{}
 	jobSlot        chan struct{}
+	telegramSlot   chan struct{}
 }
 
 func Load(ctx context.Context, snapshot packagefs.Snapshot, opts lua.Options, grants []string) (*Plugin, pluginwire.Descriptor, error) {
@@ -65,6 +66,7 @@ func Load(ctx context.Context, snapshot packagefs.Snapshot, opts lua.Options, gr
 		setup: data, digest: snapshot.Digest, opts: opts,
 		slot: make(chan struct{}, 1), backgroundSlot: make(chan struct{}, 1),
 		viewSlot: make(chan struct{}, 1), toolSlot: make(chan struct{}, 1), jobSlot: make(chan struct{}, 1),
+		telegramSlot: make(chan struct{}, 1),
 	}
 	m, err := p.run(ctx, request{Method: "load"})
 	if err != nil {
@@ -146,7 +148,7 @@ func (p *Plugin) Revoke() { p.revoke() }
 
 func (p *Plugin) Close(ctx context.Context) error {
 	p.Revoke()
-	for _, slot := range []chan struct{}{p.slot, p.backgroundSlot, p.viewSlot, p.toolSlot, p.jobSlot} {
+	for _, slot := range []chan struct{}{p.slot, p.backgroundSlot, p.viewSlot, p.toolSlot, p.jobSlot, p.telegramSlot} {
 		select {
 		case slot <- struct{}{}:
 			<-slot
@@ -175,6 +177,8 @@ func (p *Plugin) call(ctx context.Context, timeout time.Duration, req request, o
 			slot = p.toolSlot
 		case "subscription", "schedule":
 			slot = p.backgroundSlot
+		case pluginwire.TelegramRender, pluginwire.TelegramClick:
+			slot = p.telegramSlot
 		}
 	}
 	queued := time.Now()
@@ -204,7 +208,7 @@ func (p *Plugin) call(ctx context.Context, timeout time.Duration, req request, o
 		}
 		p = &projection
 	}
-	req.Log = req.Method != "job" && req.Kind != "tool" && p.opts.Logger != nil
+	req.Log = req.Method != "job" && !isolatedKind(req.Kind) && p.opts.Logger != nil
 	req.Deadline, _ = ctx.Deadline()
 	m, err := p.run(ctx, req)
 	if (err != nil || m.Reset) && p.onReset != nil {
@@ -286,6 +290,9 @@ func (p *Plugin) Invoke(ctx context.Context, kind, id string, input json.RawMess
 	}
 	if kind == "tool" {
 		return p.invokeTool(ctx, id, input)
+	}
+	if pluginwire.IsTelegramKind(kind) {
+		return p.invokeTelegram(ctx, kind, id, input)
 	}
 	var out json.RawMessage
 	limit := p.timeouts[strings.TrimPrefix(id, p.opts.Name+"/")]

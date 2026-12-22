@@ -968,6 +968,25 @@ The board waits for the start of the owner's reply for a limited time:
 
 After the reply starts, the rest of it must arrive within 2 minutes.
 
+#### Ticket transfers
+
+Send JSON to `POST /api/transfers/{action}` on the dashboard. Use `primary` for
+one of `source` and `destination`, and a configured `server-<id>` for the other.
+A [transfer](remote.md#move-an-existing-ticket-between-machines) changes ownership.
+The ticket `move` endpoint only changes status.
+
+| Action | Request and result |
+|--------|--------------------|
+| `capabilities` | Send `source` and `destination`. Offer a move only for `enabled: true`. |
+| `preview` | Add `id` and optional Claim `settings`. Review the destination `ticket`, `revision` and `review`. Repeat after changing settings. |
+| `confirm` | Send the same fields, both reviewed values and a fresh UUID in `operation`. Save the operation ID before sending. |
+| `status` | Send `source`, `destination`, `id` and the original `operation`. Use this after a lost response. |
+
+A `pending` result is not proof of failure. Status can finish publication after
+the source has withdrawn the ticket. If withdrawal never started, status cancels
+the reservation and returns `409`. A `completed` move does not start a run.
+Read the destination again before sending a separate run request.
+
 #### Peer API
 
 Only daemons use `/api/peer/v1/`. Each request, including a terminal upgrade,

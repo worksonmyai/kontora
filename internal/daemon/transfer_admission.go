@@ -7,7 +7,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/ticket/store"
 )
 
-// Callers hold d.mu. Pending destinations are not ordinary tickets until recovery commits them.
+// Callers hold d.mu. A peer transfer reserves the ID even after the ticket leaves this board.
 func (d *Daemon) checkTransferAdmissionLocked(id string) error {
 	if id == "" {
 		return nil
@@ -24,7 +24,7 @@ func (d *Daemon) checkPendingTransfer(id string) error {
 		return fmt.Errorf("%w: checking transfer for %s: %v", app.ErrInvalidState, id, err)
 	}
 	if pending {
-		return fmt.Errorf("%w: ticket %s has an unfinished transfer", app.ErrInvalidState, id)
+		return fmt.Errorf("%w: a transfer reserves ticket %s", app.ErrInvalidState, id)
 	}
 	return nil
 }

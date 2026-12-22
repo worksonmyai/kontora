@@ -222,6 +222,14 @@ for setup and shell access requirements.
 - Both ends must use the same token for one direction. Use a different token
   for each direction of each connection. Never reuse a web login token.
 
+### Ticket transfers
+
+`remote_access.clients[].ticket_transfer` defaults to `off`. Set it to `move` to
+let the client move tickets to and from this server. Upgrade both machines before
+adding this key. Restart the server after changing it. Keep the client name and
+server ID stable so each machine can identify earlier transfers. See
+[Move an existing ticket between machines](remote.md#move-an-existing-ticket-between-machines).
+
 ### Remote plugin access
 
 Set `remote_access.clients[].plugin_access` on the ticket owner. The setting

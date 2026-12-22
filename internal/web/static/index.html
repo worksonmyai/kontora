@@ -1537,6 +1537,19 @@
   </div>
   <script src="/tips.js"></script>
 
+  <div x-cloak x-show="!loading && !needsAuth && !claimSubmitting && pendingTransfers.length && !interactionOwner()"
+       class="fixed bottom-4 right-4 z-[60] bg-surface-900 border border-surface-700 text-sm font-sans px-4 py-2 rounded-lg max-w-sm" role="status">
+    <template x-for="pending in pendingTransfers" :key="pending.operation">
+      <div>
+        <p class="text-warn" x-text="pending.id + ': Move from ' + sourceName(pending) + ' to ' + sourceName({ source: pending.destination }) + ' pending.'"></p>
+        <p class="text-tx-3">Checking status cancels a move that hasn’t started. It never requests a run.</p>
+        <p class="text-tx-3" x-text="pending.error"></p>
+        <button type="button" class="min-h-11 text-accent" :disabled="!!checkingTransfer" @click="checkTransferStatus(pending)"
+                x-text="checkingTransfer === pending.operation ? 'Checking…' : 'Check status'"></button>
+      </div>
+    </template>
+  </div>
+
   <!-- Error toast -->
   <div x-show="error && error !== editorFailure()"
        x-transition
@@ -2534,6 +2547,10 @@
             </button>
             <div x-show="detailMenuOpen" x-cloak x-transition.origin.top.right @click.stop role="menu"
                  class="absolute right-0 top-9 min-w-[200px] max-h-[70vh] overflow-y-auto rounded-[9px] border border-surface-700 bg-surface-900 shadow-[0_12px_30px_-10px_rgba(0,0,0,.7)] z-40 py-1">
+              <template x-for="choice in transferChoices(selectedTicket)" :key="choice.destination">
+                <button type="button" role="menuitem" :disabled="detailLoading || claimSubmitting" class="w-full px-3 py-2 text-left font-sans text-[13px] text-tx-2 hover:bg-surface-850 disabled:opacity-50"
+                        @click="openMoveRun(selectedTicket, { destination: choice.destination, origin: $refs.desktopDetailMenuTrigger })" x-text="choice.label"></button>
+              </template>
               <template x-for="item in detailMenuActions(selectedTicket)" :key="item.id">
                 <button type="button" role="menuitem" :disabled="!!actionLoading || !!plannotatorInFlight[ticketKey(selectedTicket)] || lifecycleBusy(selectedTicket) || (['start', 'retry'].includes(item.id) && !!ticketRunInputBlock())"
                         :aria-describedby="['start', 'retry'].includes(item.id) && ticketRunInputBlock() ? 'ticket-run-input-warning' : null"
@@ -2582,6 +2599,9 @@
                @keydown.enter="if ($event.repeat) $event.preventDefault()">
         <div class="run-confirm-head">
           <span id="run-confirm-title" class="text-[14px] font-semibold text-tx-hi" x-text="runConfirmView().title"></span>
+          <template x-for="choice in runConfirmView().choices" :key="choice.destination">
+            <button type="button" class="text-left text-[13px] text-accent hover:text-accent-bright" @click="chooseTransfer(choice.destination)" x-text="choice.label"></button>
+          </template>
           <span x-show="runConfirmView().repo" class="text-[12.5px] leading-[1.45] text-tx-3" x-text="runConfirmView().start ? 'Kontora checks that the branch has not moved before it creates the checkout.' : 'Kontora may reuse an existing checkout for the saved branch.'"></span>
         </div>
         <p x-show="runConfirmLoading" role="status" class="px-4 py-3 text-sm text-tx-3">Reading saved run settings…</p>
@@ -2634,19 +2654,21 @@
                @keydown.enter="if ($event.repeat) $event.preventDefault()">
         <div class="run-confirm-head">
           <h2 id="move-run-title" class="text-[14px] font-semibold text-tx-hi"
-              x-text="(moveRunTicket.kind === 'epic' ? 'Move ' : 'Run ') + moveRunTicket.id + ' here'"></h2>
-          <p class="text-[12.5px] leading-[1.45] text-tx-3" x-text="moveRunView().settings && !moveRunView().setup ? 'Move the ticket file here. Move &amp; run uses the settings below.' : 'Move the ticket file into this daemon’s tickets folder.'"></p>
+              x-text="transferTarget ? 'Move ' + moveRunTicket.id + ' to ' + sourceName(moveRunDestination()) : (moveRunTicket.kind === 'epic' ? 'Move ' : 'Run ') + moveRunTicket.id + ' here'"></h2>
+          <p class="text-[12.5px] leading-[1.45] text-tx-3" x-text="transferTarget ? 'The ticket keeps its notes, reactions and history. Move &amp; run starts the workflow from the beginning. Unpushed changes stay on the original machine.' : moveRunView().settings && !moveRunView().setup ? 'Move the ticket file here. Move &amp; run uses the settings below.' : 'Move the ticket file into this daemon’s tickets folder.'"></p>
         </div>
         <div class="px-4 py-3 flex flex-col gap-2.5">
           <div class="flex items-center gap-2 flex-wrap">
             <span class="machine-tag" :data-pipe-color="machineHue(moveRunTicket)"><span x-html="machineIcon()"></span><span x-text="sourceName(moveRunTicket)"></span></span>
             <span class="text-[10px] text-edge-faint" aria-hidden="true">→</span>
-            <span class="machine-tag" data-pipe-color="none"><span x-html="machineIcon()"></span><span x-text="localMachineName()"></span></span>
-            <span x-show="localMachineName() !== 'this machine'" class="font-mono text-[10px] text-tx-4">this machine</span>
+            <span class="machine-tag" :data-pipe-color="machineHue(moveRunDestination())"><span x-html="machineIcon()"></span><span x-text="sourceName(moveRunDestination())"></span></span>
+            <span x-show="!isServer(moveRunDestination()) && localMachineName() !== 'this machine'" class="font-mono text-[10px] text-tx-4">this machine</span>
           </div>
+          <p x-show="transferReview?.ticket.title" class="text-sm text-tx-2" x-text="transferReview?.ticket.title"></p>
           <p x-show="moveRunLoading" role="status" class="text-sm text-tx-3">Reading saved run settings…</p>
           <p x-show="moveRunError || moveRunValidationError" role="alert" class="text-sm text-err" x-text="moveRunError || moveRunValidationError"></p>
-          <p x-show="moveRunView().missing" role="alert" class="text-[12.5px] leading-[1.45] text-warn" x-text="'Workflow ' + moveRunView().storedOption + ' isn’t configured on ' + localMachineName() + '.'"></p>
+          <p x-show="transferTarget && !claimSubmitting && !canTransferTo(moveRunTicket, transferTarget)" role="alert" class="text-sm text-warn">This move is no longer available. Check both machines and reopen the ticket.</p>
+          <p x-show="moveRunView().missing" role="alert" class="text-[12.5px] leading-[1.45] text-warn" x-text="'Workflow ' + moveRunView().storedOption + ' isn’t configured on ' + sourceName(moveRunDestination()) + '.'"></p>
           <p x-show="moveRunView().setup" class="text-[12.5px] leading-[1.45] text-tx-3">Set up the run after moving this ticket.</p>
           <template x-if="moveRunView().settings">
             <div class="flex flex-col gap-2.5" x-data="{ get view() { return this.moveRunView() }, get changeCount() { return Object.keys(this.view.changes).length } }">
@@ -2654,13 +2676,13 @@
                 <span class="whitespace-nowrap font-mono text-[11px] tracking-[.06em] uppercase text-tx-faint">run settings</span>
                 <span x-show="changeCount" role="status" class="whitespace-nowrap font-mono text-[10px] px-[6px] py-px rounded-[4px] text-accent-bright bg-accent/[.12] border border-accent/[.34]" x-text="changeCount + (changeCount === 1 ? ' change' : ' changes')"></span>
                 <span class="flex-1"></span>
-                <button x-show="changeCount" type="button" class="text-xs text-tx-3 hover:text-tx-hi" :disabled="claimSubmitting || !!moveRunError"
+                <button x-show="changeCount && (!transferTarget || moveRunEditing)" type="button" class="text-xs text-tx-3 hover:text-tx-hi" :disabled="claimSubmitting || moveRunLoading || !!moveRunError"
                         @click="resetMoveRunSettings(); $refs.moveRunEdit.focus()">Reset</button>
-                <button x-ref="moveRunEdit" type="button" class="text-xs text-accent hover:text-accent-bright" :disabled="claimSubmitting || !!moveRunError || !configCache"
-                        aria-controls="move-run-settings" :aria-expanded="moveRunEditing" @click="toggleMoveRunEdit()" x-text="moveRunEditing ? 'Done' : 'Edit'"></button>
+                <button x-ref="moveRunEdit" type="button" class="text-xs text-accent hover:text-accent-bright" :disabled="claimSubmitting || moveRunLoading || !!moveRunError || !moveRunConfig()"
+                        aria-controls="move-run-settings" :aria-expanded="moveRunEditing" @click="toggleMoveRunEdit()" x-text="moveRunEditing ? (transferTarget && !transferReviewed() ? 'Review changes' : 'Done') : 'Edit'"></button>
               </div>
               <span x-show="!moveRunEditing && view.kind" class="font-mono text-[10.5px] text-tx-log" x-text="view.kind"></span>
-              <fieldset id="move-run-settings" :disabled="claimSubmitting || !!moveRunError" class="min-w-0"
+              <fieldset id="move-run-settings" :disabled="claimSubmitting || moveRunLoading || !!moveRunError" class="min-w-0"
                         :class="moveRunEditing ? 'grid grid-cols-[62px_minmax(0,1fr)] items-center gap-x-2.5 gap-y-[7px]' : ''">
                 <template x-if="moveRunEditing">
                   <div class="contents">
@@ -2671,7 +2693,7 @@
                         <option :value="view.storedOption" :selected="view.missing" x-text="view.storedOption + ' (stored)'"></option>
                       </template>
                       <option value="" :selected="!moveRunDraft.pipeline">none (single run, no stages)</option>
-                      <template x-for="name in configCache?.pipelines || []" :key="name">
+                      <template x-for="name in moveRunConfig()?.pipelines || []" :key="name">
                         <option :value="name" :selected="name === moveRunDraft.pipeline" x-text="name"></option>
                       </template>
                     </select>
@@ -2691,16 +2713,24 @@
                 <template x-if="moveRunEditing">
                   <div class="contents">
                     <label id="move-agent-label" :for="_agentPickerPopoverSupported ? agentPickerTriggerID('move') : agentPickerFallbackID('move')" class="font-mono text-[11px]" :class="'agent' in view.changes ? 'text-accent-bright' : 'text-tx-log'">agent</label>
-                    <div class="min-w-0" x-data="{ pickerHost: 'move' }" x-html="agentPickerControl"></div>
+                    <div class="min-w-0" x-data="formSettingsScope('move')">
+                      <div x-data="{ pickerHost: 'move' }" x-html="agentPickerControl"></div>
+                    </div>
                     <template x-for="[key, label, placeholder] in [['path', 'path', '~/projects/myrepo'], ['branch', 'branch', 'override the automatic name'], ['base_branch', 'base', 'repo default']]" :key="key">
                       <div class="contents">
                         <label :for="'move-run-' + key" class="font-mono text-[11px]" :class="key in view.changes ? 'text-accent-bright' : 'text-tx-log'" x-text="label"></label>
                         <input type="text" :id="'move-run-' + key" x-model="moveRunDraft[key]" :placeholder="placeholder" :disabled="!!ticketCheckoutSource(moveRunReviewed)"
+                               :list="transferTarget && key === 'path' ? 'move-run-projects' : null"
                                @input="if (key === 'path') moveRunPathChanged()" class="w-full h-[30px] min-w-0 bg-surface-800 border border-surface-700/50 rounded px-2 font-mono text-[12px] text-tx-2 focus:outline-hidden focus:border-accent/40 disabled:opacity-50">
                       </div>
                     </template>
+                    <datalist id="move-run-projects">
+                      <template x-for="project in moveRunConfig()?.projects || []" :key="project.path">
+                        <option :value="project.path" x-text="project.name"></option>
+                      </template>
+                    </datalist>
                     <p x-show="ticketCheckoutSource(moveRunReviewed)" class="col-start-2 text-[11px] text-tx-3">Path, branch and base follow the linked pull request or branch input.</p>
-                    <details class="col-span-2 text-xs text-tx-3">
+                    <details x-data="formSettingsScope('move')" class="col-span-2 text-xs text-tx-3">
                       <summary class="cursor-pointer content-center hover:text-tx-hi" :class="'notify' in view.changes || 'notify_channels' in view.changes ? 'text-accent-bright' : ''">Notifications</summary>
                       <div class="flex flex-col gap-2 pt-2">
                         <div class="flex flex-wrap gap-[6px]" role="group" aria-label="Notify on">
@@ -9835,6 +9865,9 @@
 
           <template x-if="sheet.type === 'run'">
             <div class="mobile-run-sheet" data-compact-scroll>
+              <template x-for="choice in runConfirmView().choices" :key="choice.destination">
+                <button type="button" class="mobile-ticket-outline" @click="chooseTransfer(choice.destination)" x-text="choice.label"></button>
+              </template>
               <p class="mobile-run-explanation" x-text="runConfirmView().repo && runConfirmView().agent ? 'The agent works in its own worktree. Kontora may reuse an existing checkout for the saved branch.' : 'Review the saved run settings before requesting pickup.'"></p>
               <p x-show="runConfirmLoading" role="status" class="text-sm text-tx-3">Reading saved run settings…</p>
               <p x-show="runConfirmView().error" role="alert" class="text-sm text-err" x-text="runConfirmView().error"></p>

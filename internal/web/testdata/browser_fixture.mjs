@@ -1386,6 +1386,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
       }
       return json(route, snapshot);
     }
+    if (method === 'POST' && path === '/api/transfers/capabilities') return json(route, { enabled: false });
     const serverConfig = method === 'GET' && path.match(/^\/api\/servers\/(server-[^/]+)\/config$/);
     if (serverConfig) {
       const server = serverFor(serverConfig[1]);

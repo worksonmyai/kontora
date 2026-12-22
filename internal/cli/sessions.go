@@ -30,7 +30,7 @@ type SessionsOptions struct {
 }
 
 // Sessions prints the file paths behind a ticket's runs: one row per history
-// row, in history order, then the files no row claims.
+// row recorded locally, in history order, then the files no row claims.
 //
 // A run whose session cannot be found is printed with the reason in place of
 // the path. Dropping it would read as "this stage never ran", which is the one
@@ -122,7 +122,10 @@ func artifacts(opts SessionsOptions) session.Artifacts {
 // does not change which runtime wrote that run's files.
 func historyRuns(cfg *config.Config, t *ticket.Ticket) []session.Run {
 	runs := make([]session.Run, 0, len(t.History))
-	for _, h := range t.History {
+	for i, h := range t.History {
+		if t.IsImportedHistory(i) {
+			continue
+		}
 		agent := h.Agent
 		if agent == "" {
 			agent = t.Agent

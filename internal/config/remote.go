@@ -48,10 +48,11 @@ type RemoteAccess struct {
 }
 
 type RemoteClient struct {
-	Transport    string `yaml:"transport,omitempty"`
-	Name         string `yaml:"name"`
-	TokenFile    string `yaml:"token_file"`
-	PluginAccess string `yaml:"plugin_access,omitempty"`
+	Transport      string `yaml:"transport,omitempty"`
+	Name           string `yaml:"name"`
+	TokenFile      string `yaml:"token_file"`
+	PluginAccess   string `yaml:"plugin_access,omitempty"`
+	TicketTransfer string `yaml:"ticket_transfer,omitempty"`
 }
 
 func (c RemoteClient) EffectivePluginAccess() string { return cmp.Or(c.PluginAccess, "off") }
@@ -90,7 +91,7 @@ func validateRemoteListYAML(section string, node *yaml.Node) error {
 			if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!str" {
 				return fmt.Errorf("%s[%d].%s must be a string", section, i, key)
 			}
-			if (key == "plugin_access" || key == "transport") && value.Value == "" {
+			if (key == "plugin_access" || key == "ticket_transfer" || key == "transport") && value.Value == "" {
 				return fmt.Errorf("%s[%d].%s must not be empty", section, i, key)
 			}
 		}
@@ -114,6 +115,11 @@ func (access RemoteAccess) Validate(pocketID bool) error {
 		}
 		if pocketID && client.Transport == TailnetHTTP {
 			return fmt.Errorf("remote_access.clients[%d].transport cannot be tailnet-http with pocket_id", i)
+		}
+		switch client.TicketTransfer {
+		case "", "off", "move":
+		default:
+			return fmt.Errorf("remote_access.clients[%d].ticket_transfer must be off or move", i)
 		}
 		switch client.EffectivePluginAccess() {
 		case "off", "views", "commands":

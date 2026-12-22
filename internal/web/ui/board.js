@@ -566,6 +566,7 @@ export function kontoraBoard() {
         }
         items += item(mv.endpoint, label, mv.status);
       });
+      for (const choice of this.transferChoices(ticket)) items += item('transfer', choice.label, choice.destination);
       // Archive uses its own endpoint and isn't a status override.
       if (canControl && ['done', 'cancelled'].includes(ticket.status)) items += item('archive', 'Archive…');
       var dests = moves.filter(mv => mv.kind === 'move');
@@ -877,6 +878,8 @@ export function kontoraBoard() {
           if (act === 'plugin') {
             const ticket = self.lifecycleResolve(mid);
             if (ticket) self.pluginOpenCommand(item.dataset.status, ticket, trigger);
+          } else if (act === 'transfer') {
+            return self.openMoveRun(self.lifecycleResolve(mid), { origin: trigger, fromBoard: true, destination: item.dataset.status });
           } else if (act === 'epic-overview') {
             self.openEpic(mid);
           } else {
@@ -885,7 +888,8 @@ export function kontoraBoard() {
             // Menu ownership was captured when it opened, not reconstructed
             // from a stale endpoint after SSE changed the ticket.
             if (command) {
-              if (act === 'run' && self.isServer(self.ticketIdentity(mid)) && self.lifecycleCanQueueSaved(mid)) {
+              if (act === 'run' && ((self.isServer(self.ticketIdentity(mid)) && self.lifecycleCanQueueSaved(mid)) ||
+                  self.transferChoices(self.lifecycleResolve(mid)).length)) {
                 return self.openBoardRun(mid, command.expected, trigger);
               }
               const layer = act === 'archive' ? 'archive' : (act === 'init' || command.kind === 'start' || command.kind === 'retry' || command.status === 'todo') ? 'init' : null;
@@ -1399,6 +1403,11 @@ export function kontoraBoard() {
           self.invalidateColumnFor(sourceStatus);
           self.invalidateColumnFor(toDrop);
           if (serverOnlyDrop(toDrop)) return self.renderBoard();
+          if (toDrop === 'todo' && self.transferChoices?.(self.lifecycleResolve?.(ticketId)).length) {
+            self.renderBoard();
+            const origin = [...evt.from.children].find(card => card.dataset.ticketId === ticketId);
+            return self.openBoardRun(ticketId, evt.item._lifecycleDragState, origin);
+          }
           // No manual DOM restore: moveTask sets the status optimistically and
           // recomputeBoard → renderBoard patches both columns from canonical
           // data, moving the node Sortable moved (and reverting on failure).

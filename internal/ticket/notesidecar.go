@@ -88,6 +88,9 @@ func SetNoteReaction(dir, ticketID, noteID, emoji, actor string, on bool) error 
 // SetNoteReactionLocked writes the sidecar while the caller holds the board
 // mutation lock and ordinary routing admission.
 func SetNoteReactionLocked(dir, ticketID, noteID, emoji, actor string, on bool) error {
+	if err := CheckPeerTransfer(dir, ticketID); err != nil {
+		return err
+	}
 	if err := validNoteEmoji(emoji); err != nil {
 		return err
 	}
@@ -134,6 +137,9 @@ func RemoveNoteSidecar(dir, ticketID string) error {
 }
 
 func removeNoteSidecar(dir, ticketID string) error {
+	if err := CheckPeerTransfer(dir, ticketID); err != nil {
+		return err
+	}
 	path, err := NoteSidecarPath(dir, ticketID)
 	if err != nil {
 		return err

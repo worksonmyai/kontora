@@ -2579,6 +2579,8 @@ body:has(#assistant-launcher, #assistant-pane) :is(#stats-view, #settings-view .
 
 /* Archive list and read-only ticket. */
 #archive-view { container:archive / inline-size; }
+/* Archive restores its own anchor when virtual rows change. */
+#archive-view :is(.archive-table-scroll,.mobile-management-page) { overflow-anchor:none; }
 .archive-table-scroll {
   margin-inline:24px; border:1px solid rgb(var(--edge-card)); border-radius:12px;
   background:rgb(var(--surface-900)); overscroll-behavior:contain;

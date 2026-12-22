@@ -11593,7 +11593,11 @@ for (const width of [390, 1280]) {
       const more = archive.getByRole('button', { name: /^Show more/ });
       await expect(rows).toHaveCount(100);
       for (let i = 2; i <= 6; i++) {
-        await scroller.evaluate(el => { el.scrollTop = el.scrollHeight; });
+        const jump = await scroller.evaluate(el => {
+          const total = el.scrollHeight;
+          el.scrollTop = total;
+          return { total, top: el.scrollTop, height: el.clientHeight, anchor: getComputedStyle(el).overflowAnchor };
+        });
         // Check the button after the last spacer has been replaced by real rows.
         const tail = archive.getByTitle(`Archived work ${(i - 1) * 100 - 1}`, { exact: true });
         try {
@@ -11606,7 +11610,7 @@ for (const width of [390, 1280]) {
               spacer: chunk.style.height, rows: chunk.querySelectorAll('[data-archive-id]').length,
             })),
           }));
-          throw new Error(`Archive layout: ${JSON.stringify(layout)}`, { cause: error });
+          throw new Error(`Archive layout: ${JSON.stringify({ jump, layout })}`, { cause: error });
         }
         await expect(more).toBeInViewport({ ratio: 1 });
         await expect(more).toBeEnabled();

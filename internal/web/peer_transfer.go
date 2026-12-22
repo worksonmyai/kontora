@@ -81,7 +81,7 @@ func (p TransferPacket) validFor(board, action string) bool {
 
 func (s *Server) handlePeerTransfer(w http.ResponseWriter, r *http.Request) {
 	client := peerIdentity(r.Context())
-	if client.TicketTransfer != "move" {
+	if client.Name == "" || (client.TicketTransfer != "" && client.TicketTransfer != "move") {
 		writeJSONError(w, http.StatusForbidden, "This client cannot move tickets. Set ticket_transfer: move under remote_access.clients on this server.")
 		return
 	}

@@ -84,9 +84,9 @@ See `kontora skills show config Compatibility` before activating epics.
   `remote_access.clients` with `name` and `token_file`. The two files for one
   direction must contain the same token. Use absolute or `~/` paths. Never
   reuse a web token or the token for the reverse direction.
-- To let the client board move idle tickets in either direction, upgrade both
-  machines and set `ticket_transfer: move` on the owner's client entry. The
-  default is `off`. Do not also list the other board as a secondary folder.
+- Client boards can move idle tickets in either direction by default. Upgrade both
+  machines before moving tickets. Set `ticket_transfer: off` on the server's client
+  entry to disable moves. Do not also list the other board as a secondary folder.
 - Grant access only to trusted boards. Their operators can start agents and use
   writable terminals even with `plugin_access: off` (the default). Set `plugin_access`
   on the owner's client entry to `views` or `commands` for additional plugin access.

@@ -99,7 +99,7 @@ func transferTestOwner(t *testing.T, svc TicketService) *Server {
 	t.Helper()
 	access := config.RemoteAccess{ID: "studio", Clients: []config.RemoteClient{
 		{Name: "dashboard", TicketTransfer: "move", TokenFile: peerTokenFile(t, "secret-peer")},
-		{Name: "reader", PluginAccess: "commands", TokenFile: peerTokenFile(t, "other")},
+		{Name: "reader", PluginAccess: "commands", TicketTransfer: "off", TokenFile: peerTokenFile(t, "other")},
 	}}
 	owner, err := New(svc, NewSSEBroker(), "127.0.0.1", 0, "operator", nil, "", slog.Default(), WithPeers(access, nil))
 	require.NoError(t, err)

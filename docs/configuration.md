@@ -224,9 +224,9 @@ for setup and shell access requirements.
 
 ### Ticket transfers
 
-`remote_access.clients[].ticket_transfer` defaults to `off`. Set it to `move` to
-let the client move tickets to and from this server. Upgrade both machines before
-adding this key. Restart the server after changing it. Keep the client name and
+`remote_access.clients[].ticket_transfer` defaults to `move`, including for existing
+clients. Set it to `off` to prevent the client from moving tickets to or from
+this server. Restart the server after changing it. Keep the client name and
 server ID stable so each machine can identify earlier transfers. See
 [Move an existing ticket between machines](remote.md#move-an-existing-ticket-between-machines).
 

@@ -180,16 +180,19 @@ Use `machine:=Studio` to filter cards. The filter leaves **Open** tickets from
 all machines visible. **Needs input** includes Studio runs.
 
 Studio runs use no MacBook workers and cannot satisfy MacBook dependencies.
-To change machines, [enable ticket transfers](#move-an-existing-ticket-between-machines). Bulk actions, the review queue,
+To change machines, [move the ticket](#move-an-existing-ticket-between-machines). Bulk actions, the review queue,
 Plannotator, Settings, Bots and Automations stay local.
 Only the web board combines servers. Connect the CLI or terminal user
 interface (TUI) directly to the daemon that owns the ticket.
 
 ### Move an existing ticket between machines
 
-By default, Run starts work on the machine that stores the ticket. To choose either
-machine from the MacBook board, upgrade both daemons and all local CLI installations.
-On Studio, add `ticket_transfer: move` to the MacBook entry and restart Studio:
+Upgrade both daemons and all local CLI installations before moving tickets.
+By default, every operator on a connected client board can move tickets in either
+direction. This also applies to existing clients. Moves include custom fields and notes.
+
+To disable moves from the MacBook board, set `ticket_transfer: off` on Studio's
+MacBook entry and restart Studio:
 
 ```yaml
 remote_access:
@@ -197,13 +200,11 @@ remote_access:
   clients:
     - name: MacBook
       token_file: ~/.kontora/tokens/macbook-to-studio
-      ticket_transfer: move
+      ticket_transfer: off
 ```
 
-Keep the existing transport and token. If you open the Studio board instead,
-set the permission on MacBook for its Studio client. One connection works in
-both directions. The permission lets every operator on the client board move
-complete ticket documents, including custom fields and notes.
+Keep the existing transport and token. If you also use the Studio board, set
+`ticket_transfer: off` on MacBook for its Studio client to disable moves there too.
 
 Use a separate primary folder for each daemon. If you sync those folders, remove
 the other machine's folder from `secondary_tickets_dirs` first. Check for

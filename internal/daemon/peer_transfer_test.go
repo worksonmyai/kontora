@@ -111,7 +111,7 @@ func TestPeerTransferRoundTrip(t *testing.T) {
 			return process.Result{}, ctx.Err()
 		}
 	}
-	studio, laptop, api := startTransferBoards(t, "move", WithRunner(runner))
+	studio, laptop, api := startTransferBoards(t, "", WithRunner(runner))
 	reactions := mustRead(t, studio.taskPath("trip.notes.json"))
 	from, to := studio, laptop
 	for leg := 1; leg <= 3; leg++ {
@@ -290,8 +290,8 @@ func TestPeerTransferRecoveryRejectsLateWithdrawal(t *testing.T) {
 	}
 }
 
-func TestPeerTransferOffByDefault(t *testing.T) {
-	studio, laptop, api := startTransferBoards(t, "")
+func TestPeerTransferExplicitlyDisabled(t *testing.T) {
+	studio, laptop, api := startTransferBoards(t, "off")
 	req := web.TransferRequest{Source: studio.source, Destination: laptop.source}
 	require.False(t, transferPOST(t, api, "capabilities", req, http.StatusConflict).Enabled)
 	req.ID = "trip"

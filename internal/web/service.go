@@ -423,9 +423,11 @@ type CreateTicketRequest struct {
 	Branch   string `json:"branch,omitempty"`
 	// BaseBranch names the branch the work branch starts from. Empty means the
 	// repository's default branch.
-	BaseBranch string                     `json:"base_branch,omitempty"`
-	Template   string                     `json:"template,omitempty"`
-	Inputs     map[string]json.RawMessage `json:"inputs,omitempty"`
+	BaseBranch     string                     `json:"base_branch,omitempty"`
+	Template       string                     `json:"template,omitempty"`
+	Inputs         map[string]json.RawMessage `json:"inputs,omitempty"`
+	Fields         map[string]any             `json:"fields,omitempty"`
+	SchemaRevision string                     `json:"schema_revision,omitempty"`
 	// ScheduledAt creates the ticket open with a pickup time. It cannot be
 	// combined with a Status other than "open".
 	ScheduledAt string `json:"scheduled_at,omitempty"`
@@ -632,6 +634,7 @@ type StatsQuery struct {
 	Days     int
 	Project  string
 	Pipeline string
+	Field    string // Optional current enum or boolean breakdown of shipped tickets.
 }
 
 // StatsInfo is the pre-aggregated Stats payload. It is the aggregator's result
@@ -710,8 +713,10 @@ type ThemeSnapshot struct {
 }
 
 type ConfigInfo struct {
-	ConfigPath string `json:"config_path,omitempty"`
-	LogsDir    string `json:"logs_dir,omitempty"`
+	TicketFields        pluginwire.TicketFieldCatalog `json:"ticket_fields,omitempty"`
+	TicketFieldRevision string                        `json:"ticket_field_revision,omitempty"`
+	ConfigPath          string                        `json:"config_path,omitempty"`
+	LogsDir             string                        `json:"logs_dir,omitempty"`
 	// HomeDir is the daemon's home directory used to expand paths starting with ~/.
 	HomeDir string `json:"home_dir,omitempty"`
 	// Runtime identity describes the running daemon, not pending restart-only edits.
@@ -769,6 +774,11 @@ type WorkflowCardProgress struct {
 }
 
 type TicketInfo struct {
+	Fields           map[string]any `json:"fields,omitzero"`
+	FieldRevision    string         `json:"field_revision,omitempty"`
+	SchemaRevision   string         `json:"schema_revision,omitempty"`
+	SnapshotRevision string         `json:"-"` // full primary ticket revision for plugin queries only
+
 	Source        string            `json:"source,omitempty"`
 	Revision      string            `json:"revision,omitempty"`
 	CanEdit       bool              `json:"can_edit"`

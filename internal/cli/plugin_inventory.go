@@ -145,6 +145,9 @@ func pluginConsumers(cfg *config.Config, name string) []string {
 	}
 	for key, p := range cfg.Pipelines {
 		if p.Graph != nil {
+			for alias, target := range p.Graph.TicketFields {
+				add(target, "pipelines."+key+".ticket_fields."+alias)
+			}
 			for _, node := range p.Graph.Nodes {
 				add(node.Mode, "pipelines."+key+"."+node.ID)
 			}
@@ -168,6 +171,9 @@ func pluginConsumers(cfg *config.Config, name string) []string {
 					add(target, loc)
 				}
 			}
+		}
+		for alias, target := range p.CollectionReads {
+			add(target, "plugins."+owner+".collection_reads."+alias)
 		}
 		if owner == name {
 			for endpoint := range p.Webhooks {

@@ -12,6 +12,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/worksonmyai/kontora/internal/pluginwire"
+	"github.com/worksonmyai/kontora/internal/prompt"
 )
 
 type PipelineDefinition struct {
@@ -66,7 +67,7 @@ func (p *PipelineDefinition) UnmarshalYAML(value *yaml.Node) error {
 			}
 		}
 		var graph graphPipelineYAML
-		if err := decodeWorkflowYAML(value, &graph, "version", "entry", "nodes", "edges", "summary_prompt", "inputs", "pushes"); err != nil {
+		if err := decodeWorkflowYAML(value, &graph, "version", "entry", "nodes", "edges", "summary_prompt", "ticket_fields", "inputs", "pushes"); err != nil {
 			return err
 		}
 		*p = PipelineDefinition{Graph: (*WorkflowGraph)(&graph.workflowGraphYAML), Inputs: graph.Inputs, Pushes: graph.Pushes}
@@ -130,11 +131,14 @@ func validateLegacyNodeFields(node *yaml.Node, seen map[*yaml.Node]bool) error {
 }
 
 type WorkflowGraph struct {
-	Version       int            `yaml:"version"`
-	Entry         string         `yaml:"entry"`
-	Nodes         []WorkflowNode `yaml:"nodes"`
-	Edges         []WorkflowEdge `yaml:"edges"`
-	SummaryPrompt string         `yaml:"summary_prompt,omitempty" json:",omitempty"`
+	Version       int               `yaml:"version"`
+	Entry         string            `yaml:"entry"`
+	Nodes         []WorkflowNode    `yaml:"nodes"`
+	Edges         []WorkflowEdge    `yaml:"edges"`
+	SummaryPrompt string            `yaml:"summary_prompt,omitempty" json:",omitempty"`
+	TicketFields  map[string]string `yaml:"ticket_fields,omitempty" json:"ticket_fields,omitempty"`
+	// Selected schemas are compiled by alias, never supplied by the graph author.
+	FieldSchemas pluginwire.TicketFieldCatalog `yaml:"-" json:"-"`
 }
 
 type WorkflowNode struct {
@@ -247,7 +251,7 @@ func (g *WorkflowGraph) UnmarshalYAML(value *yaml.Node) error {
 		return err
 	}
 	type plain WorkflowGraph
-	return decodeWorkflowYAML(value, (*plain)(g), "version", "entry", "nodes", "edges", "summary_prompt")
+	return decodeWorkflowYAML(value, (*plain)(g), "version", "entry", "nodes", "edges", "summary_prompt", "ticket_fields")
 }
 
 func (e *WorkflowEdge) UnmarshalYAML(value *yaml.Node) error {
@@ -424,7 +428,13 @@ func (w *WorkflowWake) UnmarshalYAML(value *yaml.Node) error {
 
 func (w *WorkflowCondition) UnmarshalYAML(value *yaml.Node) error {
 	type plain WorkflowCondition
-	return decodeWorkflowYAML(value, (*plain)(w), "field", "equals", "not_equals", "in")
+	if err := decodeWorkflowYAML(value, (*plain)(w), "field", "equals", "not_equals", "in"); err != nil {
+		return err
+	}
+	if strings.HasPrefix(w.Field, "ticket_fields.") {
+		return validateFieldOperandsYAML(value)
+	}
+	return nil
 }
 
 // Check fields on the original node because Node.Decode does not support KnownFields.
@@ -435,6 +445,10 @@ func decodeWorkflowYAML(node *yaml.Node, out any, fields ...string) error {
 			key := node.Content[i]
 			if !slices.Contains(fields, key.Value) {
 				issues = append(issues, fmt.Sprintf("line %d, column %d: field %q not found", key.Line, key.Column, key.Value))
+			} else if key.Value == "ticket_fields" {
+				if err := validateFieldSelectionsYAML(node.Content[i+1]); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -633,6 +647,9 @@ func (c *Config) validateWorkflow(g *WorkflowGraph) error {
 	// Keep partial resolutions out of the fallback and retain valid ones for preflight.
 	resolved := *g
 	resolved.Nodes = slices.Clone(g.Nodes)
+	if err := c.resolveWorkflowFields(&resolved); err != nil {
+		return err
+	}
 	ports := make(map[string]workflowPortPolicy, len(g.Nodes))
 	nodes, err := c.validateWorkflowNodes(&resolved, ports)
 	if err != nil {
@@ -660,6 +677,9 @@ func (c *Config) validateWorkflow(g *WorkflowGraph) error {
 	if err := validateWorkflowProducers(&resolved, nodes, adjacent); err != nil {
 		return err
 	}
+	if len(g.TicketFields) == 0 || resolved.FieldSchemas != nil {
+		g.FieldSchemas = resolved.FieldSchemas
+	}
 	for i, node := range resolved.Nodes {
 		// Agents have fixed ports even when their tool descriptors are deferred.
 		if ports[node.ID].descriptorDeferred || (node.Type == "agent" && len(node.Accepts) < len(node.Bindings)) {
@@ -671,7 +691,10 @@ func (c *Config) validateWorkflow(g *WorkflowGraph) error {
 }
 
 func (n WorkflowNode) requiresProducer() bool {
-	return n.Type == "condition" || n.PreviousInput() != ""
+	if n.Type == "condition" {
+		return n.When == nil || !strings.HasPrefix(n.When.Field, "ticket_fields.")
+	}
+	return n.PreviousInput() != ""
 }
 
 func validateWorkflowProducers(g *WorkflowGraph, nodes map[string]WorkflowNode, adjacent map[string][]WorkflowEdge) error {
@@ -840,6 +863,7 @@ func walkProducerPaths(entry string, nodes map[string]WorkflowNode, adjacent map
 
 func (c *Config) validateWorkflowNodes(g *WorkflowGraph, ports map[string]workflowPortPolicy) (map[string]WorkflowNode, error) {
 	nodes := make(map[string]WorkflowNode, len(g.Nodes))
+	hasAgent := false
 	for i, node := range g.Nodes {
 		if !workflowIDPattern.MatchString(node.ID) || reservedStageKey(node.ID) || node.ID == ReworkStageName {
 			return nil, fmt.Errorf("invalid or reserved workflow node ID %q", node.ID)
@@ -847,13 +871,14 @@ func (c *Config) validateWorkflowNodes(g *WorkflowGraph, ports map[string]workfl
 		if _, exists := nodes[node.ID]; exists {
 			return nil, fmt.Errorf("duplicate workflow node ID %q", node.ID)
 		}
-		if err := c.validateWorkflowNode(node); err != nil {
+		if err := c.validateWorkflowNode(g, node); err != nil {
 			return nil, fmt.Errorf("node %q: %w", node.ID, err)
 		}
 		var policy workflowPortPolicy
 		var err error
 		switch {
 		case node.Type == "agent":
+			hasAgent = true
 			policy, err = c.agentToolPorts(node)
 		case node.Type == "action":
 			policy, err = c.pluginActionPorts(node)
@@ -872,6 +897,11 @@ func (c *Config) validateWorkflowNodes(g *WorkflowGraph, ports map[string]workfl
 		g.Nodes[i] = node
 		nodes[node.ID] = node
 		ports[node.ID] = policy
+	}
+	if hasAgent {
+		if err := prompt.ValidateTicketFields(c.ResumePrompt, g.TicketFields); err != nil {
+			return nil, fmt.Errorf("resume_prompt: %w", err)
+		}
 	}
 	return nodes, nil
 }
@@ -1039,7 +1069,7 @@ func validateWorkflowCompletion(node WorkflowNode) error {
 	return nil
 }
 
-func (c *Config) validateWorkflowNode(node WorkflowNode) error {
+func (c *Config) validateWorkflowNode(g *WorkflowGraph, node WorkflowNode) error {
 	if err := validateWorkflowNodeFields(node); err != nil {
 		return err
 	}
@@ -1062,7 +1092,7 @@ func (c *Config) validateWorkflowNode(node WorkflowNode) error {
 		if node.Handoff != "" && node.Handoff != WorkflowHandoffPrevious {
 			return fmt.Errorf("handoff must be previous when configured")
 		}
-		return c.validateWorkflowAgent(node)
+		return c.validateWorkflowAgent(g, node)
 	case "wait":
 		return c.validateWorkflowWait(node)
 	case "check":
@@ -1081,7 +1111,7 @@ func (c *Config) validateWorkflowNode(node WorkflowNode) error {
 		}
 		return c.checkPluginType(node.Mode)
 	case "condition":
-		return validateWorkflowCondition(node)
+		return g.validateWorkflowCondition(node)
 	case "loop":
 		if node.Max <= 0 {
 			return fmt.Errorf("max must be positive")
@@ -1129,7 +1159,7 @@ func (c *Config) validateWorkflowWait(node WorkflowNode) error {
 	return nil
 }
 
-func (c *Config) validateWorkflowAgent(node WorkflowNode) error {
+func (c *Config) validateWorkflowAgent(g *WorkflowGraph, node WorkflowNode) error {
 	stage, ok := c.Stages[node.Stage]
 	if !ok {
 		return fmt.Errorf("unknown stage %q", node.Stage)
@@ -1137,6 +1167,9 @@ func (c *Config) validateWorkflowAgent(node WorkflowNode) error {
 	agent, ok := c.Agents[node.Agent]
 	if !ok {
 		return fmt.Errorf("unknown agent %q", node.Agent)
+	}
+	if err := prompt.ValidateTicketFields(stage.Prompt, g.TicketFields); err != nil {
+		return fmt.Errorf("stage %q prompt: %w", node.Stage, err)
 	}
 	if err := c.ValidateStageTools(stage, agent); err != nil {
 		return fmt.Errorf("stage %q agent %q: %w", node.Stage, node.Agent, err)
@@ -1161,7 +1194,7 @@ func (c *Config) validateWorkflowAgent(node WorkflowNode) error {
 	return nil
 }
 
-func validateWorkflowCondition(node WorkflowNode) error {
+func (g *WorkflowGraph) validateWorkflowCondition(node WorkflowNode) error {
 	when := node.When
 	if (when != nil) == node.CommandCondition() {
 		return fmt.Errorf("condition requires exactly one of when or command")
@@ -1183,7 +1216,12 @@ func validateWorkflowCondition(node WorkflowNode) error {
 	if when == nil {
 		return fmt.Errorf("when is required")
 	}
-	if when.Field != "verdict" && when.Field != "exit_code" {
+	return g.validateWorkflowComparison(when)
+}
+
+func (g *WorkflowGraph) validateWorkflowComparison(when *WorkflowCondition) error {
+	alias, ticketField := strings.CutPrefix(when.Field, "ticket_fields.")
+	if when.Field != "verdict" && when.Field != "exit_code" && !ticketField {
 		return fmt.Errorf("unknown condition field %q", when.Field)
 	}
 	operator, values := when.Comparison()
@@ -1192,6 +1230,12 @@ func validateWorkflowCondition(node WorkflowNode) error {
 	}
 	if len(values) == 0 {
 		return fmt.Errorf("in must not be empty")
+	}
+	if ticketField {
+		if err := g.validateFieldOperands(alias, values); err != nil {
+			return fmt.Errorf("%s %s: %w", when.Field, operator, err)
+		}
+		return nil
 	}
 	var seen map[any]bool
 	if operator == "in" {

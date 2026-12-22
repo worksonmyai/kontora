@@ -11,10 +11,11 @@ import (
 
 // Ticket.Stage is the cursor.
 type GraphState struct {
-	Version               int    `yaml:"version" json:"version"`
-	ExecutionID           string `yaml:"execution_id" json:"execution_id"`
-	Revision              uint64 `yaml:"revision" json:"revision"`
-	DefinitionFingerprint string `yaml:"definition_fingerprint" json:"definition_fingerprint"`
+	TicketFields          map[string]WorkflowField `yaml:"ticket_fields,omitempty" json:"ticket_fields,omitempty"`
+	Version               int                      `yaml:"version" json:"version"`
+	ExecutionID           string                   `yaml:"execution_id" json:"execution_id"`
+	Revision              uint64                   `yaml:"revision" json:"revision"`
+	DefinitionFingerprint string                   `yaml:"definition_fingerprint" json:"definition_fingerprint"`
 	// StartNode is set only when an operator started the execution at a
 	// chosen node. Empty means entry or an older execution with unknown origin.
 	StartNode          string            `yaml:"start_node,omitempty" json:"start_node,omitempty"`
@@ -62,19 +63,20 @@ type DeploymentRegistration struct {
 }
 
 type GraphEvidence struct {
-	ExecutionID           string            `yaml:"execution_id" json:"execution_id"`
-	DefinitionFingerprint string            `yaml:"definition_fingerprint" json:"definition_fingerprint"`
-	StartNode             string            `yaml:"start_node,omitempty" json:"start_node,omitempty"`
-	NodeTemplates         map[string]string `yaml:"node_templates,omitempty" json:"node_templates,omitempty"`
-	LoopLimits            map[string]int    `yaml:"loop_limits,omitempty" json:"loop_limits,omitempty"`
-	LoopCounts            map[string]int    `yaml:"loop_counts,omitempty" json:"loop_counts,omitempty"`
-	Transitions           []GraphTransition `yaml:"transitions,omitempty" json:"transitions,omitempty"`
-	Overrides             []GraphOverride   `yaml:"overrides,omitempty" json:"overrides,omitempty"`
-	Wait                  *WorkflowWait     `yaml:"wait,omitempty" json:"wait,omitempty"`
-	Wake                  *WakeContext      `yaml:"wake,omitempty" json:"wake,omitempty"`
-	WakeCount             int               `yaml:"wake_count,omitempty" json:"wake_count,omitempty"`
-	WaitHistory           []WorkflowWait    `yaml:"wait_history,omitempty" json:"wait_history,omitempty"`
-	Continuation          bool              `yaml:"continuation,omitempty" json:"continuation,omitempty"`
+	TicketFields          map[string]WorkflowField `yaml:"ticket_fields,omitempty" json:"ticket_fields,omitempty"`
+	ExecutionID           string                   `yaml:"execution_id" json:"execution_id"`
+	DefinitionFingerprint string                   `yaml:"definition_fingerprint" json:"definition_fingerprint"`
+	StartNode             string                   `yaml:"start_node,omitempty" json:"start_node,omitempty"`
+	NodeTemplates         map[string]string        `yaml:"node_templates,omitempty" json:"node_templates,omitempty"`
+	LoopLimits            map[string]int           `yaml:"loop_limits,omitempty" json:"loop_limits,omitempty"`
+	LoopCounts            map[string]int           `yaml:"loop_counts,omitempty" json:"loop_counts,omitempty"`
+	Transitions           []GraphTransition        `yaml:"transitions,omitempty" json:"transitions,omitempty"`
+	Overrides             []GraphOverride          `yaml:"overrides,omitempty" json:"overrides,omitempty"`
+	Wait                  *WorkflowWait            `yaml:"wait,omitempty" json:"wait,omitempty"`
+	Wake                  *WakeContext             `yaml:"wake,omitempty" json:"wake,omitempty"`
+	WakeCount             int                      `yaml:"wake_count,omitempty" json:"wake_count,omitempty"`
+	WaitHistory           []WorkflowWait           `yaml:"wait_history,omitempty" json:"wait_history,omitempty"`
+	Continuation          bool                     `yaml:"continuation,omitempty" json:"continuation,omitempty"`
 }
 
 // PluginResult identifies one action invocation or wait release. If the producer
@@ -252,6 +254,7 @@ func (s *GraphState) RetainExecution(previous *GraphState) {
 	s.PreviousExecutions = cloned.PreviousExecutions
 	s.PreviousExecutions = append(s.PreviousExecutions, GraphEvidence{
 		ExecutionID: cloned.ExecutionID, DefinitionFingerprint: cloned.DefinitionFingerprint, StartNode: cloned.StartNode,
+		TicketFields:  cloned.TicketFields,
 		NodeTemplates: cloned.NodeTemplates, LoopLimits: cloned.LoopLimits,
 		LoopCounts: cloned.LoopCounts, Transitions: cloned.Transitions, Overrides: cloned.Overrides,
 		Wait: cloned.Wait, Wake: cloned.Wake, WakeCount: cloned.WakeCount,
@@ -348,6 +351,7 @@ func (s *GraphState) Clone() *GraphState {
 		return nil
 	}
 	out := *s
+	out.TicketFields = maps.Clone(s.TicketFields)
 	out.NodeTemplates = maps.Clone(s.NodeTemplates)
 	out.LoopLimits = maps.Clone(s.LoopLimits)
 	out.LoopCounts = maps.Clone(s.LoopCounts)
@@ -365,6 +369,7 @@ func (s *GraphState) Clone() *GraphState {
 	out.WaitHistory = cloneWaitHistory(s.WaitHistory)
 	out.PreviousExecutions = slices.Clone(s.PreviousExecutions)
 	for i := range out.PreviousExecutions {
+		out.PreviousExecutions[i].TicketFields = maps.Clone(s.PreviousExecutions[i].TicketFields)
 		out.PreviousExecutions[i].NodeTemplates = maps.Clone(s.PreviousExecutions[i].NodeTemplates)
 		out.PreviousExecutions[i].LoopLimits = maps.Clone(s.PreviousExecutions[i].LoopLimits)
 		out.PreviousExecutions[i].LoopCounts = maps.Clone(s.PreviousExecutions[i].LoopCounts)

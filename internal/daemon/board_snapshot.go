@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
 	"github.com/worksonmyai/kontora/internal/web"
@@ -18,6 +19,9 @@ import (
 // document or history entries and is never changed after publication.
 type boardRecord struct {
 	card              app.BoardRecord
+	fields            map[string]ticket.PluginFieldNamespace
+	fieldRevision     string
+	snapshotRevision  string
 	supervisor        *web.SupervisorInfo
 	parent            *web.TicketRef
 	delivery          *deliveryEvidence
@@ -31,7 +35,12 @@ type boardRecord struct {
 
 func newBoardEntry(ts *ticketState) boardEntry {
 	t := ts.ticket
-	r := &boardRecord{card: app.NewBoardRecord(t), supervisor: supervisorInfo(t), filePath: ts.filePath, pauseHint: pauseHint(t),
+	// Keep only detached scalar leaves and revision digests. A reload can
+	// reinterpret this same record without reading or retaining its document.
+	fields, _ := t.PluginFields()
+	r := &boardRecord{card: app.NewBoardRecord(t), supervisor: supervisorInfo(t), filePath: ts.filePath,
+		fields: fields, fieldRevision: t.PluginFieldRevision(), snapshotRevision: pluginTicketRevision(t),
+		pauseHint:         pauseHint(t),
 		annotationPending: t.AnnotationReturnStatus != "", hasGraphState: t.GraphState != nil,
 		today: newBoardTodayEvidence(t), release: newPluginReleaseFacts(t)}
 	if t.Parent != "" {
@@ -131,6 +140,10 @@ type boardSnapshot struct {
 	reservations   map[string]struct{}
 	cards          map[string]boardCardSnapshot
 	reviewsPaged   bool
+	pluginSnapshot bool
+	fieldQuery     *pluginwire.CompiledFieldQuery
+	fieldCatalog   pluginwire.TicketFieldCatalog
+	schemaRevision string
 
 	// Only the query goroutine fills this cache, after capture.
 	projects map[string]boardPathProject
@@ -142,7 +155,7 @@ type boardPathProject struct {
 }
 
 func (d *Daemon) captureBoard(ctx context.Context, q *web.BoardQueryRequest, reviewsOnly bool) boardSnapshot {
-	s := boardSnapshot{machine: d.boardMachineName()}
+	s := boardSnapshot{machine: d.boardMachineName(), pluginSnapshot: q.PluginSnapshot}
 	if !reviewsOnly {
 		for id, catalog := range d.nonPrimaryBoards() {
 			s.sources = append(s.sources, catalog.source)
@@ -263,6 +276,36 @@ func (s *boardSnapshot) project(path string) boardPathProject {
 	return p
 }
 
+// Compile outside d.mu against the captured configuration. Pin even an
+// initially unversioned query before generating any continuation keys.
+func (s *boardSnapshot) prepareFields(q *web.BoardQueryRequest) (fieldError string, stale bool) {
+	if !q.Active() {
+		return "", false
+	}
+	if q.Source != "" && q.Source != "primary" {
+		return "ticket fields require the primary source", false
+	}
+	catalog := s.cfg.TicketFields
+	compiled, err := q.Compile(catalog)
+	if err != nil {
+		return err.Error(), q.SchemaRevision != "" && q.SchemaRevision != catalog.Revision()
+	}
+	if q.SchemaRevision == "" {
+		for _, w := range q.Windows {
+			if w.Continue != "" {
+				return "continuing a field query requires schema_revision", false
+			}
+		}
+		q.SchemaRevision = catalog.Revision()
+	}
+	s.fieldQuery, s.schemaRevision = compiled, q.SchemaRevision
+	s.fieldCatalog = make(pluginwire.TicketFieldCatalog)
+	for _, key := range q.Keys() {
+		s.fieldCatalog[key] = catalog[key]
+	}
+	return "", false
+}
+
 func (s *boardSnapshot) candidates(yield func(*boardCandidate) bool) {
 	var c boardCandidate
 	for _, source := range s.secondary {
@@ -277,21 +320,9 @@ func (s *boardSnapshot) candidates(yield func(*boardCandidate) bool) {
 		r := entry.record
 		v := &r.card
 		project := s.project(v.Path)
-		merge := s.merge[v.ID]
-		info := web.TicketInfo{
-			ID: v.ID, Title: v.Title, Status: v.Status, Kontora: v.Kontora,
-			Kind: v.Kind, EpicExecution: v.EpicExecution, Stage: v.Stage, Pipeline: v.Pipeline,
-			Path: v.Path, Project: project.name, Agent: r.card.Agent(s.cfg), Attempt: v.Attempt,
-			ExecutionActive: v.ExecutionActive, CanControl: v.OwnershipAllowsMutation,
-			CreatedAt: v.CreatedAt, StartedAt: v.StartedAt, FinishedAt: v.FinishedAt, UpdatedAt: entry.modTime(),
-			ScheduledAt: v.ScheduledAt, Branch: v.Branch, Parent: r.parent,
-			MergeState: merge.state, MergeTarget: merge.target, MergeViaEpic: merge.viaEpic,
-		}
-		if v.Kind == string(ticket.KindEpic) && v.EpicExecution == ticket.EpicExecutionAgent && v.Pipeline == "" {
-			info.Stage = "default"
-		}
-		if w, ok := s.waiting[v.ID]; ok {
-			info.WaitingForInput, info.WaitingSince = true, new(w.Since)
+		info := s.compactCard(r, project.name, entry.modTime())
+		if s.fieldQuery != nil && len(r.fields) != 0 {
+			info.Fields, _ = pluginwire.ProjectTicketFields(s.fieldCatalog, r.fields)
 		}
 		_, reserved := s.reservations[v.ID]
 		c = boardCandidate{info: info, source: "primary", machine: s.machine, primary: r,
@@ -305,14 +336,49 @@ func (s *boardSnapshot) candidates(yield func(*boardCandidate) bool) {
 	}
 }
 
+func (s *boardSnapshot) compactCard(r *boardRecord, project string, updatedAt *time.Time) web.TicketInfo {
+	v := &r.card
+	merge := s.merge[v.ID]
+	info := web.TicketInfo{
+		ID: v.ID, Title: v.Title, Status: v.Status, Kontora: v.Kontora,
+		Kind: v.Kind, EpicExecution: v.EpicExecution, Stage: v.Stage, Pipeline: v.Pipeline,
+		Path: v.Path, Project: project, Agent: r.card.Agent(s.cfg), Attempt: v.Attempt,
+		ExecutionActive: v.ExecutionActive, CanControl: v.OwnershipAllowsMutation,
+		CreatedAt: v.CreatedAt, StartedAt: v.StartedAt, FinishedAt: v.FinishedAt, UpdatedAt: updatedAt,
+		ScheduledAt: v.ScheduledAt, Branch: v.Branch, Parent: r.parent,
+		MergeState: merge.state, MergeTarget: merge.target, MergeViaEpic: merge.viaEpic,
+	}
+	if v.Kind == string(ticket.KindEpic) && v.EpicExecution == ticket.EpicExecutionAgent && v.Pipeline == "" {
+		info.Stage = "default"
+	}
+	if w, ok := s.waiting[v.ID]; ok {
+		info.WaitingForInput, info.WaitingSince = true, new(w.Since)
+	}
+	return info
+}
+
 func (s *boardSnapshot) card(row *boardRow) web.TicketInfo {
 	r := row.primary
 	if r == nil {
-		return row.board[row.id]
+		return withoutBoardFields(row.board[row.id])
+	}
+	selectFields := func(info *web.TicketInfo) {
+		if s.fieldQuery != nil {
+			info.Fields = s.fieldQuery.Select(row.fields)
+			info.FieldRevision, info.SchemaRevision = r.fieldRevision, s.schemaRevision
+		}
+	}
+	if s.pluginSnapshot {
+		info := s.compactCard(r, s.project(r.card.Path).name, row.updatedAt)
+		info.CanEdit = info.CanControl
+		info.SnapshotRevision = r.snapshotRevision
+		selectFields(&info)
+		return info
 	}
 	v := r.card.View(s.cfg)
 	info := web.TicketInfoFromView(v)
 	info.PauseHint = r.pauseHint
+	selectFields(&info)
 	live := s.cards[v.ID]
 	info.CanEdit, info.CanControl = v.OwnershipAllowsMutation, v.OwnershipAllowsMutation
 	info.CanAnnotate = v.Status == string(annotateStatus) && v.ActionRun == nil &&

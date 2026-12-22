@@ -8,6 +8,12 @@ import (
 )
 
 func (d Descriptor) ValidateFieldSchemas() error {
+	if err := d.validateTicketFields(); err != nil {
+		return err
+	}
+	if err := d.validateCollections(); err != nil {
+		return err
+	}
 	if err := ValidateFieldSchema(d.Settings, d.APIVersion); err != nil {
 		return err
 	}

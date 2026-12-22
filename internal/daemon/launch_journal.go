@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/launchjournal"
 	"github.com/worksonmyai/kontora/internal/notify"
 	"github.com/worksonmyai/kontora/internal/process"
@@ -186,7 +187,16 @@ func (d *Daemon) ticketLaunchResources(t *ticket.Ticket, dir string, annotation 
 // DirectRunner retain their own lifecycle/evidence contracts.
 func (d *Daemon) runTicketLaunch(ctx context.Context, t *ticket.Ticket, path string, p RunnerParams, binding ticketLaunchBinding) (process.Result, error) {
 	notStarted := process.Result{ExitCode: -1, ExitedAt: time.Now(), Termination: process.TerminationNotStarted}
+	checkFields := func() error {
+		if t.GraphState == nil {
+			return nil
+		}
+		return config.ValidateWorkflowFields(d.config().Pipelines[t.Pipeline].Graph, t.GraphState)
+	}
 	authority := func() bool {
+		if checkFields() != nil {
+			return false
+		}
 		if binding.poll == "" {
 			return d.executionCurrent(ctx, t, path)
 		}
@@ -196,8 +206,11 @@ func (d *Daemon) runTicketLaunch(ctx context.Context, t *ticket.Ticket, path str
 	if err := d.checkTicketLaunchInputs(ctx, d.config(), t, p.Dir, binding.poll != ""); err != nil {
 		return notStarted, err
 	}
+	if err := checkFields(); err != nil {
+		return notStarted, err
+	}
 	if !d.journalRunner {
-		if t.HasCheckoutInput() && !authority() {
+		if (t.HasCheckoutInput() || t.GraphState != nil && len(t.GraphState.TicketFields) > 0) && !authority() {
 			return notStarted, errExecutionChanged
 		}
 		return d.runner(ctx, p)
@@ -229,6 +242,25 @@ func (d *Daemon) runTicketLaunch(ctx context.Context, t *ticket.Ticket, path str
 	}
 	var captured tmux.WindowIdentity
 	d.bindLaunchCallbacks(&p, j, r, &captured, authority)
+	if t.GraphState != nil {
+		// Reload can publish after BeforeRelease. Keep the final field check
+		// and gate signal under d.mu, already held by the exit-code scope.
+		scope := p.withLaunchScope
+		p.withLaunchScope = func(release func() error) error {
+			checkedRelease := func() error {
+				if err := checkFields(); err != nil {
+					return err
+				}
+				return release()
+			}
+			if scope != nil {
+				return scope(checkedRelease)
+			}
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			return checkedRelease()
+		}
+	}
 	result, runErr := d.runner(ctx, p)
 	// Only a nonzero payload exit can hand off to a live failure shell.
 	debug := !p.RequireTermination && runErr == nil && result.ExitCode > 0 && result.Termination == process.TerminationUnknown

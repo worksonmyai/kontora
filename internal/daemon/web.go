@@ -274,11 +274,16 @@ func (d *Daemon) CreateTicket(req web.CreateTicketRequest) (web.TicketInfo, erro
 	return d.CreateTicketContext(context.Background(), req)
 }
 
-func (d *Daemon) CreateTicketContext(ctx context.Context, req web.CreateTicketRequest) (web.TicketInfo, error) {
-	return d.createTicket(ctx, req)
+// createTicket is the bot and plugin entry point. Its legacy request shape
+// shares operator fields but does not confer permission to set them.
+func (d *Daemon) createTicket(ctx context.Context, req web.CreateTicketRequest) (web.TicketInfo, error) {
+	if req.Fields != nil || req.SchemaRevision != "" {
+		return web.TicketInfo{}, invalidTicketInput("ticket fields require direct operator creation")
+	}
+	return d.CreateTicketContext(ctx, req)
 }
 
-func (d *Daemon) createTicket(ctx context.Context, req web.CreateTicketRequest) (web.TicketInfo, error) {
+func (d *Daemon) CreateTicketContext(ctx context.Context, req web.CreateTicketRequest) (web.TicketInfo, error) {
 	release, admissionErr := d.ordinaryMutationAdmissionContext(ctx, "")
 	if admissionErr != nil {
 		return web.TicketInfo{}, admissionErr
@@ -366,6 +371,22 @@ func planTicketCreation(ctx context.Context, cfg *config.Config, req web.CreateT
 		}
 	}
 
+	if req.Fields != nil || req.SchemaRevision != "" {
+		// Validate the full patch, including its encoded size, before issuing a
+		// preview token or allocating an ID. Keep only detached, typed values.
+		candidate, err := ticket.ParseBytes([]byte("---\n{}\n---\n"))
+		if err != nil {
+			return nil, err
+		}
+		if err := applyFieldPatch(candidate, cfg.TicketFields, creationFieldPatch(req)); err != nil {
+			return nil, err
+		}
+		values := fieldState(candidate, cfg.TicketFields).Fields
+		if len(values) != len(req.Fields) {
+			return nil, invalidTicketInput("cannot store all requested ticket fields")
+		}
+		req.Fields = values
+	}
 	inputs, uploads, err := prepareCreateTicketInputs(ctx, cfg, &req, handover)
 	if err != nil {
 		return nil, err
@@ -421,7 +442,7 @@ func (d *Daemon) publishTicketCreation(ctx context.Context, plan *ticketCreation
 		}
 	}()
 	chain := botTriggerChain(ctx)
-	if err := applyTicketCreationFields(t, req.Template, inputs, chain, &prepared); err != nil {
+	if err := applyTicketCreationFields(t, plan, inputs, chain, &prepared); err != nil {
 		return web.TicketInfo{}, err
 	}
 	if plan.followUp != nil {
@@ -439,7 +460,7 @@ func (d *Daemon) publishTicketCreation(ctx context.Context, plan *ticketCreation
 	}
 	var info web.TicketInfo
 	err = d.withTicketMutationScope(ctx, notify.OriginObserved, func(repo app.MutationRepository) error {
-		if (req.Template != "" || len(inputs) > 0) && d.config() != cfg {
+		if (req.Template != "" || len(inputs) > 0 || len(req.Fields) > 0) && d.config() != cfg {
 			return fmt.Errorf("%w: configuration changed during ticket creation; retry", web.ErrInvalidState)
 		}
 		if plan.precheck != nil {
@@ -488,10 +509,19 @@ func (d *Daemon) publishTicketCreation(ctx context.Context, plan *ticketCreation
 	return info, nil
 }
 
-func applyTicketCreationFields(t *ticket.Ticket, template string, inputs ticket.InputValues, chain []string, prepared *cli.PreparedNewTicket) error {
+func creationFieldPatch(req web.CreateTicketRequest) web.TicketFieldPatch {
+	return web.TicketFieldPatch{Set: req.Fields, SchemaRevision: req.SchemaRevision}
+}
+
+func applyTicketCreationFields(t *ticket.Ticket, plan *ticketCreationPlan, inputs ticket.InputValues, chain []string, prepared *cli.PreparedNewTicket) error {
 	at, scheduled := t.Schedule()
 	queued := t.Status == ticket.StatusTodo && len(chain) > 0
-	if template == "" && len(inputs) == 0 && !queued && (!scheduled || len(chain) == 0) {
+	template := plan.req.Template
+	if len(plan.req.Fields) > 0 {
+		if err := applyFieldPatch(t, plan.cfg.TicketFields, creationFieldPatch(plan.req)); err != nil {
+			return err
+		}
+	} else if template == "" && len(inputs) == 0 && !queued && (!scheduled || len(chain) == 0) {
 		return nil
 	}
 	if queued {
@@ -865,7 +895,13 @@ func (d *Daemon) GetConfig() web.ConfigInfo {
 		settings.AssistantStream = new(cfg.Assistant.StreamEnabled())
 	}
 	hostname, _ := os.Hostname()
+	var fieldRevision string
+	if len(cfg.TicketFields) > 0 {
+		fieldRevision = cfg.TicketFields.Revision()
+	}
 	return web.ConfigInfo{
+		TicketFields:          cfg.TicketFields.Clone(),
+		TicketFieldRevision:   fieldRevision,
 		InstanceNameSynthetic: d.instanceNameSynthetic,
 		Hostname:              hostname,
 		InstanceColor:         cfg.InstanceColor,
@@ -2935,6 +2971,7 @@ func resolveTicketModTime(mt time.Time, path string) *time.Time {
 type pluginReleaseFacts struct {
 	pipeline, path, agent, claimant, fingerprint string
 	deadline                                     time.Time
+	ticketFields                                 map[string]ticket.WorkflowField
 }
 
 func newPluginReleaseFacts(t *ticket.Ticket) *pluginReleaseFacts {
@@ -2946,7 +2983,7 @@ func newPluginReleaseFacts(t *ticket.Ticket) *pluginReleaseFacts {
 		return nil
 	}
 	return &pluginReleaseFacts{pipeline: t.Pipeline, path: t.Path, agent: t.Agent, claimant: t.ClaimedBy,
-		fingerprint: t.GraphState.DefinitionFingerprint, deadline: w.Deadline}
+		fingerprint: t.GraphState.DefinitionFingerprint, deadline: w.Deadline, ticketFields: maps.Clone(t.GraphState.TicketFields)}
 }
 
 func (f *pluginReleaseFacts) info(cfg *config.Config, owner string, revision int64, now time.Time) *web.PluginReleaseInfo {
@@ -2959,7 +2996,7 @@ func (f *pluginReleaseFacts) info(cfg *config.Config, owner string, revision int
 	}
 	// Reload publishes the new graph before wait reconciliation can disarm the old wait.
 	t := ticket.Ticket{Pipeline: f.pipeline, Path: f.path, Agent: f.agent,
-		GraphState: &ticket.GraphState{DefinitionFingerprint: f.fingerprint}}
+		GraphState: &ticket.GraphState{DefinitionFingerprint: f.fingerprint, TicketFields: f.ticketFields}}
 	if _, err := validatedWaitGraph(cfg, &t); err != nil {
 		return nil
 	}

@@ -140,6 +140,66 @@ func TestFixtureSequenceDefaultCreation(t *testing.T) {
 	}
 }
 
+func TestFixtureTicketFieldReads(t *testing.T) {
+	const data = `{"version":2,"grants":["tickets.read","tickets.fields.read:ci/ready","tickets.fields.read:ci/count"],"steps":[
+		{"method":"doctor","expect":[
+			{"op":"tickets.get","request":{"id":"a","fields":["ci/ready"]},"result":{"fields":{"ci/ready":false},"field_revision":"f"}},
+			{"op":"tickets.query","request":{"field_sort":{"key":"ci/count"},"field_filters":[{"key":"ci/ready","equals":false}]},"result":{"tickets":[],"schema_revision":"s"}}
+		]}]}`
+	seq, err := fixture.ParseSequence("reads", []byte(data))
+	require.NoError(t, err)
+	const script = `local k = require('kontora')
+		return k.plugin{name='reader',api_version=2,required_features={'ticket_fields'},
+			permissions={'tickets.read','tickets.fields.read:ci/ready','tickets.fields.read:ci/count'},
+			doctor=function()
+				local row = k.tickets.get{id='a',fields={'ci/ready'}}
+				assert(row.fields['ci/ready'] == false and row.field_revision == 'f')
+				local page = k.tickets.query{field_sort={key='ci/count'},field_filters={{key='ci/ready',equals=false}}}
+				assert(page.schema_revision == 's')
+				return {}
+			end}`
+	snapshot := packagefs.Snapshot{Files: map[string][]byte{"plugin.lua": []byte(script)}}
+	p, _, err := worker.Load(t.Context(), snapshot, seq.Options(), seq.Grants)
+	require.NoError(t, err)
+	defer p.Close(t.Context())
+	require.NoError(t, seq.Begin(seq.Steps[0]))
+	_, err = p.Doctor(t.Context(), pluginwire.PluginContext{})
+	require.NoError(t, err)
+	require.NoError(t, seq.Check())
+	seq.Grants = seq.Grants[:2]
+	require.ErrorContains(t, seq.Begin(seq.Steps[0]), "tickets.fields.read:ci/count")
+	require.ErrorContains(t, seq.Begin(fixture.Step{Expect: []byte(`[{"op":"tickets.query","request":{},"result":{"tickets":[{"fields":{"ci/count":0}}]}}]`)}), "unselected ticket field")
+}
+
+func TestFixtureTicketFieldPatch(t *testing.T) {
+	const data = `{"version":2,"grants":["tickets.write","tickets.fields.write:ci/ready","tickets.fields.write:ci/count"],"steps":[
+		{"method":"doctor","expect":[{"op":"tickets.patch_fields","request":{
+			"id":"a","revision":"1","source":"primary","request_id":"r","field_revision":"f","schema_revision":"s",
+			"set":{"ci/ready":false},"unset":["ci/count"]},"result":{"revision":"2"}}]}]}`
+	seq, err := fixture.ParseSequence("patch", []byte(data))
+	require.NoError(t, err)
+	const script = `local k = require('kontora')
+		return k.plugin{name='ci',api_version=2,required_features={'ticket_fields'},
+			permissions={'tickets.write','tickets.fields.write:ci/ready','tickets.fields.write:ci/count'},
+			ticket_fields={{name='ready',type='bool'},{name='count',type='int'}},
+			doctor=function()
+				local change = k.tickets.patch_fields{id='a',source='primary',revision='1',request_id='r',
+					field_revision='f',schema_revision='s',set={['ci/ready']=false},unset={'ci/count'}}
+				assert(change.revision == '2')
+				return {}
+			end}`
+	snapshot := packagefs.Snapshot{Files: map[string][]byte{"plugin.lua": []byte(script)}}
+	p, _, err := worker.Load(t.Context(), snapshot, seq.Options(), seq.Grants)
+	require.NoError(t, err)
+	defer p.Close(t.Context())
+	require.NoError(t, seq.Begin(seq.Steps[0]))
+	_, err = p.Doctor(t.Context(), pluginwire.PluginContext{})
+	require.NoError(t, err)
+	require.NoError(t, seq.Check())
+	seq.Grants = seq.Grants[:2]
+	require.ErrorContains(t, seq.Begin(seq.Steps[0]), "tickets.fields.write:ci/count")
+}
+
 func TestFixtureSequenceResourceShapes(t *testing.T) {
 	for _, tc := range []struct{ op, request, want string }{
 		{"tickets.create", `{"request":{"title":"Draft"}}`, "unknown field"},
@@ -152,6 +212,9 @@ func TestFixtureSequenceResourceShapes(t *testing.T) {
 		{"tickets.note", `{"id":"a","source":"primary","revision":"1","request_id":"r","text":"ok","body":""}`, "combined"},
 		{"tickets.note", `{"id":"a","source":"primary","revision":"1","request_id":"r","text":"ok","author":"spoof"}`, "unknown"},
 		{"tickets.note", `{"id":"a","source":"primary","revision":"1","request_id":"r","text":null}`, "null"},
+		{"tickets.patch_fields", `{"id":"a","source":"primary","revision":"1","request_id":"r","set":{"ci/ready":false}}`, "field_revision"},
+		{"tickets.patch_fields", `{"id":"a","source":"primary","revision":"1","request_id":"r","field_revision":"f","schema_revision":"s","set":{"ci/ready":null}}`, "boolean"},
+		{"tickets.patch_fields", `{"id":"a","source":"primary","revision":"1","request_id":"r","field_revision":"f","schema_revision":"s","set":{"ci/ready":false},"unset":["ci/ready"]}`, "distinct"},
 		{"tickets.update", `{"id":"a","revision":"1","request_id":"r"}`, "source"},
 		{"tickets.update", `{"source":"primary","revision":"1","request_id":"r"}`, "id"},
 		{"tickets.update", `{"id":"../a","source":"primary","revision":"1","request_id":"r"}`, "ticket id"},

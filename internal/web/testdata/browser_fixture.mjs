@@ -1962,6 +1962,7 @@ export function fixtureSession(context, environment, options = {}, fixture = fix
     }, { sidebar: options.sidebar, savedThread: options.savedThread, assistantOpen: options.assistantOpen,
       preserveChatStorage: !!options.preserveChatStorage, base, pocketID: !!options.pocketID });
     const page = await context.newPage();
+    page.fixture = fixture;
     page.setDefaultTimeout(4000);
     page.setDefaultNavigationTimeout(15000);
     // WebKit reports a same-origin fetch that a reload, an abort or the teardown

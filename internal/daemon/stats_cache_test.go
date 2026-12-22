@@ -50,7 +50,8 @@ func TestStatsReusesCompletedSidecarsAcrossPollsAndFilters(t *testing.T) {
 	// The first poll sees settled files even on a coarse filesystem.
 	now := time.Now().Add(time.Minute)
 	query := web.StatsQuery{Days: 7}
-	first := d.statsAt(query, now)
+	first, err := d.statsAt(query, now)
+	require.NoError(t, err)
 	require.Equal(t, int64(completed), first.Totals.TokensIn)
 	require.Len(t, checked, completed+2)
 
@@ -58,7 +59,8 @@ func TestStatsReusesCompletedSidecarsAcrossPollsAndFilters(t *testing.T) {
 	write(completed, 11)
 	d.running[id] = nil
 	for _, q := range []web.StatsQuery{query, {Days: 35, Project: "Alpha"}} {
-		second := d.statsAt(q, now.Add(30*time.Second))
+		second, err := d.statsAt(q, now.Add(30*time.Second))
+		require.NoError(t, err)
 		assert.Equal(t, []string{dir, statsSidecarPath(cfg.LogsDir, id, "code", completed)}, checked)
 		assert.Equal(t, int64(completed+10), second.Totals.TokensIn)
 		assert.Equal(t, 1, second.Live.Running)
@@ -66,7 +68,8 @@ func TestStatsReusesCompletedSidecarsAcrossPollsAndFilters(t *testing.T) {
 	}
 
 	write(1, 100)
-	next := d.statsAt(query, now.Add(statsSidecarTTL))
+	next, err := d.statsAt(query, now.Add(statsSidecarTTL))
+	require.NoError(t, err)
 	assert.Equal(t, int64(completed+10+99), next.Totals.TokensIn, "an in-place edit does not touch the ticket directory")
 }
 
@@ -89,7 +92,8 @@ func TestStatsRevalidatesDirectoryChanges(t *testing.T) {
 			stamp := now.Add(-time.Hour)
 			require.NoError(t, os.Chtimes(filepath.Dir(path), stamp, stamp))
 		}
-		result := d.statsAt(web.StatsQuery{Days: 7}, now)
+		result, err := d.statsAt(web.StatsQuery{Days: 7}, now)
+		require.NoError(t, err)
 		assert.Equal(t, want, result.Totals.TokensIn)
 		now = now.Add(30 * time.Second)
 	}
@@ -120,14 +124,16 @@ func TestStatsHistoryDoesNotDelayTicketCostOrToday(t *testing.T) {
 		writeCostSidecar(t, cfg.LogsDir, id, "code", 0, completeCostSidecar("claude-haiku-4-5", input, 0, 0, 0))
 	}
 	write(1)
-	initial := d.statsAt(web.StatsQuery{Days: 7}, now)
+	initial, err := d.statsAt(web.StatsQuery{Days: 7}, now)
+	require.NoError(t, err)
 	require.Equal(t, int64(1), initial.Totals.TokensIn)
 	write(10)
 	cost, err := d.GetTicketCost(id)
 	require.NoError(t, err)
 	require.NotNil(t, cost.CostUSD)
 	assert.Equal(t, "0.000010", *cost.CostUSD)
-	refreshed := d.statsAt(web.StatsQuery{Days: 7}, now.Add(30*time.Second))
+	refreshed, err := d.statsAt(web.StatsQuery{Days: 7}, now.Add(30*time.Second))
+	require.NoError(t, err)
 	assert.Equal(t, int64(10), refreshed.Totals.TokensIn)
 	write(100)
 	today, err := d.todayData("", now.Add(time.Minute))
@@ -163,7 +169,8 @@ func TestStatsConcurrentQueriesShareWalk(t *testing.T) {
 		at := now.Add(time.Duration(i) * time.Millisecond)
 		for range 6 {
 			wg.Go(func() {
-				result := d.statsAt(web.StatsQuery{Days: 7, Pipeline: pipeline}, at)
+				result, err := d.statsAt(web.StatsQuery{Days: 7, Pipeline: pipeline}, at)
+				assert.NoError(t, err)
 				assert.Equal(t, int64(42), result.Totals.TokensIn)
 			})
 		}

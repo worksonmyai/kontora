@@ -151,6 +151,7 @@ type executionRecord struct {
 	Run                  int                         `json:"run"`
 	PendingHistory       *ticket.HistoryEntry        `json:"pending_history,omitempty"`
 	Transition           *executionTransition        `json:"transition,omitempty"`
+	TransitionFieldPause string                      `json:"transition_field_pause,omitempty"`
 	GraphBefore          *ticket.GraphState          `json:"graph_before,omitempty"`
 	NodeKind             string                      `json:"node_kind,omitempty"`
 	Template             string                      `json:"template,omitempty"`
@@ -329,6 +330,11 @@ func (d *Daemon) bindExecution(t *ticket.Ticket, p spawnAgentParams, params *Run
 		if st.FilePath != p.filePath || !current.IsRunning() || d.claimedElsewhere(current) || current.HasOwnershipMetadata() ||
 			executionOf(current) != expected || (claim != nil && claim.expected != expected) || !executionGraphMatches(current, rec) {
 			return errExecutionChanged
+		}
+		if graph {
+			if err := config.ValidateWorkflowFields(d.config().Pipelines[current.Pipeline].Graph, current.GraphState); err != nil {
+				return err
+			}
 		}
 		if err := d.validateCompletionScope(current, inv, epicID); err != nil {
 			return err
@@ -646,7 +652,8 @@ func applyLiveAgentCompletion(ctx context.Context, runnerErr error, attempt *age
 }
 
 func sameWorkflowEvidence(a, b *ticket.GraphState) bool {
-	return maps.Equal(a.FrozenBindings, b.FrozenBindings) && maps.Equal(a.PluginResults, b.PluginResults)
+	return maps.Equal(a.FrozenBindings, b.FrozenBindings) && maps.Equal(a.PluginResults, b.PluginResults) &&
+		reflect.DeepEqual(a.TicketFields, b.TicketFields)
 }
 
 func executionGraphMatches(t *ticket.Ticket, rec *executionRecord) bool {
@@ -690,6 +697,31 @@ func preparingExecutionBindingMatches(t *ticket.Ticket, rec *executionRecord) bo
 
 func preparingExecutionMatches(t *ticket.Ticket, rec *executionRecord) bool {
 	return preparingExecutionBindingMatches(t, rec) && executionActiveStateMatches(t, rec)
+}
+
+// Only a pause recorded after stop confirmation can stand in for the active
+// status during replay. Operator pauses must not authorize a saved result.
+func fieldPausedTransitionMatches(t *ticket.Ticket, rec *executionRecord) bool {
+	return rec.Phase == "transition" && rec.GraphBefore != nil && rec.Transition != nil &&
+		rec.TransitionFieldPause != "" && t.Status == ticket.StatusPaused && t.LastError == rec.TransitionFieldPause &&
+		(t.InvocationID == rec.Invocation.ID && executionLifecycleMatches(t, rec) || preparingExecutionBindingMatches(t, rec))
+}
+
+const fieldDriftReason = "workflow ticket field snapshot changed; inspect before Retry"
+
+// A damaged field snapshot cannot authorize results or Retry, but it must
+// not prevent parking the same stopped invocation. Keep all other checks.
+func fieldDriftParkingMatches(t *ticket.Ticket, rec *executionRecord) bool {
+	if t.GraphState == nil || rec.GraphBefore == nil || t.InvocationID != rec.Invocation.ID ||
+		(t.IsRunning() && !executionActiveStateMatches(t, rec)) ||
+		reflect.DeepEqual(t.GraphState.TicketFields, rec.GraphBefore.TicketFields) {
+		return false
+	}
+	before := *rec.GraphBefore
+	before.TicketFields = t.GraphState.TicketFields
+	identity := *rec
+	identity.GraphBefore = &before
+	return executionLifecycleMatches(t, &identity)
 }
 
 func committedExecutionMatches(t *ticket.Ticket, rec *executionRecord) bool {
@@ -1036,6 +1068,9 @@ func (d *Daemon) reconcileGraphExecutionLocked(cfg *config.Config, t *ticket.Tic
 					return false, nil
 				}
 				if d.journalRunner && d.ticketLaunchStopped(t) {
+					if err := config.ValidateWorkflowFields(cfg.Pipelines[t.Pipeline].Graph, t.GraphState); err != nil {
+						return true, d.pauseRecoveryLocked(t, path, err.Error())
+					}
 					if matchingRecoveryGraph(cfg, t) {
 						return false, nil
 					}
@@ -1069,6 +1104,14 @@ func (d *Daemon) reconcileGraphExecutionLocked(cfg *config.Config, t *ticket.Tic
 	}
 	if openWorkflowRecoveryMatches(t, rec) && !actionLaunchUnconfirmed(rec) && d.workflowInvocationStopped(t, rec) {
 		return true, d.reconcileMovedOpenWorkflowLocked(t, path, rec)
+	}
+	if fieldPausedTransitionMatches(t, rec) {
+		return true, d.finishRecoveredExecutionLocked(t, path, rec)
+	}
+	// ticketLaunchStopped requires intact execution evidence to use a journal
+	// stop without a launch tombstone. A field-only mismatch permits parking only.
+	if d.journalRunner && launchStopConfirmed(rec.RunnerTermination) && !actionLaunchUnconfirmed(rec) && fieldDriftParkingMatches(t, rec) {
+		return true, d.pauseGraphRecoveryLocked(t, path, rec, fieldDriftReason, false)
 	}
 	if (!d.journalRunner && actionLaunchUnconfirmed(rec)) || !d.confirmRecoveryTerminationLocked(t) {
 		return true, d.pauseGraphRecoveryLocked(t, path, rec, "workflow recovery: runner termination is unconfirmed; inspect before Retry", true)
@@ -1121,6 +1164,30 @@ func (d *Daemon) finishRecoveredExecutionLocked(t *ticket.Ticket, path string, r
 		d.completeRecoveredExecutionLocked(t, rec)
 		return nil
 	}
+	pausedTransition := fieldPausedTransitionMatches(t, rec)
+	if rec.GraphBefore != nil {
+		tr := rec.Transition
+		saved := rec.Phase == "transition" && tr != nil && tr.GraphState != nil
+		if saved && !reflect.DeepEqual(rec.GraphBefore.TicketFields, tr.GraphState.TicketFields) {
+			return d.pauseGraphRecoveryLocked(t, path, rec, "workflow ticket fields changed in the saved transition", false)
+		}
+		if err := config.ValidateWorkflowFields(cfg.Pipelines[t.Pipeline].Graph, rec.GraphBefore); err != nil {
+			if pausedTransition {
+				return nil
+			}
+			if saved && (executionMatches(t, rec) || preparingExecutionMatches(t, rec)) {
+				// Keep the completed transition (including its review receipt) out
+				// of interrupted-work Retry while the contract is unavailable.
+				rec.TransitionFieldPause = "workflow recovery: restore the ticket field contract to replay the saved transition: " + err.Error()
+				if err := saveExecution(cfg, rec); err != nil {
+					d.reserveRecoveredExecutionLocked(t)
+					return err
+				}
+				return d.pauseRecoveryLocked(t, path, rec.TransitionFieldPause)
+			}
+			return d.pauseGraphRecoveryLocked(t, path, rec, err.Error(), false)
+		}
+	}
 	if rec.GraphBefore != nil && rec.Phase != "transition" {
 		if err := freezeWorkflowRestartRecovery(cfg, t, rec); err != nil {
 			d.ticketLog(t.ID).Error("persist workflow restart recovery", "err", err)
@@ -1131,11 +1198,11 @@ func (d *Daemon) finishRecoveredExecutionLocked(t *ticket.Ticket, path string, r
 	if rec.reviewOwnerChanged(cfg, t) {
 		return d.pauseGraphRecoveryLocked(t, path, rec, "workflow recovery: review ticket generation changed; inspect before Retry", false)
 	}
-	if rec.GraphBefore != nil && (rec.Phase != "transition" || rec.Transition == nil || rec.Transition.GraphState == nil ||
-		(!executionMatches(t, rec) && !preparingExecutionMatches(t, rec))) {
+	matches := pausedTransition || executionMatches(t, rec) || preparingExecutionMatches(t, rec)
+	if rec.GraphBefore != nil && (rec.Phase != "transition" || rec.Transition == nil || rec.Transition.GraphState == nil || !matches) {
 		return d.pauseGraphRecoveryLocked(t, path, rec, interruptedWorkflowRecoveryReason(t, rec), false)
 	}
-	if !executionMatches(t, rec) && !preparingExecutionMatches(t, rec) {
+	if !matches {
 		// An older journal can precede the first ticket binding. Never apply its reports.
 		if rec.Phase == "running" && t.InvocationID == "" && executionActiveStateMatches(t, rec) && executionLifecycleMatches(t, rec) {
 			_ = t.SetField("status", string(ticket.StatusTodo))
@@ -1366,7 +1433,8 @@ func (d *Daemon) pauseGraphRecoveryLocked(t *ticket.Ticket, path string, rec *ex
 		d.reserveRecoveredExecutionLocked(t)
 		return nil
 	}
-	if !executionLifecycleMatches(current, rec) ||
+	fieldDrift := !retain && fieldDriftParkingMatches(current, rec)
+	if (!fieldDrift && !executionLifecycleMatches(current, rec)) ||
 		(current.InvocationID != "" && current.InvocationID != rec.Invocation.ID && !preparingExecutionBindingMatches(current, rec)) ||
 		(!current.IsRunning() && current.Status != ticket.StatusTodo && current.Status != ticket.StatusPaused) {
 		*t = *current
@@ -1376,6 +1444,12 @@ func (d *Daemon) pauseGraphRecoveryLocked(t *ticket.Ticket, path string, rec *ex
 			d.releaseRecoveredExecutionLocked(t.ID)
 		}
 		return nil
+	}
+	if fieldDrift {
+		reason = fieldDriftReason
+		if err := config.ValidateWorkflowFields(d.config().Pipelines[current.Pipeline].Graph, current.GraphState); err != nil {
+			reason = err.Error()
+		}
 	}
 	bind := current.InvocationID == "" || ((rec.Phase == "bound" || rec.Phase == "recovery_required") &&
 		rec.PreviousInvocationID != nil && current.InvocationID == *rec.PreviousInvocationID)

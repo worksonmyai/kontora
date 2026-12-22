@@ -7,7 +7,9 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,10 +26,11 @@ type entry struct {
 }
 
 type expectation struct {
-	op      string
-	request any
-	result  outcome
-	err     error
+	op       string
+	request  any
+	readKeys []string
+	result   outcome
+	err      error
 }
 
 type outcome struct {
@@ -119,6 +122,9 @@ func parseExpectation(raw json.RawMessage, version, index int) (expectation, err
 	expected.result, err = spec.result(e.Result)
 	if err == nil && version == 2 && resource {
 		err = def.ValidateResponse(e.Result)
+		if err == nil && (e.Op == "tickets.get" || e.Op == "tickets.query" || e.Op == "tickets.list") {
+			expected.readKeys, err = e.validateTicketRead()
+		}
 	}
 	if err != nil {
 		return expectation{}, fmt.Errorf("%s result: %w", e.Op, err)
@@ -171,6 +177,9 @@ func (e entry) validateResourceRequest(def pluginwire.ResourceDefinition, versio
 	if err := lua.ValidateResourceRequest(e.Op, e.Request); err != nil {
 		return err
 	}
+	if def.Records() {
+		return def.ValidateRequest(e.Request)
+	}
 	if def.Mutation {
 		if _, err := pluginwire.DecodeResourceWrite(e.Op, e.Request); err != nil {
 			return err
@@ -178,6 +187,120 @@ func (e entry) validateResourceRequest(def pluginwire.ResourceDefinition, versio
 	}
 	if version == 2 {
 		return def.ValidateRequest(e.Request)
+	}
+	return nil
+}
+
+// An offline host has no catalog. It can still enforce that projections are
+// explicit, and that keys used only for filtering or sorting stay out of rows.
+func (e entry) validateTicketRead() ([]string, error) {
+	var req pluginwire.QueryTicketsRequest
+	if err := jsonv2.Unmarshal(e.Request, &req); err != nil {
+		return nil, err
+	}
+	if req.Active() && (req.Source != "" && req.Source != "primary" || len(req.Keys()) == 0) {
+		return nil, errors.New("select ticket fields on the primary source")
+	}
+	var page pluginwire.TicketPage
+	var err error
+	switch e.Op {
+	case "tickets.get":
+		page.Tickets = make([]pluginwire.TicketInfo, 1)
+		err = jsonv2.Unmarshal(e.Result, &page.Tickets[0])
+	case "tickets.list":
+		err = jsonv2.Unmarshal(e.Result, &page.Tickets)
+	default:
+		err = jsonv2.Unmarshal(e.Result, &page)
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range page.Tickets {
+		for key := range row.Fields {
+			if !slices.Contains(req.Fields, key) || row.Source != "" && row.Source != "primary" {
+				return nil, fmt.Errorf("unselected ticket field %q", key)
+			}
+		}
+	}
+	return req.Keys(), nil
+}
+
+// A sequence has no installed instance, but even offline a successful patch
+// must target one owner and have the exact grant for every changed field.
+func (e expectation) validateFieldGrants(grants []string) error {
+	if def, ok := pluginwire.LookupResource(e.op); ok && def.Records() {
+		return e.validateRecordGrants(def, grants)
+	}
+	for _, key := range e.readKeys {
+		if !slices.Contains(grants, "tickets.read") || !slices.Contains(grants, "tickets.fields.read:"+key) {
+			return fmt.Errorf("%s requires tickets.read and tickets.fields.read:%s", e.op, key)
+		}
+	}
+	if e.op == "tickets.patch_fields" && e.err == nil {
+		return e.validatePatchGrants(grants)
+	}
+	return nil
+}
+
+func (e expectation) validateRecordGrants(def pluginwire.ResourceDefinition, grants []string) error {
+	allowed := make(map[string]bool, len(grants))
+	for _, grant := range grants {
+		allowed[grant] = true
+	}
+	request, err := json.Marshal(e.request)
+	if err != nil {
+		return err
+	}
+	if err := def.ValidateReadOptions(request, allowed); err != nil {
+		return err
+	}
+	if e.err == nil && !def.Mutation && !allowed["tickets.read"] {
+		return e.validateNoRecordTickets(def)
+	}
+	return nil
+}
+
+func (e expectation) validateNoRecordTickets(def pluginwire.ResourceDefinition) error {
+	var err error
+	var page pluginwire.RecordPage
+	if def.Name == "records.query" {
+		err = jsonv2.Unmarshal(e.result.host, &page)
+	} else {
+		page.Records = make([]pluginwire.RecordInfo, 1)
+		err = jsonv2.Unmarshal(e.result.host, &page.Records[0])
+	}
+	if err != nil {
+		return err
+	}
+	for _, r := range page.Records {
+		if len(r.Tickets) != 0 {
+			return fmt.Errorf("%s returns ticket references only with tickets.read", def.Name)
+		}
+	}
+	return nil
+}
+
+func (e expectation) validatePatchGrants(grants []string) error {
+	if !slices.Contains(grants, "tickets.write") {
+		return errors.New("tickets.patch_fields requires tickets.write")
+	}
+	req := e.request.(map[string]any)
+	set, _ := req["set"].(map[string]any)
+	unset, _ := req["unset"].([]any)
+	keys := slices.Sorted(maps.Keys(set))
+	for _, key := range unset {
+		keys = append(keys, key.(string)) // Already validated by DecodeResourceWrite.
+	}
+	var owner string
+	for _, key := range keys {
+		instance, _, _ := strings.Cut(key, "/")
+		if owner != "" && instance != owner {
+			return errors.New("tickets.patch_fields must target a single owner")
+		}
+		owner = instance
+		if !slices.Contains(grants, "tickets.fields.write:"+key) {
+			return fmt.Errorf("tickets.patch_fields requires tickets.fields.write:%s", key)
+		}
 	}
 	return nil
 }

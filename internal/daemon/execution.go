@@ -2,6 +2,9 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -27,9 +30,19 @@ type executionIdentity struct {
 	attempt                                                                  int
 	created, started                                                         string
 	kontora                                                                  bool
-	workflow, visit, definition                                              string
+	workflow, visit, definition, fields                                      string
 	revision                                                                 uint64
 	inputs                                                                   [32]byte
+}
+
+// Track the execution snapshot, never the editable plugin_fields subtree.
+func workflowFieldsDigest(s *ticket.GraphState) string {
+	if s == nil || len(s.TicketFields) == 0 {
+		return ""
+	}
+	data, _ := json.Marshal(s.TicketFields) // Only selected scalar values and their contracts.
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
 
 func executionOf(t *ticket.Ticket) executionIdentity {
@@ -40,7 +53,7 @@ func executionOf(t *ticket.Ticket) executionIdentity {
 		revision = t.GraphState.Revision
 	}
 	return executionIdentity{
-		workflow: workflow, visit: visit, definition: definition, revision: revision,
+		workflow: workflow, visit: visit, definition: definition, revision: revision, fields: workflowFieldsDigest(t.GraphState),
 		id: t.ID, pipeline: t.Pipeline, stage: t.Stage, path: t.Path, created: ticketGeneration(t),
 		branch: t.Branch, base: t.BaseBranch, owner: t.ClaimedBy,
 		epic: t.EpicExecution, parent: t.Parent, kind: t.Kind,
@@ -188,6 +201,9 @@ func (d *Daemon) initializeExecution(cfg *config.Config, t *ticket.Ticket, now t
 	}
 	definition := cfg.Pipelines[t.Pipeline]
 	if t.GraphState != nil && !definition.IsGraph() {
+		if err := config.ValidateWorkflowFields(nil, t.GraphState); err != nil {
+			return err
+		}
 		return errWorkflowDefinitionChanged
 	}
 	runningStatus := ticket.StatusInProgress
@@ -314,7 +330,8 @@ func (d *Daemon) claimExecution(ctx context.Context, cfg *config.Config, id stri
 		if !pickupDependenciesResolved(cfg, repo, t.Deps) {
 			return errExecutionChanged
 		}
-		if t.GraphState != nil && t.GraphState.Continuation {
+		graph := cfg.Pipelines[t.Pipeline].Graph
+		if t.GraphState != nil && t.GraphState.Continuation || graph != nil && len(graph.TicketFields) != 0 {
 			st.GuardFile = true
 		}
 		if err := d.initializeClaim(cfg, st, repo); err != nil {

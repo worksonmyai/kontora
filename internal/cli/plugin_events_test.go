@@ -169,16 +169,24 @@ func TestPluginLintAndDiffTopics(t *testing.T) {
 	require.Contains(t, out.String(), "event routes and webhooks")
 	bad := writePackageScript(t, strings.Replace(topicPackage, "durable=true", "durable=false", 1))
 	require.ErrorContains(t, LintPlugin(t.Context(), &out, bad), "durable")
+	const recordPackage = `local k = require('kontora')
+return k.plugin{name='tracker',api_version=2,required_features={'collections'},permissions={'records.read:issues','records.write:issues'},
+  collections={{id='issues',version=1,fields={{name='title',type='string'}}}}}`
 	for _, tc := range []struct{ name, old, next, want string }{
 		{"documentation", "name='commit'", "name='commit',doc='SHA'", "No declaration changes"},
 		{"version", "version=2,fields", "version=3,fields", `incompatible: changed topics["build"]`},
 		{"optional field", "fields={{", "fields={{name='branch',type='string'},{", `incompatible: changed topics["build"]`},
 		{"permission", "'events.publish:build',", "", `incompatible: removed permissions["events.publish:build"]`},
+		{"record permission", "'records.read:issues',", "", `incompatible: removed permissions["records.read:issues"]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			next := writePackageScript(t, strings.Replace(topicPackage, tc.old, tc.next, 1))
+			source := topicPackage
+			if !strings.Contains(source, tc.old) {
+				source = recordPackage
+			}
+			require.Contains(t, source, tc.old)
 			var out bytes.Buffer
-			err := DiffPlugins(t.Context(), &out, path, next)
+			err := DiffPlugins(t.Context(), &out, writePackageScript(t, source), writePackageScript(t, strings.Replace(source, tc.old, tc.next, 1)))
 			if strings.HasPrefix(tc.want, "incompatible") {
 				require.ErrorContains(t, err, "incompatible")
 			} else {

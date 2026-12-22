@@ -38,12 +38,10 @@ func (v *vm) callResource(state *glua.LState, host pluginwire.Host, op string) (
 		return nil, &pluginwire.ResourceError{Code: "unavailable", Message: "k." + op + " is unavailable without a running daemon"}
 	}
 	ctx := state.Context()
-	if op == "tickets.get" {
-		id, ok := state.Get(1).(glua.LString)
-		if !ok || state.GetTop() != 1 {
-			return nil, &pluginwire.ResourceError{Code: "invalid", Message: "k.tickets.get expects a ticket id string"}
+	if op == "tickets.get" && state.GetTop() == 1 {
+		if id, ok := state.Get(1).(glua.LString); ok {
+			return host.GetTicket(ctx, string(id))
 		}
-		return host.GetTicket(ctx, string(id))
 	}
 	if op == "tickets.list" && state.GetTop() <= 1 && state.Get(1) == glua.LNil {
 		return host.ListTickets(ctx, json.RawMessage(`{}`))
@@ -80,7 +78,18 @@ func ValidateResourceRequest(op string, input json.RawMessage) error {
 	if !ok {
 		return errors.New("must be a JSON object")
 	}
-	for _, key := range []string{"id", "source", "revision", "request_id"} {
+	keys := []string{"id", "source", "revision", "request_id"}
+	switch op {
+	case "records.get", "records.put", "records.delete":
+		keys = append(keys, "collection")
+	case "records.query":
+		keys = append(keys, "collection", "ticket", "cursor")
+	case "tickets.patch_fields":
+		keys = append(keys, "field_revision", "schema_revision")
+	case "tickets.get", "tickets.query":
+		keys = append(keys, "schema_revision")
+	}
+	for _, key := range keys {
 		if field, ok := request[key]; ok {
 			if _, ok := field.(string); !ok {
 				return fmt.Errorf("invalid field %q", key)

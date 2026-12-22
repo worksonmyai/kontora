@@ -182,6 +182,8 @@ return k.plugin {
 | `version` | Optional version string for the plugin. |
 | `api_version` | Lua number `2` for `package`. For `path`, use `1` or omit it for the unversioned contract. |
 | `settings` | Optional list of field declarations for the plugin's `with` map. |
+| `ticket_fields` | API 2. Optional public [ticket field declarations](#declare-ticket-fields). Require the `ticket_fields` feature. |
+| `collections`, `collection_reads` | API 2. Optional [typed records](#share-typed-records) that this package owns, and records it reads from another package. Require the `collections` feature. |
 | `waits` | Optional list of wait mode declarations. |
 | `channels` | Optional list of channel type declarations. |
 | `actions` | Optional list of action declarations. |
@@ -204,7 +206,7 @@ API 2 uses one namespace for these names and the IDs of commands, views, hooks, 
 
 Both numbered APIs include `api_version` in plugin context. `version` names your release; `kontora_version` identifies the host. Neither is the package SHA-256 or the running instance's `active_runtime.install_id`.
 
-For optional features, check `k.features.views` or another feature in a callback. The feature table is available after declaration, not while building the descriptor. Supported names are `actions`, `channels`, `commands`, `durable_events`, `events`, `hooks`, `jobs`, `permissions`, `plugin_events`, `plugin_tools`, `providers`, `review_report`, `rich_views`, `schedules`, `state_store`, `view_controls`, `view_queries`, `views`, `waits`, `workflow_bindings` and `workflow_inputs`. A feature is not a grant. Unknown required features prevent loading.
+For optional features, check `k.features.views` or another feature in a callback. The feature table is available after declaration, not while building the descriptor. Supported names are `actions`, `channels`, `collections`, `commands`, `durable_events`, `events`, `hooks`, `jobs`, `permissions`, `plugin_events`, `plugin_tools`, `providers`, `review_report`, `rich_views`, `schedules`, `state_store`, `ticket_fields`, `view_controls`, `view_queries`, `views`, `waits`, `workflow_bindings` and `workflow_inputs`. A feature is not a grant. Unknown required features prevent loading.
 
 ### Settings fields
 
@@ -239,6 +241,202 @@ settings = {
 ```
 
 The applied catalog supplies field metadata for plugin, channel, action and wait forms. It omits sensitive defaults, including those in nested settings. Masking does not protect literals in source or YAML.
+
+### Declare ticket fields
+
+Use `ticket_fields` for public metadata that follows the ticket, not for
+credentials, package settings or private state. The [triage package](https://github.com/worksonmyai/kontora/tree/main/docs/examples/plugins/triage)
+adds this declaration to `k.plugin`:
+
+```lua
+required_features = { "ticket_fields", "commands" },
+ticket_fields = {{
+  name = "priority", type = "string", label = "Priority",
+  enum = { "low", "normal", "high", "urgent" },
+  filterable = true, sortable = true,
+}},
+```
+
+Declare up to 64 distinct local names per instance. Use `string` (optionally
+with `enum` or length constraints), `int` (optionally with `min` and `max`)
+or `bool`. Fields are optional, without defaults. Values must match the type;
+`false`, `0` and an allowed empty string are present values. `label`, `doc`,
+`filterable` and `sortable` do not change the value contract. Ascending enum
+sort follows declaration order, so `urgent` sorts first in descending order.
+
+Test from the repository root without a daemon:
+
+```sh
+kontora plugin test docs/examples/plugins/triage
+```
+
+Expect both fixtures to pass. `tests/denied.json` checks that `tickets.read`
+alone cannot query priority. `tests/next.json` checks the exact
+`tickets.query` request from the `next` board command. One reply gives the
+first of three matching drafts; the other has no matches. The command reports
+the total and, if present, the first ticket ID and priority. It does not
+schedule work. The example uses the **instance key** `triage` in both the
+query and permission. If you change it, update those references, the fixture,
+grants and [graph selections](configuration.md#select-ticket-fields) together.
+
+**Read.** Request `tickets.read` and `tickets.fields.read:triage/priority`
+and obtain both grants, even in the declaring package. Another instance can
+request the same pair. Select values explicitly:
+
+```lua
+local row = k.tickets.get { id = id, source = "primary", fields = { "triage/priority" } }
+local priority = (row.fields or {})["triage/priority"]
+```
+
+`tickets.query` accepts the same `fields` list, `field_filters` (one of
+`equals`, `["in"]` or `present` per predicate) and one `field_sort` with `key`
+and optional `desc`. Filtering or sorting alone also requires the exact read
+grant but does not select the value. Repeat `schema_revision` with `cursor`
+on subsequent pages. API 1 and ordinary view snapshots do not receive these
+values.
+
+**Write.** Only the declaring instance can use `k.tickets.patch_fields`.
+Request and obtain `tickets.write` and the exact `tickets.fields.write:INSTANCE/NAME`
+for every changed field. The example command deliberately requests neither.
+After approval, use the inspected row, not a fresh read:
+
+```lua
+k.tickets.patch_fields {
+  id = row.id, source = "primary", revision = row.revision,
+  field_revision = row.field_revision, schema_revision = row.schema_revision,
+  request_id = input.request_id, set = { ["triage/priority"] = "urgent" },
+}
+```
+
+Use `unset = { "triage/priority" }` instead of `set` to clear it. A stale
+revision or invalid member rejects the whole patch. Retry an identical write
+with the same request ID. Ownership, editability and callback restrictions
+still apply. `ticket_updated` reports the change without the field values.
+
+**Upgrade and rollback.** Test the new package and compare its declarations
+with the deployed version. Back up tickets and retain the old package, config
+and graph. The [stored namespace](tickets.md#plugin-ticket-fields) uses the
+instance key, descriptor `name` and host field format version, not the release
+string or archive digest. Installing a package never adopts a user's `priority`
+key. Restore compatible declarations or explicitly migrate incompatible data;
+rolling back Lua or `k.state` does not roll back tickets. A changed selection
+or contract cannot replace a running graph's snapshot. Restore the matching
+config or inspect earlier effects before an explicit [workflow restart](configuration.md#select-ticket-fields).
+
+### Share typed records
+
+Use `collections` for objects that have their own external ID, such as issues
+in a tracker. Use `ticket_fields` for a value that belongs to one ticket, and
+`k.state` for data that no other package should read. Records are not
+encrypted. Do not store credentials in them.
+
+The [tracker package](https://github.com/worksonmyai/kontora/tree/main/docs/examples/plugins/tracker)
+owns a collection and exports part of it:
+
+```lua
+required_features = { "collections", "commands" },
+permissions = { "records.read:issues", "records.write:issues", "tickets.read" },
+collections = {{
+  id = "issues", version = 1,
+  fields = { title, status, rank, { name = "sync_note", type = "string" } },
+  exports = {{ version = 1, fields = { title, status, rank } }},
+}},
+```
+
+`fields` uses the same declarations as [plugin settings](#settings-fields),
+without `sensitive` fields and credentials. An export selects top-level fields.
+Each selected field must match the stored declaration. A package can declare
+16 collections, each with 8 exports.
+
+The [triage-reader package](https://github.com/worksonmyai/kontora/tree/main/docs/examples/plugins/triage-reader)
+copies the exported contract under an alias of its own:
+
+```lua
+permissions = { "records.read:issues", "tickets.read" },
+collection_reads = {
+  issues = { version = 1, fields = { title, status, rank } },
+},
+```
+
+The operator selects the dataset and the owner in the
+[config](configuration.md#plugin-records). Lua code only uses the local
+collection ID or alias. A config whose import does not match an export of the
+owner is rejected.
+
+Test both packages from the repository root without a daemon:
+
+```sh
+kontora plugin test docs/examples/plugins/tracker
+kontora plugin test docs/examples/plugins/triage-reader
+```
+
+**Read.** `get` returns one record. `query` returns `records`, `total`, the
+collection `revision` and an optional `cursor`:
+
+```lua
+local page = k.records.query {
+  collection = "issues", limit = 20, ticket = ticket_id,
+  filters = {{ key = "status", equals = "open" }},
+  sort = { key = "rank" },
+}
+```
+
+You can filter and sort by any top-level `string`, `int` or `bool` field in
+your contract. Integers sort as numbers. Records without the sort field come
+last, and the external ID breaks ties. `limit` is 1 to 100 and defaults to 50.
+Large records can end a page early, so always check `cursor`. Repeat the same
+query with it. If any record in the collection changed, the call fails with
+`conflict`. Restart from the first page.
+
+**Write.** `put` replaces all of a record's data. Read the record first:
+
+```lua
+k.records.put {
+  collection = "issues", id = record.id, revision = record.revision,
+  request_id = input.request_id, data = { title = "Login fails", status = "closed" },
+}
+```
+
+- For a new record, set `create = true` instead of `revision`. If the record exists, the call fails with `conflict`.
+- Every change gives the record a new revision, including a deletion followed by a new record with the same ID. An old revision always fails with `conflict`.
+- `delete` needs `collection`, `id`, `revision` and `request_id`.
+- An ID is 1 to 256 bytes of text without control characters or surrounding spaces. It can contain `/` and `#`.
+- Use request IDs as for [other writes](#api-2-permissions-and-resources). A retry needs the current write grant. `unavailable` and `cancelled` mean that nothing changed, so you can send the same request with the same ID again. After `uncertain`, read the record by its external ID to see whether the change was saved.
+
+There are no transactions across records, collections, tickets or state.
+
+**Tickets.** A record can reference up to 32 primary tickets. `link` and
+`unlink` on `put` change the references, and an update without them keeps the
+existing ones. They need `tickets.read`:
+
+```lua
+link = {{ id = ticket.id, source = "primary", revision = ticket.revision }},
+unlink = {{ id = old.id, generation = old.generation }},
+```
+
+Use the ticket revision you inspected. Kontora refuses a stale revision, a
+ticket in transfer and a ticket without a `created` time. The reference stays
+in the record. It does not change the ticket file, its `deps` or `links`, or
+whether the ticket is ready.
+
+Each entry in `record.tickets` has an `id`, a `generation` and `resolved`.
+`resolved` is `false` if the ticket was deleted or moved to another board, or
+if a new ticket now uses its ID. Archiving and restoring a ticket keeps the
+reference. Without `tickets.read`, a caller gets records without `tickets` and
+cannot use the `ticket` filter.
+
+**Restrictions.** Views, tools and job steps cannot call `k.records`. Use a
+command, schedule or subscription. Commands from a
+[connected server](plugins.md#use-a-plugin-on-a-connected-server) cannot use
+records either. A change does not notify readers.
+
+**Upgrade.** To add a field, increase `version` and declare the new field as
+optional and without a default. Kontora rejects a reload if the new
+declaration cannot read the stored records: a removed or changed field, a new
+required field, or a lower version. After the first write under the new
+version, the previous package cannot read the collection. Back up the
+[records](configuration.md#plugin-records) before you upgrade. Keep an old
+export while consumers still import it.
 
 ### Add commands and views
 
@@ -852,6 +1050,10 @@ List exact permission strings in `k.plugin { permissions = { ... } }`. The opera
 | `http:https://ci.example.org` | `k.http.request` to that exact origin. Include a nondefault port explicitly. No paths, trailing slash or wildcards in the permission. |
 | `exec:/absolute/path` | `k.exec` with that exact executable and no environment overrides. Arguments are not restricted. `exec:*` allows unrestricted execution and environment overrides. |
 | `tickets.read` | `k.tickets.get`, `list`, `query`. Also required for paged views. |
+| `tickets.fields.read:INSTANCE/NAME` | With `tickets.read`, select, filter or sort by this [ticket field](#declare-ticket-fields). |
+| `tickets.fields.write:INSTANCE/NAME` | With `tickets.write`, use `k.tickets.patch_fields` as the declaring instance. |
+| `records.read:NAME` | `k.records.get` and `query` on one [collection](#share-typed-records). `NAME` is a local collection ID or an import alias. |
+| `records.write:NAME` | `k.records.put` and `delete` on a collection this package declares. An alias cannot be written. |
 | `jobs.run` | Launch a declared [read-only job](#write-a-job-step) from a confirmed board command. |
 | `tickets.note`, `tickets.edit`, `tickets.pause` | `k.tickets.note`, `update` or `pause`, respectively. |
 | `tickets.relations` | `k.tickets.depend`, `undepend`, `link`, `unlink` and `parent`. |

@@ -107,6 +107,14 @@ parent: epic
 custom: &custom
   value: keep # custom comment
 copy: *custom
+plugin_fields:
+  format: kontora/v1
+  instances:
+    disabled:
+      identity: stored
+      version: 3
+      values:
+        priority: 2 # preserve without plugin
 history:
   - stage: code
     agent: pi
@@ -147,6 +155,10 @@ history:
 			require.NoError(t, err)
 			assert.Contains(t, string(out), "future_history_field: keep # history comment")
 			assert.Contains(t, string(out), "value: keep # custom comment")
+			assert.Contains(t, string(out), "priority: 2 # preserve without plugin")
+			fields, err := got.PluginFields()
+			require.NoError(t, err)
+			assert.Equal(t, ticket.PluginFieldNamespace{Identity: "stored", Version: 3, Values: map[string]any{"priority": 2}}, fields["disabled"])
 			assert.Contains(t, string(out), "copy: *custom")
 			assert.Contains(t, string(out), "imported_history_count: 1")
 			assert.Contains(t, string(out), "Description and notes stay.")

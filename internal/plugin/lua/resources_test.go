@@ -84,6 +84,8 @@ func TestResourceArguments(t *testing.T) {
 		invalid({request_id=' '})
 		invalid({request_id=42})
 		invalid({request_id='r1', revision=7})
+		local ok, err = pcall(k.tickets.patch_fields, {request_id='patch', field_revision=7})
+		assert(not ok and err.code == 'invalid')
 		invalid({request_id='r1', input=9007199254740992})
 		local t = {}; t.input = t; invalid(t)
 	`)
@@ -120,7 +122,7 @@ func TestResourceNoLegacyFallback(t *testing.T) {
 	require.Empty(t, h.calls)
 
 	legacy := loadDaemonHostProbe(t, Options{Host: new(resourceProbeHost)}, `
-		assert(k.tickets.query == nil and k.tickets.update == nil and k.automations.stop == nil)
+		assert(k.tickets.query == nil and k.tickets.update == nil and k.tickets.patch_fields == nil and k.automations.stop == nil)
 		assert(k.runs == nil and k.workflows == nil and k.projects == nil and k.pipelines == nil and k.agents == nil)
 	`)
 	_, err = runHostProbe(t, legacy)

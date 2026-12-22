@@ -165,15 +165,23 @@ Every cycle must cross `loop.repeat` and include
 an executable. A loop's positive `max` limits its repeat transitions for the
 whole execution. Graph aliases, merge keys and unknown fields are refused.
 
-A condition takes exactly one of `when` or `command`. A `when` condition reads
-only the latest executable result on the current path. A missing, stale, or
+A condition takes exactly one of `when` or `command`. A `when` condition on
+`verdict` or `exit_code` reads only the latest executable result on the current path. A missing, stale, or
 incompatible result pauses execution. `verdict` requires a successful agent result
 with a declared verdict. `exit_code` requires a check result and integer comparison values.
 
 In each `when`, give exactly one of `equals`, `not_equals`, or `in` a non-null
-value. A `null` value counts as omitted. Use nonblank strings for `verdict`
+value. For result comparisons, `null` counts as omitted. Ticket field comparisons
+reject `null`. Use nonblank strings for `verdict`
 comparisons. For `not_equals` and `in`, those strings cannot contain NUL characters.
 An `in` list must be nonempty and cannot contain duplicates.
+
+Select optional plugin fields next to `entry` with, for example,
+`ticket_fields: {urgency: triage/priority}`. Compare the saved value with
+`when: {field: ticket_fields.urgency, equals: urgent}`. Absence never matches,
+even with `not_equals`. Use `.TicketFields.urgency` as untrusted prompt data.
+Retry and daemon restarts keep the execution snapshot; `workflow-restart`
+captures current values. See `kontora skills show pipelines 'Workflow graphs'`.
 
 A command condition takes a nonblank shell command and an optional positive
 `timeout` (default `1m`). A fresh execution cannot reach a command condition

@@ -186,6 +186,7 @@ export function kontoraStats() {
     })(),
     statsProject: '',
     statsPipeline: 'all',
+    statsField: '',
     statsRanges: STATS_RANGES,
     statsStageModes: STATS_STAGE_MODES,
     stats: null,
@@ -236,16 +237,30 @@ export function kontoraStats() {
       this._statsTimer = null;
     },
 
+    statsFieldOptions() {
+      return this.ticketFieldEntries().filter(([, field]) =>
+        field.type === 'bool' || (field.type === 'string' && field.enum?.length));
+    },
+
+    setStatsField(key) {
+      this.statsField = key;
+      this.fetchStats();
+    },
+
     statsQuery() {
       let q = 'range=' + encodeURIComponent(this.statsRange);
       if (this.statsProject) q += '&project=' + encodeURIComponent(this.statsProject);
       if (this.statsPipeline !== 'all') q += '&pipeline=' + encodeURIComponent(this.statsPipeline);
+      if (this.statsField) q += '&field=' + encodeURIComponent(this.statsField);
       return q;
     },
 
     async fetchStats(read) {
       if (this.currentView !== 'stats' || this.statsPluginsOpen || this._appDestroyed || this.needsAuth) return;
       if (!this.stats) this.statsLoading = true;
+      if (this.statsField && !this.statsFieldOptions().some(([key]) => key === this.statsField)) {
+        this.statsField = '';
+      }
       // Two filter changes in a row leave two requests in flight, and the
       // first can answer last. Only the newest one is allowed to land.
       pending = true;

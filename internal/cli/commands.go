@@ -2,6 +2,7 @@ package cli
 
 const (
 	WorkflowScenarioHelp  = "Path to JSON scenario (command condition events require node and exit_code only)"
+	WorkflowTicketHelp    = "Ticket Markdown file for --scenario (uses saved execution fields, otherwise current selected fields)"
 	WorkflowPreflightHelp = "Check modeled routes for rejections (command condition exits: 0 and 1)"
 	PocketIDConfigHelp    = "Absolute path to a private Pocket ID credentials YAML file (overrides pocket_id)"
 )
@@ -22,6 +23,11 @@ var Commands = []Command{
 		{Name: "ready", Desc: "Only show todo tickets whose dependencies are all closed"},
 		{Name: "blocked", Desc: "Only show todo tickets waiting on a dependency"},
 		{Name: "attention", Desc: "Show tickets in human_review or with a live question (requires daemon)"},
+		{Name: "field", Desc: "Match INSTANCE/NAME=VALUE (repeat a key for alternatives; requires daemon)", Value: "text"},
+		{Name: "has-field", Desc: "Require a present INSTANCE/NAME (repeatable; requires daemon)", Value: "text"},
+		{Name: "missing-field", Desc: "Require an absent INSTANCE/NAME (repeatable; requires daemon)", Value: "text"},
+		{Name: "show-field", Desc: "Display INSTANCE/NAME (repeatable; requires daemon)", Value: "text"},
+		{Name: "sort-field", Desc: "Order by INSTANCE/NAME[:asc|:desc], missing last (requires daemon)", Value: "text"},
 		{Name: "limit", Desc: "Print at most N tickets", Value: "text"},
 		{Name: "json", Desc: "Print JSON instead of a table"},
 	}},
@@ -57,9 +63,11 @@ var Commands = []Command{
 		{Name: "at", Desc: "Schedule pickup for an RFC 3339 instant", Value: "text"},
 		{Name: "after", Desc: "Schedule pickup this long from now, e.g. 24h", Value: "text"},
 		{Name: "description-file", Desc: "Read the description from a file ('-' for stdin)", Value: "path"},
+		{Name: "field", Desc: "Set INSTANCE/NAME=VALUE before pickup (repeatable; requires daemon)", Value: "text"},
 		{Name: "quiet", Desc: "Print only the new ticket ID"},
 	}},
 	{Name: "view", Group: "Tickets", Desc: "Print ticket details", Config: true, Store: true, Remote: true, TicketID: true, Flags: []Flag{
+		{Name: "fields", Desc: "Print only typed fields and revisions (requires daemon)"},
 		{Name: "body", Desc: "Print only the ticket body"},
 		{Name: "notes", Desc: "Print the Notes section and all later sections"},
 		{Name: "last", Desc: "Print the last N notes and all later sections", Value: "text"},
@@ -67,6 +75,10 @@ var Commands = []Command{
 	}},
 	{Name: "edit", Group: "Tickets", Desc: "Open a ticket in $EDITOR", Config: true, Store: true, TicketID: true},
 	{Name: "update", Group: "Tickets", Desc: "Update ticket body/frontmatter fields", Config: true, Store: true, Remote: true, TicketID: true, Flags: []Flag{
+		{Name: "field", Desc: "Set INSTANCE/NAME=VALUE in a fields-only patch (repeatable; requires daemon)", Value: "text"},
+		{Name: "unset-field", Desc: "Clear INSTANCE/NAME in a fields-only patch (repeatable; requires daemon)", Value: "text"},
+		{Name: "expected-field-revision", Desc: "Require field_revision from view --fields with --expected-schema-revision", Value: "text"},
+		{Name: "expected-schema-revision", Desc: "Require schema_revision from view --fields with --expected-field-revision", Value: "text"},
 		{Name: "body-file", Desc: "Read the full ticket body from a file ('-' for stdin)", Value: "path"},
 		{Name: "description-file", Desc: "Read the title and description from a file without replacing notes ('-' for stdin)", Value: "path"},
 		{Name: "expected-body-hash", Desc: "Require the SHA-256 body_hash from ticket detail before replacing the body", Value: "text"},
@@ -221,6 +233,7 @@ var Commands = []Command{
 		{Name: "recipe", Desc: "Built-in graph recipe name", Value: "name", Choices: []string{graphRecipeName}},
 		{Name: "pipeline", Desc: "Graph pipeline name in the explicit config", Value: "pipeline"},
 		{Name: "scenario", Desc: WorkflowScenarioHelp, Value: "path"},
+		{Name: "ticket", Desc: WorkflowTicketHelp, Value: "path"},
 		{Name: "preflight", Desc: WorkflowPreflightHelp},
 	}},
 	{Name: "doctor", Group: "Getting started", Desc: "Validate prerequisites and configuration", Config: true, Flags: []Flag{

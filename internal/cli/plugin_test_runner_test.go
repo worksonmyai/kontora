@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/worksonmyai/kontora/internal/configload"
 )
 
 func writePackageScript(t *testing.T, script string) string {
@@ -49,6 +51,45 @@ func TestDocumentedPluginPackages(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, []byte(code), 0o600))
 		return path
 	}
+	t.Run("triage ticket fields", func(t *testing.T) {
+		dir, err := filepath.Abs("../../docs/examples/plugins/triage")
+		require.NoError(t, err)
+		var out bytes.Buffer
+		require.NoError(t, TestPluginDir(t.Context(), &out, dir))
+		require.Equal(t, "tests/denied.json: OK: triage (1 steps)\ntests/next.json: OK: triage (2 steps)\n", out.String())
+
+		data, err := os.ReadFile("../../docs/configuration.md")
+		require.NoError(t, err)
+		text := strings.Replace(string(data), "/absolute/path/to/triage", fmt.Sprintf("%q", dir), 1)
+		cfg := writeBlock(t, t.TempDir(), text, "triage.yaml", "yaml")
+		graph, _, err := simulationGraph(WorkflowSimulationOptions{Config: cfg, Pipeline: "assess-issue"})
+		require.NoError(t, err)
+		require.Equal(t, "triage/priority", graph.TicketFields["urgency"])
+		schema := graph.FieldSchemas["urgency"]
+		require.ElementsMatch(t, []string{"low", "normal", "high", "urgent"}, schema.Enum)
+		require.True(t, schema.Filterable)
+		require.True(t, schema.Sortable)
+	})
+	t.Run("shared records", func(t *testing.T) {
+		for _, tc := range []struct{ dir, want string }{
+			{"tracker", "tests/denied.json: OK: issue-tracker (1 steps)\ntests/publish.json: OK: issue-tracker (2 steps)\n"},
+			{"triage-reader", "tests/denied.json: OK: triage-reader (1 steps)\ntests/next.json: OK: triage-reader (2 steps)\n"},
+		} {
+			var out bytes.Buffer
+			require.NoError(t, TestPluginDir(t.Context(), &out, "../../docs/examples/plugins/"+tc.dir))
+			require.Equal(t, tc.want, out.String())
+		}
+		examples, err := filepath.Abs("../../docs/examples/plugins")
+		require.NoError(t, err)
+		data, err := os.ReadFile("../../docs/configuration.md")
+		require.NoError(t, err)
+		text := strings.ReplaceAll(string(data), "/absolute/path/to", examples)
+		path := writeBlock(t, t.TempDir(), text, "reader", "yaml")
+		plugins, err := os.ReadFile(path)
+		require.NoError(t, err)
+		_, err = configload.LoadReader(strings.NewReader("agents: {claude: {binary: claude}}\n" + string(plugins)))
+		require.NoError(t, err)
+	})
 	t.Run("pinned release slots", func(t *testing.T) {
 		const dir = "../../docs/examples/plugins/release-slots"
 		var out bytes.Buffer

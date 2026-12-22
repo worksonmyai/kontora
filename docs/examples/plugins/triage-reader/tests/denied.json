@@ -1,0 +1,9 @@
+{
+  "version": 2,
+  "grants": ["records.read:issues"],
+  "steps": [{
+    "method": "command", "id": "next",
+    "input": {"request_id": "no-ticket-grant", "args": {"ticket": "demo-1"}},
+    "error": {"contains": "permission denied"}
+  }]
+}

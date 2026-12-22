@@ -188,6 +188,9 @@ func (m PluginMaintenance) Disable(name string) (string, error) {
 		if m.Recovery == nil {
 			return fmt.Errorf("recovery inspection unavailable")
 		}
+		if err := configload.ResolveRecoveryFields(cfg); err != nil {
+			return errors.Join(consumers, err)
+		}
 		blockers, err := m.Recovery(cfg, path, name)
 		if len(blockers) > 0 {
 			err = errors.Join(err, fmt.Errorf("%s has outstanding work: %s", name, strings.Join(blockers, ", ")))

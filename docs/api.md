@@ -35,6 +35,11 @@ When the web server is enabled, the following endpoints are exposed:
 | `GET /api/tickets/{id}` | Get [ticket details](#ticket-detail-views) as JSON. The reserved `archived` path lists Archive rows. |
 | `GET /api/ticket/{id}` | Get one primary ticket, including a ticket with the ID `archived`. |
 | `POST /api/bootstrap` | Read the first board windows and global activity counts for the applied config revision. See [Board startup](#board-startup). |
+| `GET /api/ticket-fields` | Discover [plugin ticket fields](#plugin-ticket-fields) and the applied schema revision. |
+| `GET /api/tickets/{id}/fields` | Read typed values, diagnostics and edit revisions. |
+| `PUT /api/tickets/{id}/fields` | Set or clear fields in one guarded patch. |
+| `POST /api/tickets/with-fields` | Create an ordinary ticket with typed fields before pickup. |
+| `POST /api/tickets/query-fields` | List primary tickets with typed filters, ordering and selected fields. |
 | `POST /api/board/query` | Read card pages and counts. See [Board query](#board-query). |
 | `GET /api/board/activity` | Read [board activity counts](#board-query) without card pages. |
 | `POST /api/tickets/lookup` | Search for tickets, resolve source-qualified references, or read epic and Settings counts. See [Ticket lookup](#ticket-lookup). |
@@ -173,6 +178,14 @@ a refresh detects a different board later, the TUI disables attachment until
 you restart it. Explicit remote clients do not require these identity fields.
 
 ### Stats
+
+`GET /api/stats?field=triage%2Fpriority` adds `field` and `field_counts` to
+break down `totals.shipped` by one declared enum or boolean. Counts use the
+**current** values of done and archived tickets completed in the selected
+range, subject to project and pipeline filters. Each entry has `value` and
+`count`, in enum order or `false` then `true`, including zero counts. The last
+entry has `value: null` for missing or invalid values. A field edit can change
+the breakdown without changing the shipped total.
 
 `GET /api/stats` caches each result for 10 seconds. For completed runs, Stats checks the ticket's log directory before reusing usage totals. New, removed or replaced files change the directory. Edits to file contents in place can take five minutes plus the result cache interval to appear. Today and ticket cost requests still check the files directly.
 
@@ -2228,6 +2241,59 @@ for a [remote server](#remote-servers). The original request may have succeeded.
 replay the POST automatically or fall back to `/move`. Require a fresh inspection
 before offering another completion.
 
+## Plugin ticket fields
+
+Connect directly to the owning daemon. [Plugin ticket fields](tickets.md#plugin-ticket-fields)
+apply to its primary board, not peers or secondary folders. `GET /api/ticket-fields`
+returns `fields` keyed by `instance/name` and an opaque `schema_revision`. Each
+entry has `identity`, `version`, `name`, `type` (`string`, `int` or `bool`) and
+any constraints, `label`, `filterable` and `sortable` options. All fields are
+optional. Use JSON scalars of the declared type, not quoted numbers or booleans.
+
+When fields are declared, `GET /api/config` includes the same map and revision
+as `ticket_fields` and `ticket_field_revision`. The direct [plugin catalog](#plugin-catalog)
+also exposes them with `X-Kontora-Plugin-Features: ticket_fields`.
+
+### Read or edit values
+
+`GET /api/tickets/{id}/fields` returns `fields` (valid values, possibly `null`
+when empty), `field_revision` and `schema_revision`. `invalid` lists incompatible
+keys without their raw values. `conflict: true` indicates unreadable or ambiguous
+storage. Do not treat either diagnostic as permission to overwrite the data.
+
+Copy both revisions into `PUT /api/tickets/{id}/fields`. For example:
+
+```json
+{
+  "field_revision": "<from the ticket>",
+  "schema_revision": "<from the same read>",
+  "set": {"triage/priority": "urgent", "triage/flag": false},
+  "unset": ["triage/count"]
+}
+```
+
+Supply at least one change. Name a key once. `unset` removes a value; `null`
+is invalid. Success returns the new field state. A bad key or value rejects
+the entire patch. Stale revisions, incompatible storage and running or managed
+tickets return `409`. Re-read before reconciling changes. These revisions are
+independent of description edits and Notes. A `ticket_updated` event signals
+clients to refresh; it does not carry the field values.
+
+API 2 callbacks need both requested permissions and matching operator grants.
+`tickets.read` plus `tickets.fields.read:triage/priority` allows selecting,
+filtering and sorting that key. Only the declaring instance can call
+`k.tickets.patch_fields` for it, with `tickets.write` and
+`tickets.fields.write:triage/priority`. Callback restrictions still apply.
+Lua writes also require the inspected ticket `revision`, `id`, `source: "primary"`
+and a stable `request_id`. Repeating the same request returns the recorded outcome.
+
+### Create with values
+
+For `POST /api/tickets/with-fields`, add a nonempty `fields` object such as
+`{"triage/priority":"urgent"}` and `schema_revision` to the ordinary creation
+request. For [template tickets](#template-tickets), use both `/with-fields`
+routes below instead. Do not retry on a legacy route if a server lacks support.
+
 ## Guarded ticket edits
 
 Read the ticket before editing. Use `GET /api/ticket/{id}` or `GET /api/tickets/{id}` on the primary board. For folders, use `GET /api/sources/{source}/tickets/{id}`. For servers, use `GET /api/servers/{source}/tickets/{id}`. If `document_deferred` is true, fetch `?view=compact` first. Keep the opaque `edit_revision` from the detail response.
@@ -2413,7 +2479,7 @@ same order.
 
 ## Template tickets
 
-Two routes preview and create a ticket from a template. The web form and
+Use the preview and create routes together to create a ticket from a template. The web form and
 `kontora new --template` use them, so both show the same result for the same
 inputs. Older clients can still send `template` to `POST /api/tickets`.
 
@@ -2421,8 +2487,10 @@ inputs. Older clients can still send `template` to `POST /api/tickets`.
 |----------|-------------|
 | `POST /api/templates/preview` | Resolve the ticket without creating it. Returns `200` with the preview. |
 | `POST /api/templates/create` | Create the previewed ticket. Requires `preview_token`. Returns `201` with the ticket. |
+| `POST /api/templates/preview/with-fields` | Also require a nonempty `fields` map and `schema_revision`. The preview includes both. |
+| `POST /api/templates/create/with-fields` | Repeat both alongside `preview_token`. A value or schema change requires a new preview. |
 
-Both take `template` and the optional `path`, `pipeline`, `agent`, `status`,
+All take `template` and the optional `path`, `pipeline`, `agent`, `status`,
 `parent` and `inputs`. A `pipeline` must name the template's workflow. The
 template renders the title and description, so `title`, `body`, `description`,
 `kind`, `branch`, `base_branch` and `scheduled_at` return `400`. So do unknown
@@ -2569,6 +2637,32 @@ The browser starts this read alongside [event replay](#ticket-event-stream) from
 ```
 
 The API applies the filters before sorting and paging. The `machine` filter does not restrict `open` tickets. Other filters still apply. Omit `activity` for Any time. Each range needs at least one inclusive Unix millisecond bound. An omitted edge stays open. Repeated ranges match if any range contains the latest valid update, finish, start, or creation time. The client resolves local dates before sending ranges.
+
+To query [plugin ticket fields](#plugin-ticket-fields), use the primary source.
+For example, show priority on cards and match either of two enum values:
+
+```json
+{
+  "view": "desktop", "source": "primary",
+  "fields": ["triage/priority"],
+  "field_filters": [{"key": "triage/priority", "in": ["high", "urgent"]}],
+  "field_sort": {"key": "triage/priority", "desc": true},
+  "windows": [{"column": "open", "limit": 50}]
+}
+```
+
+Only `fields` selects values for the response. All filters must match. Each needs a
+filterable `key` and exactly one of `equals`, `in` (1–64 choices) or `present`
+(boolean). `present: false` matches tickets without a valid value. Use at most
+64 selected fields and 64 filters. One sortable `field_sort.key` orders tickets
+within sections, ascending unless `desc` is true. Missing and invalid values
+come last in either direction. The same filters and order apply to review IDs.
+Include the returned `schema_revision` on continuations. On `409`, refresh the
+schema and start over.
+
+For an unpaged array, `POST /api/tickets/query-fields` takes just `fields`,
+`field_filters`, `field_sort`, `schema_revision` and optional `include_hidden`
+(to include archived and other hidden statuses). Use at least one field option.
 
 For the Human review queue, send `projection: "review_ids"` and `windows: []` with the desktop filters or the phone's `human_review` column filters. Omit `retry`, `excluded` and `activity_facets`. The response lists matching primary `review_ids` in one snapshot. On the phone, each entry in `groups` describes the next `count` IDs. Reorder groups using the board's locale. If the list exceeds 10,000 IDs or 1 MiB of IDs and group keys, the server returns `{"paged":true}` instead. Use ordinary board pages in that case.
 

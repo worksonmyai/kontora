@@ -63,6 +63,9 @@ func (d *Daemon) selectRunPreview(cfg *config.Config, t *ticket.Ticket, preview 
 		return previewGraphRun(cfg, t, definition, preview)
 	case t.GraphState != nil:
 		preview.Kind = "graph"
+		if err := config.ValidateWorkflowFields(nil, t.GraphState); err != nil {
+			return err
+		}
 		return errWorkflowDefinitionChanged
 	case t.AnnotationReturnStatus != "":
 		preview.Kind = "annotation"

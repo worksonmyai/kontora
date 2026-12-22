@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -172,6 +173,18 @@ func (s *Server) forwardPeerOperation(w http.ResponseWriter, r *http.Request, op
 	if !ok || id != "" && !ticket.IsSafeID(id) {
 		writeJSONError(w, http.StatusBadRequest, "invalid server request")
 		return
+	}
+	// Older owners ignore unknown creation parameters. Refuse field data
+	// before forwarding, even on the legacy routes shared with peers.
+	switch r.Pattern {
+	case "POST /api/servers/{source}/tickets", "POST /api/servers/{source}/templates/preview", "POST /api/servers/{source}/templates/create":
+		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, templateRequestLimit))
+		var probe legacyCreationParams
+		if err != nil || json.Unmarshal(data, &probe) != nil || probe.Fields != nil || probe.SchemaRevision != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid peer creation request; ticket fields require a direct connection")
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(data))
 	}
 	ctx, cancel := context.WithCancelCause(r.Context())
 	defer cancel(nil)

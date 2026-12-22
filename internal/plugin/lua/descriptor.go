@@ -21,7 +21,7 @@ func (v *vm) describe(t *glua.LTable) (pluginwire.Descriptor, error) {
 	keys := []string{"name", "version", "api_version", "settings", "waits", "channels", "actions", "web_views", "on", "doctor"}
 	api2 := t.RawGetString("api_version") == glua.LNumber(2)
 	if api2 {
-		keys = append(keys, "min_host_version", "required_features", "state_version", "permissions", "commands", "jobs", "tools", "views", "hooks", "schedules", "topics", "subscriptions")
+		keys = append(keys, "min_host_version", "required_features", "state_version", "permissions", "commands", "jobs", "tools", "views", "hooks", "schedules", "topics", "subscriptions", "ticket_fields", "collections", "collection_reads")
 	}
 	d.checkKeys(keys...)
 	desc := pluginwire.Descriptor{
@@ -358,7 +358,7 @@ func (d *declaration) fields(key string, depth int) ([]pluginwire.Field, error) 
 	return fields, nil
 }
 
-func describeField(ctx context.Context, t *glua.LTable, depth int, item bool) (pluginwire.Field, error) {
+func describeField(ctx context.Context, t *glua.LTable, depth int, item bool, extraKeys ...string) (pluginwire.Field, error) {
 	if depth > pluginwire.MaxFieldDepth {
 		return pluginwire.Field{}, fmt.Errorf("field nesting exceeds %d levels", pluginwire.MaxFieldDepth)
 	}
@@ -367,7 +367,7 @@ func describeField(ctx context.Context, t *glua.LTable, depth int, item bool) (p
 	if !item {
 		keys = append(keys, "name", "required", "default")
 	}
-	d.checkKeys(keys...)
+	d.checkKeys(append(keys, extraKeys...)...)
 	f := pluginwire.Field{
 		Name: d.text("name"), Type: d.text("type"), Required: d.flag("required"), Sensitive: d.flag("sensitive"), Doc: d.text("doc"),
 		Min: d.bound("min"), Max: d.bound("max"), Pattern: d.text("pattern"),

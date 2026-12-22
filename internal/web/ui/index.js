@@ -19,6 +19,7 @@ import { kontoraBoard } from './board.js';
 import { kontoraBots } from './bots.js';
 import { kontoraBoardFilters } from './board_filters.js';
 import { kontoraBoardQuery } from './board_query.js';
+import { kontoraTicketFields } from './ticket_fields.js';
 import { kontoraCreate } from './create.js';
 import { kontoraCreateComposer } from './create_composer.js';
 import { kontoraCompanion } from './companion.js';
@@ -81,6 +82,7 @@ function kontora() {
     kontoraTickets(),
     kontoraTicketLookup(),
     kontoraSources(),
+    kontoraTicketFields(),
     kontoraCreate(),
     kontoraCreateComposer(),
     kontoraAgentPicker(),

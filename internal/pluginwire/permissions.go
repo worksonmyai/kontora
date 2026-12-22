@@ -7,6 +7,15 @@ import (
 	"strings"
 )
 
+// Instance keys follow configured plugin keys, not the stricter local ID
+// grammar. Permissions never match patterns, even for an entire instance.
+func validTicketFieldKey(key string) bool {
+	instance, name, ok := strings.Cut(key, "/")
+	return ok && ValidLocalID(name) && len(instance) <= MaxLocalIDLength &&
+		instance != "" && instance != "." && instance != ".." && strings.TrimSpace(instance) == instance &&
+		!strings.ContainsAny(instance, "*\\\x00\r\n")
+}
+
 func ValidPermission(permission string) bool {
 	switch permission {
 	case "jobs.run", "tickets.note", "tickets.edit", "tickets.relations", "tickets.pause":
@@ -16,6 +25,10 @@ func ValidPermission(permission string) bool {
 	}
 	kind, value, _ := strings.Cut(permission, ":")
 	switch kind {
+	case "tickets.fields.read", "tickets.fields.write":
+		return validTicketFieldKey(value)
+	case recordReadGrant, recordWriteGrant:
+		return ValidLocalID(value)
 	case "events.publish", "events.subscribe":
 		return ValidTopic(value)
 	case "provider.http", "provider.exec":

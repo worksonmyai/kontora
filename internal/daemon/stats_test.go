@@ -18,6 +18,55 @@ import (
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
+func TestStatsCurrentFieldCache(t *testing.T) {
+	d, add := boardFieldFixture(t)
+	d.stats = newStatsCache()
+	now := time.Date(2026, 8, 12, 12, 0, 0, 0, time.UTC)
+	publish := func(id string, status ticket.Status, values map[string]any) {
+		t.Helper()
+		add(id, "/api", values)
+		ts := d.tickets[id]
+		ts.ticket.Status, ts.ticket.CompletedAt = status, &now
+		d.installTicketLocked(id, ts)
+	}
+	publish("a", ticket.StatusDone, map[string]any{"size": "small", "ready": false})
+	publish("b", ticket.StatusArchived, map[string]any{"size": "large", "ready": true})
+	publish("c", ticket.StatusArchived, nil)
+	publish("d", ticket.StatusDone, map[string]any{"size": "invalid", "ready": "false"})
+
+	// All reads use the same instant, inside a single result-cache interval.
+	read := func(field string) []stats.FieldCount {
+		t.Helper()
+		result, err := d.statsAt(web.StatsQuery{Days: 7, Field: field}, now)
+		require.NoError(t, err)
+		require.Equal(t, field, result.Field)
+		require.Equal(t, 4, result.Totals.Shipped)
+		return result.FieldCounts
+	}
+	require.Nil(t, read(""))
+	require.Equal(t, []stats.FieldCount{{Value: false, Count: 1}, {Value: true, Count: 1}, {Count: 2}}, read("test/ready"))
+	require.Equal(t, []stats.FieldCount{{Value: "small", Count: 1}, {Value: "large", Count: 1}, {Count: 2}}, read("test/size"))
+
+	// A same-status edit changes the breakdown, not historical throughput.
+	ts := d.tickets["a"]
+	require.NoError(t, ts.ticket.PatchPluginFields("test", "test", 1, map[string]any{"size": "large"}, []string{"ready"}))
+	d.installTicketLocked("a", ts)
+	require.Equal(t, []stats.FieldCount{{Value: false}, {Value: true, Count: 1}, {Count: 3}}, read("test/ready"))
+	require.Equal(t, []stats.FieldCount{{Value: "small"}, {Value: "large", Count: 2}, {Count: 2}}, read("test/size"))
+
+	// Reload with a new enum order, without changing the ticket snapshot.
+	catalog := d.config().TicketFields.Clone()
+	field := catalog["test/size"]
+	field.Enum = []string{"large", "small"}
+	catalog["test/size"] = field
+	d.cfg.Store(&config.Config{TicketFields: catalog})
+	require.Equal(t, []stats.FieldCount{{Value: "large", Count: 2}, {Value: "small"}, {Count: 2}}, read("test/size"))
+	for _, key := range []string{"test/rank", "test/unknown"} {
+		_, err := d.GetStats(web.StatsQuery{Days: 7, Field: key})
+		require.ErrorIs(t, err, web.ErrInvalidConfig)
+	}
+}
+
 func TestStatsCacheResultsAreBounded(t *testing.T) {
 	c := newStatsCache()
 	now := time.Now()
@@ -214,7 +263,7 @@ func TestStatsSnapshotStandaloneOutcomes(t *testing.T) {
 			cfg := &config.Config{LogsDir: t.TempDir(), DefaultAgent: "claude"}
 			d := &Daemon{}
 			d.installTicketLocked(tk.ID, &ticketState{ticket: tk})
-			snapshot, _ := d.statsSnapshot(cfg, now)
+			snapshot, _ := d.statsSnapshot(cfg, stats.Options{Now: now})
 			require.Len(t, snapshot, 1)
 			projected := snapshot[0]
 			require.Len(t, projected.ticket.History, 1, "a real standalone run must be counted exactly once")
@@ -264,7 +313,7 @@ func TestStatsSnapshotGraphVisitQuality(t *testing.T) {
 	cfg := &config.Config{LogsDir: t.TempDir()}
 	d := &Daemon{}
 	d.installTicketLocked(tk.ID, &ticketState{ticket: tk})
-	snapshot, _ := d.statsSnapshot(cfg, now)
+	snapshot, _ := d.statsSnapshot(cfg, stats.Options{Now: now})
 	require.Len(t, snapshot, 1)
 	projected := snapshot[0].ticket
 	require.Len(t, projected.History, len(history))
@@ -305,7 +354,7 @@ func TestStatsSnapshotRetargetedStandaloneRun(t *testing.T) {
 			require.NoError(t, os.WriteFile(path, data, 0o644))
 			d := &Daemon{}
 			d.installTicketLocked(tk.ID, &ticketState{ticket: tk})
-			snapshot, _ := d.statsSnapshot(cfg, now)
+			snapshot, _ := d.statsSnapshot(cfg, stats.Options{Now: now})
 			require.Len(t, snapshot, 1)
 			require.Len(t, snapshot[0].ticket.History, 2)
 			assert.Equal(t, index, snapshot[0].ticket.History[1].Run)
@@ -343,7 +392,7 @@ func TestStatsSnapshotImportedHistory(t *testing.T) {
 	}
 	d := &Daemon{}
 	d.installTicketLocked(tk.ID, &ticketState{ticket: tk})
-	snapshot, _ := d.statsSnapshot(cfg, now)
+	snapshot, _ := d.statsSnapshot(cfg, stats.Options{Now: now})
 	require.Len(t, snapshot, 1)
 	require.Len(t, snapshot[0].ticket.History, 1)
 	assert.Equal(t, 1, snapshot[0].ticket.History[0].Run, "stage attempts exclude annotations but retain imported occurrences")
@@ -358,7 +407,7 @@ func TestStatsSnapshotImportedHistory(t *testing.T) {
 
 	tk.ImportedHistoryCount = len(tk.History)
 	d.installTicketLocked(tk.ID, d.tickets[tk.ID])
-	snapshot, _ = d.statsSnapshot(cfg, now)
+	snapshot, _ = d.statsSnapshot(cfg, stats.Options{Now: now})
 	require.Len(t, snapshot, 1)
 	assert.Empty(t, snapshot[0].ticket.History)
 	assert.Empty(t, snapshot[0].paths)
@@ -371,7 +420,7 @@ func TestStatsSnapshotClaimedLegacyStandalone(t *testing.T) {
 	d := &Daemon{}
 	d.installTicketLocked(tk.ID, &ticketState{ticket: tk})
 	now := time.Now()
-	snapshot, _ := d.statsSnapshot(cfg, now)
+	snapshot, _ := d.statsSnapshot(cfg, stats.Options{Now: now})
 	require.Len(t, snapshot, 1)
 	assert.Empty(t, snapshot[0].ticket.History)
 	assert.Empty(t, snapshot[0].paths)
@@ -402,7 +451,7 @@ func TestImportedHistoryDoesNotSuppressLaterStandalone(t *testing.T) {
 	require.NotNil(t, cost.CostUSD)
 	assert.Equal(t, "0.000001", *cost.CostUSD)
 
-	snapshot, _ := d.statsSnapshot(cfg, now)
+	snapshot, _ := d.statsSnapshot(cfg, stats.Options{Now: now})
 	require.Len(t, snapshot, 1)
 	require.Len(t, snapshot[0].ticket.History, 1)
 	assert.Equal(t, 1, snapshot[0].ticket.History[0].Run)

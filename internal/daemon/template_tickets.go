@@ -39,7 +39,7 @@ func (d *Daemon) CreateTemplateTicket(ctx context.Context, req web.TemplateTicke
 		return web.TicketInfo{}, fmt.Errorf("%w: %s", web.ErrInvalidState, preview.Blockers[0])
 	}
 	if req.PreviewToken != preview.PreviewToken {
-		return web.TicketInfo{}, fmt.Errorf("%w: the board, configuration, inputs or target changed after the preview; preview the ticket again", web.ErrInvalidState)
+		return web.TicketInfo{}, fmt.Errorf("%w: the board, configuration, fields, inputs or target changed after the preview; preview the ticket again", web.ErrInvalidState)
 	}
 	return d.publishTicketCreation(ctx, plan)
 }
@@ -53,7 +53,7 @@ func (d *Daemon) planTemplateTicket(ctx context.Context, cfg *config.Config, req
 		return nil, web.TemplateTicketPreview{}, invalidTicketInput("template %q uses workflow %q", req.Template, tmpl.Pipeline)
 	}
 	create := web.CreateTicketRequest{Template: req.Template, Path: req.Path, Pipeline: tmpl.Pipeline, Agent: req.Agent,
-		Status: req.Status, Parent: req.Parent, Inputs: req.Inputs}
+		Status: req.Status, Parent: req.Parent, Inputs: req.Inputs, Fields: req.Fields, SchemaRevision: req.SchemaRevision}
 	if err := web.ValidateCreateTicketRequest(ctx, &create); err != nil {
 		return nil, web.TemplateTicketPreview{}, invalidTicketInput("%v", err)
 	}
@@ -71,6 +71,7 @@ func (d *Daemon) planTemplateTicket(ctx context.Context, cfg *config.Config, req
 		Template: req.Template, Title: opts.Title, Body: opts.Body, Pipeline: opts.Pipeline, Agent: opts.Agent,
 		Status: opts.Status, Path: opts.Path, Branch: opts.Branch, BaseBranch: opts.BaseBranch, Parent: opts.Parent,
 		Host: hostname, Instance: d.instanceName, Board: board, ConfigRevision: d.configRevision(cfg),
+		Fields: plan.req.Fields, SchemaRevision: plan.req.SchemaRevision,
 		Inputs: plan.inputs, Pushes: cfg.Pipelines[opts.Pipeline].Pushes, Warnings: []string{}, Blockers: []string{},
 	}
 	if preview.Inputs == nil {

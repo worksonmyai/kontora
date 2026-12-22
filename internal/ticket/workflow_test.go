@@ -67,6 +67,20 @@ func TestWorkflowPersistence(t *testing.T) {
 	}
 }
 
+func TestWorkflowFieldSnapshotRoundTrip(t *testing.T) {
+	for _, value := range []any{"\nkeep\n", "<<", "", false, 0, nil} {
+		original := pluginTicket(t, "")
+		state := workflowState()
+		state.TicketFields = map[string]WorkflowField{"selection": {Key: "triage.text", Contract: "contract", Value: value}}
+		require.NoError(t, original.SetField("graph_state", state))
+		data, err := original.Marshal()
+		require.NoError(t, err)
+		parsed, err := ParseBytes(data)
+		require.NoError(t, err)
+		require.Equal(t, state.TicketFields, parsed.GraphState.TicketFields)
+	}
+}
+
 func TestTicketWorkflowMutationRoundTrip(t *testing.T) {
 	original, err := ParseBytes([]byte("---\nid: graph\nstatus: todo\nstage: review\ncustom: retained\n---\n# Graph\n"))
 	require.NoError(t, err)

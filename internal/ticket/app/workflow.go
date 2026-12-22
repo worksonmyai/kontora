@@ -181,6 +181,9 @@ func validateWorkflowReentry(cfg *config.Config, t *ticket.Ticket, rearmWait boo
 		return nil
 	}
 	state := t.GraphState
+	if err := config.ValidateWorkflowFields(graph, state); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidState, err)
+	}
 	if state.PendingDeployment != nil {
 		return fmt.Errorf("%w: deployment wait registration requires Retry with the daemon running", ErrInvalidState)
 	}

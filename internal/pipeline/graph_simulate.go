@@ -124,7 +124,23 @@ type GraphScenarioBinding struct {
 // SimulateGraph feeds the scenario to the same interpreter used by the daemon.
 // The graph should already have passed config validation.
 func SimulateGraph(graph *config.WorkflowGraph, events []GraphScenarioEvent) GraphScenarioResult {
-	a := simulationEntry(graph)
+	return SimulateGraphForTicket(graph, events, nil)
+}
+
+// SimulateGraphForTicket replays from entry using the execution's saved fields
+// when available. A new execution captures the selected ticket values once.
+func SimulateGraphForTicket(graph *config.WorkflowGraph, events []GraphScenarioEvent, t *ticket.Ticket) GraphScenarioResult {
+	var fields map[string]ticket.WorkflowField
+	if t != nil && t.GraphState != nil {
+		fields = t.GraphState.TicketFields
+	} else {
+		var err error
+		fields, err = config.CaptureWorkflowFields(graph, t)
+		if err != nil {
+			return GraphScenarioResult{Stop: "rejected", Status: ticket.StatusPaused, Reason: err.Error()}
+		}
+	}
+	a := simulationEntry(graph, fields)
 	var result GraphScenarioResult
 	var report simulationReport
 	for i := 0; ; i++ {
@@ -231,8 +247,8 @@ func (r simulationReport) bind(node *config.WorkflowNode, producer *ticket.Graph
 	return inputs, ""
 }
 
-func simulationEntry(graph *config.WorkflowGraph) GraphAdvance {
-	return AdvanceGraph(graph, "", &ticket.GraphState{ExecutionID: "offline", DefinitionFingerprint: "offline"}, nil)
+func simulationEntry(graph *config.WorkflowGraph, fields map[string]ticket.WorkflowField) GraphAdvance {
+	return AdvanceGraph(graph, "", &ticket.GraphState{ExecutionID: "offline", DefinitionFingerprint: "offline", TicketFields: fields}, nil)
 }
 
 func simulationStep(graph *config.WorkflowGraph, a GraphAdvance, event GraphScenarioEvent) GraphAdvance {
@@ -459,22 +475,45 @@ func PreflightGraph(graph *config.WorkflowGraph, catalog config.Catalog, limit i
 		queue = append(queue, cursor{a, path, hasCheckout})
 	}
 	routes := preflightRoutes(graph)
-	record(trimSimulationHistory(simulationEntry(routes)), nil, false)
-	var codesByCheck map[string][]int
-	if len(queue) > 0 {
-		codesByCheck = representativeCheckCodes(graph)
+	fields, err := config.CaptureWorkflowFields(routes, &ticket.Ticket{})
+	if err != nil {
+		result.Diagnostics = append(result.Diagnostics, GraphPreflightDiagnostic{Node: graph.Entry, Reason: err.Error()})
+		return result
 	}
-	for len(queue) > 0 {
-		current := queue[0]
-		queue[0] = cursor{}
-		queue = queue[1:]
-		for _, event := range preflightEvents(graph, current.advance, codesByCheck[current.advance.Stage]) {
-			if result.Explored >= limit {
-				result.Inconclusive = true
-				return result
-			}
-			record(simulationStep(routes, current.advance, event), current.path, current.hasCheckout)
+	var codesByCheck map[string][]int
+	cases, complete := config.WorkflowFieldCases(routes)
+	for values := range cases {
+		if result.Explored >= limit {
+			result.Inconclusive = true
+			return result
 		}
+		// Visited cursors are equivalent only within one fixed assignment.
+		clear(seen)
+		for alias, value := range values {
+			field := fields[alias]
+			field.Value = value
+			fields[alias] = field
+		}
+		record(trimSimulationHistory(simulationEntry(routes, fields)), nil, false)
+		if len(queue) > 0 && codesByCheck == nil {
+			codesByCheck = representativeCheckCodes(graph)
+		}
+		for len(queue) > 0 {
+			current := queue[0]
+			queue[0] = cursor{}
+			queue = queue[1:]
+			for _, event := range preflightEvents(graph, current.advance, codesByCheck[current.advance.Stage]) {
+				if result.Explored >= limit {
+					result.Inconclusive = true
+					return result
+				}
+				record(simulationStep(routes, current.advance, event), current.path, current.hasCheckout)
+			}
+		}
+	}
+	if !complete {
+		result.Inconclusive = true
+		return result
 	}
 	if graph != nil {
 		for _, node := range graph.Nodes {

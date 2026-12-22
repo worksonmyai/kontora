@@ -1,0 +1,8 @@
+{
+  "version": 2,
+  "grants": ["tickets.read"],
+  "steps": [{
+    "method": "command", "id": "next", "input": {"request_id": "no-field-grant"},
+    "error": {"contains": "permission denied"}
+  }]
+}

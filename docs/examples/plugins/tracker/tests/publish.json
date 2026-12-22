@@ -1,0 +1,48 @@
+{
+  "version": 2,
+  "grants": ["records.read:issues", "records.write:issues", "tickets.read"],
+  "steps": [
+    {
+      "method": "command", "id": "publish",
+      "input": {"request_id": "first", "args": {"id": "acme/app#7", "title": "Login fails", "status": "open", "rank": 10, "ticket": "demo-1", "related": "demo-2"}},
+      "expect": [
+        {"op": "records.get", "request": {"collection": "issues", "id": "acme/app#7"}, "error": {"code": "not_found", "message": "record not found"}},
+        {"op": "tickets.get", "request": {"id": "demo-1", "source": "primary"}, "result": {"id": "demo-1", "source": "primary", "status": "open", "revision": "t1"}},
+        {"op": "tickets.get", "request": {"id": "demo-2", "source": "primary"}, "result": {"id": "demo-2", "source": "primary", "status": "open", "revision": "t2"}},
+        {
+          "op": "records.put",
+          "request": {
+            "collection": "issues", "id": "acme/app#7", "request_id": "first", "create": true,
+            "data": {"title": "Login fails", "status": "open", "rank": 10, "sync_note": "manual"},
+            "link": [{"id": "demo-1", "source": "primary", "revision": "t1"}, {"id": "demo-2", "source": "primary", "revision": "t2"}]
+          },
+          "error": {"code": "uncertain", "message": "could not save request outcome"}
+        }
+      ],
+      "error": {"contains": "could not save request outcome"}
+    },
+    {
+      "method": "command", "id": "publish",
+      "input": {"request_id": "second", "args": {"id": "acme/app#7", "title": "Login fails", "status": "closed"}},
+      "expect": [
+        {
+          "op": "records.get", "request": {"collection": "issues", "id": "acme/app#7"},
+          "result": {
+            "id": "acme/app#7", "revision": "r1", "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
+            "data": {"title": "Login fails", "status": "open", "rank": 10, "sync_note": "manual"},
+            "tickets": [{"id": "demo-1", "generation": "g1", "resolved": true}, {"id": "demo-2", "generation": "g2", "resolved": true}]
+          }
+        },
+        {
+          "op": "records.put",
+          "request": {
+            "collection": "issues", "id": "acme/app#7", "request_id": "second", "revision": "r1",
+            "data": {"title": "Login fails", "status": "closed", "sync_note": "manual"}
+          },
+          "result": {"id": "acme/app#7", "revision": "r2"}
+        }
+      ],
+      "result": {"id": "acme/app#7", "created": false}
+    }
+  ]
+}

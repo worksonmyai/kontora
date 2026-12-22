@@ -16,6 +16,9 @@ type Descriptor struct {
 	RequiredFeatures []string                 `json:"required_features,omitempty"`
 	Permissions      []string                 `json:"permissions,omitempty"`
 	Settings         []Field                  `json:"settings"`
+	TicketFields     []TicketField            `json:"ticket_fields,omitempty"`
+	Collections      []CollectionDescriptor   `json:"collections,omitempty"`
+	CollectionReads  map[string]Contract      `json:"collection_reads,omitempty"`
 	ChannelTypes     []ChannelTypeDescriptor  `json:"channel_types"`
 	WaitModes        []WaitModeDescriptor     `json:"wait_modes"`
 	Actions          []ActionDescriptor       `json:"actions"`

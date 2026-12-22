@@ -26,6 +26,7 @@ type finalOutcomeInputs struct {
 	loopIndex  map[string]int
 	verdicts   map[string][]string
 	checkCodes []int
+	fields     map[string]any
 }
 
 func validateWorkflowFinalOutcomes(g *WorkflowGraph, nodes map[string]WorkflowNode, adjacent map[string][]WorkflowEdge) error {
@@ -39,16 +40,42 @@ func validateWorkflowFinalOutcomes(g *WorkflowGraph, nodes map[string]WorkflowNo
 		return nil
 	}
 	inputs := newFinalOutcomeInputs(g.Nodes)
-	entry := finalOutcomeState{nodeID: g.Entry, loopCounts: strings.Repeat("\x00", loopCountBytes*len(inputs.loopIndex))}
+	cases, complete := WorkflowFieldCases(g)
+	remaining := finalOutcomeStateLimit
+	for fields := range cases {
+		inputs.fields = fields
+		remaining -= inputs.explore(g.Entry, nodes, adjacent, missing, remaining)
+		if len(missing) == 0 {
+			return nil
+		}
+		if remaining == 0 {
+			break
+		}
+	}
+	for _, n := range g.Nodes {
+		if !missing[n.ID] {
+			continue
+		}
+		if remaining == 0 {
+			return fmt.Errorf("node %q: cannot verify final_outcome within %d workflow states; reduce loop allowances or remove final_outcome", n.ID, finalOutcomeStateLimit)
+		}
+		if !complete {
+			return fmt.Errorf("node %q: cannot verify final_outcome for constrained ticket fields", n.ID)
+		}
+		return fmt.Errorf("node %q: final_outcome requires a path from an accepted complete result to a non-paused end through only when conditions and loops", n.ID)
+	}
+	return nil
+}
+
+func (inputs finalOutcomeInputs) explore(start string, nodes map[string]WorkflowNode, adjacent map[string][]WorkflowEdge, missing map[string]bool, limit int) int {
+	entry := finalOutcomeState{nodeID: start, loopCounts: strings.Repeat("\x00", loopCountBytes*len(inputs.loopIndex))}
 	pending := []finalOutcomeState{entry}
 	seen := map[finalOutcomeState]bool{entry: true}
-	truncated := false
 	enqueue := func(next finalOutcomeState) {
 		if seen[next] {
 			return
 		}
-		if len(seen) == finalOutcomeStateLimit {
-			truncated = true
+		if len(seen) == limit {
 			return
 		}
 		seen[next] = true
@@ -62,21 +89,12 @@ func validateWorkflowFinalOutcomes(g *WorkflowGraph, nodes map[string]WorkflowNo
 		if node.Type == "end" && node.Status != "paused" {
 			delete(missing, at.finalAgent)
 			if len(missing) == 0 {
-				return nil
+				break
 			}
 		}
 		inputs.advance(at, node, adjacent[at.nodeID], enqueue)
 	}
-	for _, n := range g.Nodes {
-		if !missing[n.ID] {
-			continue
-		}
-		if truncated {
-			return fmt.Errorf("node %q: cannot verify final_outcome within %d workflow states; reduce loop allowances or remove final_outcome", n.ID, finalOutcomeStateLimit)
-		}
-		return fmt.Errorf("node %q: final_outcome requires a path from an accepted complete result to a non-paused end through only when conditions and loops", n.ID)
-	}
-	return nil
+	return len(seen)
 }
 
 func newFinalOutcomeInputs(nodes []WorkflowNode) finalOutcomeInputs {
@@ -155,6 +173,8 @@ func (inputs finalOutcomeInputs) advance(at finalOutcomeState, node WorkflowNode
 			at.finalAgent = ""
 			follow("true")
 			follow("false")
+		} else if alias, ok := strings.CutPrefix(node.When.Field, "ticket_fields."); ok {
+			follow(node.When.ticketFieldPort(inputs.fields[alias]))
 		} else if port := finalOutcomeConditionPort(node.When, at.result); port != "" {
 			follow(port)
 		}

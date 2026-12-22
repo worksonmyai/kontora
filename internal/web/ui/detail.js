@@ -60,6 +60,7 @@ export function kontoraDetail() {
   let openingReads = null;
   let restoringDetail = null;
   let documentRead = null;
+  let fieldRead = null;
   let reviewRead = null;
   let routeLookup = null;
   let unverifiedRoute = null;
@@ -70,6 +71,8 @@ export function kontoraDetail() {
   };
   return {
     ...editorRecovery(),
+    fieldPanel: null,
+    fieldDrafts: Object.create(null),
     mobileColumnKey: '',
     mobileColumnRouteError: '',
     _chainActionSubject: null,
@@ -327,6 +330,8 @@ export function kontoraDetail() {
         this.detailTab = 'ticket';
       }
       this.selectedTicket = ticket;
+      this.fieldPanel = null;
+      void this.refreshDetailFields();
       this.ticketDetailRefreshError = null;
       if (this.isMobile) this.mobileAcceptDetail(ticket);
       this.syncDetailCoverage();
@@ -1060,6 +1065,7 @@ export function kontoraDetail() {
       var releasedEditor = this.ticketKey(this.selectedTicket);
       this.noteResetDrafts();
       this.selectedTicket = null;
+      this.fieldPanel = null;
       this.syncDetailCoverage();
       this._releaseEditorBody();
       this._retireEditorState(releasedEditor);
@@ -1544,6 +1550,7 @@ export function kontoraDetail() {
       unverifiedRoute = null;
       const adapter = this._settingsHistory;
       const from = adapter?.current;
+      const returningFromAssistant = this.currentView === 'assistant' && r.view === 'board';
       const fromList = this.currentView === 'board' && !this.selectedTicket && !this.selectedEpic;
       const toList = r.view === 'board' && !r.ticketId && !r.epicId;
       const listChanged = !fromList || this.mobileColumnKey !== (r.columnKey || '') ||
@@ -1684,8 +1691,10 @@ export function kontoraDetail() {
             if (this.isMobile) await this.openMobileTicket(t, navigation, acceptLookup);
             else await this.selectTicket(t, navigation, acceptLookup);
             if (!mine()) return false;
-          } else if (alreadySelected && t.document_deferred && !this.detailLoading) {
-            this._activateTicketPane(this.detailMode());
+          } else if (alreadySelected) {
+            // The retained panel missed field invalidations while hidden.
+            if (returningFromAssistant) void this.refreshDetailFields();
+            if (t.document_deferred && !this.detailLoading) this._activateTicketPane(this.detailMode());
           }
         } else if (this.selectedTicket) {
           this.closeDetail(false);
@@ -2019,6 +2028,140 @@ export function kontoraDetail() {
         if (this.boardScoped) this.invalidateBoardQuery();
       }
       return { outcome, ...(failure ? { error: failure } : {}) };
+    },
+
+    // A field patch has its own revision pair and must never be acknowledged by
+    // a description autosave. Keep only unsaved changes across detail visits.
+    detailFieldPanel() {
+      const ticket = this.selectedTicket;
+      return this.boardDetailOpen() && !this.isSecondary(ticket) && this.fieldPanel?.id === ticket.id ? this.fieldPanel : null;
+    },
+
+    async refreshDetailFields() {
+      const ticket = this.selectedTicket;
+      if (!this.boardDetailOpen() || this.isSecondary(ticket)) return;
+      const id = ticket.id;
+      const schema = this.configCache?.ticket_field_revision;
+      const draft = this.fieldDrafts[id];
+      if (!schema && !draft) {
+        this.fieldPanel = null;
+        return;
+      }
+      if (!this.detailFieldPanel()) this.fieldPanel = { id, editing: !!draft };
+      const panel = this.fieldPanel;
+      if (draft?.pending) {
+        draft.refresh = true;
+        return;
+      }
+      if (!schema) {
+        panel.current = null;
+        return;
+      }
+      // SSE carries no values (even when the last value disappeared). Coalesce
+      // bursts, but don't publish a read overtaken by an event or a write.
+      if (fieldRead?.panel === panel) {
+        fieldRead.again = true;
+        return;
+      }
+      const read = fieldRead = { panel };
+      const current = () => fieldRead === read && this.detailFieldPanel() === panel && !this._appDestroyed;
+      try {
+        const snapshot = await this.ticketRead(signal => this.readTicketJSON(this.ticketURL(ticket, '/fields'), signal,
+          'Could not load ticket fields.', current, { cache: 'no-store' }));
+        if (!current() || read.again) return;
+        // Conflicting stored data may not have a computable revision.
+        if (!snapshot?.schema_revision || (!snapshot.field_revision && snapshot.conflict !== true) || !Object.hasOwn(snapshot, 'fields')) throw new Error();
+        snapshot.fields ??= {}; // A nil map is the normal all-absent response.
+        panel.current = snapshot;
+        panel.error = '';
+        if (snapshot.schema_revision !== schema) await this.refreshConfigCache();
+      } catch {
+        if (current()) panel.error = 'Could not load ticket fields. Check for changes before saving.';
+      } finally {
+        if (fieldRead === read) {
+          fieldRead = null;
+          if (read.again && this.detailFieldPanel() === panel) void this.refreshDetailFields();
+        }
+      }
+    },
+
+    detailFieldsEditable(panel) {
+      return !!panel.current && !panel.error && !panel.current.conflict &&
+        panel.current.schema_revision === this.configCache?.ticket_field_revision &&
+        this.editorCanEdit() && this.ticketCanControl(this.selectedTicket) && !this.detailLoading && !this.lifecycleBusy(this.selectedTicket);
+    },
+
+    detailFieldRows(panel) {
+      const current = panel.current;
+      if (!current || current.conflict || current.schema_revision !== this.configCache?.ticket_field_revision) return [];
+      const changes = this.fieldDrafts[panel.id]?.changes || {};
+      return this.ticketFieldEntries().map(([key, field]) => {
+        const value = Object.hasOwn(changes, key) ? changes[key] : current.fields[key];
+        const choices = field.type === 'bool' ? ['false', 'true'] : field.enum || [];
+        const raw = String(value ?? '');
+        // A reloaded enum might no longer include a draft choice. Keep it
+        // visible until the user corrects it, rather than showing the first option.
+        const options = value != null && choices.length && !choices.includes(raw) ? [raw, ...choices] : choices;
+        return { key, label: this.ticketFieldLabel(key), type: field.type, options, enabled: value != null,
+          raw, initial: String(current.fields[key] ?? choices[0] ?? ''), invalid: current.invalid?.includes(key) };
+      });
+    },
+
+    changeDetailField(panel, key, raw) {
+      if (!this.detailFieldsEditable(panel) || this.fieldDrafts[panel.id]?.pending || this.fieldDraftStale(panel)) return;
+      this.fieldDrafts[panel.id] ||= { base: panel.current, changes: {} };
+      const draft = this.fieldDrafts[panel.id];
+      draft.error = '';
+      const original = draft.base.fields[key];
+      if (raw === (original == null ? null : String(original))) delete draft.changes[key];
+      else draft.changes[key] = raw;
+      if (!Object.keys(draft.changes).length) delete this.fieldDrafts[panel.id];
+    },
+
+    async saveDetailFields(panel) {
+      const draft = this.fieldDrafts[panel.id];
+      if (!draft || draft.pending || !this.detailFieldsEditable(panel) || this.fieldDraftStale(panel)) return;
+      const { field_revision, schema_revision } = draft.base;
+      const set = {}, unset = [];
+      for (const [key, raw] of Object.entries(draft.changes)) {
+        if (raw === null) unset.push(key);
+        else {
+          try { set[key] = this.ticketFieldValue(key, raw); }
+          catch (error) {
+            draft.error = error.message;
+            return;
+          }
+        }
+      }
+      draft.pending = true;
+      draft.error = '';
+      draft.refresh = fieldRead?.panel === panel;
+      fieldRead = null;
+      try {
+        const response = await fetch(this.ticketURL(panel.id, '/fields', 'PUT'), {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ field_revision, schema_revision, set, unset }),
+        });
+        this.checkTicketWriteAuth(response);
+        const saved = await response.json();
+        if (!response.ok || !saved?.field_revision || !saved.schema_revision || !Object.hasOwn(saved, 'fields')) {
+          draft.error = saved?.error || 'Could not confirm the save. Check the current values.';
+          return;
+        }
+        delete this.fieldDrafts[panel.id];
+        const active = this.detailFieldPanel();
+        if (active?.id === panel.id) {
+          saved.fields ??= {};
+          active.current = saved;
+          active.editing = false;
+        }
+        this.scheduleBoardFlush();
+      } catch {
+        draft.error = 'Could not confirm the save. Check the current values.';
+      } finally {
+        draft.pending = false;
+        if ((draft.refresh || draft.error) && this.detailFieldPanel()?.id === panel.id) void this.refreshDetailFields();
+      }
     },
 
     editSettingsScope() {

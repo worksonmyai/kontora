@@ -104,12 +104,17 @@ type Spec struct {
 	Runtime        pluginwire.Runtime
 	Grants         []string
 	Providers      pluginwire.ProviderPolicy
+	// Configured names. Collections holds the same names resolved to their
+	// owners, so an owner's change also replaces its consumers.
+	Datasets, CollectionReads map[string]string
+	Collections               map[string]pluginwire.CollectionBinding
 }
 
 func (s Spec) same(next Spec) bool {
 	return s.Path == next.Path && s.ConfiguredPath == next.ConfiguredPath && slices.Equal(s.Grants, next.Grants) &&
 		s.Providers.Equal(next.Providers) && bytes.Equal(s.With, next.With) && s.Runtime.ContentHash() == next.Runtime.ContentHash() &&
-		reflect.DeepEqual(s.Descriptor, next.Descriptor)
+		maps.Equal(s.Datasets, next.Datasets) && maps.Equal(s.CollectionReads, next.CollectionReads) &&
+		reflect.DeepEqual(s.Collections, next.Collections) && reflect.DeepEqual(s.Descriptor, next.Descriptor)
 }
 
 type counters struct {

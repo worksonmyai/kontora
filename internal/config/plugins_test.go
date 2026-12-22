@@ -129,7 +129,9 @@ providers:
 func TestPluginEventYAML(t *testing.T) {
 	t.Setenv("BUILD_SECRET", "private-webhook-secret")
 	const input = `package: dev/ci
-grants: [events.publish:build, events.subscribe:approved]
+grants: [events.publish:build, events.subscribe:approved, records.write:issues, records.read:builds]
+datasets: {issues: work-account}
+collection_reads: {builds: runner/builds}
 event_routes: {build: [approval/check, log/record]}
 webhooks:
   review: {subscription: review, secret_env: BUILD_SECRET, wake_mode: check}
@@ -141,6 +143,8 @@ with: {project: docs}
 	require.Equal(t, []string{"approval/check", "log/record"}, plugin.EventRoutes["build"])
 	require.Equal(t, PluginWebhook{Subscription: "review", SecretEnv: "BUILD_SECRET", WakeMode: "check"}, plugin.Webhooks["review"])
 	require.Empty(t, plugin.Webhooks["record"].WakeMode)
+	require.Equal(t, map[string]string{"issues": "work-account"}, plugin.Datasets)
+	require.Equal(t, map[string]string{"builds": "runner/builds"}, plugin.CollectionReads)
 	require.JSONEq(t, `{"project":"docs"}`, string(plugin.With))
 	require.Equal(t, plugin.Grants, plugin.RuntimeGrants())
 	data, err := yaml.Marshal(plugin)
@@ -179,6 +183,21 @@ func TestPluginEventYAMLErrors(t *testing.T) {
 		{"boolean secret", "package: ci, webhooks: {test: {subscription: record, secret_env: true}}", "webhooks must map"},
 		{"duplicate secret", "package: ci, webhooks: {test: {subscription: record, secret_env: KEY, secret_env: private-value}}", "webhooks must map"},
 		{"duplicate endpoint", "package: ci, webhooks: {test: {subscription: record, secret_env: KEY}, test: {subscription: record, secret_env: OTHER}}", "webhooks must map"},
+		{"script datasets", "path: ci.lua, datasets: {}", "require package"},
+		{"script reads", "path: ci.lua, collection_reads: {}", "require package"},
+		{"null dataset", "package: ci, datasets: {issues: null}", "datasets must map"},
+		{"numeric dataset", "package: ci, datasets: {issues: 7}", "datasets must map"},
+		{"dataset path", "package: ci, datasets: {issues: ../work}", "dataset name"},
+		{"duplicate dataset", "package: ci, datasets: {issues: one, issues: two}", "datasets must map"},
+		{"duplicate alias", "package: ci, grants: ['records.read:a'], collection_reads: {a: x/one, a: y/one}", "collection_reads must map"},
+		{"local owner", "package: ci, grants: ['records.read:a'], collection_reads: {a: issues}", "exact plugin/collection"},
+		{"wildcard owner", "package: ci, grants: ['records.read:a'], collection_reads: {a: tracker/*}", "exact plugin/collection"},
+		{"ungranted alias", "package: ci, grants: [state.read, tickets.read], collection_reads: {a: tracker/issues}", "requires grant records.read:a"},
+		{"ambiguous name", "package: ci, grants: ['records.read:a'], datasets: {a: work}, collection_reads: {a: tracker/issues}", "bound under datasets"},
+		{"write without dataset", "package: ci, grants: ['records.write:issues']", "requires a datasets entry"},
+		{"write through alias", "package: ci, grants: ['records.read:a', 'records.write:a'], collection_reads: {a: tracker/issues}", "requires a datasets entry"},
+		{"read without binding", "package: ci, grants: ['records.read:issues']", "datasets or collection_reads entry"},
+		{"wildcard grant", "package: ci, grants: ['records.read:*']", "unsupported value"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var plugin Plugin

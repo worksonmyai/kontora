@@ -596,6 +596,13 @@ for the full endpoints and payloads.
 
 ## kontora ls
 
+On the selected daemon's primary board, use `--field triage/priority=urgent`.
+Repeat a key for alternatives. Use `--has-field KEY` or `--missing-field KEY`
+for presence, `--show-field KEY` for a column and `--sort-field KEY:desc` to
+sort. The sort key also appears in the output. The default direction is
+ascending. Missing and invalid values come last. Different keys must all match.
+Field options never fall back to file access.
+
 `kontora ls [flags]` lists tickets. On a local terminal with no flags it opens
 the kanban TUI. Remote mode prints a table unless you pass `--tui`. Do not
 combine `--tui` with filters or output flags. Use `--json` when parsing.
@@ -716,6 +723,9 @@ Exits 0 whether or not anything matched.
 
 ## kontora new
 
+Use `--field triage/priority=urgent` to set a value before pickup. Repeat
+`--field` for other keys. This requires the selected daemon.
+
 `kontora new [flags] TITLE` — create a ticket and print its id.
 Locally, omitting `--path` with `--parent EPIC_ID` uses the resolved parent epic's
 stored `path`. Without `--parent`, it uses the current git root.
@@ -782,8 +792,8 @@ Use `--description-file` for anything longer than a line. The body is written
 after a generated `# <title>` heading.
 
 Use `--status open` to save a draft. The daemon never sees it as `todo`.
-Local `new` without a template relies on automatic pickup. Remote `new` and
-`new --template` use the daemon, which queues a dependency-ready `todo` ticket
+Local `new` without a template or typed fields relies on automatic pickup.
+Remote `new`, `new --field` and `new --template` use the daemon, which queues a dependency-ready `todo` ticket
 even with `auto_pick_up: false`.
 
 With `--kind epic`, omit pipeline, parent and schedule flags. `--agent` selects
@@ -806,6 +816,9 @@ accepts an instant already in the past. A scheduled ticket has its repository
 checked at creation the way a `todo` one does.
 
 ## kontora view
+
+`kontora view --fields --json ID` reads only typed fields, diagnostics and
+the field and schema revisions from the selected daemon.
 
 `kontora view [--body | --notes | --last N | --json] TICKET_ID` prints the ticket's
 status, pipeline position, effective agent and body by default. A ticket's
@@ -880,9 +893,15 @@ interactive: never run it from an agent.
 
 ## kontora update
 
+Use `--field KEY=VALUE` and `--unset-field KEY` in a separate update on the
+selected daemon. To apply the patch only to the versions you inspected, pass
+both `--expected-field-revision` and `--expected-schema-revision` from
+`kontora view --fields --json ID`. Otherwise the CLI reads both before saving.
+
 `kontora update TICKET_ID [flags]` — change frontmatter fields or the body. At
-least one flag is required. Empty values clear fields except `--notify ""`,
-which stores persistent Off.
+least one flag is required. `--field KEY=` sets an empty string if allowed.
+For ordinary settings, empty values clear fields except `--notify ""`, which
+stores persistent Off.
 
 - `--description-file PATH`: replace the prefix from a file, or `-` for stdin. Include the title heading; omit `## Notes`.
 - `--body-file PATH`: replace the whole body from a file, or `-` for stdin. This replaces notes too.
@@ -1753,6 +1772,10 @@ pipeline, select it by its new name.
 `kontora workflow-simulate --recipe implement-test-review --scenario scenario.json`
 
 `kontora workflow-simulate --config /path/to/config.yaml --pipeline NAME --preflight`
+
+For a scenario on a graph that selects ticket fields, pass `--ticket FILE`
+with a Markdown ticket. Use a copy without `graph_state` to simulate a new
+execution. Preflight explores possible field values and does not take a ticket.
 
 Choose one source (the built-in graph recipe or an explicit config and graph
 pipeline) and one mode (`--scenario FILE` or `--preflight`). The command is

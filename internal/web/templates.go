@@ -18,14 +18,16 @@ import (
 // The template renders the title and description, so neither is accepted.
 // PreviewToken is required by creation and ignored by preview.
 type TemplateTicketRequest struct {
-	Template     string                     `json:"template"`
-	Path         string                     `json:"path,omitempty"`
-	Pipeline     string                     `json:"pipeline,omitempty"`
-	Agent        string                     `json:"agent,omitempty"`
-	Status       string                     `json:"status,omitempty"`
-	Parent       string                     `json:"parent,omitempty"`
-	Inputs       map[string]json.RawMessage `json:"inputs,omitempty"`
-	PreviewToken string                     `json:"preview_token,omitempty"`
+	Template       string                     `json:"template"`
+	Path           string                     `json:"path,omitempty"`
+	Pipeline       string                     `json:"pipeline,omitempty"`
+	Agent          string                     `json:"agent,omitempty"`
+	Status         string                     `json:"status,omitempty"`
+	Parent         string                     `json:"parent,omitempty"`
+	Inputs         map[string]json.RawMessage `json:"inputs,omitempty"`
+	Fields         map[string]any             `json:"fields,omitempty"`
+	SchemaRevision string                     `json:"schema_revision,omitempty"`
+	PreviewToken   string                     `json:"preview_token,omitempty"`
 }
 
 // TemplateCheckout names the input that selects the ticket's checkout.
@@ -57,6 +59,8 @@ type TemplateTicketPreview struct {
 	Board          string             `json:"board"`
 	ConfigRevision int64              `json:"config_revision"`
 	Inputs         ticket.InputValues `json:"inputs"`
+	Fields         map[string]any     `json:"fields,omitempty"`
+	SchemaRevision string             `json:"schema_revision,omitempty"`
 	Pushes         bool               `json:"pushes"`
 	Warnings       []string           `json:"warnings"`
 	Blockers       []string           `json:"blockers"`
@@ -110,7 +114,16 @@ func (s *Server) templateRequest(w http.ResponseWriter, r *http.Request) (Templa
 		writeJSONError(w, http.StatusServiceUnavailable, "template tickets require the daemon")
 		return nil, req, false
 	}
-	if err := DecodeTemplateTicketRequest(http.MaxBytesReader(w, r.Body, templateRequestLimit), &req); err != nil {
+	var err error
+	if strings.HasSuffix(r.Pattern, "/with-fields") {
+		err = decodeCreationWithFields(w, r, &req, &req.Fields, &req.SchemaRevision)
+		if err == nil {
+			err = req.validate()
+		}
+	} else {
+		err = DecodeTemplateTicketRequest(http.MaxBytesReader(w, r.Body, templateRequestLimit), &req)
+	}
+	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return nil, req, false
 	}
@@ -131,6 +144,11 @@ func DecodeTemplateTicketRequest(body io.Reader, req *TemplateTicketRequest) err
 	if err := json.Unmarshal(data, &probe); err != nil || probe == nil {
 		return errors.New("expected a JSON object")
 	}
+	for key := range probe {
+		if strings.EqualFold(key, "fields") || strings.EqualFold(key, "schema_revision") {
+			return errors.New("ticket fields require direct creation with /with-fields")
+		}
+	}
 	for _, field := range []string{"title", "body", "description", "kind", "branch", "base_branch", "scheduled_at"} {
 		if _, ok := probe[field]; ok {
 			return fmt.Errorf("%s cannot be set on a template ticket; the template and its inputs decide it", field)
@@ -144,6 +162,10 @@ func DecodeTemplateTicketRequest(body io.Reader, req *TemplateTicketRequest) err
 	if err := decoder.Decode(req); err != nil {
 		return fmt.Errorf("invalid template request: %v", err)
 	}
+	return req.validate()
+}
+
+func (req TemplateTicketRequest) validate() error {
 	if strings.TrimSpace(req.Template) == "" {
 		return errors.New("template is required")
 	}

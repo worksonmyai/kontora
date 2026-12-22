@@ -125,6 +125,80 @@ this package's public fields. Keep generated files and archives outside the
 package. For a multi-file example with a command, wait and views, see
 [Forge CI](https://github.com/worksonmyai/kontora/tree/main/docs/examples/plugins/forge-ci).
 
+## Declare ticket fields
+
+Use an API 2 package for optional public metadata that travels with a ticket.
+In `k.plugin`, declare the feature and up to 64 fields per instance:
+
+```lua
+required_features = { "ticket_fields" },
+ticket_fields = {
+  { name = "priority", type = "string", label = "Priority",
+    enum = { "low", "normal", "high", "urgent" },
+    filterable = true, sortable = true },
+},
+```
+
+Use `string`, `int` or `bool`. No required fields, defaults, sensitive data or
+credentials. Enum order controls ascending sort. The configured instance key
+`triage` makes the field `triage/priority`. For storage and compatibility,
+see `kontora skills show tickets 'Plugin ticket fields'`.
+
+For a permitted callback, request `tickets.read` and
+`tickets.fields.read:triage/priority` and obtain both operator grants. Use
+`k.tickets.get { id = id, fields = { "triage/priority" } }` on the primary
+board. `k.tickets.query` also accepts `fields`, `field_filters` and `field_sort`.
+Require exact read grants even for keys used only to filter or sort. Carry
+`schema_revision` with the next `cursor`. API 1 and ordinary reads without a
+selection do not receive these values.
+
+Only `triage` can write this field. Request `tickets.write` and
+`tickets.fields.write:triage/priority` and get matching grants. Use
+`k.tickets.patch_fields` with the inspected `id`, `source = "primary"`,
+`revision`, `field_revision`, `schema_revision` and a stable `request_id`.
+Supply `set = { ["triage/priority"] = "urgent" }` or
+`unset = { "triage/priority" }`. The host checks the active instance, callback
+scope and every key. An identical retry returns the recorded outcome.
+
+## Share typed records
+
+Use `collections` for objects with an external ID that other packages can read,
+such as tracker issues. Use `ticket_fields` for one value on a ticket and
+`k.state` for private data. In `k.plugin`:
+
+```lua
+required_features = { "collections" },
+permissions = { "records.read:issues", "records.write:issues" },
+collections = {{
+  id = "issues", version = 1,
+  fields = { { name = "title", type = "string", required = true }, { name = "rank", type = "int" } },
+  exports = {{ version = 1, fields = { { name = "rank", type = "int" } } }},
+}},
+```
+
+A reader declares `collection_reads = { tracked = { version = 1, fields = ... } }`
+with the exact exported contract and requests `records.read:tracked`. In YAML
+the owner needs `datasets: {issues: work}`, and the reader needs
+`collection_reads: {tracked: tracker/issues}`. Grant each exact name. There are
+no wildcards, and an alias cannot be written.
+
+- `k.records.get { collection = "issues", id = "acme/app#7" }`
+- `k.records.query { collection = "issues", filters = {{ key = "rank", present = true }}, sort = { key = "rank" }, limit = 20 }`.
+  Continue with `cursor` until it is absent. On `conflict`, restart from the first page.
+- `k.records.put` replaces all `data`. Pass `create = true` or the inspected
+  `revision`, and a stable `request_id`. `k.records.delete` needs the revision.
+- Add `link = {{ id = ID, source = "primary", revision = REVISION }}` or
+  `unlink = {{ id = ID, generation = GENERATION }}` to change ticket references.
+  These and the `ticket` query filter need `tickets.read`. Check `resolved`.
+
+After `unavailable` or `cancelled`, repeat a write with the same `request_id`.
+After `uncertain`, read the external ID before writing again. Call `k.records`
+from commands, schedules and subscriptions, not from views, tools or jobs.
+Changing the dataset or instance key starts an empty collection. Disabling the
+owner keeps the records. For storage, backup and limits, see
+[Plugin records](https://worksonmyai.github.io/kontora/configuration/#plugin-records).
+From a Kontora checkout, run `kontora plugin test docs/examples/plugins/tracker`.
+
 ## Build an application
 
 Create a starter in a new directory outside the daemon's watched paths:

@@ -275,6 +275,9 @@ func (defs pluginDefs) declarations() {
 	defs.viewDeclarations()
 	root.AllOf = []*pluginType{
 		requireSchemaFeature(schemaProperty("tools", &pluginType{MinItems: new(1)}), "plugin_tools"),
+		requireSchemaFeature(schemaProperty("ticket_fields", &pluginType{MinItems: new(1)}), "ticket_fields"),
+		requireSchemaFeature(schemaProperty("collections", &pluginType{MinItems: new(1)}), "collections"),
+		requireSchemaFeature(schemaProperty("collection_reads", &pluginType{Type: "object"}), "collections"),
 		requireSchemaFeature(schemaProperty("jobs", &pluginType{MinItems: new(1)}), "jobs"),
 		requireSchemaFeature(schemaProperty("state_version", &pluginType{Min: new(1)}), "state_store"),
 	}
@@ -284,6 +287,8 @@ func (defs pluginDefs) declarations() {
 	defs["HookDescriptor"].Properties["event"].Enum = []string{"worktree_created", "stage_start", "stage_end"}
 	defs["HookDescriptor"].Properties["on_failure"].Enum = []string{"warn", "pause"}
 	defs.toolDeclarations()
+	defs.ticketFieldDeclarations()
+	defs.collectionDeclarations()
 	defs.eventDeclarations()
 }
 
@@ -296,7 +301,7 @@ func schemaPlainText(maxRunes int) *pluginType {
 	}
 }
 
-func (defs pluginDefs) toolDeclarations() {
+func (defs pluginDefs) scalarField() *pluginType {
 	field := *defs["ContractField"]
 	field.Required = []string{"name", "type"}
 	field.Properties = maps.Clone(field.Properties)
@@ -306,7 +311,43 @@ func (defs pluginDefs) toolDeclarations() {
 	for _, key := range []string{"default", "fields", "items", "min_items", "max_items"} {
 		delete(field.Properties, key)
 	}
-	defs["ToolField"] = &field
+	return &field
+}
+
+func (defs pluginDefs) ticketFieldDeclarations() {
+	fields := defs["Descriptor"].Properties["ticket_fields"]
+	fields.MaxItems = new(pluginwire.MaxTicketFields)
+	fields.Description = "Request ticket_fields. Declare optional public scalars without defaults. String enums sort in declaration order."
+	// The wire type embeds Field, so its scalar properties are inline alongside the display options.
+	field := defs["TicketField"]
+	scalar := defs.scalarField()
+	maps.Copy(field.Properties, scalar.Properties)
+	field.Required = append(scalar.Required, field.Required...)
+	field.Properties["name"].Pattern = pluginwire.LocalIDPattern
+	field.Properties["name"].MaxLength = new(pluginwire.MaxLocalIDLength)
+	field.Properties["required"] = &pluginType{Type: "boolean", Not: map[string]bool{"const": true}, Lua: "false"}
+	field.Properties["label"] = schemaPlainText(64)
+	field.Properties["enum"].UniqueItems = true
+	field.If = &pluginType{Required: []string{"enum"}}
+	field.Then = schemaProperty("type", &pluginType{Enum: []string{"string"}})
+}
+
+func (defs pluginDefs) collectionDeclarations() {
+	localID := &pluginType{Type: "string", Pattern: pluginwire.LocalIDPattern, MaxLength: new(pluginwire.MaxLocalIDLength)}
+	root := defs["Descriptor"].Properties
+	root["collections"].MaxItems = new(pluginwire.MaxCollections)
+	root["collections"].Description = "Request collections. The operator selects a dataset for each collection and grants records.read:ID or records.write:ID."
+	root["collection_reads"].PropertyNames = localID
+	root["collection_reads"].Description = "Map import aliases to read contracts. The operator binds each alias to instance/collection and grants records.read:ALIAS."
+	c, contract := defs["CollectionDescriptor"].Properties, defs["Contract"].Properties
+	c["id"] = localID
+	c["version"], c["fields"] = contract["version"], contract["fields"]
+	c["exports"].MaxItems = new(pluginwire.MaxCollectionExports)
+	c["exports"].Description = "Read contracts for other packages. Each selects top-level fields of this collection. Versions must differ."
+}
+
+func (defs pluginDefs) toolDeclarations() {
+	defs["ToolField"] = defs.scalarField()
 	tool := defs["ToolDescriptor"].Properties
 	tool["id"].Pattern = pluginwire.LocalIDPattern
 	tool["id"].MaxLength = new(pluginwire.MaxLocalIDLength)
@@ -439,6 +480,24 @@ func nullableSchema(value *pluginType) *pluginType {
 }
 
 func (defs pluginDefs) resourceHelp() {
+	defs["GetRecordRequest"].Description = "Set collection to a local collection ID or import alias."
+	query := defs["QueryRecordsRequest"].Properties
+	query["filters"].Description = "Every filter must match. Each key is a top-level string, int or bool field. Set one of equals, in or present."
+	query["sort"].Description = "Records without the field sort last. The external ID breaks ties."
+	query["ticket"].Description = "Return only records that reference this primary ticket. Requires tickets.read."
+	query["limit"].Min, query["limit"].Max = new(1), new(pluginwire.MaxRecordPage)
+	query["cursor"].Description = "Repeat the same query. Any change to the collection invalidates the cursor."
+	put := defs["PutRecordRequest"]
+	put.Description = "Replace the record's data. Set create = true for a new record or revision for an inspected one. References change only through link and unlink, which require tickets.read."
+	put.OneOf = []*pluginType{
+		{Required: []string{"create"}, Not: &pluginType{Required: []string{"revision"}}},
+		{Required: []string{"revision"}, Not: &pluginType{Required: []string{"create"}}},
+	}
+	put.Properties["create"] = &pluginType{Type: "boolean", Not: map[string]bool{"const": false}, Lua: "true"}
+	put.Properties["data"].Type, defs["RecordInfo"].Properties["data"].Type = "object", "object"
+	put.Properties["link"].MaxItems = new(pluginwire.MaxRecordTickets)
+	defs["RecordLink"].Properties["source"].Enum = []string{"primary"}
+	defs["RecordInfo"].Properties["tickets"].Description = "Omitted without tickets.read. A reference is unresolved if the ticket left the board or another ticket reuses its ID."
 	defs["RunRequest"].Description = "Select by invocation_id or by stage and run."
 	defs["CreateTicketRequest"].Description = "Defaults to an open draft. Starting work also requires tickets.run."
 	defs["NoteRequest"].Description = "Supply text or body, never both. Set parent to the note ID for a reply."

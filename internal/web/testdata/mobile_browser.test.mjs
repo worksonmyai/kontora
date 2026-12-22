@@ -20,6 +20,9 @@ import { registerPRTemplateTests } from './pr_templates_browser.mjs';
 import { registerFollowUpTests } from './follow_up_browser.mjs';
 import { registerResultFileTests } from './result_files_browser.mjs';
 import { registerReviewEvidenceTests } from './review_evidence_browser.mjs';
+import { registerTicketFieldsBoardTests } from './ticket_fields_board_browser.mjs';
+import { registerTicketFieldsCreateTests } from './ticket_fields_create_browser.mjs';
+import { registerTicketFieldsDetailTests } from './ticket_fields_detail_browser.mjs';
 import { registerTicketInputTests } from './ticket_inputs_browser.mjs';
 import { registerBranchInputTests } from './branch_inputs_browser.mjs';
 import { registerSupervisorTests } from './supervisor_browser.mjs';
@@ -127,6 +130,9 @@ registerResultFileTests(test, withPage);
 registerReviewEvidenceTests(test, withPage, pickRun);
 registerSupervisorTests(test, withPage);
 registerTicketInputTests(test, withPage);
+registerTicketFieldsBoardTests(test, withPage);
+registerTicketFieldsCreateTests(test, withPage);
+registerTicketFieldsDetailTests(test, withPage);
 registerBranchInputTests(test, withPage);
 registerWorkflowPolishTests(test, withPage);
 registerReviewQueueTests(test, withPage);
@@ -259,14 +265,16 @@ async function desktopCardAction(page, id, name) {
   return card.locator('.card-menu').getByText(name, { exact: true });
 }
 
-async function openTicketStartForm(page, id) {
+async function openTicketStartForm(page, id, beforeStart) {
   if (page.viewportSize().width < 768) {
     await openTicket(page, id);
     await mobileDetail(page).getByRole('button', { name: 'Ticket menu', exact: true }).click();
+    beforeStart?.();
     await page.getByRole('dialog', { name: 'Ticket actions' }).getByRole('button', { name: 'Set up and run…', exact: true }).click();
   } else {
     // The card still opens the start form for a managed draft; the header previews saved settings.
     await backToBoard(page);
+    beforeStart?.();
     await (await desktopCardAction(page, id, 'Run…')).click();
   }
 }
@@ -11112,8 +11120,8 @@ for (const width of [390, 1280]) test(`standalone draft pickup after reload / ${
 });
 
 describe('start-dialog notification availability', { concurrency: 2 }, () => {
-  async function openStartDialog(page) {
-    await openTicketStartForm(page, 'kon-draft');
+  async function openStartDialog(page, beforeStart) {
+    await openTicketStartForm(page, 'kon-draft', beforeStart);
     const dialog = page.getByRole('dialog', { name: /Primary draft$/ });
     await visible(dialog);
     return dialog;
@@ -11487,16 +11495,15 @@ describe('start-dialog notification availability', { concurrency: 2 }, () => {
   });
 
   function holdConfigRetry(fixture) {
-    // The preload and startup fetch can be separate requests. Fail both until
-    // the board is ready, then hold the start dialog's retry.
+    // On phones, opening ticket details can consume a one-shot hold before the dialog opens.
     fixture.behavior.configFailure = false;
     return fixture.holdRead('/api/config');
   }
 
   test('pending configuration blocks an unset start until global defaults are visible', async t => {
     await withPage(t, 390, 'dark', async (page, fixture) => {
-      const retry = holdConfigRetry(fixture);
-      const dialog = await openStartDialog(page);
+      let retry;
+      const dialog = await openStartDialog(page, () => { retry = holdConfigRetry(fixture); });
       await expect.poll(() => retry.claimed).toBe(true);
       await unavailableControls(dialog, true);
       assert.equal(await followsDefaults(page), true);
@@ -11584,8 +11591,15 @@ for (const width of [390, 1280]) {
       const more = archive.getByRole('button', { name: /^Show more/ });
       for (let i = 2; i <= 6; i++) {
         await scroller.evaluate(el => { el.scrollTop = el.scrollHeight; });
-        await expect(more).toBeInViewport();
-        await more.click();
+        await expect(more).toBeInViewport({ ratio: 1 });
+        await expect(more).toBeEnabled();
+        const point = await more.evaluate(el => {
+          const box = el.getBoundingClientRect();
+          const x = box.left + box.width / 2, y = box.top + box.height / 2;
+          return el.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
+        });
+        assert.ok(point, 'Show more must accept a click at its center');
+        await page.mouse.click(point.x, point.y);
         await page.waitForFunction(count => {
           const state = Alpine.$data(document.body);
           return !state.archiveLoading && state.archiveRows.length === count;

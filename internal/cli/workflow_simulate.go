@@ -18,8 +18,8 @@ import (
 )
 
 type WorkflowSimulationOptions struct {
-	Recipe, Config, Pipeline, Scenario string
-	Preflight                          bool
+	Recipe, Config, Pipeline, Scenario, Ticket string
+	Preflight                                  bool
 }
 
 // WorkflowSimulate reads only explicitly selected input files and writes the
@@ -27,6 +27,9 @@ type WorkflowSimulationOptions struct {
 func WorkflowSimulate(out io.Writer, opts WorkflowSimulationOptions) error {
 	if opts.Preflight == (opts.Scenario != "") {
 		return fmt.Errorf("select exactly one of --scenario FILE and --preflight")
+	}
+	if opts.Preflight && opts.Ticket != "" {
+		return fmt.Errorf("--ticket requires --scenario")
 	}
 	graph, catalog, err := simulationGraph(opts)
 	if err != nil {
@@ -80,7 +83,11 @@ func WorkflowSimulate(out io.Writer, opts WorkflowSimulationOptions) error {
 		}
 		switch {
 		case result.Inconclusive:
-			fmt.Fprintf(report, "Preflight inconclusive: exploration cap reached (%d interpreter steps).\n", result.Explored)
+			if result.Explored < pipeline.GraphPreflightLimit {
+				fmt.Fprintln(report, "Preflight inconclusive: could not cover all constrained ticket field values.")
+			} else {
+				fmt.Fprintf(report, "Preflight inconclusive: exploration cap reached (%d interpreter steps).\n", result.Explored)
+			}
 			resultErr = errors.New("preflight inconclusive")
 		case diagnostics != 0:
 			fmt.Fprintf(report, "Preflight found %d diagnostic(s) in %d interpreter steps.\n", diagnostics, result.Explored)
@@ -95,7 +102,16 @@ func WorkflowSimulate(out io.Writer, opts WorkflowSimulationOptions) error {
 		if err != nil {
 			return fmt.Errorf("reading scenario: %w", err)
 		}
-		result := pipeline.SimulateGraph(graph, events)
+		var source *ticket.Ticket
+		if opts.Ticket != "" {
+			source, err = ticket.ParseFile(opts.Ticket)
+			if err != nil {
+				return fmt.Errorf("reading simulation ticket: %w", err)
+			}
+		} else if len(graph.TicketFields) != 0 {
+			return fmt.Errorf("ticket field selection %v requires --ticket FILE", slices.Sorted(maps.Keys(graph.TicketFields)))
+		}
+		result := pipeline.SimulateGraphForTicket(graph, events, source)
 		fmt.Fprintf(report, "Entry: %s\n", graph.Entry)
 		writeSimulationEdges(report, result.Transitions)
 		for _, binding := range result.Bindings {

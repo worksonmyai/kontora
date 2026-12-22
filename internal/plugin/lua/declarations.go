@@ -83,9 +83,31 @@ func (d *declaration) contracts(key string) map[string]pluginwire.Contract {
 	return out
 }
 
-func (d *declaration) contract(table *glua.LTable) (pluginwire.Contract, error) {
+func (d *declaration) collection(table *glua.LTable) (pluginwire.CollectionDescriptor, error) {
 	item := declaration{ctx: d.ctx, table: table}
-	item.checkKeys("version", "fields")
+	c := pluginwire.CollectionDescriptor{ID: item.text("id")}
+	exports := arrayOf[*glua.LTable](&item, "exports")
+	if item.err != nil {
+		return c, item.err
+	}
+	stored, err := d.contract(table, "id", "exports")
+	if err != nil {
+		return c, err
+	}
+	c.Version, c.Fields = stored.Version, stored.Fields
+	for i, t := range exports {
+		export, err := d.contract(t)
+		if err != nil {
+			return c, fmt.Errorf("exports[%d]: %w", i+1, err)
+		}
+		c.Exports = append(c.Exports, export)
+	}
+	return c, nil
+}
+
+func (d *declaration) contract(table *glua.LTable, extraKeys ...string) (pluginwire.Contract, error) {
+	item := declaration{ctx: d.ctx, table: table}
+	item.checkKeys(append(extraKeys, "version", "fields")...)
 	version := item.bound("version")
 	fields, err := item.fields("fields", 1)
 	if err != nil {
@@ -97,13 +119,43 @@ func (d *declaration) contract(table *glua.LTable) (pluginwire.Contract, error) 
 	return pluginwire.Contract{Version: *version, Fields: fields}, nil
 }
 
+func (d *declaration) collections() []pluginwire.CollectionDescriptor {
+	var out []pluginwire.CollectionDescriptor
+	for i, t := range arrayOf[*glua.LTable](d, "collections") {
+		c, err := d.collection(t)
+		if err != nil {
+			d.err = fmt.Errorf("collections[%d]: %w", i+1, err)
+			return nil
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
 func (v *vm) describePackage(d *declaration, desc *pluginwire.Descriptor, names map[string]bool) error {
 	desc.MinHostVersion = d.text("min_host_version")
 	desc.RequiredFeatures = stringList(d, "required_features")
 	desc.Permissions = stringList(d, "permissions")
 	desc.Topics = d.contracts("topics")
+	desc.CollectionReads = d.contracts("collection_reads")
+	desc.Collections = d.collections()
+	ticketFields := arrayOf[*glua.LTable](d, "ticket_fields")
 	if d.err != nil {
 		return d.err
+	}
+	for i, t := range ticketFields {
+		item := declaration{ctx: d.ctx, table: t}
+		f, err := describeField(d.ctx, t, 1, false, "label", "filterable", "sortable")
+		if err != nil {
+			return fmt.Errorf("ticket_fields[%d]: %w", i+1, err)
+		}
+		field := pluginwire.TicketField{
+			Field: f, Label: item.text("label"), Filterable: item.flag("filterable"), Sortable: item.flag("sortable"),
+		}
+		if item.err != nil {
+			return fmt.Errorf("ticket_fields[%d]: %w", i+1, item.err)
+		}
+		desc.TicketFields = append(desc.TicketFields, field)
 	}
 	if d.table.RawGetString("min_host_version") != glua.LNil && desc.MinHostVersion == "" {
 		return errors.New("min_host_version must not be empty")

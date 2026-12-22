@@ -1,0 +1,36 @@
+{
+  "version": 2,
+  "grants": ["records.read:issues", "tickets.read"],
+  "steps": [
+    {
+      "method": "command", "id": "next",
+      "input": {"request_id": "for-ticket", "args": {"ticket": "demo-1"}},
+      "expect": [{
+        "op": "records.query",
+        "request": {
+          "collection": "issues", "limit": 1, "ticket": "demo-1",
+          "filters": [{"key": "status", "equals": "open"}], "sort": {"key": "rank"}
+        },
+        "result": {
+          "total": 2, "revision": "c1", "cursor": "next-page",
+          "records": [{
+            "id": "acme/app#7", "revision": "r1", "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
+            "data": {"title": "Login fails", "status": "open", "rank": 9},
+            "tickets": [{"id": "demo-1", "generation": "g1", "resolved": true}]
+          }]
+        }
+      }],
+      "result": {"total": 2, "id": "acme/app#7", "title": "Login fails"}
+    },
+    {
+      "method": "command", "id": "next",
+      "input": {"request_id": "none", "args": {}},
+      "expect": [{
+        "op": "records.query",
+        "request": {"collection": "issues", "limit": 1, "filters": [{"key": "status", "equals": "open"}], "sort": {"key": "rank"}},
+        "result": {"total": 0, "revision": "c2", "records": []}
+      }],
+      "result": {"total": 0}
+    }
+  ]
+}

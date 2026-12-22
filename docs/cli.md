@@ -101,6 +101,26 @@ Forwarded client IP headers do not make a connection local.
 
 ## Tickets
 
+### Plugin ticket fields
+
+Use `INSTANCE/NAME` from the selected daemon's applied schema. A rejected
+reload leaves the previous schema in effect. These operations require a
+[matching local daemon](#local-daemon-connections) or a direct remote connection
+to the owning daemon. They never fall back to file access or an older API.
+Ordinary offline edits preserve [stored fields](tickets.md#plugin-ticket-fields).
+
+```sh
+kontora new --status open --field triage/priority=high "Check the release"
+kontora ls --field triage/priority=high --field triage/priority=urgent --sort-field triage/priority:desc
+kontora view --fields --json TICKET_ID
+kontora update --field triage/priority=urgent TICKET_ID
+kontora update --unset-field triage/priority TICKET_ID
+```
+
+Use literal strings, decimal integers or `true` and `false` as declared. On
+writes, name each key only once. An empty string is a value if the schema
+allows it. To remove a value, use `--unset-field`.
+
 ### `kontora ls`
 
 Lists tickets. On a local terminal with no flags it opens the kanban TUI. Remote mode prints a table unless you pass `--tui`. Filters, `--json`, `--static`, `--closed` and `--archived` select printed output and conflict with `--tui`. Done, cancelled and legacy `closed` tickets are hidden unless `--closed` is given; archived ones need `--archived`.
@@ -115,12 +135,16 @@ Lists tickets. On a local terminal with no flags it opens the kanban TUI. Remote
 | `--ready` | Only `todo` kontora tickets whose dependencies are all closed. |
 | `--blocked` | Only `todo` kontora tickets waiting on a dependency. |
 | `--attention` | Only tickets in `human_review` or with a live agent question. Requires the daemon. |
-| `--limit N` | Print at most N tickets. |
+| `--field KEY=VALUE` | Match a typed field. Repeat a key for alternatives. Different keys must all match. |
+| `--has-field KEY` / `--missing-field KEY` | Require a valid value or its absence. Repeatable. |
+| `--show-field KEY` | Add a column or include the key in JSON `fields`. Repeatable. |
+| `--sort-field KEY[:asc\|:desc]` | Sort by one field and show it. Defaults to ascending. |
+| `--limit N` | Print at most N tickets after filtering and sorting. |
 | `--json` | Print JSON instead of a table. |
 | `--static` | Print the static table even on a terminal. |
 | `--tui` | Open the interactive board on a terminal. Press `x` for plugin views and commands when connected. The file fallback cannot run commands. |
 
-`--ready` and `--blocked` select opposite sets and cannot be combined; passing both exits non-zero. Both follow scheduler order, oldest `created` first. Every other listing keeps the board's order: by status, then most recently touched.
+`--ready` and `--blocked` select opposite sets and cannot be combined; passing both exits non-zero. By default both follow scheduler order, oldest `created` first. Other listings default to status, then most recently touched. `--sort-field` uses that order to break ties. Missing and invalid values sort last in either direction. Only declared filterable or sortable fields support the respective options. All field options select printed output and require the daemon.
 
 Use `kontora ls --json --attention` to poll for tickets that need a person.
 Without a remote URL, the command requires a [matching local daemon](#local-daemon-connections).
@@ -133,7 +157,7 @@ The static table has ID, status, title, project, stage, agent, and the ids block
 
 The listing omits `scheduled_at` when empty.
 
-Listings from the daemon (`--attention` or remote mode) also report
+Listings from the daemon (field options, `--attention` or remote mode) also report
 [live questions](api.md#live-agent-questions) with `waiting_for_input`,
 `waiting_since`, `waiting_tool` and `waiting_question`. The fields are omitted
 when empty. Listings from ticket files do not have waiting fields.
@@ -202,6 +226,7 @@ Creates a ticket and prints its ID. Locally, omitting `--path` with `--parent EP
 | `--after DURATION` | Schedule pickup this long from now, e.g. `90m`, `24h`, `3d`, `2w`. |
 | `--description-file PATH` | Read the markdown that follows the generated `# <title>` heading from a file, or `-` for stdin. |
 | `--template ID` | Create from a [ticket template](configuration.md#ticket-templates) through the daemon. Takes no title. |
+| `--field KEY=VALUE` | Set a plugin ticket field before pickup. Repeatable. Included in template preview, separate from `--input`. |
 | `--input ID=VALUE` | Template input. Repeat for each input. |
 | `--input-file ID=PATH` | Template `text` or `textarea` input read whole from a local file. |
 | `--file ID=PATH` | Attach a local file to a template `file` input. See [attached files](#attached-files). |
@@ -209,7 +234,7 @@ Creates a ticket and prints its ID. Locally, omitting `--path` with `--parent EP
 
 Use `--status open` to save a draft. Kontora writes the ticket once, so the daemon never sees it as `todo`. Draft creation also skips the repository check.
 
-Local `new` without a template writes a file and relies on automatic pickup. Remote `new` and `new --template` create tickets through the daemon. The daemon queues a dependency-ready `todo` ticket even with `auto_pick_up: false`.
+Local `new` without a template or typed fields writes a file and relies on automatic pickup. Remote `new`, `new --field` and `new --template` create tickets through the daemon. The daemon queues a dependency-ready `todo` ticket even with `auto_pick_up: false`.
 
 For ordinary tickets, an explicit `--pipeline` wins. Otherwise Kontora uses the
 matching project's `epic_child_pipeline` for a child of any actual epic, passive or
@@ -293,6 +318,7 @@ Prints the ticket's status, pipeline position, effective agent, and body. A tick
 
 | Flag | Description |
 |------|-------------|
+| `--fields` | Read only typed values, diagnostics and revisions from the daemon. Accepts `--json`, not `--body`, `--notes` or `--last`. |
 | `--body` | Print only the stored markdown body: no metadata, no styling, no synthesized relation sections. |
 | `--notes` | Print stored markdown from the `## Notes` heading through the end of the body, including later sections. |
 | `--last N` | Print from the start of the Nth-last note through the end of the body. Requires a positive integer and implies `--notes`. |
@@ -343,7 +369,15 @@ Opens the ticket file in `$EDITOR`. Local only.
 ### `kontora update TICKET_ID [flags]`
 
 Changes frontmatter fields or the body of an existing ticket. At least one flag is required.
-Empty values clear fields except `--notify ""`, which stores persistent Off.
+For [plugin ticket fields](#plugin-ticket-fields), submit a separate update with
+one or more `--field KEY=VALUE` or `--unset-field KEY` flags. The daemon saves
+all changes together or none. To guard a decision based on an earlier read,
+pass both `--expected-field-revision REV` and `--expected-schema-revision REV`
+using `field_revision` and `schema_revision` from `view --fields --json`.
+Otherwise the CLI reads both revisions just before saving. On conflict, inspect
+the latest fields rather than dropping the checks.
+
+For the ordinary settings below, empty values clear fields except `--notify ""`, which stores persistent Off.
 
 | Flag | Description |
 |------|-------------|
@@ -368,7 +402,7 @@ kontora update --body-file ./body.md --expected-body-hash "$(jq -r '.body_hash' 
 
 Prepare `body.md` from the `body` in the same reviewed JSON. On success, the guarded command prints the saved `body_hash` as JSON. A hash mismatch refuses the replacement. Read the ticket again before deciding whether to retry. An older daemon may not support description-only or guarded edits. The CLI reports an error and does not retry as an unguarded replacement. `--body-file` without the hash still replaces everything, including notes.
 
-If the CLI can acquire the selected config's daemon lock, it holds the lock through the disk edit. If the daemon holds the lock, the CLI verifies the daemon's store and resolves the ticket ID from local files before sending the edit. If the CLI cannot verify the store or resolve the ticket ID, it refuses the edit.
+For ordinary updates, if the CLI can acquire the selected config's daemon lock, it holds the lock through the disk edit. If the daemon holds the lock, the CLI verifies the daemon's store and resolves the ticket ID from local files before sending the edit. If the CLI cannot verify the store or resolve the ticket ID, it refuses the edit.
 
 An edit that changes the pipeline must leave the saved state compatible with the target.
 For example, Kontora refuses to move a graph execution to a list or standalone run,

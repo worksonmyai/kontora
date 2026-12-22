@@ -210,7 +210,7 @@ func parentCall(ctx context.Context, opts lua.Options, allowed map[string]bool, 
 	case "state":
 		return stateCall(ctx, opts, allowed, input)
 	default:
-		return resourceCall(ctx, opts.Host, allowed, op, input)
+		return resourceCall(ctx, opts, allowed, op, input)
 	}
 }
 
@@ -238,15 +238,31 @@ func stateCall(ctx context.Context, opts lua.Options, allowed map[string]bool, i
 	return []byte(data), err
 }
 
-func resourceCall(ctx context.Context, host pluginwire.Host, allowed map[string]bool, op string, input json.RawMessage) (any, error) {
+type resourceCallKey struct{}
+type resourceCaller struct{ instance, op string }
+
+// AuthorizedResource binds a host call to the instance and operation approved
+// by the parent. Neither the child nor its request data supplies this identity.
+func AuthorizedResource(ctx context.Context, instance, op string) bool {
+	caller, ok := ctx.Value(resourceCallKey{}).(resourceCaller)
+	return ok && caller.instance == instance && caller.op == op
+}
+
+func resourceCall(ctx context.Context, opts lua.Options, allowed map[string]bool, op string, input json.RawMessage) (any, error) {
+	host := opts.Host
 	def, known := pluginwire.LookupResource(op)
 	if !known || !def.Granted(allowed) {
 		return nil, &pluginwire.ResourceError{Code: "denied", Message: op + ": permission denied"}
 	}
 	// The daemon records invalid writes under their request ID. The original
 	// tickets.get bridge sends the ID as a string instead of an options table.
-	if !def.Mutation && op != "tickets.get" {
-		if err := def.ValidateRequest(input); err != nil {
+	// Record writes need the exact collection's grant before they reach the daemon.
+	getByID := op == "tickets.get" && input.Kind() == '"'
+	if (!def.Mutation || def.Records()) && !getByID {
+		if err := def.ValidateReadOptions(input, allowed); err != nil {
+			if denied, ok := errors.AsType[*pluginwire.ResourceError](err); ok {
+				return nil, denied
+			}
 			return nil, &pluginwire.ResourceError{Code: "invalid", Message: err.Error()}
 		}
 	}
@@ -278,17 +294,18 @@ func resourceCall(ctx context.Context, host pluginwire.Host, allowed map[string]
 	if host == nil {
 		return nil, errors.New("daemon unavailable")
 	}
-	switch op {
-	case "tickets.get":
+	switch {
+	case getByID:
 		var id string
 		if err := json.Unmarshal(input, &id); err != nil {
 			return nil, err
 		}
 		return host.GetTicket(ctx, id)
-	case "tickets.list":
+	case op == "tickets.list":
 		return host.ListTickets(ctx, input)
 	default:
 		if resources, ok := host.(pluginwire.ResourceHost); ok {
+			ctx = context.WithValue(ctx, resourceCallKey{}, resourceCaller{instance: opts.Name, op: op})
 			return resources.Resource(ctx, op, input)
 		}
 		return nil, fmt.Errorf("%s: %w", op, errDenied)

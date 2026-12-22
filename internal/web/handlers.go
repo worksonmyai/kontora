@@ -586,9 +586,8 @@ func (s *Server) handleInit(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "status must be 'todo' or 'open'"})
 		return
 	}
-	req.Branch = strings.TrimSpace(req.Branch)
-	if req.Branch != "" && !validBranchName(req.Branch) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid branch name"})
+	if err := req.ValidateBranches(r.Context()); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
 
@@ -1063,6 +1062,7 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	info := s.svc.GetConfig()
 	if peerIdentity(r.Context()).Name != "" {
 		info.TicketFields, info.TicketFieldRevision = nil, ""
+		info.SupportsInitBaseBranch = true
 	}
 	writeJSON(w, http.StatusOK, info)
 }

@@ -1379,7 +1379,7 @@ export function kontoraBoard() {
             if (server && (self._appDestroyed || !self.isServer(ticket) || !self._lifecycleMoveStatuses(ticket).includes(drop))) return;
             if (drop === 'todo') {
               const origin = [...evt.from.children].find(card => card.dataset.ticketId === ticketId);
-              if (self.isServer(ticket)) return self.openBoardRun(ticketId, expected, origin);
+              if (self.isServer(ticket)) return self.openBoardRun(ticketId, expected, origin, { fromDrop: true });
               if (self.isFolder(ticket)) return self.openMoveRun(ticket, { origin, fromBoard: true });
               return;
             }
@@ -1406,7 +1406,7 @@ export function kontoraBoard() {
           if (toDrop === 'todo' && self.transferChoices?.(self.lifecycleResolve?.(ticketId)).length) {
             self.renderBoard();
             const origin = [...evt.from.children].find(card => card.dataset.ticketId === ticketId);
-            return self.openBoardRun(ticketId, evt.item._lifecycleDragState, origin);
+            return self.openBoardRun(ticketId, evt.item._lifecycleDragState, origin, { fromDrop: true });
           }
           // No manual DOM restore: moveTask sets the status optimistically and
           // recomputeBoard → renderBoard patches both columns from canonical

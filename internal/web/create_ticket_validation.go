@@ -64,6 +64,22 @@ func (req CreateTicketRequest) hasCheckoutInputCandidate() bool {
 	return false
 }
 
+func (req *InitTicketRequest) ValidateBranches(ctx context.Context) error {
+	branch, err := ValidateTicketBranch(ctx, req.Branch, "branch")
+	if err != nil {
+		return err
+	}
+	req.Branch = branch
+	if req.BaseBranch != nil {
+		base, err := ValidateTicketBranch(ctx, *req.BaseBranch, "base branch")
+		if err != nil {
+			return err
+		}
+		req.BaseBranch = &base
+	}
+	return nil
+}
+
 // ValidateTicketBranch normalizes an optional branch name and validates its
 // format only, without assuming the branch already exists in a repository.
 func ValidateTicketBranch(ctx context.Context, name, field string) (string, error) {

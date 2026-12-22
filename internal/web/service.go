@@ -452,10 +452,11 @@ type ScheduleTicketRequest struct {
 }
 
 type InitTicketRequest struct {
-	Pipeline string `json:"pipeline"`
-	Path     string `json:"path"`
-	Agent    string `json:"agent,omitempty"`
-	Branch   string `json:"branch,omitempty"`
+	Pipeline   string  `json:"pipeline"`
+	Path       string  `json:"path"`
+	Agent      string  `json:"agent,omitempty"`
+	Branch     string  `json:"branch,omitempty"`
+	BaseBranch *string `json:"base_branch,omitempty"`
 	// Status is "open" or "todo", and defaults to "todo": the web init modal
 	// opens as part of a start action, so an init with no status asked for the
 	// run. An init that says "open" leaves any schedule the ticket carries.
@@ -731,6 +732,9 @@ type ConfigInfo struct {
 	Revision              int64  `json:"revision"`
 
 	Settings *ConfigSettings `json:"settings,omitempty"`
+
+	// Older peers ignore base_branch on /init and still queue the ticket.
+	SupportsInitBaseBranch bool `json:"supports_init_base_branch,omitempty"`
 
 	Pipelines     []string       `json:"pipelines"`
 	PipelineInfos []PipelineInfo `json:"pipeline_infos"`

@@ -163,6 +163,7 @@ func TestUpdateWorkflowAndPRInputsAtomically(t *testing.T) {
 		require.ErrorIs(t, d.UpdateTicket(id, fields), web.ErrInvalidState)
 	}
 	require.ErrorIs(t, d.InitTicket(id, web.InitTicketRequest{Pipeline: review, Path: "wrong", Status: "open"}), web.ErrInvalidState)
+	require.ErrorIs(t, d.InitTicket(id, web.InitTicketRequest{Pipeline: review, BaseBranch: new("wrong"), Status: "open"}), web.ErrInvalidState)
 	setPRLookupReply(t, 42, "closed", "Example/Repo", "feature/review", "main", prTestSHA, "Author title", false)
 	require.ErrorAs(t, d.UpdateTicket(id, web.UpdateTicketRequest{Inputs: req.Inputs}), &lookupError)
 	require.Equal(t, "closed", lookupError.Result.Status)

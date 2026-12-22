@@ -234,11 +234,9 @@ var botBoardTools = map[string]botBoardTool{
 	}),
 	"ticket.init": botWriteContext(`{"id":"kon-abcd","path":"~/project","pipeline":"default","status":"open"}`, func(d *Daemon, ctx context.Context, a botTicketInitArgs) error {
 		req := a.InitTicketRequest
-		branch, err := web.ValidateTicketBranch(ctx, req.Branch, "branch")
-		if err != nil {
+		if err := req.ValidateBranches(ctx); err != nil {
 			return err
 		}
-		req.Branch = branch
 		return d.initTicket(ctx, a.ID, req)
 	}),
 	"ticket.schedule": botWriteContext(`{"id":"kon-abcd","scheduled_at":"2035-01-02T09:00:00Z"}`, func(d *Daemon, ctx context.Context, a botTicketScheduleArgs) error {

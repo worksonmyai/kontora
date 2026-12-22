@@ -59,12 +59,12 @@ export function kontoraRunConfirm() {
       return this.runConfirmBoardTicket || (this.sheet?.type === 'run' ? this.sheet.ticket : this.selectedTicket);
     },
 
-    openBoardRun(key, expected, origin) {
+    openBoardRun(key, expected, origin, { fromDrop = false } = {}) {
       const ticket = this.lifecycleResolve(key);
       const transfer = this.transferChoices(ticket).length > 0;
       if ((!this.isServer(ticket) && !transfer) || this.lifecycleBusy(key) || this.interactionOwner() ||
           expected !== this._lifecycleState(ticket) || !this._lifecycleMoveStatuses(ticket).includes('todo')) return;
-      if (!transfer && this.needsInitModal(ticket) && !this.lifecycleCanQueueSaved(ticket)) {
+      if (this.needsInitModal(ticket) && (fromDrop || (!transfer && !this.lifecycleCanQueueSaved(ticket)))) {
         return this.dispatchWithDialogOrigin('init', key, origin, () => this.dispatchLifecycle(key, 'start'));
       }
       return this.openRunConfirm(ticket, { fromBoard: true, origin });

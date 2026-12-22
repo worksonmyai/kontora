@@ -1795,8 +1795,9 @@ created: 2026-01-01T00:00:00Z
 
 	c := remote.New("http://"+srv.Addr(), "")
 	require.NoError(t, c.Init("tst-rinit", web.InitTicketRequest{
-		Pipeline: "one-stage",
-		Path:     h.repoDir,
+		Pipeline:   "one-stage",
+		Path:       h.repoDir,
+		BaseBranch: new("release/next"),
 	}))
 
 	// The foreign ticket is now kontora-managed, todo, at the first stage.
@@ -1806,6 +1807,7 @@ created: 2026-01-01T00:00:00Z
 	assert.Equal(t, "one-stage", result.Pipeline)
 	assert.Equal(t, "step1", result.Stage)
 	assert.Equal(t, h.repoDir, result.Path)
+	assert.Equal(t, "release/next", result.BaseBranch)
 }
 
 func TestDaemon_RawConfig(t *testing.T) {

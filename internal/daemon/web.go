@@ -1777,6 +1777,7 @@ func (d *Daemon) initTicket(ctx context.Context, id string, req web.InitTicketRe
 		Path:           req.Path,
 		Agent:          req.Agent,
 		Branch:         req.Branch,
+		BaseBranch:     req.BaseBranch,
 		Status:         req.Status,
 		Notify:         req.Notify,
 		NotifyChannels: req.NotifyChannels,

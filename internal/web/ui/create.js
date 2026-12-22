@@ -154,6 +154,7 @@ export function normalizeProjectPath(raw, home) {
 export function kontoraCreate() {
   const projectIndexes = new WeakMap();
   let branchConfigGeneration = 0;
+  let initOrigin = null;
   let recentTemplates = { key: null, ids: [] };
   return {
     _recentTemplatesRev: 0,
@@ -1739,6 +1740,9 @@ export function kontoraCreate() {
         agent: ticket.agent_override ? (ticket.agent || '') : '',
         path: ticket.path || '',
         branch: ticket.branch || '',
+        base_branch: ticket.base_branch || '',
+        savedBaseBranch: ticket.base_branch || '',
+        checkoutSource: this.ticketCheckoutSource(ticket),
         autoBranch: remote || branchGeneration === branchConfigGeneration ? (ticket.auto_branch || '') : '',
         ticketPath: ticket.path || '',
         notify: (ticket.notify || []).slice(),
@@ -1750,6 +1754,7 @@ export function kontoraCreate() {
       this._initAgentFollowsProject = !ticket.agent_override;
       this.initNotifyOpen = false;
       this.initError = null;
+      initOrigin = origin;
       this.rememberDialogTrigger?.('init', origin);
       this.initModal = true;
       if (!remote && !this.configCache) {
@@ -1840,7 +1845,25 @@ export function kontoraCreate() {
       }
     },
 
+    initBaseBranchUnsupported() {
+      return this.isServer(this.initForm) && !this.initConfig()?.supports_init_base_branch;
+    },
+
+    initTransferChoices() {
+      if (!this.initModal || this.initForm.chooseWorkflow) return [];
+      return this.transferChoices(this.lifecycleResolve(this.initForm.ticketId));
+    },
+
+    moveFromInit(destination) {
+      if (this.initSubmitting || !this.initTransferChoices().some(choice => choice.destination === destination)) return;
+      const ticket = this.lifecycleResolve(this.initForm.ticketId);
+      const origin = initOrigin;
+      this.closeInitModal();
+      return this.openMoveRun(ticket, { destination, origin, fromBoard: !this.sameTicket(ticket, this.selectedTicket) });
+    },
+
     closeInitModal() {
+      initOrigin = null;
       this.closeAgentPicker(false);
       this.initModal = false;
       this._initOpening = false;
@@ -1913,6 +1936,12 @@ export function kontoraCreate() {
       const navigation = this._navigationSeq;
       if (!command || command.ticketKey !== form.ticketId) return { outcome: 'refused' };
       const remote = this.isServer(form);
+      const base = (form.base_branch || '').trim();
+      const baseChanged = base !== (form.savedBaseBranch || '');
+      if (baseChanged && this.initBaseBranchUnsupported()) {
+        this.initError = 'Update Kontora on ' + this.sourceName(form) + ' to change the base branch.';
+        return;
+      }
       this.initSubmitting = true;
       try {
         // A parent change after the last read must not select an unseen child workflow.
@@ -1923,6 +1952,7 @@ export function kontoraCreate() {
           path: form.path,
           agent: form.agent || 'none',
           branch: (form.branch || '').trim() || undefined,
+          base_branch: baseChanged ? base : undefined,
           notify: form.notifyFollowsDefaults ? undefined : (form.notify || []).slice(),
           notify_channels: (form.notifyChannels || []).slice(),
         } }, this.boardScoped || remote ? {

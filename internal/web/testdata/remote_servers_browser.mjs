@@ -77,7 +77,9 @@ export function registerRemoteServerTests(test, withPage, pickRun) {
           await card(remote).click();
           await page.getByRole('button', { name: /^Run on Studio/ }).click();
         } else {
-          await card(remote).dragTo(page.locator('#col-in_progress'));
+          await card(remote).hover();
+          await card(remote).getByRole('button', { name: 'More actions' }).click();
+          await page.getByRole('button', { name: /^Run on Studio/ }).click();
         }
         const confirm = page.getByRole('dialog', { name: `Run ${id} on Studio`, exact: true });
         await expect(confirm.getByText('studio/updated', { exact: true })).toBeVisible();

@@ -90,6 +90,9 @@ func TestPeerAccess(t *testing.T) {
 			srv.httpSrv.Handler.ServeHTTP(w, r)
 			require.Equal(t, tc.want, w.Code, w.Body.String())
 			require.NotContains(t, w.Body.String(), "private")
+			if tc.want == http.StatusOK && r.URL.Path == peerPrefix+"config" {
+				require.Contains(t, w.Body.String(), `"supports_init_base_branch":true`)
+			}
 		})
 	}
 	for _, tc := range []struct {

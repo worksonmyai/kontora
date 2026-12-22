@@ -1685,7 +1685,7 @@
             </span>
           </template>
           <span class="status-chip status-chip-sm" data-status="todo">Queued</span>
-          <span x-show="isServer(initForm)" class="text-sm text-tx-2 truncate" x-text="sourceName(initForm)"></span>
+          <span x-show="isServer(initForm) || initTransferChoices().length" class="text-sm text-tx-2 truncate" x-text="sourceName(initForm)"></span>
           <span class="ml-auto font-mono text-[11px] text-surface-600" x-text="initForm.id || initForm.ticketId"></span>
           <button @click="closeInitModal()" class="ml-[2px] flex text-surface-600 hover:text-tx-3" aria-label="Close">
             <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
@@ -1695,6 +1695,14 @@
       </div>
       <form @submit.prevent="submitInitTicket()" class="flex flex-col min-h-0">
         <div class="p-[18px_20px] flex flex-col gap-[16px] overflow-y-auto min-h-0">
+          <template x-if="initTransferChoices().length">
+            <div class="flex flex-wrap items-center gap-2">
+              <template x-for="choice in initTransferChoices()" :key="choice.destination">
+                <button type="button" class="text-[13px] text-accent hover:underline" :disabled="initSubmitting" @click="moveFromInit(choice.destination)" x-text="choice.label"></button>
+              </template>
+              <span class="text-[11px] text-tx-3">Moving uses the saved ticket, without edits from this form.</span>
+            </div>
+          </template>
           <div class="flex flex-col gap-[7px]" x-show="initForm.kind !== 'epic'">
             <div class="flex items-center gap-2">
               <label for="init-pipeline" class="font-mono text-[11px] tracking-[.06em] uppercase text-tx-faint">workflow</label>
@@ -1737,14 +1745,14 @@
             </div>
             <div class="flex flex-col gap-[7px] min-w-0">
               <label for="init-path" class="font-mono text-[11px] tracking-[.06em] uppercase text-tx-faint">path <span class="text-accent">*</span></label>
-              <input id="init-path" x-model="initForm.path" @input="onInitPathChange()" type="text" required
+              <input id="init-path" x-model="initForm.path" @input="onInitPathChange()" type="text" required :readonly="!!initForm.checkoutSource"
                      class="w-full box-border h-[39px] bg-surface-800 border border-edge-input rounded-[7px] px-[12px] font-mono text-[13px] text-tx focus:outline-hidden focus:border-accent"
                      placeholder="~/projects/myrepo">
             </div>
           </div>
           <div class="flex flex-col gap-[7px]">
             <label for="init-branch" class="font-mono text-[11px] tracking-[.06em] uppercase text-tx-faint">branch</label>
-            <input id="init-branch" x-model="initForm.branch" type="text"
+            <input id="init-branch" x-model="initForm.branch" type="text" :readonly="!!initForm.checkoutSource"
                    class="w-full box-border h-[39px] bg-surface-800 border border-edge-input rounded-[7px] px-[12px] font-mono text-[13px] text-tx focus:outline-hidden focus:border-accent"
                    placeholder="override the automatic name">
             <div x-show="initBranchResolved()" class="flex items-center gap-[7px] min-w-0">
@@ -1752,7 +1760,15 @@
               <span class="font-mono text-[11.5px] text-tx-2 truncate" x-text="initBranchPlaceholder()"></span>
               <span class="font-mono text-[10px] text-surface-600 shrink-0">auto</span>
             </div>
-            <p x-show="!initBranchResolved()" class="text-[11px] text-surface-600">Enter a branch only to override automatic naming.</p>
+            <p x-show="!initForm.checkoutSource && !initBranchResolved()" class="text-[11px] text-surface-600">Enter a branch only to override automatic naming.</p>
+          </div>
+          <div class="flex flex-col gap-[7px]">
+            <label for="init-base-branch" class="font-mono text-[11px] tracking-[.06em] uppercase text-tx-faint">base branch</label>
+            <input id="init-base-branch" x-model="initForm.base_branch" type="text" :readonly="!!initForm.checkoutSource || initBaseBranchUnsupported()"
+                   class="w-full box-border h-[39px] bg-surface-800 border border-edge-input rounded-[7px] px-[12px] font-mono text-[13px] text-tx focus:outline-hidden focus:border-accent"
+                   placeholder="Repository default">
+            <p x-show="initForm.checkoutSource" class="text-[11px] text-tx-3">Path, branch and base branch follow the pull request or branch input. Edit the input to change them.</p>
+            <p x-show="!initForm.checkoutSource && initBaseBranchUnsupported()" class="text-[11px] text-tx-3">Update Kontora on <span x-text="sourceName(initForm)"></span> to change the base branch.</p>
           </div>
           <!-- notify: one question with three answers. A resolved single
                channel is stated rather than asked for. An unrouted notification

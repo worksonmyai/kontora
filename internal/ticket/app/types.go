@@ -98,16 +98,16 @@ type ListOptions struct{}
 // InitRequest carries parameters for initializing a ticket.
 // A passive epic requires explicit Status "todo"; initialization never starts children.
 type InitRequest struct {
-	Pipeline string
-	Path     string
-	Agent    string
-	Branch   string // git branch; if empty, the daemon names one from the ticket ID
-	Status   string // "open" or "todo"; defaults to "todo"
-	Stage    string // starting stage; if empty, defaults to first pipeline stage
+	Pipeline   string
+	Path       string
+	Agent      string
+	Branch     string  // git branch; if empty, the daemon names one from the ticket ID
+	BaseBranch *string // nil keeps the saved base. An empty string restores the repository default.
+	Status     string  // "open" or "todo"; defaults to "todo"
+	Stage      string  // starting stage; if empty, defaults to first pipeline stage
 	// Notify and NotifyChannels are the ticket's notification fields. A nil
 	// slice leaves what the ticket already carries alone; an empty non-nil one
-	// removes the field. The other fields cannot make that distinction, which
-	// is why they read an empty string as "leave alone" instead.
+	// removes the field. A plain string cannot make that distinction.
 	Notify         []string
 	NotifyChannels []string
 }

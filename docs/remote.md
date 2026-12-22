@@ -168,6 +168,11 @@ Switching machines keeps the title and body but resets machine-specific choices.
 Studio stores the ticket and attachments. MacBook creates no local copy.
 Select **Run on Studio** to start the agent in Studio's worktree. Open the Studio
 card to pause or retry the run, read activity and logs, or use the terminal.
+To change the run settings first, drag an **Open** ticket to **In progress**.
+You can change the workflow, agent, branch and base branch before starting the run.
+If Studio runs an older version, update Kontora on Studio to edit the base branch.
+**Move to…** discards edits from this form and opens the destination settings for the saved ticket.
+
 Review changes on each ticket. If Studio rejects a stale review, read the updated
 outcome before completing it.
 

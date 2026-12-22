@@ -18,7 +18,7 @@ function transferFixture({ reverse, pending, changed } = {}) {
     ticketSources: [{ id: peer, kind: 'server', name: 'MacBook', available: true }],
     async beforeNavigation(page, fixture) {
       await page.route(`**/api/servers/${peer}/config`, r => r.fulfill({ json: {
-        ...fixture.config, instance_name: 'MacBook', agents: ['mac-agent'], channels: ['laptop'],
+        ...fixture.config, instance_name: 'MacBook', supports_init_base_branch: true, agents: ['mac-agent'], channels: ['laptop'],
         pipelines: ['deploy', 'standard'], pipeline_infos: [{ name: 'deploy', stages: ['ship'] }],
       } }));
       let preview;
@@ -122,6 +122,37 @@ export function registerTransferTests(test, withPage) {
       else await expect(page.locator(`[data-ticket-id="${id}"]`)).toBeVisible();
       assert.deepEqual(requests[0], { action: 'preview', body: { source: peer, destination: 'primary', id } });
       assert.deepEqual(fixture.mutations, []);
+    }, options);
+  });
+
+  for (const reverse of [false, true]) test(`Studio: edit a dropped ticket on ${reverse ? 'MacBook' : 'Studio'} before running`, async t => {
+    const { requests, options } = transferFixture({ reverse });
+    options.records[0].base_branch = 'release';
+    Object.assign(options.config, { agents: ['fixture-agent', 'studio-agent'], pipelines: ['standard', 'build'] });
+    await withPage(t, 1440, 'dark', async (page, fixture) => {
+      await page.waitForFunction(() => Alpine.$data(document.body).transferRoutes.length === 2);
+      await page.locator(`[data-ticket-id="${reverse ? remote : id}"]`).dragTo(page.locator('#col-in_progress'));
+      const dialog = page.locator('[data-dialog-layer="init"]');
+      await expect(button(dialog, reverse ? 'Move to Studio…' : 'Move to MacBook…')).toBeVisible();
+      await expect(dialog.locator('#init-branch')).toHaveValue('deploy');
+      await expect(dialog.locator('#init-base-branch')).toHaveValue('release');
+      const pipeline = reverse ? 'deploy' : 'build';
+      const agent = reverse ? 'mac-agent' : 'studio-agent';
+      await dialog.locator('#init-pipeline').selectOption('pipeline:' + pipeline);
+      await dialog.locator('#init-agent').click();
+      await dialog.getByRole('option', { name: new RegExp(agent) }).last().click();
+      await dialog.locator('#init-branch').fill('feature/new');
+      await dialog.locator('#init-base-branch').fill(reverse ? '' : 'main');
+      assert.deepEqual(fixture.mutations, []);
+      await button(dialog, 'Set up and run').click();
+      await expect(dialog).toBeHidden();
+      assert.deepEqual(requests, []);
+      assert.deepEqual(fixture.mutations.map(m => m.path), [detailPath(reverse ? peer : 'primary', id) + '/init']);
+      const { body } = fixture.mutations[0];
+      assert.equal(body.pipeline, pipeline);
+      assert.equal(body.agent, agent);
+      assert.equal(body.branch, 'feature/new');
+      assert.equal(body.base_branch, reverse ? '' : 'main');
     }, options);
   });
 

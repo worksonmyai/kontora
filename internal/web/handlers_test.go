@@ -2759,7 +2759,25 @@ func TestHandleInit_Branch(t *testing.T) {
 		body       string
 		wantStatus int
 		wantBranch string
+		wantBase   *string
 	}{
+		{
+			name:       "base branch is passed through trimmed",
+			body:       `{"path":"~/projects/myrepo","base_branch":"  release/next  "}`,
+			wantStatus: http.StatusOK,
+			wantBase:   new("release/next"),
+		},
+		{
+			name:       "empty base branch clears the saved base",
+			body:       `{"path":"~/projects/myrepo","base_branch":""}`,
+			wantStatus: http.StatusOK,
+			wantBase:   new(""),
+		},
+		{
+			name:       "invalid base branch is rejected",
+			body:       `{"path":"~/projects/myrepo","base_branch":"bad branch"}`,
+			wantStatus: http.StatusBadRequest,
+		},
 		{
 			name:       "branch is passed through trimmed",
 			body:       `{"pipeline":"default","path":"~/projects/myrepo","branch":"  feat/login  "}`,
@@ -2776,9 +2794,9 @@ func TestHandleInit_Branch(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := &mockService{}
-			var got string
+			var got InitTicketRequest
 			svc.initFn = func(_ string, req InitTicketRequest) error {
-				got = req.Branch
+				got = req
 				return nil
 			}
 			svc.getTicket = &TicketInfo{ID: "t-001", Kontora: true, Status: "todo"}
@@ -2786,7 +2804,8 @@ func TestHandleInit_Branch(t *testing.T) {
 
 			res := post(t, srv, "/api/tickets/t-001/init", tc.body)
 			assert.Equal(t, tc.wantStatus, res.statusCode)
-			assert.Equal(t, tc.wantBranch, got)
+			assert.Equal(t, tc.wantBranch, got.Branch)
+			assert.Equal(t, tc.wantBase, got.BaseBranch)
 		})
 	}
 }

@@ -66,7 +66,7 @@ export function kontoraApp() {
     // an unrelated earlier failure and must not lose its own to the toast's
     // 10s timer.
     initError: null,
-    initForm: { ticketId: '', kind: '', status: '', tag: '', titleRest: '', pipeline: '', pipelineChoice: 'inherit', canInheritPipeline: true, epicChild: false, parentID: '', agent: '', path: '', branch: '', autoBranch: '', ticketPath: '', notify: [], notifyChannels: [] },
+    initForm: { ticketId: '', kind: '', status: '', tag: '', titleRest: '', pipeline: '', pipelineChoice: 'inherit', canInheritPipeline: true, epicChild: false, parentID: '', agent: '', path: '', branch: '', base_branch: '', autoBranch: '', ticketPath: '', notify: [], notifyChannels: [] },
     // Whether the init modal's status chip row is unfolded. It is a view state,
     // not a mode: the segmented control reads the status list itself, so the
     // chips can be open under any of the three answers.

@@ -559,7 +559,7 @@ func (s *Service) resolveInitFields(cfg *config.Config, t *ticket.Ticket, req In
 		}
 		return &s
 	}
-	if err := ValidateCheckoutFields(t, nonEmpty(req.Path), nonEmpty(req.Branch), nil); err != nil {
+	if err := ValidateCheckoutFields(t, nonEmpty(req.Path), nonEmpty(req.Branch), req.BaseBranch); err != nil {
 		return "", "", err
 	}
 	// The project is keyed by the path the ticket ends up with, which req.Path
@@ -626,6 +626,11 @@ func applyInitFields(cfg *config.Config, t *ticket.Ticket, req InitRequest, pipe
 	if req.Branch != "" {
 		if err := t.SetField("branch", req.Branch); err != nil {
 			return fmt.Errorf("setting branch: %w", err)
+		}
+	}
+	if req.BaseBranch != nil {
+		if err := t.SetField("base_branch", *req.BaseBranch); err != nil {
+			return fmt.Errorf("setting base branch: %w", err)
 		}
 	}
 	if err := t.SetField("kontora", true); err != nil {

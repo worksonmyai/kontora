@@ -265,14 +265,15 @@ test('a lost confirmation saves just the status query and never replays the run'
   assert.deepEqual(next.pendingTransfers, []);
 });
 
-test('dragging a server card reviews the owner without selecting or moving a local namesake', async t => {
+test('dragging a server card sets up or retries the owner without touching a local namesake', async t => {
   for (const status of ['open', 'cancelled']) await t.test(status, async t => {
     const app = setup();
     const local = app.selectedTicket;
-    const ticket = studioTicket(app, { status, run_preview: status === 'open' ? savedPreview : undefined });
+    const ticket = studioTicket(app, { status, path: '/studio', base_branch: 'release' });
     const calls = [];
     t.mock.method(globalThis, 'fetch', async (url, options) => {
       calls.push([options.method || 'GET', url]);
+      if (url.endsWith('/config')) return Response.json({ agents: ['studio-agent'] });
       return Response.json(options.method === 'POST' ? { ...ticket, status: 'todo' } : ticket);
     });
     const original = globalThis.Sortable;
@@ -292,13 +293,27 @@ test('dragging a server card reviews the owner without selecting or moving a loc
     assert.equal(accepts('other_machine_only'), false);
     await drag.onEnd({ item, from, to: { dataset: { dropStatus: 'todo' } } });
     const url = '/api/servers/server-studio/tickets/subject';
-    assert.deepEqual(calls, [['GET', url]]);
-    assert.equal(app.runConfirmOpen, true);
-    assert.equal(app.runConfirmView().label, 'Run on Studio');
     assert.equal(app.moveRunTicket, null);
     assert.equal(app.secondaryTickets[0].status, status);
-    assert.equal((await app.confirmRun()).outcome, 'success');
-    assert.deepEqual(calls, [['GET', url], ['GET', url], ['POST', url + (status === 'open' ? '/run' : '/retry')]]);
+    if (status === 'open') {
+      assert.deepEqual(calls, [['GET', url], ['GET', '/api/servers/server-studio/config']]);
+      assert.equal(app.initModal, true, app.error);
+      assert.equal(app.initForm.ticketId, app.ticketKey(ticket));
+      assert.equal(app.initForm.base_branch, 'release');
+      assert.equal(app.initBaseBranchUnsupported(), true);
+      app.initForm.base_branch = 'main';
+      await app.submitInitTicket();
+      assert.match(app.initError, /Update Kontora on Studio/);
+      assert.equal(calls.length, 2);
+      app.initForm.base_branch = 'release';
+      assert.equal((await app.submitInitTicket()).outcome, 'success');
+      assert.deepEqual(calls.slice(2), [['GET', url], ['POST', url + '/init']]);
+    } else {
+      assert.deepEqual(calls, [['GET', url]]);
+      assert.equal(app.runConfirmView().label, 'Run on Studio');
+      assert.equal((await app.confirmRun()).outcome, 'success');
+      assert.deepEqual(calls, [['GET', url], ['GET', url], ['POST', url + '/retry']]);
+    }
     assert.equal(app.secondaryTickets[0].status, 'todo');
     assert.equal(app.selectedTicket, local);
     assert.equal(app.tickets[0].status, 'open');

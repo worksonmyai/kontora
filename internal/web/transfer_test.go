@@ -52,6 +52,10 @@ func (s *transferTestService) PeerTransfer(_ context.Context, client, action str
 	q := packet.Request
 	detail := &TicketInfo{ID: q.ID, CanClaim: true, CanAnnotate: true, Title: "arrived"}
 	switch action {
+	case "prepare":
+		if q.InvocationID != "stopped" {
+			return result, errors.New("missing invocation")
+		}
 	case "snapshot":
 		packet.Request.Revision = "rev"
 		packet.Markdown = []byte("private markdown")
@@ -164,6 +168,14 @@ func TestTicketTransfer(t *testing.T) {
 			require.True(t, transferTestPost(t, s, "/api/transfers/capabilities", "operator", caps, 200).Enabled)
 			require.Empty(t, local.calls())
 			require.Empty(t, remote.calls())
+			prepare := caps
+			prepare.ID = q.ID
+			transferTestPost(t, s, "/api/transfers/prepare", "operator", prepare, 400)
+			prepare.InvocationID = "stopped"
+			transferTestPost(t, s, "/api/transfers/preview", "operator", prepare, 400)
+			transferTestPost(t, s, "/api/transfers/prepare", "operator", prepare, 200)
+			require.Equal(t, []string{"prepare"}, source.calls())
+			require.Empty(t, dest.calls())
 			preview := caps
 			preview.ID, preview.Settings = q.ID, q.Settings
 			r := transferTestPost(t, s, "/api/transfers/preview", "operator", preview, 200)
@@ -182,7 +194,7 @@ func TestTicketTransfer(t *testing.T) {
 			}
 			q.Settings.Notify = nil
 			transferTestPost(t, s, "/api/transfers/confirm", "operator", q, 409)
-			require.Equal(t, []string{"snapshot", "status", "snapshot", "withdraw"}, source.calls())
+			require.Equal(t, []string{"prepare", "snapshot", "status", "snapshot", "withdraw"}, source.calls())
 			require.Equal(t, []string{"preview", "status", "stage", "publish", "status", "status"}, dest.calls())
 		})
 	}
@@ -266,6 +278,10 @@ func TestTicketTransferAccess(t *testing.T) {
 	path := peerPrefix + "transfers/"
 	transferTestPost(t, s, path+"stage", "operator", packet, 401)
 	transferTestPost(t, s, path+"stage", "other", packet, 403)
+	prepare := TransferPacket{Request: TransferRequest{ID: q.ID, Source: q.Source, Destination: q.Destination, InvocationID: "stopped"}}
+	transferTestPost(t, s, path+"prepare", "secret-peer", prepare, 400)
+	prepare.Request.Source, prepare.Request.Destination = q.Destination, q.Source
+	transferTestPost(t, s, path+"prepare", "other", prepare, 403)
 	for _, action := range []string{"snapshot", "withdraw", "confirm"} {
 		transferTestPost(t, s, path+action, "secret-peer", packet, 400)
 	}

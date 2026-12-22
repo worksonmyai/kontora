@@ -64,6 +64,15 @@ func TestWorkflowRetryInterruptedInvocation(t *testing.T) {
 		{"init open", ticket.StatusOpen, ticket.StatusOpen, func(d *Daemon, id string) error {
 			return d.InitTicket(id, web.InitTicketRequest{Status: "open"})
 		}},
+		{"prepare transfer", ticket.StatusOpen, ticket.StatusOpen, func(d *Daemon, id string) error {
+			packet := web.TransferPacket{Request: web.TransferRequest{ID: id, Source: "primary", Destination: transferLaptop, InvocationID: "inv-result"}}
+			if _, err := d.PeerTransfer(t.Context(), transferLaptop, "prepare", packet); err != nil {
+				return err
+			}
+			packet.Request.InvocationID = ""
+			_, err := d.PeerTransfer(t.Context(), transferLaptop, "snapshot", packet)
+			return err
+		}},
 		{"move todo", ticket.StatusOpen, ticket.StatusTodo, func(d *Daemon, id string) error {
 			return d.MoveTicket(id, "todo")
 		}},

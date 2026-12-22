@@ -43,6 +43,7 @@ export function kontoraSources() {
     claimRun: false,
     _claimKey: null,
     moveRunTicket: null,
+    moveRunInvocation: '',
     moveRunModal: false,
     moveRunLoading: false,
     moveRunError: '',
@@ -578,7 +579,7 @@ export function kontoraSources() {
     },
 
     async openMoveRun(ticket, { origin = globalThis.document?.activeElement, fromBoard = false, destination } = {}) {
-      if (destination ? !this.canTransferTo(ticket, destination) : !this.ticketCanClaim(ticket)) return;
+      if (destination ? !this.transferMenuChoices(ticket).some(c => c.destination === destination) : !this.ticketCanClaim(ticket)) return;
       if (this.claimSubmitting || this.detailLoading || this.interactionOwner()) return;
       this.closeMoveRun(false);
       const seq = ++moveRunSequence;
@@ -599,6 +600,8 @@ export function kontoraSources() {
       }
       try {
         const key = this.ticketKey(ticket);
+        const blocked = destination && this.transferBlockReason(ticket);
+        if (blocked) throw new Error(blocked);
         if (!await this.lifecycleDraftBarrier(key)) throw new Error('Save the latest ticket changes before moving it.');
         if (!current()) return;
         if (destination) {
@@ -606,7 +609,9 @@ export function kontoraSources() {
           if (!current()) return;
           if (destination !== 'primary') await this.loadOwnerConfig(this.moveRunDestination(), { fresh: true });
           else if (!this.configCache) await this.loadConfigCache({ current });
-          if (current()) await this.previewTransfer(current);
+          if (!current()) return;
+          if (ticket.invocation_id) this.moveRunInvocation = ticket.invocation_id;
+          else await this.previewTransfer(current);
           return;
         }
         const fresh = await this._readRunPreview(ticket);
@@ -639,6 +644,34 @@ export function kontoraSources() {
       }
     },
 
+    async prepareMoveRun() {
+      const ticket = this.moveRunTicket;
+      const destination = this.transferTarget;
+      const invocation = this.moveRunInvocation;
+      if (!invocation || this.moveRunLoading || this.claimSubmitting || this.moveRunError || !this.canTransferTo(ticket, destination)) return;
+      const seq = moveRunSequence;
+      const navigation = this._navigationSeq;
+      const current = () => seq === moveRunSequence && navigation === this._navigationSeq && !this._appDestroyed;
+      this.moveRunLoading = true;
+      try {
+        await this.transferRequest('prepare', { source: ticket.source || 'primary', destination, id: ticket.id, invocation_id: invocation });
+        if (!current()) return;
+        // The owner's ticket update can arrive during the refresh and supersede it.
+        const fresh = await this._lifecycleRefresh(ticket) || this.lifecycleResolve(ticket);
+        if (!current()) return;
+        if (!fresh || fresh.invocation_id || fresh.status !== 'open' || !this.canTransferTo(fresh, destination)) {
+          throw new Error('Could not verify the stopped run. Reopen the ticket and review the move again.');
+        }
+        this.moveRunTicket = fresh;
+        this.moveRunInvocation = '';
+        await this.previewTransfer(current);
+      } catch (e) {
+        if (current()) this.moveRunError = e.message;
+      } finally {
+        if (current()) this.moveRunLoading = false;
+      }
+    },
+
     closeMoveRun(restoreFocus = false) {
       if (!this.moveRunTicket) return;
       ++moveRunSequence;
@@ -647,6 +680,7 @@ export function kontoraSources() {
       this.closeAgentPickerHost('move');
       this.moveRunModal = false;
       this.moveRunTicket = null;
+      this.moveRunInvocation = '';
       this.moveRunReviewed = null;
       this.transferTarget = null;
       this.transferReview = null;

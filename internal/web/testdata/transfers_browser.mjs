@@ -27,6 +27,11 @@ function transferFixture({ reverse, pending, changed } = {}) {
         const body = r.request().postDataJSON();
         if (action === 'capabilities') return r.fulfill({ json: { enabled: true } });
         requests.push({ action, body });
+        if (action === 'prepare') {
+          delete fixture.records.get(reverse ? remote : local).invocation_id;
+          delete starting.invocation_id;
+          return r.fulfill({ json: {} });
+        }
         if (action === 'preview') {
           const moved = { ...starting, ...body.settings, source: body.destination, stage: '',
             claim_warnings: ['A related ticket is missing.'], agent: reverse ? 'fixture-agent' : 'mac-agent' };
@@ -122,6 +127,78 @@ export function registerTransferTests(test, withPage) {
       else await expect(page.locator(`[data-ticket-id="${id}"]`)).toBeVisible();
       assert.deepEqual(requests[0], { action: 'preview', body: { source: peer, destination: 'primary', id } });
       assert.deepEqual(fixture.mutations, []);
+    }, options);
+  });
+
+  for (const entry of ['card', 'ticket', 'phone', 'drop']) test(`Studio: prepare an interrupted move from the ${entry}`, async t => {
+    const reverse = entry !== 'phone';
+    const { requests, options } = transferFixture({ reverse });
+    options.records[0].invocation_id = 'stopped';
+    const move = reverse ? 'Move to Studio…' : 'Move to MacBook…';
+    await withPage(t, entry === 'phone' ? 390 : 1440, 'dark', async (page, fixture) => {
+      await page.waitForFunction(() => Alpine.$data(document.body).transferRoutes.length === 2);
+      const card = page.locator(`[data-ticket-id="${remote}"]`);
+      if (entry === 'card') {
+        await card.hover();
+        await button(card, 'More actions').click();
+      } else if (entry === 'drop') {
+        await card.dragTo(page.locator('#col-in_progress'));
+      } else {
+        await openTicket(page, id, reverse ? peer : 'primary');
+        if (entry === 'ticket') await button(page.getByRole('banner'), 'More actions').click();
+        else await button(page, 'Ticket menu').click();
+      }
+      await page.getByRole(entry === 'ticket' ? 'menuitem' : 'button', { name: move, exact: true }).click();
+      const dialog = page.locator('#move-run');
+      await expect(button(dialog, 'Prepare move')).toBeVisible();
+      assert.deepEqual(requests, []);
+      await button(dialog, 'Prepare move').click();
+      await expect(button(dialog, 'Move only')).toBeEnabled();
+      const direction = reverse ? { source: peer, destination: 'primary', id } : route;
+      assert.deepEqual(requests, [
+        { action: 'prepare', body: { ...direction, invocation_id: 'stopped' } },
+        { action: 'preview', body: direction },
+      ]);
+      await button(dialog, 'Move only').click();
+      await expect(dialog).toBeHidden();
+      assert.equal(requests[2].action, 'confirm');
+      assert.equal(fixture.records.get(reverse ? local : remote).status, 'open');
+      assert.deepEqual(fixture.mutations, []);
+    }, options);
+  });
+
+  test('Studio: an unconfirmed stop blocks the move before preview', async t => {
+    const { requests, options } = transferFixture();
+    options.records[0].invocation_id = 'uncertain';
+    await withPage(t, 1440, 'dark', async (page, fixture) => {
+      await page.route('**/api/transfers/prepare', r => {
+        fixture.expectedHTTPFailures.push(r.request().url());
+        return r.fulfill({ status: 409, json: { error: 'The previous run is not confirmed stopped.' } });
+      });
+      await openTicket(page, id);
+      await button(page.getByRole('banner'), 'More actions').click();
+      await page.getByRole('menuitem', { name: 'Move to MacBook…' }).click();
+      const dialog = page.locator('#move-run');
+      await button(dialog, 'Prepare move').click();
+      await expect(dialog.getByRole('alert')).toHaveText('The previous run is not confirmed stopped.');
+      await expect(button(dialog, 'Move only')).toBeHidden();
+      assert.deepEqual(requests, []);
+      assert.deepEqual(fixture.mutations, []);
+    }, options);
+  });
+
+  test('Studio: explain a blocked move from the card without sending a transfer request', async t => {
+    const { requests, options } = transferFixture();
+    options.records[0].status = 'todo';
+    await withPage(t, 1440, 'dark', async page => {
+      await page.waitForFunction(() => Alpine.$data(document.body).transferRoutes.length === 2);
+      const card = page.locator(`[data-ticket-id="${id}"]`);
+      await card.hover();
+      await button(card, 'More actions').click();
+      await button(page, 'Move to MacBook…').click();
+      await expect(page.locator('#move-run').getByRole('alert')).toHaveText('Unqueue the ticket before moving it.');
+      await expect(button(page, 'Move only')).toBeDisabled();
+      assert.deepEqual(requests, []);
     }, options);
   });
 

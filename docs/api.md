@@ -978,7 +978,8 @@ The ticket `move` endpoint only changes status.
 | Action | Request and result |
 |--------|--------------------|
 | `capabilities` | Send `source` and `destination`. Offer a move only for `enabled: true`. |
-| `preview` | Add `id` and optional Claim `settings`. Review the destination `ticket`, `revision` and `review`. Repeat after changing settings. |
+| `prepare` | For an Open workflow ticket with an interrupted run, send `source`, `destination`, `id` and the current `invocation_id`. The owner verifies that the run stopped before clearing the invocation. This writes the source ticket without moving or running it. Reload the ticket before previewing. |
+| `preview` | Send `source`, `destination`, `id` and optional Claim `settings`. Review the destination `ticket`, `revision` and `review`. Repeat after changing settings. |
 | `confirm` | Send the same fields, both reviewed values and a fresh UUID in `operation`. Save the operation ID before sending. |
 | `status` | Send `source`, `destination`, `id` and the original `operation`. Use this after a lost response. |
 

@@ -45,12 +45,28 @@ export function kontoraTransfers() {
       if (read === capabilityRead && !this._appDestroyed) this.transferRoutes = routes.filter((_, i) => supported[i]);
     },
 
+    transferBlockReason(ticket) {
+      if (this.pendingTransfers.some(p => p.id === ticket.id)) return 'Check the status of the previous move first.';
+      if (ticket.kind === 'epic') return 'Epics cannot move between machines.';
+      if (ticket.status === 'archived') return 'Restore the ticket before moving it.';
+      if (ticket.scheduled_at) return 'Clear the scheduled start before moving this ticket.';
+      if (ticket.status === 'todo') return 'Unqueue the ticket before moving it.';
+      if (this.executionActive(ticket) || ticket.status === 'in_progress') return 'Wait for the run to stop before moving this ticket.';
+      if (ticket.graph_execution?.wait || ticket.graph_execution?.wait_authority) return 'Resolve the workflow wait before moving this ticket.';
+      if (ticket.invocation_id && ticket.status !== 'open') return 'The previous run is unresolved. Review it on the machine that owns the ticket.';
+      if (this.plannotatorInFlight?.[this.ticketKey(ticket)]) return 'Wait for the review to finish before moving this ticket.';
+      if (Object.values(ticket.inputs || {}).some(input => input?.type === 'file')) return 'Tickets with file inputs cannot move between machines.';
+      if (this.lifecycleBusy(ticket) || this.lifecycleNeedsReconciliation(ticket)) return 'Refresh the ticket after the current action finishes.';
+      return '';
+    },
+
     transferChoices(ticket) {
-      if (!ticket || !this.transferRoutes.length || this.isFolder(ticket) || !this.ticketCanControl(ticket) ||
-          ticket.kind === 'epic' || ['archived', 'todo', 'in_progress'].includes(ticket.status) || ticket.scheduled_at ||
-          this.executionActive(ticket) || ticket.invocation_id || ticket.graph_execution?.wait || ticket.graph_execution?.wait_authority ||
-          this.plannotatorInFlight?.[this.ticketKey(ticket)] || Object.values(ticket.inputs || {}).some(input => input?.type === 'file') ||
-          this.lifecycleBusy(ticket) || this.lifecycleNeedsReconciliation(ticket) || this.pendingTransfers.some(p => p.id === ticket.id)) return [];
+      const choices = this.transferMenuChoices(ticket);
+      return choices.length && this.transferBlockReason(ticket) ? [] : choices;
+    },
+
+    transferMenuChoices(ticket) {
+      if (!ticket || !this.transferRoutes.length || this.isFolder(ticket) || !this.ticketCanControl(ticket)) return [];
       return this.transferRoutes.filter(route => route.source === (ticket.source || 'primary') &&
         this.sourceAvailable({ source: route.destination })).map(({ destination }) => ({
         destination, label: 'Move to ' + this.sourceName({ source: destination }) + '…',

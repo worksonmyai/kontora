@@ -2275,7 +2275,7 @@ export function kontoraMobile() {
             add('Set up and run…', 'default', () => this.dispatchLifecycle(key, command));
           } else addCommand(command);
         });
-        for (const { destination, label } of transfers) rows.push({ label, kind: 'default', run: () => {
+        for (const { destination, label } of this.transferMenuChoices(current)) rows.push({ label, kind: 'default', run: () => {
           const origin = sheetFocus?.returnFocus;
           this.closeSheet(false);
           return this.openMoveRun(current, { destination, origin, fromBoard: !this.sameTicket(current, this.selectedTicket) });

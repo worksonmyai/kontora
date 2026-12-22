@@ -3,13 +3,14 @@ package web
 import "github.com/worksonmyai/kontora/internal/ticket"
 
 type TransferRequest struct {
-	Source      string                  `json:"source"`
-	Destination string                  `json:"destination"`
-	ID          string                  `json:"id"`
-	Operation   string                  `json:"operation,omitempty"`
-	Revision    string                  `json:"revision,omitempty"`
-	Review      string                  `json:"review,omitempty"`
-	Settings    ticket.TransferSettings `json:"settings,omitzero"`
+	Source       string                  `json:"source"`
+	Destination  string                  `json:"destination"`
+	ID           string                  `json:"id"`
+	InvocationID string                  `json:"invocation_id,omitempty"`
+	Operation    string                  `json:"operation,omitempty"`
+	Revision     string                  `json:"revision,omitempty"`
+	Review       string                  `json:"review,omitempty"`
+	Settings     ticket.TransferSettings `json:"settings,omitzero"`
 }
 
 type TransferReply struct {

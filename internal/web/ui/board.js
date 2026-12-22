@@ -566,7 +566,7 @@ export function kontoraBoard() {
         }
         items += item(mv.endpoint, label, mv.status);
       });
-      for (const choice of this.transferChoices(ticket)) items += item('transfer', choice.label, choice.destination);
+      for (const choice of this.transferMenuChoices(ticket)) items += item('transfer', choice.label, choice.destination);
       // Archive uses its own endpoint and isn't a status override.
       if (canControl && ['done', 'cancelled'].includes(ticket.status)) items += item('archive', 'Archive…');
       var dests = moves.filter(mv => mv.kind === 'move');

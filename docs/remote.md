@@ -216,10 +216,13 @@ the other machine's folder from `secondary_tickets_dirs` first. Check for
 dependencies that rely on that folder before removing it. Do not edit synced
 replicas or use older clients to write tickets during a transfer.
 
-1. Open an idle ticket and select **Run…**. The current owner is selected.
-2. Select the other machine. Both daemons must be online. Review the destination
-   repository, branch, agent and workflow. Change settings that do not apply there.
-3. Choose **Move only** to leave the ticket Open, or **Move & run** to start
+1. Open **More actions** on the card or ticket page and select **Move to…**.
+   Both daemons must be online. If the ticket cannot move, the dialog explains why.
+2. If the ticket still lists an interrupted run, select **Prepare move**.
+   The owner clears the run record only after it verifies that the run stopped.
+   The ticket stays Open even if you cancel the move.
+3. Review the destination repository, branch, agent and workflow. Change settings that do not apply there.
+4. Choose **Move only** to leave the ticket Open, or **Move & run** to start
    the workflow from the beginning. A failed run request does not undo the move.
 
 The [transfer rules](tickets.md#move-between-servers) explain what stays behind.

@@ -38,6 +38,12 @@ func (q TransferRequest) peer() string {
 }
 
 func (q TransferRequest) valid(action string) bool {
+	if action == "prepare" {
+		return ticket.IsSafeID(q.ID) && q.InvocationID != "" && q.Operation == "" && q.Revision == "" && q.Review == "" && q.Settings.IsZero()
+	}
+	if q.InvocationID != "" {
+		return false
+	}
 	if action == "capabilities" {
 		return q.ID == "" && q.Operation == "" && q.Revision == "" && q.Review == "" && q.Settings.IsZero()
 	}
@@ -63,7 +69,7 @@ func (p TransferPacket) validFor(board, action string) bool {
 		return false
 	}
 	switch action {
-	case "snapshot":
+	case "prepare", "snapshot":
 		return q.Source == board && p.Markdown == nil && p.Reactions == nil && p.Previous == ""
 	case "withdraw":
 		return q.Source == board && len(p.Markdown) > 0

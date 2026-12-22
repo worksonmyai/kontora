@@ -2563,7 +2563,7 @@
             </button>
             <div x-show="detailMenuOpen" x-cloak x-transition.origin.top.right @click.stop role="menu"
                  class="absolute right-0 top-9 min-w-[200px] max-h-[70vh] overflow-y-auto rounded-[9px] border border-surface-700 bg-surface-900 shadow-[0_12px_30px_-10px_rgba(0,0,0,.7)] z-40 py-1">
-              <template x-for="choice in transferChoices(selectedTicket)" :key="choice.destination">
+              <template x-for="choice in transferMenuChoices(selectedTicket)" :key="choice.destination">
                 <button type="button" role="menuitem" :disabled="detailLoading || claimSubmitting" class="w-full px-3 py-2 text-left font-sans text-[13px] text-tx-2 hover:bg-surface-850 disabled:opacity-50"
                         @click="openMoveRun(selectedTicket, { destination: choice.destination, origin: $refs.desktopDetailMenuTrigger })" x-text="choice.label"></button>
               </template>
@@ -2681,9 +2681,10 @@
             <span x-show="!isServer(moveRunDestination()) && localMachineName() !== 'this machine'" class="font-mono text-[10px] text-tx-4">this machine</span>
           </div>
           <p x-show="transferReview?.ticket.title" class="text-sm text-tx-2" x-text="transferReview?.ticket.title"></p>
-          <p x-show="moveRunLoading" role="status" class="text-sm text-tx-3">Reading saved run settings…</p>
+          <p x-show="moveRunInvocation && !moveRunError" class="text-sm text-tx-2">Select <strong>Prepare move</strong> to verify that the previous run stopped and clear its record. The ticket stays Open until you confirm the move.</p>
+          <p x-show="moveRunLoading" role="status" class="text-sm text-tx-3" x-text="moveRunInvocation ? 'Checking the previous run…' : 'Reading saved run settings…'"></p>
           <p x-show="moveRunError || moveRunValidationError" role="alert" class="text-sm text-err" x-text="moveRunError || moveRunValidationError"></p>
-          <p x-show="transferTarget && !claimSubmitting && !canTransferTo(moveRunTicket, transferTarget)" role="alert" class="text-sm text-warn">This move is no longer available. Check both machines and reopen the ticket.</p>
+          <p x-show="transferTarget && !moveRunError && !claimSubmitting && !canTransferTo(moveRunTicket, transferTarget)" role="alert" class="text-sm text-warn">This move is no longer available. Check both machines and reopen the ticket.</p>
           <p x-show="moveRunView().missing" role="alert" class="text-[12.5px] leading-[1.45] text-warn" x-text="'Workflow ' + moveRunView().storedOption + ' isn’t configured on ' + sourceName(moveRunDestination()) + '.'"></p>
           <p x-show="moveRunView().setup" class="text-[12.5px] leading-[1.45] text-tx-3">Set up the run after moving this ticket.</p>
           <template x-if="moveRunView().settings">
@@ -2785,9 +2786,10 @@
         <div class="run-confirm-foot">
           <button type="button" x-ref="moveRunCancel" :data-dialog-initial="moveRunLoading || moveRunError ? '' : null" @click="closeMoveRun(true)" :disabled="claimSubmitting" class="h-[30px] px-3 rounded-[7px] font-sans text-[13px] text-tx-3 hover:text-tx-hi disabled:opacity-50">Cancel</button>
           <span class="flex-1"></span>
-          <button type="button" x-ref="moveRunOnly" :data-dialog-initial="moveRunView().canMove && !moveRunView().canRun ? '' : null" @click="confirmMoveRun(false)" :class="moveRunTicket.kind === 'epic' ? 'btn-accent' : 'btn-outline !bg-surface-850'"
+          <button type="button" x-show="moveRunInvocation" class="btn-accent" :disabled="moveRunLoading || !!moveRunError || !canTransferTo(moveRunTicket, transferTarget)" @click="prepareMoveRun()">Prepare move</button>
+          <button type="button" x-ref="moveRunOnly" x-show="!moveRunInvocation" :data-dialog-initial="moveRunView().canMove && !moveRunView().canRun ? '' : null" @click="confirmMoveRun(false)" :class="moveRunTicket.kind === 'epic' ? 'btn-accent' : 'btn-outline !bg-surface-850'"
                   :disabled="!moveRunView().canMove || claimSubmitting" x-text="claimSubmitting && !claimRun ? 'Moving…' : moveRunTicket.kind === 'epic' ? 'Move here' : 'Move only'"></button>
-          <button type="button" x-ref="moveRunPrimary" :data-dialog-initial="moveRunView().canRun ? '' : null" x-show="moveRunTicket.kind !== 'epic'" @click="confirmMoveRun(true)" class="btn-accent"
+          <button type="button" x-ref="moveRunPrimary" :data-dialog-initial="moveRunView().canRun ? '' : null" x-show="!moveRunInvocation && moveRunTicket.kind !== 'epic'" @click="confirmMoveRun(true)" class="btn-accent"
                   :disabled="!moveRunView().canMove || !moveRunView().canRun || claimSubmitting" x-text="claimSubmitting && claimRun ? 'Moving…' : moveRunView().setup ? 'Move &amp; set up' : 'Move &amp; run'"></button>
         </div>
       </section>

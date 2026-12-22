@@ -17,7 +17,7 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	action := r.PathValue("action")
 	switch action {
-	case "capabilities", "preview", "confirm", "status":
+	case "capabilities", "prepare", "preview", "confirm", "status":
 	default:
 		writeJSONError(w, http.StatusNotFound, "unknown transfer action")
 		return
@@ -40,6 +40,13 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request) {
 	case "capabilities":
 		err = c.checkAccess(ctx)
 		reply.Enabled = err == nil
+	case "prepare":
+		if q.Source == "primary" {
+			err = c.checkAccess(ctx)
+		}
+		if err == nil {
+			_, err = c.call(ctx, q.Source, "prepare", TransferPacket{Request: q})
+		}
 	case "preview":
 		reply, err = c.preview(ctx)
 	case "confirm", "status":

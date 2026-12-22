@@ -11,6 +11,7 @@ import (
 
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/ticket/app"
 	"github.com/worksonmyai/kontora/internal/ticket/store"
 	"github.com/worksonmyai/kontora/internal/web"
 )
@@ -21,6 +22,9 @@ func (d *Daemon) PeerTransfer(ctx context.Context, client, action string, packet
 	var result web.TransferResult
 	if !ticket.IsSafeID(packet.Request.ID) || client == "" {
 		return result, errors.New("invalid transfer identity")
+	}
+	if action == "prepare" {
+		return result, d.preparePeerTransfer(ctx, packet.Request)
 	}
 	cfg := d.config()
 	board := store.PeerStore{Dir: expandTilde(cfg.TicketsDir), LogsDir: expandTilde(cfg.LogsDir), Client: client}
@@ -42,6 +46,30 @@ func (d *Daemon) PeerTransfer(ctx context.Context, client, action string, packet
 		return err
 	})
 	return result, err
+}
+
+// Recovery writes a new source revision. It needs explicit approval before preview.
+func (d *Daemon) preparePeerTransfer(ctx context.Context, req web.TransferRequest) error {
+	write := &workflowRunWrite{}
+	ctx = context.WithValue(ctx, workflowRunWriteKey{}, write)
+	return d.withTicketMutationContext(ctx, func(repo app.MutationRepository) error {
+		st, err := repo.Get(req.ID)
+		if err != nil {
+			return err
+		}
+		t, cfg := st.Ticket, d.config()
+		if !hasOpenWorkflowInvocation(cfg, t) || t.InvocationID != req.InvocationID {
+			return fmt.Errorf("%w: the previous run changed, reopen the ticket and review the move again", web.ErrInvalidState)
+		}
+		if t.Kind == ticket.KindEpic || len(t.Inputs.Files()) != 0 || t.ScheduledAt != "" || t.AnnotationReturnStatus != "" || t.HasWorkflowWaitAuthority() || d.queued[t.ID] {
+			return errors.New("only idle, unscheduled tickets without file inputs can move between servers")
+		}
+		if err := d.settleOpenWorkflowInvocationLocked(cfg, repo, st, write); err != nil {
+			return err
+		}
+		d.broadcastTicketUpdate(t.ID)
+		return nil
+	})
 }
 
 func (d *Daemon) peerTransferLocked(cfg *config.Config, board store.PeerStore, action string, packet web.TransferPacket) (web.TransferResult, error) {

@@ -186,7 +186,9 @@ test('only an online, permitted direct peer offers a transfer', async t => {
   await app.refreshTransferCapabilities(app.ticketSources);
   assert.deepEqual(app.transferChoices(local), [{ destination: remote.source, label: 'Move to Studio…' }]);
   assert.deepEqual(app.transferChoices(remote), []);
+  assert.deepEqual(app.transferChoices({ ...local, invocation_id: 'previous' }), app.transferChoices(local));
   for (const fields of [{ source: 'folder' }, { kind: 'epic' }, { scheduled_at: 'later' }, { status: 'todo' },
+    { status: 'paused', invocation_id: 'previous' }, { invocation_id: 'previous', execution_active: true },
     { execution_active: true }, { graph_execution: { wait: {} } }, { can_control: false }, { inputs: { doc: { type: 'file' } } }]) {
     assert.deepEqual(app.transferChoices({ ...local, ...fields }), []);
   }

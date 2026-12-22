@@ -273,6 +273,14 @@ comparisons each in the pinned renderer in 1 minute 53 seconds. The full
 check and repeat runs stopped at `assistant-recorded-mobile-dark`. The
 unchanged base produced the same Assistant screenshot.
 
+On December 22, 2026, Alexander Akhmetov approved the baseline update.
+The saved comparisons from the contrast change showed four differences:
+
+- `archive-confirm-short-desktop-light`: the Cancel button has a solid focus ring.
+- `archive-list-mobile-light`: the filter buttons are 44px tall instead of 36px.
+- `assistant-approval-mobile-short-dark` and `assistant-recorded-mobile-dark`:
+  the Inbox, Chat and History buttons are 44px tall instead of 34px.
+
 ## Read failures
 
 - Screenshot mismatches save actual, expected, and diff PNGs in `test-results/visual/`.

@@ -23,6 +23,12 @@ func (s *pluginSchema) addPackage(d pluginwire.Descriptor) {
 		}
 		defs.settings("TicketFieldValues", fields)
 	}
+	for _, c := range d.Collections {
+		defs.settings("RecordData"+packageTypeSuffix(c.ID), c.Fields)
+	}
+	for alias, contract := range d.CollectionReads {
+		defs.settings("RecordData"+packageTypeSuffix(alias), contract.Fields)
+	}
 	for _, c := range d.ChannelTypes {
 		decl, suffix := defs.packageCallback("channels", "type", c.Type)
 		defs.specialize("Channel", suffix)["settings"] = schemaRef("ChannelSettings" + suffix)

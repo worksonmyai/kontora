@@ -22,6 +22,8 @@ type InteractivePlugin struct {
 	Digest     string // Hex SHA-256 of the installed source snapshot.
 	Descriptor pluginwire.Descriptor
 	Grants     []string
+	// Collections resolves local collection names for this generation.
+	Collections map[string]pluginwire.CollectionBinding
 }
 
 func (s Spec) PackageIdentity() string {
@@ -37,7 +39,9 @@ func (s Spec) PackageIdentity() string {
 		Source, Settings    [sha256.Size]byte
 		Grants              []string                  `json:",omitempty"`
 		Providers           pluginwire.ProviderPolicy `json:",omitzero"`
-	}{s.Descriptor.Name, s.Descriptor.Version, path, s.Runtime.ContentHash(), sha256.Sum256(s.With), grants, s.Providers})
+		Datasets            map[string]string         `json:",omitempty"`
+		CollectionReads     map[string]string         `json:",omitempty"`
+	}{s.Descriptor.Name, s.Descriptor.Version, path, s.Runtime.ContentHash(), sha256.Sum256(s.With), grants, s.Providers, s.Datasets, s.CollectionReads})
 	digest := sha256.Sum256(data)
 	return hex.EncodeToString(digest[:])
 }
@@ -70,7 +74,7 @@ func (r *Registry) interactiveLocked(names []string) []InteractivePlugin {
 		if e.Descriptor.APIVersion != 2 {
 			continue
 		}
-		p := InteractivePlugin{Name: name, Generation: e.identity.InstallID, Identity: e.packageID, Digest: e.identity.SourceSHA256, Descriptor: e.Descriptor}
+		p := InteractivePlugin{Name: name, Generation: e.identity.InstallID, Identity: e.packageID, Digest: e.identity.SourceSHA256, Descriptor: e.Descriptor, Collections: e.Collections}
 		p.Grants = e.effectiveGrants()
 		out = append(out, p)
 	}

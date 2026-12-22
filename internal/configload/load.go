@@ -50,12 +50,15 @@ type LoadedPlugin struct {
 	// Keep the registry's identity and diagnostics tied to the policy the worker received.
 	Grants    []string
 	Providers pluginwire.ProviderPolicy
+	// Collections resolves each local collection name against the whole config.
+	Collections map[string]pluginwire.CollectionBinding
 }
 
 func (p LoadedPlugin) Spec(entry config.Plugin) registry.Spec {
 	return registry.Spec{
 		Path: p.Path, ConfiguredPath: entry.SourcePath(), With: entry.With,
 		Grants: p.Grants, Providers: p.Providers, Descriptor: p.Descriptor, Runtime: p.Runtime,
+		Datasets: entry.Datasets, CollectionReads: entry.CollectionReads, Collections: p.Collections,
 	}
 }
 
@@ -142,6 +145,14 @@ func (l Loader) resolver(ctx context.Context, plugins Plugins) config.CatalogRes
 		if err := validateEventRoutes(snapshot.Plugins, descriptors); err != nil {
 			return nil, err
 		}
+		collections, err := resolveCollections(snapshot.Plugins, descriptors)
+		if err != nil {
+			return nil, err
+		}
+		for name, plugin := range plugins {
+			plugin.Collections = collections[name]
+			plugins[name] = plugin
+		}
 		return resolved, nil
 	}
 }
@@ -155,6 +166,7 @@ func LoadConfigured(ctx context.Context, name, path string, entry config.Plugin,
 	// Only the offline test runner supplies grants for a nameless source. Its
 	// named calls go to fixture transcripts, never to live providers.
 	configured := name != "" || !entry.Providers.Empty() || entry.EventRoutes != nil || entry.Webhooks != nil ||
+		entry.Datasets != nil || entry.CollectionReads != nil ||
 		len(entry.Grants) != 0 && opts.FixtureClock == nil
 	if configured {
 		if err := entry.NormalizeSource(); err != nil {

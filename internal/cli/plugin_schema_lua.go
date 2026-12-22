@@ -112,9 +112,13 @@ func (defs pluginDefs) hostCalls() map[string]pluginCall {
 		case "tickets.list":
 			arg = "options?: " + request.luaType()
 		}
+		permission := op.Grant
+		if op.Records() {
+			permission += ":COLLECTION"
+		}
 		calls[op.Name] = pluginCall{
 			Signature: "fun(" + arg + "): " + response.luaType(), Request: request, Response: response,
-			Permission: op.Grant, NarrowPermission: op.NarrowGrant, Mutation: op.Mutation,
+			Permission: permission, NarrowPermission: op.NarrowGrant, Mutation: op.Mutation,
 		}
 	}
 	return calls

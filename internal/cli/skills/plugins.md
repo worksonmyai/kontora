@@ -160,6 +160,45 @@ Supply `set = { ["triage/priority"] = "urgent" }` or
 `unset = { "triage/priority" }`. The host checks the active instance, callback
 scope and every key. An identical retry returns the recorded outcome.
 
+## Share typed records
+
+Use `collections` for objects with an external ID that other packages can read,
+such as tracker issues. Use `ticket_fields` for one value on a ticket and
+`k.state` for private data. In `k.plugin`:
+
+```lua
+required_features = { "collections" },
+permissions = { "records.read:issues", "records.write:issues" },
+collections = {{
+  id = "issues", version = 1,
+  fields = { { name = "title", type = "string", required = true }, { name = "rank", type = "int" } },
+  exports = {{ version = 1, fields = { { name = "rank", type = "int" } } }},
+}},
+```
+
+A reader declares `collection_reads = { tracked = { version = 1, fields = ... } }`
+with the exact exported contract and requests `records.read:tracked`. In YAML
+the owner needs `datasets: {issues: work}`, and the reader needs
+`collection_reads: {tracked: tracker/issues}`. Grant each exact name. There are
+no wildcards, and an alias cannot be written.
+
+- `k.records.get { collection = "issues", id = "acme/app#7" }`
+- `k.records.query { collection = "issues", filters = {{ key = "rank", present = true }}, sort = { key = "rank" }, limit = 20 }`.
+  Continue with `cursor` until it is absent. On `conflict`, restart from the first page.
+- `k.records.put` replaces all `data`. Pass `create = true` or the inspected
+  `revision`, and a stable `request_id`. `k.records.delete` needs the revision.
+- Add `link = {{ id = ID, source = "primary", revision = REVISION }}` or
+  `unlink = {{ id = ID, generation = GENERATION }}` to change ticket references.
+  These and the `ticket` query filter need `tickets.read`. Check `resolved`.
+
+After `unavailable` or `cancelled`, repeat a write with the same `request_id`.
+After `uncertain`, read the external ID before writing again. Call `k.records`
+from commands, schedules and subscriptions, not from views, tools or jobs.
+Changing the dataset or instance key starts an empty collection. Disabling the
+owner keeps the records. For storage, backup and limits, see
+[Plugin records](https://worksonmyai.github.io/kontora/configuration/#plugin-records).
+From a Kontora checkout, run `kontora plugin test docs/examples/plugins/tracker`.
+
 ## Build an application
 
 Create a starter in a new directory outside the daemon's watched paths:

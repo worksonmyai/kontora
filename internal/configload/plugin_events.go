@@ -34,7 +34,7 @@ func validatePackageBindings(entry config.Plugin, desc pluginwire.Descriptor) er
 			return fmt.Errorf("webhooks[%q]: %w", endpoint, err)
 		}
 	}
-	return nil
+	return validateCollectionRequests(entry, desc)
 }
 
 func subscriptionTopic(desc pluginwire.Descriptor, id string) (string, error) {

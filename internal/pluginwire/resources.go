@@ -34,7 +34,7 @@ type ResourceWrite struct {
 func DecodeResourceWrite(op string, input json.RawMessage) (ResourceWrite, error) {
 	var r ResourceWrite
 	def, ok := LookupResource(op)
-	if !ok || !def.Mutation {
+	if !ok || !def.Mutation || def.Records() {
 		return r, errors.New("unknown resource write")
 	}
 	if op == "tickets.create" {
@@ -116,8 +116,8 @@ func (d ResourceDefinition) decodeRequest(input json.RawMessage) (any, error) {
 		}
 		return nil, err
 	}
-	if patch, ok := request.(*PatchTicketFieldsRequest); ok {
-		if err := patch.validate(); err != nil {
+	if r, ok := request.(interface{ validate() error }); ok {
+		if err := r.validate(); err != nil {
 			return nil, err
 		}
 	}
@@ -129,7 +129,8 @@ func (d ResourceDefinition) ValidateRequest(input json.RawMessage) error {
 }
 
 // ValidateReadOptions lets the parent worker check dynamic read permissions
-// against the package's effective grants, including for offline hosts.
+// against the package's effective grants, including for offline hosts. Record
+// writes use it too, because their static grant does not name a collection.
 func (d ResourceDefinition) ValidateReadOptions(input json.RawMessage, allowed map[string]bool) error {
 	request, err := d.decodeRequest(input)
 	if err != nil {
@@ -152,7 +153,11 @@ func (d ResourceDefinition) ValidateReadOptions(input json.RawMessage, allowed m
 			return fmt.Errorf("%s cannot be null", name)
 		}
 	}
-	if allowed != nil {
+	if collection, tickets, ok := recordAccess(request); ok && allowed != nil {
+		if !allowed[d.Grant+":"+collection] || tickets && !allowed["tickets.read"] {
+			return &ResourceError{Code: "denied", Message: d.Name + ": collection or ticket permission denied"}
+		}
+	} else if allowed != nil {
 		var keys []string
 		switch r := request.(type) {
 		case *GetTicketRequest:
@@ -230,15 +235,21 @@ fields:
 }
 
 func (d ResourceDefinition) Granted(allowed map[string]bool) bool {
-	if d.Name == "tickets.patch_fields" {
-		// The worker can reject callers with no field access up front. The
-		// daemon checks ownership and every exact key in the actual patch.
+	anyScoped := func(prefix string) bool {
 		for grant, enabled := range allowed {
-			if enabled && strings.HasPrefix(grant, "tickets.fields.write:") && ValidPermission(grant) {
-				return allowed[d.Grant]
+			if enabled && strings.HasPrefix(grant, prefix+":") && ValidPermission(grant) {
+				return true
 			}
 		}
 		return false
+	}
+	// The worker can reject callers with no scoped grant up front. The daemon
+	// checks ownership and the exact ticket fields or collection.
+	if d.Name == "tickets.patch_fields" {
+		return allowed[d.Grant] && anyScoped("tickets.fields.write")
+	}
+	if d.Records() {
+		return anyScoped(d.Grant)
 	}
 	return d.Grant != "" && (allowed[d.Grant] || d.NarrowGrant != "" && allowed[d.NarrowGrant])
 }
@@ -281,6 +292,10 @@ var resourceDefinitions = []ResourceDefinition{
 	write[ScheduleTicketRequest, TicketChange]("tickets.schedule", "tickets.run", ""),
 	write[WriteRequest, TicketChange]("tickets.retry", "tickets.run", ""),
 	write[WriteRequest, TicketChange]("tickets.complete_review", "tickets.run", ""),
+	read[GetRecordRequest, RecordInfo]("records.get", recordReadGrant),
+	read[QueryRecordsRequest, RecordPage]("records.query", recordReadGrant),
+	write[PutRecordRequest, RecordChange]("records.put", recordWriteGrant, ""),
+	write[DeleteRecordRequest, RecordChange]("records.delete", recordWriteGrant, ""),
 	read[RunRequest, RunInfo]("runs.get", "runs.read"),
 	read[ReadRequest, []RunInfo]("runs.list", "runs.read"),
 	{Name: "runs.outputs", Grant: "runs.read", Request: reflect.TypeFor[RunRequest](), Response: reflect.TypeFor[runoutput.Outputs](), Nullable: true},

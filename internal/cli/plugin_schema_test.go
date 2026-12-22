@@ -34,7 +34,7 @@ func TestPluginSchema(t *testing.T) {
 		If:   schemaProperty("tools", &pluginType{MinItems: new(1)}),
 		Then: schemaProperty("required_features", &pluginType{Contains: &pluginType{Enum: []string{"plugin_tools"}}}),
 	})
-	require.ElementsMatch(t, []string{"api_version", "name", "version", "min_host_version", "required_features", "state_version", "permissions", "settings", "ticket_fields", "actions", "channels", "waits", "commands", "jobs", "tools", "views", "web_views", "hooks", "schedules", "subscriptions", "topics", "doctor", "on"}, slices.Collect(maps.Keys(root.Properties)))
+	require.ElementsMatch(t, []string{"api_version", "name", "version", "min_host_version", "required_features", "state_version", "permissions", "settings", "ticket_fields", "actions", "channels", "waits", "commands", "jobs", "tools", "views", "web_views", "hooks", "schedules", "subscriptions", "topics", "collections", "collection_reads", "doctor", "on"}, slices.Collect(maps.Keys(root.Properties)))
 	for _, tc := range []struct{ group, callback string }{
 		{"actions", "run"}, {"waits", "probe"}, {"channels", "deliver"}, {"jobs", "step"},
 		{"tools", "run"}, {"views", "render"}, {"hooks", "run"}, {"schedules", "run"}, {"subscriptions", "handle"},
@@ -129,7 +129,11 @@ func TestPluginSchemaResources(t *testing.T) {
 	text := out.String()
 	for _, op := range pluginwire.ResourceDefinitions() {
 		call := s.Host[op.Name]
-		require.Equal(t, op.Grant, call.Permission, op.Name)
+		permission := op.Grant
+		if op.Records() {
+			permission += ":COLLECTION"
+		}
+		require.Equal(t, permission, call.Permission, op.Name)
 		require.Equal(t, op.NarrowGrant, call.NarrowPermission, op.Name)
 		require.Equal(t, op.Mutation, call.Mutation, op.Name)
 		require.Equal(t, schemaRef(op.Request.Name()), call.Request, op.Name)

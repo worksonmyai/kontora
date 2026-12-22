@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -149,7 +150,7 @@ func (c *Config) ValidateWithResolver(resolve CatalogResolver) error {
 		if path := c.Plugins[key].Path; path != "" && (filepath.Ext(path) != ".lua" || strings.ContainsRune(path, '\x00')) {
 			return &PluginCandidateError{Name: key, Path: path, Err: fmt.Errorf("plugin %q: path must name a .lua file", key)}
 		}
-		if err := c.validateEventTargets(key); err != nil {
+		if err := cmp.Or(c.validateEventTargets(key), c.validateCollectionTargets(key)); err != nil {
 			return &PluginCandidateError{Name: key, Path: c.Plugins[key].SourcePath(), Err: fmt.Errorf("plugin %q: %w", key, err)}
 		}
 	}

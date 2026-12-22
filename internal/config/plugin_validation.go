@@ -50,6 +50,51 @@ func (p Plugin) validateEventSettings() error {
 	return nil
 }
 
+func (p Plugin) validateCollectionSettings() error {
+	for _, id := range slices.Sorted(maps.Keys(p.Datasets)) {
+		if !pluginwire.ValidLocalID(id) || !pluginwire.ValidLocalID(p.Datasets[id]) {
+			return fmt.Errorf("datasets[%q] must map a collection ID to a dataset name in the same format", id)
+		}
+	}
+	for _, alias := range slices.Sorted(maps.Keys(p.CollectionReads)) {
+		owner, id, _ := strings.Cut(p.CollectionReads[alias], "/")
+		switch {
+		case !pluginwire.ValidLocalID(alias) || owner == "" || strings.TrimSpace(owner) != owner || !pluginwire.ValidLocalID(id):
+			return fmt.Errorf("collection_reads[%q] must map an alias to an exact plugin/collection", alias)
+		case p.Datasets[alias] != "":
+			return fmt.Errorf("collection_reads[%q]: the same name is bound under datasets", alias)
+		case !slices.Contains(p.Grants, "records.read:"+alias):
+			return fmt.Errorf("collection_reads[%q] requires grant records.read:%s", alias, alias)
+		}
+	}
+	for _, grant := range p.Grants {
+		if id, ok := strings.CutPrefix(grant, "records.write:"); ok && p.Datasets[id] == "" {
+			return fmt.Errorf("%s requires a datasets entry for %q", grant, id)
+		}
+		if name, ok := strings.CutPrefix(grant, "records.read:"); ok && p.Datasets[name] == "" && p.CollectionReads[name] == "" {
+			return fmt.Errorf("%s requires a datasets or collection_reads entry for %q", grant, name)
+		}
+	}
+	return nil
+}
+
+func (c *Config) validateCollectionTargets(name string) error {
+	reads := c.Plugins[name].CollectionReads
+	for _, alias := range slices.Sorted(maps.Keys(reads)) {
+		instance, id, _ := strings.Cut(reads[alias], "/")
+		owner, ok := c.Plugins[instance]
+		switch {
+		case instance == name:
+			return fmt.Errorf("collection_reads[%q]: a plugin cannot import its own collection", alias)
+		case !ok:
+			return fmt.Errorf("collection_reads[%q]: plugin %q is not configured", alias, instance)
+		case owner.Datasets[id] == "":
+			return fmt.Errorf("collection_reads[%q]: plugin %q has no datasets entry for %q", alias, instance, id)
+		}
+	}
+	return nil
+}
+
 // Drafts can check instance names and grants without loading either package.
 func (c *Config) validateEventTargets(name string) error {
 	routes := c.Plugins[name].EventRoutes

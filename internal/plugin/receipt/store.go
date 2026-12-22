@@ -102,6 +102,14 @@ func (s Store) Finish(namespace string, record Record, result json.RawMessage, f
 	return s.save(namespace, record, false)
 }
 
+// Remove lets a request run again. Call it only if the request changed nothing.
+func (s Store) Remove(namespace string, record Record) error {
+	if err := os.Remove(s.path(namespace, record.RequestID)); err != nil {
+		return err
+	}
+	return syncDir(s.Dir)
+}
+
 func (s Store) save(namespace string, record Record, create bool) error {
 	data, err := json.Marshal(record)
 	if err != nil {

@@ -48,7 +48,13 @@ func (d *Daemon) startPlugins(ctx context.Context, cfg *config.Config, plugins c
 	r.SetHostFactory(d.pluginHost)
 	r.SetEventStats(d.pluginEventStats)
 	d.scriptPaths = scriptPaths(plugins)
-	r.Replace(pluginSpecs(cfg, plugins))
+	specs := pluginSpecs(cfg, plugins)
+	r.Replace(specs)
+	// Damaged plugin data must not stop the board. Calls to the collection fail
+	// with the same message until the operator repairs it.
+	if err := d.checkRecordSnapshots(specs); err != nil {
+		d.log.Error("plugin records unavailable", "err", err)
+	}
 	d.pluginRuntime.Store(r)
 	closeRegistry := sync.OnceFunc(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

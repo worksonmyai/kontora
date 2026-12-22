@@ -3023,6 +3023,8 @@ failures; they do not make untrusted code safe.
 | `package` | An API 2 script, development directory or installed `packages/<sha256>` archive. Cannot be combined with `path`. |
 | `grants` | List of distinct [permissions](#plugin-grants) for a `package` only. Defaults to none. |
 | `providers` | [HTTP origins and executable profiles](#plugin-providers) for an API 2 package. Omit this field if the package requests no providers. |
+| `datasets` | Map of the package's own collection IDs to dataset names. See [plugin records](#plugin-records). |
+| `collection_reads` | Map of the package's import aliases to `INSTANCE/COLLECTION`. See [plugin records](#plugin-records). |
 | `with` | Map of settings declared by the plugin. A default does not replace a required setting. |
 
 Relative paths use `plugins_dir`, which must then resolve to an absolute path
@@ -3145,6 +3147,7 @@ checks. Secondary sources remain read-only.
 | `automations.read`, `automations.run` | Read automations and history, or start and stop runs, respectively. |
 | `config.read` | List project, pipeline and agent summaries. |
 | `state.read`, `state.write` | Read or change this plugin's stored state. |
+| `records.read:NAME`, `records.write:NAME` | Read a bound collection or import alias, or change a collection the package owns. Wildcards are not supported. See [plugin records](#plugin-records). |
 | `events.publish:TOPIC`, `events.subscribe:TOPIC` | Publish to configured subscriptions or receive a declared topic. See [plugin event delivery](#plugin-event-delivery). |
 | `env:NAME`, `credential:NAME` | Read one named environment variable with `os.getenv` or one named credential with `k.credentials.get`, respectively. The daemon looks up credentials by environment variable name. |
 | `http:https://host[:port]` | Send requests to an exact HTTP or HTTPS origin, including any explicit port. No path, trailing slash or wildcard. Requests do not follow redirects. |
@@ -3171,6 +3174,65 @@ Web Settings builds forms for configured uses from the [applied catalog](api.md#
 A save conflict means another writer changed the file. Reload it and reapply
 your edits. A saved config that failed to reload is different: fix the file
 before restarting, since the daemon still serves the previous configuration.
+
+### Plugin records
+
+A package can own [typed records](plugin-development.md#share-typed-records)
+and let another package read some of their fields. For example, `tracker`
+stores issues and `reader` reads them. Replace the paths with absolute paths
+to the [example packages](https://github.com/worksonmyai/kontora/tree/main/docs/examples/plugins):
+
+```yaml
+plugins:
+  tracker:
+    package: /absolute/path/to/tracker
+    datasets: {issues: acme}
+    grants: ['records.read:issues', 'records.write:issues', tickets.read]
+  reader:
+    package: /absolute/path/to/triage-reader
+    collection_reads: {issues: tracker/issues}
+    grants: ['records.read:issues', tickets.read]
+```
+
+**Visibility.** Only the owner can write. A reader sees only the fields that
+the owner exports, and only with its own grant. `state.read` and `tickets.read`
+do not give access to records. A reader without `tickets.read` does not see
+which tickets a record references.
+
+**Datasets.** The dataset name separates accounts or environments. Records
+belong to one board, plugin instance, dataset and collection. If you change
+the dataset name or the instance key, the collection starts empty. The old
+records stay on disk, and you see them again if you restore the old name.
+Kontora does not copy or merge datasets. To move records, publish them again
+from the external system.
+
+**Limits.** A collection holds up to 4,096 records and 4 MiB. The data of one
+record can use 32 KiB. A write that exceeds a limit fails and changes nothing.
+Each write saves the whole collection, so split large sets into several
+collections.
+
+**Storage.** The daemon keeps records in `<daemon-lock-path>.plugin-records`,
+not in the ticket folder. Another daemon that uses the same ticket folder has
+its own records. A ticket transfer leaves them on the original board. Keep the
+directory private.
+
+**Backup and restore.** Stop the daemon before you copy or restore the whole
+directory. It includes the outcomes of earlier write requests. The data is
+tied to the resolved path of `tickets_dir`, so records do not follow a ticket
+folder that you move.
+
+**Damaged or incompatible records.** Kontora never replaces a collection it
+cannot read. A reload fails and names the collection. At startup the daemon
+logs `plugin records unavailable` and runs without that collection, so calls to
+it fail with `unavailable`. Restore the directory from a backup, or restore the
+package that wrote it.
+
+**Disable the owner.** `kontora plugin dependencies tracker --config FILE`
+lists the readers. `plugin disable` refuses to remove an owner while a reader
+imports from it. Remove each reader's `collection_reads` entry and
+`records.read` grant first. Its reads then fail with `denied`. Disabling the
+owner keeps the records. They are available again after you restore the same
+instance key, dataset and a compatible release of the package.
 
 ### Plugin event delivery
 

@@ -247,6 +247,15 @@ func (d *Daemon) publishReloadConfig(next *config.Config, specs map[string]regis
 	}
 	d.automationMu.Lock()
 	defer d.automationMu.Unlock()
+	if installPlugins != nil {
+		// Exclude record commits from the check through publication, but read
+		// the snapshots before taking the scheduler lock.
+		d.pluginRecords.publication.Lock()
+		defer d.pluginRecords.publication.Unlock()
+		if err := d.checkRecordSnapshots(specs); err != nil {
+			return err
+		}
+	}
 	// Ticket observers must use the same routes from reconciliation through publication.
 	d.mu.Lock()
 	defer d.mu.Unlock()

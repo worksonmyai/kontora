@@ -26,8 +26,8 @@ func TestPluginSelection(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, fmt.Appendf(nil, `agents: {claude: {binary: claude}}
 plugins_dir: %s
 plugins:
-  second: {package: packages/%s}
-  local: {package: %s}
+  second: {package: packages/%s, grants: ['records.read:issues'], collection_reads: {issues: local/issues}}
+  local: {package: %s, datasets: {issues: work}}
   github: {}
   café:
     package: packages/%s
@@ -47,6 +47,7 @@ plugins:
 		require.NotContains(t, string(data), secret)
 	}
 	require.Contains(t, string(data), "café")
+	require.Contains(t, string(data), `"requires":["local"]`)
 	require.Contains(t, string(data), "http:ci")
 	require.Contains(t, string(data), "legacy")
 	require.Contains(t, string(data), "development")

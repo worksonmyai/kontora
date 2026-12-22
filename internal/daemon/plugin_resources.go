@@ -48,6 +48,9 @@ func (h *pluginHost) Resource(ctx context.Context, op string, input json.RawMess
 		instance = h.name
 	}
 	ctx = context.WithValue(ctx, resourceInstanceKey{}, instance)
+	if def.Records() {
+		return h.recordResource(ctx, def, input)
+	}
 	if op == "tickets.patch_fields" {
 		// Receipt replays skip the mutation and its publication guard.
 		r, err := pluginwire.DecodeResourceWrite(op, input)
@@ -81,13 +84,34 @@ func (h *pluginHost) Resource(ctx context.Context, op string, input json.RawMess
 	if err != nil {
 		return nil, err
 	}
-	store := h.d.pluginReceipts()
-	namespace := scope + "resource:" + h.name
-	record, fresh, err := store.Begin(namespace, ids.RequestID, op, input)
+	return withPluginReceipt(h.d.pluginReceipts(), scope+"resource:"+h.name, ids.RequestID, op, input, receiptOptions{failure: resourceFailure}, func() (json.RawMessage, error) {
+		return h.writeResource(ctx, op, input, scope)
+	})
+}
+
+type receiptOptions struct {
+	// replay rechecks access before the caller sees a saved outcome.
+	replay func() error
+	// failure converts errors from the receipt store, replay and write.
+	failure func(error) *pluginwire.ResourceError
+	// repeatable reports a failure that changed nothing and can pass, so the
+	// same request ID may run again.
+	repeatable func(*pluginwire.ResourceError) bool
+}
+
+// withPluginReceipt runs write at most once per request ID, except after a
+// repeatable failure.
+func withPluginReceipt(store receipt.Store, namespace, id, op string, input json.RawMessage, opts receiptOptions, write func() (json.RawMessage, error)) (json.RawMessage, error) {
+	record, fresh, err := store.Begin(namespace, id, op, input)
 	if err != nil {
-		return nil, resourceFailure(err)
+		return nil, opts.failure(err)
 	}
 	if !fresh {
+		if opts.replay != nil {
+			if err := opts.replay(); err != nil {
+				return nil, opts.failure(err)
+			}
+		}
 		if record.Finished.IsZero() {
 			return nil, &pluginwire.ResourceError{Code: "uncertain", Message: "request has no recorded outcome; inspect the target before retrying"}
 		}
@@ -96,10 +120,15 @@ func (h *pluginHost) Resource(ctx context.Context, op string, input json.RawMess
 		}
 		return record.Result, nil
 	}
-	result, err := h.writeResource(ctx, op, input, scope)
+	result, err := write()
 	var failure *pluginwire.ResourceError
 	if err != nil {
-		failure = resourceFailure(err)
+		failure = opts.failure(err)
+	}
+	if failure != nil && opts.repeatable != nil && opts.repeatable(failure) {
+		// If this fails, the receipt stays pending and a retry gets "uncertain".
+		_ = store.Remove(namespace, record)
+		return nil, failure
 	}
 	if err := store.Finish(namespace, record, result, failure); err != nil {
 		return nil, &pluginwire.ResourceError{Code: "uncertain", Message: "could not save request outcome"}

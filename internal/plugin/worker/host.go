@@ -256,8 +256,9 @@ func resourceCall(ctx context.Context, opts lua.Options, allowed map[string]bool
 	}
 	// The daemon records invalid writes under their request ID. The original
 	// tickets.get bridge sends the ID as a string instead of an options table.
+	// Record writes need the exact collection's grant before they reach the daemon.
 	getByID := op == "tickets.get" && input.Kind() == '"'
-	if !def.Mutation && !getByID {
+	if (!def.Mutation || def.Records()) && !getByID {
 		if err := def.ValidateReadOptions(input, allowed); err != nil {
 			if denied, ok := errors.AsType[*pluginwire.ResourceError](err); ok {
 				return nil, denied

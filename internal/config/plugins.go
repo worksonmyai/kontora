@@ -24,7 +24,11 @@ type Plugin struct {
 	Providers   pluginwire.ProviderPolicy `yaml:"providers,omitempty" json:"providers,omitzero"`
 	EventRoutes map[string][]string       `yaml:"event_routes,omitempty" json:"event_routes,omitempty"`
 	Webhooks    map[string]PluginWebhook  `yaml:"webhooks,omitempty" json:"webhooks,omitempty"`
-	With        json.RawMessage           `yaml:"-" json:"with,omitempty"`
+	// Datasets names the storage namespace for each collection the package owns.
+	Datasets map[string]string `yaml:"datasets,omitempty" json:"datasets,omitempty"`
+	// CollectionReads binds an import alias to the owner as instance/collection.
+	CollectionReads map[string]string `yaml:"collection_reads,omitempty" json:"collection_reads,omitempty"`
+	With            json.RawMessage   `yaml:"-" json:"with,omitempty"`
 }
 
 type PluginWebhook struct {
@@ -40,6 +44,8 @@ type pluginYAML struct {
 	Providers   yaml.Node `yaml:"providers,omitempty"`
 	EventRoutes yaml.Node `yaml:"event_routes,omitempty"`
 	Webhooks    yaml.Node `yaml:"webhooks,omitempty"`
+	Datasets    yaml.Node `yaml:"datasets,omitempty"`
+	Reads       yaml.Node `yaml:"collection_reads,omitempty"`
 	With        yaml.Node `yaml:"with,omitempty"`
 }
 
@@ -108,6 +114,9 @@ func (p *Plugin) UnmarshalYAML(node *yaml.Node) error {
 			}
 		}
 	}
+	if err := decodeCollections(input, &plugin); err != nil {
+		return err
+	}
 	if err := plugin.NormalizeSource(); err != nil {
 		return fmt.Errorf("line %d: %w", node.Line, err)
 	}
@@ -117,6 +126,26 @@ func (p *Plugin) UnmarshalYAML(node *yaml.Node) error {
 	}
 	plugin.With = with
 	*p = plugin
+	return nil
+}
+
+func decodeCollections(input pluginYAML, plugin *Plugin) error {
+	for _, field := range []struct {
+		name string
+		node yaml.Node
+		dest *map[string]string
+	}{
+		{"datasets", input.Datasets, &plugin.Datasets},
+		{"collection_reads", input.Reads, &plugin.CollectionReads},
+	} {
+		if field.node.IsZero() {
+			continue
+		}
+		names := yamlTarget(&field.node)
+		if !yamlStrings(names, make(map[*yaml.Node]bool)) || names.Decode(field.dest) != nil {
+			return fmt.Errorf("line %d: %s must map collection names to strings", field.node.Line, field.name)
+		}
+	}
 	return nil
 }
 
@@ -133,6 +162,9 @@ func (p *Plugin) NormalizeSource() error {
 	if p.Package == "" {
 		if p.EventRoutes != nil || p.Webhooks != nil {
 			return errors.New("event_routes and webhooks require package")
+		}
+		if p.Datasets != nil || p.CollectionReads != nil {
+			return errors.New("datasets and collection_reads require package")
 		}
 		if !p.Providers.Empty() {
 			return errors.New("providers require package")
@@ -157,6 +189,9 @@ func (p *Plugin) NormalizeSource() error {
 		return err
 	}
 	if err := p.validateEventSettings(); err != nil {
+		return err
+	}
+	if err := p.validateCollectionSettings(); err != nil {
 		return err
 	}
 	normalized, err := p.Providers.Normalize()
@@ -217,6 +252,16 @@ func (p Plugin) MarshalYAML() (any, error) {
 			return nil, err
 		}
 	}
+	if p.Datasets != nil {
+		if err := out.Datasets.Encode(p.Datasets); err != nil {
+			return nil, err
+		}
+	}
+	if p.CollectionReads != nil {
+		if err := out.Reads.Encode(p.CollectionReads); err != nil {
+			return nil, err
+		}
+	}
 	with, err := settingsYAML(p.With)
 	out.With = with
 	return out, err
@@ -224,7 +269,7 @@ func (p Plugin) MarshalYAML() (any, error) {
 
 var pluginFields = map[string]bool{
 	"path": true, "package": true, "grants": true, "providers": true, "with": true,
-	"event_routes": true, "webhooks": true,
+	"event_routes": true, "webhooks": true, "datasets": true, "collection_reads": true,
 }
 
 var webhookFields = map[string]bool{"subscription": true, "secret_env": true, "wake_mode": true}

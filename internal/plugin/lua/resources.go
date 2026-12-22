@@ -80,6 +80,10 @@ func ValidateResourceRequest(op string, input json.RawMessage) error {
 	}
 	keys := []string{"id", "source", "revision", "request_id"}
 	switch op {
+	case "records.get", "records.put", "records.delete":
+		keys = append(keys, "collection")
+	case "records.query":
+		keys = append(keys, "collection", "ticket", "cursor")
 	case "tickets.patch_fields":
 		keys = append(keys, "field_revision", "schema_revision")
 	case "tickets.get", "tickets.query":

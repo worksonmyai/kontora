@@ -34,9 +34,9 @@ func TestPluginDependencyLocations(t *testing.T) {
 			Nodes:        []config.WorkflowNode{{ID: "wait", Mode: "forge/checks"}, {ID: "another", Mode: "forge2/checks"}},
 		}}},
 		Stages:  map[string]config.Stage{"test": {PluginTools: map[string]string{"fetch": "forge/read"}}},
-		Plugins: map[string]config.Plugin{"sender": {EventRoutes: map[string][]string{"build": {"forge/index", "forge2/index"}}}, "forge": {Webhooks: map[string]config.PluginWebhook{"push": {Subscription: "index"}}}},
+		Plugins: map[string]config.Plugin{"sender": {EventRoutes: map[string][]string{"build": {"forge/index", "forge2/index"}}}, "reader": {CollectionReads: map[string]string{"issues": "forge/issues", "other": "forge2/issues"}}, "forge": {CollectionReads: map[string]string{"own": "forge2/issues"}, Datasets: map[string]string{"issues": "work"}, Webhooks: map[string]config.PluginWebhook{"push": {Subscription: "index"}}}},
 	}
-	require.Equal(t, []string{"pipelines.work.ticket_fields.rating: forge/score", "pipelines.work.wait: forge/checks", "plugins.forge.webhooks.push", "plugins.sender.event_routes.build: forge/index", "stages.test.plugin_tools.fetch: forge/read"}, pluginConsumers(cfg, "forge"))
+	require.Equal(t, []string{"pipelines.work.ticket_fields.rating: forge/score", "pipelines.work.wait: forge/checks", "plugins.forge.webhooks.push", "plugins.reader.collection_reads.issues: forge/issues", "plugins.sender.event_routes.build: forge/index", "stages.test.plugin_tools.fetch: forge/read"}, pluginConsumers(cfg, "forge"))
 }
 
 func TestInstalledPluginInventory(t *testing.T) {

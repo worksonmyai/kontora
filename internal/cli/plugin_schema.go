@@ -276,6 +276,8 @@ func (defs pluginDefs) declarations() {
 	root.AllOf = []*pluginType{
 		requireSchemaFeature(schemaProperty("tools", &pluginType{MinItems: new(1)}), "plugin_tools"),
 		requireSchemaFeature(schemaProperty("ticket_fields", &pluginType{MinItems: new(1)}), "ticket_fields"),
+		requireSchemaFeature(schemaProperty("collections", &pluginType{MinItems: new(1)}), "collections"),
+		requireSchemaFeature(schemaProperty("collection_reads", &pluginType{Type: "object"}), "collections"),
 		requireSchemaFeature(schemaProperty("jobs", &pluginType{MinItems: new(1)}), "jobs"),
 		requireSchemaFeature(schemaProperty("state_version", &pluginType{Min: new(1)}), "state_store"),
 	}
@@ -286,6 +288,7 @@ func (defs pluginDefs) declarations() {
 	defs["HookDescriptor"].Properties["on_failure"].Enum = []string{"warn", "pause"}
 	defs.toolDeclarations()
 	defs.ticketFieldDeclarations()
+	defs.collectionDeclarations()
 	defs.eventDeclarations()
 }
 
@@ -327,6 +330,20 @@ func (defs pluginDefs) ticketFieldDeclarations() {
 	field.Properties["enum"].UniqueItems = true
 	field.If = &pluginType{Required: []string{"enum"}}
 	field.Then = schemaProperty("type", &pluginType{Enum: []string{"string"}})
+}
+
+func (defs pluginDefs) collectionDeclarations() {
+	localID := &pluginType{Type: "string", Pattern: pluginwire.LocalIDPattern, MaxLength: new(pluginwire.MaxLocalIDLength)}
+	root := defs["Descriptor"].Properties
+	root["collections"].MaxItems = new(pluginwire.MaxCollections)
+	root["collections"].Description = "Request collections. The operator selects a dataset for each collection and grants records.read:ID or records.write:ID."
+	root["collection_reads"].PropertyNames = localID
+	root["collection_reads"].Description = "Map import aliases to read contracts. The operator binds each alias to instance/collection and grants records.read:ALIAS."
+	c, contract := defs["CollectionDescriptor"].Properties, defs["Contract"].Properties
+	c["id"] = localID
+	c["version"], c["fields"] = contract["version"], contract["fields"]
+	c["exports"].MaxItems = new(pluginwire.MaxCollectionExports)
+	c["exports"].Description = "Read contracts for other packages. Each selects top-level fields of this collection. Versions must differ."
 }
 
 func (defs pluginDefs) toolDeclarations() {
@@ -463,6 +480,24 @@ func nullableSchema(value *pluginType) *pluginType {
 }
 
 func (defs pluginDefs) resourceHelp() {
+	defs["GetRecordRequest"].Description = "Set collection to a local collection ID or import alias."
+	query := defs["QueryRecordsRequest"].Properties
+	query["filters"].Description = "Every filter must match. Each key is a top-level string, int or bool field. Set one of equals, in or present."
+	query["sort"].Description = "Records without the field sort last. The external ID breaks ties."
+	query["ticket"].Description = "Return only records that reference this primary ticket. Requires tickets.read."
+	query["limit"].Min, query["limit"].Max = new(1), new(pluginwire.MaxRecordPage)
+	query["cursor"].Description = "Repeat the same query. Any change to the collection invalidates the cursor."
+	put := defs["PutRecordRequest"]
+	put.Description = "Replace the record's data. Set create = true for a new record or revision for an inspected one. References change only through link and unlink, which require tickets.read."
+	put.OneOf = []*pluginType{
+		{Required: []string{"create"}, Not: &pluginType{Required: []string{"revision"}}},
+		{Required: []string{"revision"}, Not: &pluginType{Required: []string{"create"}}},
+	}
+	put.Properties["create"] = &pluginType{Type: "boolean", Not: map[string]bool{"const": false}, Lua: "true"}
+	put.Properties["data"].Type, defs["RecordInfo"].Properties["data"].Type = "object", "object"
+	put.Properties["link"].MaxItems = new(pluginwire.MaxRecordTickets)
+	defs["RecordLink"].Properties["source"].Enum = []string{"primary"}
+	defs["RecordInfo"].Properties["tickets"].Description = "Omitted without tickets.read. A reference is unresolved if the ticket left the board or another ticket reuses its ID."
 	defs["RunRequest"].Description = "Select by invocation_id or by stage and run."
 	defs["CreateTicketRequest"].Description = "Defaults to an open draft. Starting work also requires tickets.run."
 	defs["NoteRequest"].Description = "Supply text or body, never both. Set parent to the note ID for a reply."

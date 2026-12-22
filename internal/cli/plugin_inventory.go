@@ -172,6 +172,9 @@ func pluginConsumers(cfg *config.Config, name string) []string {
 				}
 			}
 		}
+		for alias, target := range p.CollectionReads {
+			add(target, "plugins."+owner+".collection_reads."+alias)
+		}
 		if owner == name {
 			for endpoint := range p.Webhooks {
 				refs = append(refs, "plugins."+owner+".webhooks."+endpoint)

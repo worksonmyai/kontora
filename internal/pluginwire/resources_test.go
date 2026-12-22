@@ -11,7 +11,7 @@ import (
 
 func TestResourceDefinitions(t *testing.T) {
 	defs := ResourceDefinitions()
-	require.Len(t, defs, 34)
+	require.Len(t, defs, 38)
 	seen := make(map[string]bool)
 	for _, d := range defs {
 		require.False(t, seen[d.Name], d.Name)
@@ -19,8 +19,14 @@ func TestResourceDefinitions(t *testing.T) {
 		got, found := LookupResource(d.Name)
 		require.True(t, found, d.Name)
 		require.Equal(t, d, got)
-		require.True(t, ValidPermission(d.Grant), d.Name)
 		allowed := map[string]bool{d.Grant: true}
+		if d.Records() {
+			require.False(t, ValidPermission(d.Grant), "%s needs an exact collection", d.Name)
+			require.False(t, d.Granted(allowed), d.Name)
+			allowed = map[string]bool{d.Grant + ":issues": true}
+		} else {
+			require.True(t, ValidPermission(d.Grant), d.Name)
+		}
 		if d.Name == "tickets.patch_fields" {
 			require.False(t, d.Granted(allowed))
 			allowed["tickets.fields.write:triage/priority"] = true
@@ -63,6 +69,8 @@ func TestResourcePermissions(t *testing.T) {
 		{"workflows.release", true, "workflows.release"},
 		{"automations.read", false, "automations.get automations.list automations.history"},
 		{"automations.run", true, "automations.run automations.stop"},
+		{"records.read", false, "records.get records.query"},
+		{"records.write", true, "records.put records.delete"},
 		{"config.read", false, "projects.list pipelines.list agents.list"},
 		{"", false, "tickets.move tickets.write runs.delete provider.http provider.exec unknown"},
 	} {

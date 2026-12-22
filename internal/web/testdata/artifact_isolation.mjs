@@ -17,7 +17,14 @@ function probe(other) {
     if (window.open('/popup')) leaks.push('popup');
     attempt('parent DOM', () => parent.document.title);
     attempt('parent storage', () => parent.localStorage.getItem('board'));
-    attempt('cookies', () => document.cookie);
+    // A sandbox can deny cookie access by returning an empty string or throwing.
+    try {
+      if (document.cookie !== '') leaks.push('cookies');
+      document.cookie = 'board=changed; path=/';
+      if (document.cookie !== '') leaks.push('cookie write');
+    } catch (error) {
+      if (error.name !== 'SecurityError') throw error;
+    }
     attempt('local storage', () => localStorage.setItem('board', 'changed'));
     attempt('session storage', () => sessionStorage.setItem('board', 'changed'));
     attempt('IndexedDB', () => indexedDB.open('board'));
@@ -79,6 +86,7 @@ export function registerArtifactIsolation(test, browserProvider, baseURL) {
         return frame;
       }
       const frame = await loadChild();
+      assert.equal(await page.evaluate(() => document.cookie), 'board=private');
       await frame.getByRole('button', { name: 'Run' }).click();
       await frame.getByText('Done').waitFor();
       await page.waitForTimeout(250); // Allow asynchronous worker, message and popup events to arrive.

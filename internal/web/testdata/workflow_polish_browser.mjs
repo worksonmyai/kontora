@@ -95,7 +95,14 @@ export function registerWorkflowPolishTests(test, withPage) {
           const pre = await expectRevision(page, invocation);
           // In source-only mode scroll is reader state. Neither frame may be rebuilt.
           const original = await pre.elementHandle();
-          await original.evaluate(el => { el.ownerDocument.scrollingElement.scrollTop = 120; });
+          const frame = viewer(page).contentFrame().locator('iframe');
+          await expect(frame).toHaveAttribute('sandbox', '');
+          // Measure the same element relative to its frame without running a script in srcdoc.
+          const offset = async () => (await original.boundingBox()).y - (await frame.boundingBox()).y;
+          const start = await offset();
+          await frame.hover();
+          await page.mouse.wheel(0, 120);
+          await expect.poll(offset).toBe(start - 120);
           const expand = button(page, 'Expand');
           await expand.press('Enter');
           const exit = button(page, 'Exit focus');
@@ -105,7 +112,7 @@ export function registerWorkflowPolishTests(test, withPage) {
           await exit.press(node === 'walkthrough' ? 'Escape' : 'Enter');
           await expect(expand).toBeFocused();
           await expectRevision(page, invocation);
-          assert.equal(await original.evaluate(el => el.ownerDocument.scrollingElement.scrollTop), 120);
+          await expect.poll(offset).toBe(start - 120);
           await button(page, 'Back to Workflow').click();
           await expect(viewer(page)).toHaveCount(0);
           if (!trace) await expect(panel.getByRole('heading', { name: node, exact: true })).toBeVisible();

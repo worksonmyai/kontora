@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
+
+	"github.com/worksonmyai/kontora/internal/artifact"
 )
 
 const artifactWorkflowConfig = `
@@ -36,6 +38,8 @@ func TestWorkflowArtifactResolution(t *testing.T) {
 	require.Equal(t, "Feature Tour", n.Title)
 	require.Equal(t, "auto", n.Runtime)
 	require.Equal(t, "native", n.Style)
+	require.Contains(t, n.ArtifactPrompt(), artifact.StyleDirection("native"))
+	require.Contains(t, n.ArtifactPrompt(), "design your own")
 	require.Equal(t, "pi", n.Agent)
 	require.NoError(t, def.Graph.ValidateStart(n.ID))
 
@@ -53,7 +57,16 @@ func TestWorkflowArtifactResolution(t *testing.T) {
 		require.Equal(t, ResolvedNode{ID: n.ID, Kind: "artifact", Agent: agent, Template: "feature-review"}, resolved)
 	}
 	prompt := n.ArtifactPrompt()
-	for _, part := range []string{brief, "Tour", "feature-review", "blueprint", "react", "plan-studio", "newsprint", "KONTORA_ARTIFACT_DIR", "do not write to the checkout", "kontora artifact list", "kontora artifact init", "kontora artifact build", "kontora artifact check", "--title", "--runtime", "--style", "outputs.documents", "kontora-page-v1", "page.html", "sha256"} {
+	require.NotContains(t, prompt, artifact.StyleDirection("native"))
+	require.NotContains(t, prompt, "design your own")
+	for _, part := range []string{
+		brief, "Tour", "feature-review", "blueprint", "react", "plan-studio", "newsprint",
+		artifact.StyleDirection("blueprint"), artifact.Recipes["feature-review"].Use,
+		"compare three ideas", "Compare the opening", "desktop and phone", "kontora artifact list library",
+		"KONTORA_ARTIFACT_DIR", "do not write to the checkout", "kontora artifact init",
+		"kontora artifact build", "kontora artifact check", "--title", "--runtime", "--style",
+		"outputs.documents", "kontora-page-v1", "page.html", "sha256",
+	} {
 		require.Contains(t, prompt, part)
 	}
 	data, err := yaml.Marshal(cfg)

@@ -195,7 +195,10 @@ func TestWorkflowArtifactExecution(t *testing.T) {
 						assert.Equal(t, "agent2", p.Env[config.AgentEnvVar])
 						assert.Equal(t, 5*time.Minute, p.Timeout)
 						assert.Contains(t, args, "Follow {{ .Unexpanded }} through restart.")
+						assert.Contains(t, args, artifact.StyleDirection("blueprint"))
 					} else {
+						assert.Contains(t, args, artifact.StyleDirection("native"))
+						assert.Contains(t, args, artifact.Recipes["feature-review"].Use)
 						assert.Equal(t, "agent1", p.Env[config.AgentEnvVar])
 					}
 					report = artifactReport(title, page)

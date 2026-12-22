@@ -1,113 +1,518 @@
 <!doctype html>
 <html lang="en">
+<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Durable dispatch · Presentation deck</title>
+<title>Gull Point · Blending two exposures</title>
 <style>
-:root{color-scheme:light dark}
-*{box-sizing:border-box;min-width:0}
-body{--bg:var(--paper,light-dark(#f5f0e5,#16151b));--fg:var(--ink,light-dark(#24212c,#f4f0e9));--hi:var(--accent,light-dark(#9e3821,#ffad78));--line:var(--rule,light-dark(#cbc0b6,#494451));--card:var(--panel,light-dark(#fffcf6,#232028));--dim:var(--muted,light-dark(#675e68,#c9bfcb));margin:0;color:var(--fg);background:var(--bg);font:16px/1.5 system-ui;overflow-wrap:anywhere}
-main{max-width:1260px;padding:20px clamp(14px,4vw,48px) 36px;margin:auto}
-header,nav,.group{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-header,small,code{font:600 13px/1.5 ui-monospace,monospace}
-header{color:var(--hi);letter-spacing:.08em}
-button{border:1px solid var(--line);border-radius:8px;background:var(--card);color:inherit;min-height:44px;font:600 14px system-ui;cursor:pointer;padding:9px 14px}
-button:disabled{opacity:.5;cursor:default}#next,button[aria-expanded=true]{background:var(--fg);color:var(--bg)}button:enabled:hover{border-color:var(--hi)}button:focus-visible{outline:3px solid var(--hi);outline-offset:3px}
-article{margin:18px 0;display:grid;grid-template-columns:1.05fr 1fr;gap:3vw;align-items:center;padding:clamp(22px,5vw,68px);min-height:clamp(400px,44vw,566px);background:var(--card);border-block:3px solid var(--fg);position:relative}
-h1,p{margin:0}article h1{font-size:clamp(38px,5.6vw,78px);letter-spacing:-.06em;line-height:1.02;margin:18px 0}article h1:first-of-type:before{display:none}
-article p{color:var(--dim);font-size:clamp(17px,1.7vw,22px);max-width:40ch}small,code{color:var(--hi)}code{display:block;margin-top:22px;font-size:15px}
-svg{width:100%;display:block;max-height:350px;stroke:var(--fg);fill:none;stroke-width:3}
-svg text{font:600 20px ui-monospace,monospace;fill:var(--fg);stroke:none;text-anchor:middle}
-.hot{stroke:var(--hi);fill:color-mix(in srgb,var(--hi) 12%,var(--card))}.node{fill:var(--card)}.wire{stroke:var(--hi);stroke-width:4}
-#progress{position:absolute;height:6px;bottom:0;background:var(--hi)}
-.group{gap:6px}#pages button{width:44px;padding:0;border-radius:50%;font:600 14px monospace}button[aria-current=page]{background:var(--hi);color:var(--card);border-color:var(--hi)}
-aside{border-left:3px solid var(--hi);margin-top:20px;padding:10px 18px;max-width:76ch}aside p{margin-top:6px}
-@media(max-width:760px){article{grid-template-columns:1fr;gap:14px;padding:20px;align-content:start}article h1{margin:10px 0}code{margin-top:12px;font-size:13px}svg{max-height:220px}#pages{order:3;justify-content:center;flex-basis:100%}header{font-size:11px;letter-spacing:0}nav button{padding-inline:10px}}
-@media(prefers-reduced-motion:no-preference){#progress{transition:width .24s ease-out}svg g:not([display=none]){animation:appear .32s ease-out}@keyframes appear{from{opacity:.25;transform:translateX(16px)}}}
+:root { color-scheme:light dark }
+:root[data-theme=light] { color-scheme:light }
+:root[data-theme=dark] { color-scheme:dark }
+* { box-sizing:border-box; min-width:0 }
+body {
+  --stock:var(--paper,light-dark(#f7f2e9,#151923));
+  --print:var(--ink,light-dark(#192039,#fff5de));
+  --subtle:var(--muted,light-dark(#595968,#b9c3cf));
+  --mark:var(--accent,light-dark(#99401d,#ffc580));
+  --edge:var(--rule,light-dark(#cfc6ba,#41495a));
+  --night:#0b1528;
+  margin:0; color:var(--print); background:var(--stock); overflow-wrap:anywhere;
+  font:1rem/1.5 var(--body,system-ui,sans-serif);
+}
+[hidden] { display:none !important }
+p { margin:0 }
+svg { display:block }
+main { width:min(94%,84rem,max(61rem,160svh)); margin:auto; padding-bottom:1.5rem }
+.mast, .transport, .actions, .identity, button { display:flex; align-items:center }
+.mast, .transport { justify-content:space-between; gap:1rem }
+.mast { padding:.65rem 0 }
+.identity { gap:.8rem }
+.identity svg { width:2.1rem; flex:none; color:var(--mark) }
+.identity b { font:600 1.4rem/1.05 var(--display,Georgia,serif); letter-spacing:-.04em }
+.identity span { padding-left:.9rem; border-left:1px solid var(--edge); color:var(--subtle); font-size:.9rem }
+main button {
+  color:inherit; background:none; border:1px solid transparent; border-radius:var(--radius,.25rem);
+  font:600 .94rem/1.25 var(--control,system-ui,sans-serif); overflow-wrap:anywhere;
+  min-height:44px; padding:.65rem 1rem; gap:.55rem; justify-content:center; cursor:pointer;
+}
+main button:enabled:hover { color:var(--mark); border-color:currentColor }
+main button:disabled { opacity:.48; cursor:default }
+main button:focus-visible { outline:3px solid var(--mark); outline-offset:3px }
+.icon { flex:none; width:1.18em; height:1.18em; stroke:currentColor; stroke-width:1.7; fill:none; stroke-linejoin:round; stroke-linecap:round }
+#theme { font-size:.875rem; padding:.6rem; color:var(--subtle) }
+#theme:hover { color:var(--mark) }
+
+/* The wide shot leaves its western third in shadow for the slide text. */
+.stage { display:grid; container-type:inline-size; background:var(--night); color:#fff6e3; align-items:center }
+.still, .voice { grid-area:1/1; position:relative }
+.still { width:100%; aspect-ratio:15/7 }
+#art, .still::after { position:absolute; inset:0; width:100%; height:100% }
+#art { stroke-linecap:round; stroke-linejoin:round }
+#art path, #art rect { shape-rendering:auto }
+.still::after {
+  content:""; pointer-events:none;
+  background:linear-gradient(90deg,#091326f5,#0a1429e6 18%,#091326ce 32%,#091326b0 38%,transparent 46%);
+}
+.stage[data-shot="pair"] .still::after { display:none }
+#overlay { display:none; transform:translate(27px,-21px) }
+.stage[data-shot="reference"] #overlay { display:inline }
+#overlay.aligned { transform:translate(0,0) }
+@media (prefers-reduced-motion:no-preference) {
+  #overlay { transition:transform .45s cubic-bezier(.25,.7,.25,1) }
+}
+#speeds {
+  position:absolute; bottom:5%; left:40%; right:0; display:grid; grid-template-columns:1fr 1fr;
+  text-align:center; font:500 clamp(.875rem,1.6cqi,1.2rem)/1.3 var(--mono,ui-monospace,monospace);
+}
+.voice { width:32%; padding-block:2rem; margin-left:5% }
+#headline {
+  margin:0; color:#fff6e3; text-transform:none; text-shadow:none;
+  font:var(--weight,400) clamp(2.4rem,5.85cqi,4.8rem)/1.01 var(--display,Georgia,serif);
+  letter-spacing:var(--tracking,-.045em); text-wrap:balance;
+}
+#copy { margin:1.15em 0 1.45em; max-width:34ch; font-size:clamp(1rem,1.62cqi,1.28rem); line-height:1.5; text-wrap:pretty }
+#compare { border:1px solid #fff3d39c; color:#fff6e3; background:#0b15287a; box-shadow:none }
+#compare:hover { color:var(--night); background:#fff6e3 }
+#compare:focus-visible { outline-color:#ffcd79 }
+
+.transport { margin-top:1.15rem }
+.strip { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:clamp(.4rem,.85vw,.8rem); width:min(55%,42rem) }
+.strip button {
+  display:block; padding:0 0 .45rem; color:var(--subtle); border:0; border-radius:0;
+  border-bottom:3px solid transparent; box-shadow:none; text-align:left; font-size:.85rem;
+}
+.strip button[aria-current=page] { color:var(--mark); border-color:currentColor }
+.strip button svg { width:100%; height:auto; aspect-ratio:2.25; background:var(--night); margin-bottom:.48rem }
+.strip span { font:500 .8rem/1 var(--mono,ui-monospace,monospace); margin-right:.4em }
+.actions { gap:.55rem; flex-wrap:wrap; justify-content:flex-end }
+#previous, #notes[aria-expanded=true] { border-color:var(--edge) }
+#notes[aria-expanded=true] { color:var(--mark); background:var(--panel,var(--stock)) }
+#previous:enabled:hover, #notes:hover { border-color:var(--mark) }
+#next { background:var(--print); color:var(--stock); border-color:transparent }
+#next:enabled:hover { background:var(--mark) }
+#speaker { margin-top:1rem; border-top:1px solid var(--edge); padding-top:1rem; display:flex; align-items:baseline; gap:.6rem 2rem; flex-wrap:wrap }
+#speaker b { color:var(--mark) }
+#detail { max-width:72ch; flex:1 1 32rem }
+@media (max-width:60rem) {
+  .strip span { display:none }
+  .actions button { padding-inline:.65rem }
+  .voice { margin-left:4%; width:34%; padding-block:1rem }
+  #headline { font-size:5.4cqi }
+  #copy { margin-block:.85rem 1rem }
+}
+@media (max-width:44rem) {
+  main { width:min(100%,36rem) }
+  .mast, .transport, #speaker { margin-inline:4.5% }
+  .mast { gap:.5rem; padding:.45rem 0 }
+  .identity { display:grid; grid-template-columns:auto 1fr; gap:.2rem .55rem }
+  .identity svg { grid-row:1/3; width:1.85rem }
+  .identity b { font-size:1.2rem }
+  .identity span { padding:0; border:none; font-size:.8rem; line-height:1.15 }
+  #theme { padding-inline:.3rem; gap:.35rem }
+  .stage { display:block }
+  .still { aspect-ratio:9/7 }
+  .still::after { background:linear-gradient(transparent 85%,var(--night)) }
+  #speeds { left:0; bottom:4% }
+  .voice { width:auto; margin:0; padding:1rem 5% 1.25rem }
+  #headline { font-size:clamp(1.95rem,8vw,2.4rem) }
+  #copy { max-width:unset; min-height:4.5em; margin:.65rem 0 1rem }
+  .transport { flex-direction:column; gap:.8rem; margin-top:.85rem }
+  .strip { width:100% }
+  .strip button { font-size:.79rem; text-align:center; padding-bottom:.25rem }
+  .strip button svg { aspect-ratio:1.6; margin-bottom:.35rem }
+  .actions { width:100%; gap:.35rem; justify-content:space-between }
+  .actions button { font-size:.875rem; gap:.35rem; padding-inline:.6rem }
+  #notes { margin-right:auto; padding-left:.3rem }
+}
+@media (max-width:24rem) {
+  #notes .icon, #theme .icon { display:none }
+  .actions button { padding-inline:.4rem }
+}
 </style>
+</head>
+<body>
 <main>
-<header>DURABLE DISPATCH · FIXTURE<button id="theme">Theme</button></header>
-<article aria-live="polite">
-<div><small id="number"></small><h1 id="headline"></h1><p id="copy"></p><code id="caption"></code></div>
-<svg viewBox="0 0 400 300" role="img" aria-labelledby="drawing">
-<title id="drawing"></title>
-<g>
-<path class="wire" d="M94 150H156V70H240M156 150V230H240"/>
-<circle class="node" cx="61" cy="150" r="53"/><text x="61" y="157">J-417</text>
-<rect class="node" x="240" y="25" width="145" height="90" rx="8"/><text x="312" y="78">Q-81</text>
-<rect class="hot" x="240" y="185" width="145" height="90" rx="8"/><text x="312" y="238">Q-82</text>
-</g>
-<g display="none">
-<rect class="hot" x="110" y="68" width="180" height="160" rx="8"/>
-<path d="M10 150H390M110 130V170M290 130V170"/>
-<path class="wire" d="M208 85L190 138H210L192 195"/>
-<text x="110" y="46">Write</text><text x="290" y="46">Save</text>
-<text x="110" y="260">40 ms</text><text x="290" y="260">80 ms</text><text x="200" y="218">restart</text>
-</g>
-<g display="none">
-<path class="wire" d="M70 97V150H200V200M330 97V150H200"/>
-<rect class="node" x="6" y="22" width="128" height="75" rx="8"/><text x="70" y="67">J-417</text>
-<rect class="node" x="266" y="22" width="128" height="75" rx="8"/><text x="330" y="67">J-417</text>
-<rect class="hot" x="122" y="200" width="156" height="80" rx="8"/><text x="200" y="248">Q-81</text>
-</g>
-<g display="none">
-<circle class="hot" cx="200" cy="144" r="130"/>
-<path d="M132 45H268V229L251 216L234 229L217 216L200 229L183 216L166 229L149 216L132 229Z" class="node"/>
-<text x="200" y="87">J-417</text><path d="M150 103H250"/><text x="200" y="136">Q-81</text>
-<path class="wire" d="M169 166L192 187L231 151"/>
-</g>
-</svg>
-<div id="progress"></div>
+<div class="mast">
+  <div class="identity">
+    <svg aria-hidden="true" viewBox="0 0 36 36" stroke="currentColor" stroke-width="2" fill="none">
+      <circle cx="18" cy="18" r="16"/><path d="M14 11H32.4M22 11L31.2 27M26 18L16.8 34M22 25H3.6M14 25L4.8 9M10 18L19.2 2"/>
+    </svg>
+    <b>Gull Point</b><span>Exposure blending · fixture</span>
+  </div>
+  <button id="theme">
+    <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor"/></svg>
+    <span id="themeName">Theme</span>
+  </button>
+</div>
+<article class="stage" id="stage" aria-labelledby="headline">
+  <div class="still">
+    <svg id="art" viewBox="0 0 1200 560" preserveAspectRatio="xMaxYMid slice" role="img" aria-labelledby="drawing">
+      <title id="drawing">Two faint gulls cross the setting sun beside a lighthouse.</title>
+      <defs>
+        <linearGradient id="dusk" x2="0" y2="1">
+          <stop stop-color="#262549"/><stop offset=".35" stop-color="#884269"/>
+          <stop offset=".66" stop-color="#ed6256"/><stop offset="1" stop-color="#ffbd68"/>
+        </linearGradient>
+        <radialGradient id="haze" cx="79%" cy="67%" r="48%" gradientTransform="translate(0 -.81) scale(1 2.2)">
+          <stop stop-color="#ffe497"/><stop offset=".4" stop-color="#ffa34f" stop-opacity=".87"/>
+          <stop offset="1" stop-color="#ff694d" stop-opacity="0"/>
+        </radialGradient>
+        <linearGradient id="sun" x2="0" y2="1">
+          <stop stop-color="#fffddb"/><stop offset=".65" stop-color="#ffe294"/><stop offset="1" stop-color="#ffac58"/>
+        </linearGradient>
+        <linearGradient id="water" x2="0" y2="1">
+          <stop stop-color="#d97666"/><stop offset=".2" stop-color="#8f5a70"/>
+          <stop offset=".54" stop-color="#33506b"/><stop offset="1" stop-color="#0a273f"/>
+        </linearGradient>
+        <linearGradient id="rock" x2=".5" y2="1">
+          <stop stop-color="#713b50"/><stop offset=".45" stop-color="#33304a"/><stop offset="1" stop-color="#101930"/>
+        </linearGradient>
+        <linearGradient id="plaster">
+          <stop stop-color="#424064"/><stop offset=".5" stop-color="#b57871"/>
+          <stop offset=".51" stop-color="#f9af70"/><stop offset="1" stop-color="#fff6c1"/>
+        </linearGradient>
+        <radialGradient id="lamp">
+          <stop stop-color="#fff"/><stop offset=".32" stop-color="#fff8bc"/>
+          <stop offset=".65" stop-color="#ffcb58"/><stop offset="1" stop-color="#e45935"/>
+        </radialGradient>
+        <pattern id="strata" patternUnits="userSpaceOnUse" width="13" height="18" patternTransform="rotate(24)">
+          <path stroke="#110e25" stroke-width="1.6" d="M1 0V18M4 2V12M9 10V18M9 0V4"/>
+        </pattern>
+
+        <!-- The horizon and sun stay fixed in every wide shot. -->
+        <g id="coast">
+          <path fill="url(#dusk)" d="M0 0H1200V347H0Z"/>
+          <path fill="url(#haze)" d="M0 0H1200V347H0Z"/>
+          <circle cx="946" cy="218" r="147" fill="url(#sun)"/>
+          <path fill="#3e2855" opacity=".8" d="M0 0H768L711 9 696 17 624 23 587 35 524 37 505 50 402 54 516 59 609 57 627 63 758 69 627 73 562 80 436 72 351 91 0 103ZM1200 0H1063L1014 12 936 20 1094 23 1145 31 1076 40 1048 52 1200 45Z"/>
+          <path fill="#b94a60" d="M1200 65L1133 72 1115 83 1059 86 1043 94 980 101 1090 101 1110 96 1200 98ZM0 103L481 88 537 96 598 96 626 104 504 107 411 122 571 124 613 134 540 138 392 155 0 130Z"/>
+          <path fill="#ff9060" d="M1200 99L1133 97 1085 102 1018 101 1053 106 1200 111ZM468 144L578 129 633 137 546 138ZM729 79L782 68 873 68 806 73ZM1071 144L1200 129V139Z"/>
+          <path fill="#ed6650" d="M702 149L789 141 822 147 854 150 760 153ZM1200 198L1140 199 1118 208 1063 212 1200 217ZM568 245L731 239 781 251 802 250 882 259 777 260 739 255 602 258Z"/>
+          <path fill="#ffb064" d="M703 156L850 151 798 156ZM742 274L833 271 861 277 922 282 757 280ZM971 299L1078 294 1103 287 1200 277V305Z"/>
+          <path stroke="#ffdf8d" stroke-width="2" d="M790 266H842M1067 219H1158M758 165H783M854 289H925M1130 119H1200"/>
+          <path fill="#be5660" d="M0 234L410 255 460 284 547 269 623 297 747 282 843 318 886 325 930 330 978 331 1033 318 1060 310 1098 305 1148 274 1166 277 1200 249V345H0Z"/>
+          <path fill="#834362" d="M0 250L352 190 420 252 539 262 648 308 752 298 782 313 847 325 874 339 968 342 1051 331 1098 312 1127 310 1169 292 1200 287V345H0Z"/>
+          <path fill="url(#water)" d="M0 342H1200V560H0Z"/>
+          <path fill="#514067" d="M1200 297L1170 309 1142 310 1136 322 1073 333 1063 340 1034 344 1200 346ZM0 169L184 216 234 242 279 230 345 265 382 267 460 309 634 341 0 345Z"/>
+          <path fill="#292d52" d="M1200 317L1167 322 1158 342 1120 346 1110 354 1085 358 1200 359ZM0 255L280 284 356 313 420 322 511 352H0Z"/>
+          <path fill="#ffb973" d="M699 341H1072L969 345 1023 348 966 351 1000 355 855 356 910 352 794 350 902 345ZM886 361L1010 358 946 364 1040 368 975 372 819 369 913 367ZM913 375L1009 376 972 380 1072 382 885 385 954 382 841 379ZM868 394L1006 390 971 397 1049 400 856 400 936 397ZM902 408L1027 406 968 412 929 412 946 415 853 418ZM926 429L1018 425 981 430 1048 432 960 435ZM929 449L1008 446 982 452Z"/>
+          <path fill="#ffefac" d="M919 344H978L939 347 962 350 909 350 930 347ZM890 355H985L923 358ZM924 361H978L951 364 973 366 892 366ZM911 370H962L939 373ZM935 378L994 379 916 381ZM908 388L989 386 963 390ZM926 395H974L944 398ZM906 408L984 407 952 411ZM943 421H987L959 424Z"/>
+          <path fill="#252f50" d="M1027 382L1046 377 1060 380 1064 372 1070 373 1078 363 1088 364 1098 381 1123 384 1054 385ZM1109 390L1136 383 1152 389ZM1200 399L1140 401 1111 409 1081 412 1177 411 1133 417 1200 420ZM991 470L1070 459 1100 460 1149 450 1200 451V468L1069 472 1123 464ZM269 395L456 370 522 403 408 398Z"/>
+          <path fill="#d78978" d="M1043 363L1136 362 1103 365ZM1087 402L1151 398 1108 403ZM1031 417L1102 414 1073 418ZM1020 449L1096 443 1043 450ZM1162 435L1200 427V434ZM946 469L1003 465 981 470Z"/>
+          <path fill="#52818c" d="M902 444L955 441 984 443 1058 434 1028 441 948 447ZM1002 496L1106 475 1100 481 1150 483 1077 486 1091 489ZM1023 524L1103 505 1134 507 1168 501 1120 514ZM1161 543L1200 531V538Z"/>
+          <path fill="#101f37" d="M1110 481L1117 472 1136 468 1155 465 1174 449 1186 451 1200 440V477ZM992 558L1085 530 1112 531 1135 523 1177 519 1200 505V560H986Z"/>
+          <path fill="none" stroke="#b0c1b6" stroke-width="2" d="M1096 489L1151 482 1143 485 1160 482M1133 496L1200 487M1063 541L1111 535M1177 523L1200 518M1035 462L1060 458"/>
+        </g>
+
+        <!-- The lantern is the fixed registration point for the close-up. -->
+        <g id="tower">
+          <path fill="url(#plaster)" d="M661 161H720L737 311H644Z"/>
+          <path fill="#f45436" d="M657 202H725L730 250H651Z"/>
+          <path fill="#862b42" d="M657 202H691V250H651Z"/>
+          <path fill="#ffbd60" d="M721 202H725L730 250H725Z"/>
+          <path fill="#28213e" opacity=".5" d="M661 161H719L722 177 689 172 674 201 667 303H644Z"/>
+          <path fill="#ffdfa1" d="M677 184H685V197H677ZM677 218H685V232H677ZM673 260H683V275H673Z"/>
+          <path fill="#1c1b36" d="M676 183H683V196H676ZM676 217H683V231H676ZM672 259H681V274H672ZM688 308V287Q696 275 704 287V308Z"/>
+          <path fill="#f6a15c" d="M690 306V288Q696 280 702 288V306ZM696 180H708V182H696ZM699 264H718V266H699ZM707 270H727V272H707Z"/>
+          <path fill="#171a34" d="M694 305V288H702V305ZM640 146H739V153L722 161 719 168H660L657 161 640 153Z"/>
+          <path fill="#9c3e42" d="M687 155H730L719 161 713 164H687Z"/>
+          <path fill="#241b39" d="M659 144V101H721V148ZM649 103L685 77H695L731 103V107H649Z"/>
+          <path fill="#94404a" d="M660 101L687 79 670 101ZM683 101L690 79 700 101Z"/>
+          <path fill="#ff8541" d="M693 79L722 101H705Z"/>
+          <path fill="#ffce73" d="M692 79L730 102H722Z"/>
+          <path d="M690 54V79M684 70H696M638 128H742M638 138H741M639 128V149M653 128V149M667 128V149M682 128V149M698 128V149M713 128V149M727 128V149M741 128V149" fill="none" stroke="#231c37" stroke-width="2.5"/>
+          <circle cx="690" cy="76" r="5" fill="#231c37"/>
+          <path fill="url(#lamp)" d="M665 109H715V141H665Z"/>
+          <path stroke="#502337" stroke-width="2.5" d="M673 108V142M707 108V142M662 136H682M698 136H720"/>
+          <path stroke="#fff0ad" stroke-width="1.5" d="M699 94L709 100M699 105H730M715 146H738M726 126V143M736 130V145"/>
+          <circle cx="690" cy="124" r="6" fill="#fffbe2"/>
+          <path fill="#fff7c2" opacity=".68" d="M687 123L588 124 687 125 690 150 692 125 807 124 692 123 690 92Z"/>
+        </g>
+        <g id="cottage">
+          <path fill="#35253d" d="M525 322V280L553 255H609V241H617V256L636 269V314Z"/>
+          <path fill="#c35644" d="M509 286L548 254H624L642 282H564Z"/>
+          <path fill="#ff9550" d="M546 253H627L651 284H643L623 257H546Z"/>
+          <path fill="#663044" d="M521 282L555 256 579 283ZM547 284L572 260 598 284Z"/>
+          <path fill="#ffcc7c" d="M570 310V280H604L622 258 644 282V310Z"/>
+          <path fill="#b04c47" d="M619 260L639 283 626 280 611 280Z"/>
+          <path fill="#592b42" d="M609 286H616V298H609ZM627 286H635V298H627ZM586 286H597V304H586Z"/>
+          <path fill="#ffbf66" d="M536 289H544V299H536ZM553 287H561V297H553Z"/>
+        </g>
+        <path id="pine" d="M0 0L-3 -19 -20 -15 -10 -28 -25 -23 -16 -37 -27 -32 -12 -51 -22 -46 -15 -60 -19 -56 -6 -76 -11 -74 0 -101 6 -79 12 -74 8 -73 17 -54 8 -60 22 -41 11 -45 15 -38 25 -31 14 -33 28 -18 13 -22 18 -15 4 -19 4 0Z"/>
+        <g id="grove" fill="#161c33">
+          <use href="#pine" transform="translate(501 326) scale(.93 1.27)"/>
+          <use href="#pine" transform="translate(472 336) scale(.88 1.06)"/>
+          <use href="#pine" transform="translate(523 323) scale(.64 .8)"/>
+          <use href="#pine" transform="translate(548 318) scale(.42 .53)"/>
+          <use href="#pine" transform="translate(405 351) scale(1.6 1.84)"/>
+          <use href="#pine" transform="translate(444 341) scale(.9 1.38)"/>
+        </g>
+        <path id="bluff" d="M0 372L150 337 361 356 425 318 493 307 546 301 589 298 622 303 678 302 708 305 735 302 765 311 785 311 808 326 816 355 836 359 860 391 882 396 878 422 901 433 904 447 931 451 947 476 963 482 963 493 991 504 1021 516 1037 543 1067 560H0Z"/>
+        <g id="stairs">
+          <path fill="#e89862" d="M694 302L707 303 803 350 789 361 703 409 807 457 863 517 835 530 782 470 665 413 669 405 772 353Z"/>
+          <path fill="none" stroke="#ffd78b" stroke-width="4" d="M704 304L796 351 686 411 793 462 840 514"/>
+          <path fill="none" stroke="#3b253d" stroke-width="3" d="M709 311H724M720 318H740M735 325H754M745 332H767M756 339H780M766 346H793M768 354H799M756 361H785M743 368H775M728 376H762M714 384H747M700 392H732M684 400H716M670 408H704M670 416H716M687 425H735M708 435H756M728 445H779M749 455H801M774 466H817M791 478H827M802 490H840M814 503H850"/>
+          <path fill="none" stroke="#ffd58b" stroke-width="2" d="M709 320V306M729 331V316M752 345V329M774 356V340M709 306L774 340M707 412V390M737 427V403M770 441V417M803 458V432M826 484V456M707 390L803 432 826 456"/>
+        </g>
+        <g id="headland">
+          <use href="#tower"/><use href="#cottage"/><use href="#grove"/>
+          <use href="#bluff" fill="url(#rock)"/>
+          <path fill="#c05340" d="M505 322L550 300 586 299 626 304 675 302 706 305 734 303 772 313 783 312 804 326 763 325 721 317 675 319 632 313 645 318 592 310ZM807 326L815 355 835 360 855 388 836 382 828 373 806 378 815 366 792 366 802 344 771 335ZM873 402L858 426 878 423 900 436 882 433 864 437 854 444 834 435 854 427ZM902 448L927 452 947 477 962 483 929 483Z"/>
+          <path fill="#ffb15e" d="M589 300L673 302 618 306ZM722 307L735 303 761 311 747 310ZM762 314L783 312 806 326 814 354 799 329 779 319ZM818 358L835 360 827 364ZM874 420L901 433 890 432ZM951 481L961 483 962 494 982 503 960 502Z"/>
+          <path fill="#24213b" d="M515 341L604 321 669 328 656 349 605 374 664 351 724 345 700 360 719 358 669 382 647 400 582 432 494 413ZM808 384L801 407 784 391 748 404 762 393ZM868 443L885 438 911 456 867 469 845 466ZM962 497L970 501 943 508 936 534 923 528 904 544 869 556 908 512Z"/>
+          <path fill="url(#strata)" opacity=".53" d="M744 330L775 331 792 347 813 354 806 369 831 374 845 402 813 411 791 393 752 386ZM822 410L878 401 867 429 881 443 853 472 825 445ZM486 454L537 400 665 358 628 417 581 425 615 443Z"/>
+          <path fill="#ac4c46" d="M620 384L677 363 646 386ZM816 394L838 389 845 397 823 400 789 418ZM813 422L849 401 843 412ZM935 468L911 463 897 475ZM983 507L1018 517 1029 539 1000 524 964 527Z"/>
+          <path fill="none" stroke="#f28d5b" stroke-width="2" d="M775 332L796 339M716 317L737 315M800 371L822 368M843 401L873 397M872 415L849 424M860 456L875 447 887 447M896 460L921 453M926 480L940 477M950 517L990 510M688 342L652 346"/>
+          <use href="#stairs"/>
+          <path fill="#10192f" d="M0 362L148 323 353 394 386 375 435 369 478 385 531 369 567 389 586 399 552 433 617 411 650 444 697 456 740 502 806 489 824 518 850 512 885 539 915 546 933 560H0Z"/>
+          <g fill="#10192f">
+            <use href="#pine" transform="translate(466 473) scale(1.15 1.7)"/>
+            <use href="#pine" transform="translate(519 533) scale(1.8 1.94)"/>
+            <use href="#pine" transform="translate(571 484) scale(1.08 1.4)"/>
+            <use href="#pine" transform="translate(605 471) scale(.77 .95)"/>
+            <use href="#pine" transform="translate(627 487) scale(.54 .66)"/>
+          </g>
+          <path fill="#202844" d="M480 560L582 506 622 493 651 471 705 479 657 488 620 524 677 513 740 490 698 519 672 560ZM790 541L866 531 883 548Z"/>
+        </g>
+
+        <!-- Each exposure has one bird. Reuse its outline so the displacement is easy to see. -->
+        <g id="gull">
+          <path fill="#26223a" d="M-23 4Q-35 15-46 17L-81 19-62 24-76 25-64 28-68 31Q-43 34-32 31L3 10Z"/>
+          <path fill="#181b33" d="M-39 6L-68 2-59 8-66 10-56 13-65 17-44 17Q-24 19-1 14L21 6Q26 4 32 4L44 0 51 3Q51-4 40-6C33-15 24-13 15-10L4-8C-5-8-17-35-32-53-40-62-73-67-98-60L-78-58-97-55-76-54-92-51-70-50-85-47-62-45-72-42-43-36-25-3Z"/>
+          <path fill="#493552" d="M-87-59L-54-60-33-52-45-51-25-43-9-17-32-38-44-44Z"/>
+          <path fill="#e4945e" d="M-36 13L-8 12 16 6-1 14-24 16ZM36-4L47-2 39-2Z"/>
+          <circle cx="32" cy="-7" r="1.3" fill="#fff2bd"/>
+        </g>
+        <use id="early" href="#gull" transform="translate(935 250) rotate(-8)"/>
+        <use id="late" href="#gull" transform="translate(1005 168) rotate(-8)"/>
+        <g id="double"><use href="#early" opacity=".6"/><use href="#late" opacity=".48"/></g>
+        <g id="firstBlend"><use href="#coast"/><use href="#headland"/><use href="#double"/></g>
+        <g id="finalBlend"><use href="#coast"/><use href="#headland"/><use href="#early"/></g>
+        <g id="shortPhoto">
+          <use href="#coast"/><use href="#headland"/><use href="#bluff" fill="#0e1529"/>
+          <use href="#early"/>
+        </g>
+        <g id="longPhoto">
+          <use href="#coast"/><path fill="#fff9e4" d="M0 0H1200V342H0Z"/>
+          <path fill="#ffe3c3" opacity=".55" d="M0 342H1200V560H0Z"/>
+          <use href="#headland"/><use href="#late"/>
+        </g>
+
+        <clipPath id="crop"><rect width="346" height="392"/></clipPath>
+        <g id="pair">
+          <path d="M0 0H1200V560H0Z" fill="#0b1528"/>
+          <g transform="translate(486 60)" clip-path="url(#crop)"><use href="#shortPhoto" transform="translate(-431 0) scale(.7)"/></g>
+          <g transform="translate(848 60)" clip-path="url(#crop)"><use href="#longPhoto" transform="translate(-431 0) scale(.7)"/></g>
+        </g>
+        <g id="markedPair" fill="none" stroke-width="4">
+          <use href="#pair"/>
+          <circle cx="570" cy="346" r="66" stroke="#ffe2a1"/>
+          <circle cx="1079" cy="213" r="103" stroke="#bb4939" stroke-dasharray="9 7"/>
+        </g>
+        <path id="registration" fill="none" stroke-width="2" d="M648 108V94H663M717 94H732V108M648 141V155H663M717 155H732V141"/>
+        <g id="reference" transform="translate(-435 -22) scale(1.5)">
+          <use href="#coast"/><use href="#headland"/><use href="#early" opacity=".6"/>
+          <use href="#registration" stroke="#fffadc"/>
+        </g>
+        <g id="secondFrame" transform="translate(-435 -22) scale(1.5)">
+          <use href="#headland" opacity=".5"/><use href="#late" opacity=".48"/>
+          <use href="#registration" stroke="#68f7ef"/>
+        </g>
+
+        <filter id="silhouette" color-interpolation-filters="sRGB">
+          <feFlood flood-color="#123247"/><feComposite in2="SourceAlpha" operator="in"/>
+        </filter>
+        <g id="maskPlate">
+          <path fill="#fff2cf" d="M0 0H1200V560H0Z"/>
+          <use href="#headland" filter="url(#silhouette)"/>
+          <use href="#firstBlend" opacity=".13"/>
+          <use href="#double" opacity=".72"/>
+          <g fill="none" stroke="#974328" stroke-width="2.5" stroke-dasharray="7 6">
+            <ellipse cx="904" cy="246" rx="100" ry="66"/>
+            <ellipse cx="974" cy="164" rx="100" ry="66"/>
+          </g>
+        </g>
+        <g id="maskDetail" transform="translate(-1380 -210) scale(3.2)">
+          <use href="#maskPlate"/>
+          <use href="#tower" opacity=".48"/>
+          <path stroke="#f46439" fill="none" stroke-width="1.5" d="M652 240L660 168 657 161 640 153V146M729 240L719 168 722 161 739 153V146H721V107H731V103L695 77"/>
+        </g>
+      </defs>
+      <use id="picture" href="#firstBlend"/>
+      <use id="overlay" href="#secondFrame"/>
+    </svg>
+    <div id="speeds" hidden><span>1/800 s</span><span>1/50 s</span></div>
+  </div>
+  <div class="voice">
+    <div aria-live="polite" aria-atomic="true">
+      <h1 id="headline">One gull, twice.</h1>
+      <p id="copy"></p>
+    </div>
+    <button id="compare">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2V22M8 5H3V19H8M16 5H21V19H16"/></svg>
+      <span id="operation"></span>
+    </button>
+  </div>
 </article>
-<nav aria-label="Slide navigation">
-<div class="group"><button id="previous">← Back</button><button id="next">Next →</button></div>
-<div id="pages" class="group"><button>1</button><button>2</button><button>3</button><button>4</button></div>
-<button id="notes" aria-expanded="false" aria-controls="speaker">Notes</button>
-</nav>
-<aside id="speaker" hidden><small>SPEAKER NOTES</small><p id="detail"></p></aside>
+<div class="console">
+  <nav class="transport" aria-label="Slide navigation">
+    <div class="strip" id="pages">
+      <button id="blend" aria-label="Slide 1 of 5: Blend">
+        <svg aria-hidden="true" viewBox="480 0 720 510" preserveAspectRatio="xMidYMid slice"><use href="#firstBlend"/></svg>
+        <span>01</span>Blend
+      </button>
+      <button id="bracket" aria-label="Slide 2 of 5: Photos">
+        <svg aria-hidden="true" viewBox="480 60 720 392" preserveAspectRatio="xMidYMid slice"><use href="#pair"/></svg>
+        <span>02</span>Photos
+      </button>
+      <button id="align" aria-label="Slide 3 of 5: Align">
+        <svg aria-hidden="true" viewBox="480 15 720 475" preserveAspectRatio="xMidYMid slice">
+          <use href="#reference"/><use href="#secondFrame" x="27" y="-21"/>
+        </svg>
+        <span>03</span>Align
+      </button>
+      <button id="mask" aria-label="Slide 4 of 5: Mask">
+        <svg aria-hidden="true" viewBox="480 0 720 510" preserveAspectRatio="xMidYMid slice"><use href="#maskPlate"/></svg>
+        <span>04</span>Mask
+      </button>
+      <button id="result" aria-label="Slide 5 of 5: Result">
+        <svg aria-hidden="true" viewBox="785 107 280 225" preserveAspectRatio="xMidYMid slice"><use href="#finalBlend"/></svg>
+        <span>05</span>Result
+      </button>
+    </div>
+    <div class="actions">
+      <button id="notes" aria-expanded="false" aria-controls="speaker">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4H21V16L17 20H3ZM7 9H17M7 13H14M16 20V15H21"/></svg>Notes
+      </button>
+      <button id="previous" aria-keyshortcuts="ArrowLeft">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M20 12H4L11 5M4 12L11 19"/></svg>Previous
+      </button>
+      <button id="next" aria-keyshortcuts="ArrowRight">Next<svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12H20L13 5M20 12L13 19"/></svg></button>
+    </div>
+  </nav>
+  <aside id="speaker" aria-live="polite" hidden><b>Speaker notes</b><p id="detail"></p></aside>
+</div>
 </main>
 <script>
 const $ = id => document.getElementById(id);
+const preference = matchMedia('(prefers-color-scheme: dark)');
 function theme(dark) {
-  document.documentElement.style.colorScheme = document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-  $('theme').textContent = dark ? 'Light theme' : 'Dark theme';
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  $('themeName').textContent = dark ? 'Light theme' : 'Dark theme';
 }
-theme(matchMedia('(prefers-color-scheme: dark)').matches);
-$('theme').onclick = () => theme(document.documentElement.dataset.theme !== 'dark');
+theme(preference.matches);
+function followSystem() { theme(preference.matches); }
+preference.addEventListener('change', followSystem);
+$('theme').onclick = () => {
+  preference.removeEventListener('change', followSystem);
+  theme(document.documentElement.dataset.theme !== 'dark');
+};
+
 const slides = [
-  {headline:'One job ran twice.', copy:'An invoice export reached the queue. Then recovery sent the same job with a new request ID.', caption:'J-417 → Q-81 + Q-82', drawing:'A single dispatch branches into two rows.', detail:'Start with the user impact: two copies of one export. Both workers followed valid instructions.'},
-  {headline:'A 40 ms gap.', copy:'The queue commits at 40 ms. The local receipt arrives at 80 ms. A restart in between erases the daemon’s certainty.', caption:'40 ≤ restart < 80 ms', drawing:'Restart at 60 ms between the write and the receipt.', detail:'At 39 ms nothing has been written. At 80 ms the receipt is already safe. Ask which store can resolve the uncertainty at 60 ms.'},
-  {headline:'Keep the job key.', copy:'Retry with J-417. A unique constraint lets both requests resolve to the original queue row.', caption:'InsertOrGet(J-417) → Q-81', drawing:'Two attempts with the same key converge on Q-81.', detail:'The queue enforces uniqueness atomically. A lookup followed by a separate insert would leave a race.'},
-  {headline:'One row survives.', copy:'Recover the receipt for Q-81. Assert one row for J-417 on both sides of each crash boundary.', caption:'TestRestartRepairsReceipt', drawing:'A repaired receipt links J-417 to Q-81.', detail:'Replay at 39, 40, 79 and 80 ms. Check the row count and receipt ID, not just a successful return.'}
+  {
+    headline: 'One gull, twice.',
+    note: 'Ask the audience to count the birds. Switch to the first photo and point to the dark cliff. The photographer took the second shot for the steps.',
+    shot: 'firstBlend', action: 'Show first photo',
+    copy: 'We blended two photos to keep the sun and the steps in view. Where did the extra bird come from?',
+    drawing: 'Two faint gulls cross the setting sun beside a lighthouse. Steps wind down the cliff.',
+    alternate: {
+      shot: 'shortPhoto', action: 'Show blend', headline: 'One photo.',
+      copy: 'At 1/800 s, the camera caught the gull just once. The steps below the lighthouse disappeared into shadow.',
+      drawing: 'A single dark gull crosses the sun. The cliff below the lighthouse is in deep shadow.'
+    }
+  },
+  {
+    headline: 'Four stops apart.',
+    note: 'The aperture stays at f/8 and the sensitivity at ISO 100. Each extra stop doubles the light. The short exposure preserves the sky. The long exposure reveals the steps.',
+    shot: 'pair', action: 'Mark lost detail',
+    copy: 'At the same aperture, the camera collects 16 times as much light at 1/50 s as at 1/800 s.',
+    drawing: 'At 1/800 s the cliff is dark. At 1/50 s the steps appear but the sun disappears into white sky.',
+    alternate: {
+      shot: 'markedPair', action: 'Hide marks',
+      copy: 'The short exposure loses the steps in shadow. In the long exposure the sky clips to white, hiding the edge of the sun.',
+      drawing: 'Circles mark the missing steps on the left and the missing sun on the right.'
+    }
+  },
+  {
+    headline: 'Line up the lamp.',
+    note: 'Use a fixed landmark to measure camera movement. In this example a single shift aligns the lighthouse. The gull moved on its own between exposures.',
+    shot: 'reference', action: 'Align frames',
+    copy: 'The camera and the gull both moved. Use the lamp as a fixed point to line up the photos.',
+    drawing: 'A close-up shows two offset lantern roofs and two birds. White and blue brackets mark the lantern in each photo.',
+    alternate: {
+      shot: 'reference', action: 'Undo alignment',
+      copy: 'The lamp lines up, but the gull changed position between shots. Blending both skies leaves a second bird.',
+      drawing: 'Both sets of brackets now frame one sharp lantern. Two faint birds remain.'
+    }
+  },
+  {
+    headline: 'Mask the sky.',
+    note: 'A mask tells the editor which photo to use at each pixel. The outlines mark both positions of the gull. Take the whole flight path from the short exposure.',
+    shot: 'maskPlate', action: 'Check the edge',
+    copy: 'Use the short exposure for the pale area, including both bird positions. Use the long exposure for the dark cliff and tower.',
+    drawing: 'A pale mask covers the sky and sea. The tower and cliff are dark. Both bird positions fall inside the pale region.',
+    alternate: {
+      shot: 'maskDetail', action: 'Show whole mask',
+      copy: 'Follow the outline of the roof and balcony. If the mask cuts into the white sky of the long exposure, a bright rim appears.',
+      drawing: 'A close-up shows the edge of the mask along the tower, balcony and sloping roof.'
+    }
+  },
+  {
+    headline: 'One gull.',
+    note: 'Compare the two blends at the same scale. Check three details: the bird appears once, the sun has an edge and the steps are still visible.',
+    shot: 'finalBlend', action: 'Show first blend',
+    copy: 'The short exposure keeps the sun and a single bird. The long exposure brings back the steps.',
+    drawing: 'One sharp gull flies across the sun. The golden steps remain visible below the tower.',
+    alternate: {
+      shot: 'firstBlend', action: 'Show final blend', headline: 'One gull, twice.',
+      copy: 'Mix both skies and the second gull returns. The cliff and its steps stay the same.',
+      drawing: 'The original blend shows two faint gulls. The cliff and steps have not changed.'
+    }
+  }
 ];
+const pages = Array.from($('pages').children);
 let index = 0;
-const pages = document.querySelectorAll('#pages button');
-function show(position) {
-  index = Math.max(0, Math.min(slides.length - 1, position));
-  for (const [id,text] of Object.entries(slides[index])) $(id).textContent = text;
-  $('number').textContent = `SLIDE 0${index+1} / 0${slides.length}`;
-  $('progress').style.width = (index+1) / slides.length * 100 + '%';
-  document.querySelectorAll('svg g').forEach((group,i) => group.setAttribute('display', i === index ? 'inline' : 'none'));
-  pages.forEach((button,i) => button.setAttribute('aria-current', i === index ? 'page' : 'false'));
-  const active = document.activeElement;
-  $('previous').disabled = index === 0;
-  $('next').disabled = index === slides.length-1;
-  if (active.disabled || active.parentElement === $('pages')) pages[index].focus();
+let comparing = false;
+function develop() {
+  const slide = slides[index];
+  const view = comparing ? slide.alternate : slide;
+  $('stage').dataset.shot = slide.shot;
+  $('picture').setAttribute('href', '#' + view.shot);
+  $('overlay').classList.toggle('aligned', comparing && slide.shot === 'reference');
+  $('speeds').hidden = slide.shot !== 'pair';
+  $('drawing').textContent = view.drawing;
+  $('headline').textContent = view.headline || slide.headline;
+  $('copy').textContent = view.copy;
+  $('operation').textContent = view.action;
 }
-pages.forEach((button,i) => button.onclick = () => show(i));
-$('previous').onclick = () => show(index-1);
-$('next').onclick = () => show(index+1);
+function show(position) {
+  const focused = document.activeElement;
+  index = position;
+  comparing = false;
+  develop();
+  $('detail').textContent = slides[index].note;
+  pages.forEach((button, i) => button.setAttribute('aria-current', i === index ? 'page' : 'false'));
+  $('previous').disabled = index === 0;
+  $('next').disabled = index === slides.length - 1;
+  if (focused?.disabled || pages.includes(focused)) pages[index].focus();
+}
+pages.forEach((button, i) => button.onclick = () => show(i));
+$('previous').onclick = () => show(index - 1);
+$('next').onclick = () => show(index + 1);
+$('compare').onclick = () => { comparing = !comparing; develop(); };
 $('notes').onclick = () => {
   $('speaker').hidden = !$('speaker').hidden;
   $('notes').setAttribute('aria-expanded', !$('speaker').hidden);
+  if (!$('speaker').hidden) $('speaker').scrollIntoView({block:'nearest'});
 };
 document.addEventListener('keydown', event => {
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-  const target = {ArrowLeft:index-1, ArrowRight:index+1, Home:0, End:slides.length-1}[event.key];
+  const target = {ArrowLeft:index - 1, ArrowRight:index + 1, Home:0, End:slides.length - 1}[event.key];
   if (target === undefined) return;
   event.preventDefault();
-  show(target);
+  if (target >= 0 && target < slides.length && target !== index) show(target);
 });
 show(0);
 </script>
+</body>
 </html>

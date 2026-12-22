@@ -2,81 +2,250 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Durable dispatch · API migration</title>
+<title>Audio previews · API migration</title>
 <style>
-:root{color-scheme:light dark}
-*{box-sizing:border-box;min-width:0}
-body{--bg:var(--paper,light-dark(#f4f6fb,#131925));--fg:var(--ink,light-dark(#172742,#e7eeff));--hi:var(--accent,light-dark(#2851bc,#9bbaff));--line:var(--rule,light-dark(#cad1df,#414c61));--card:var(--panel,light-dark(white,#1b2435));--dim:var(--muted,light-dark(#52627c,#b3c2d9));margin:0;color:var(--fg);background:var(--bg);font:16px/1.5 system-ui;overflow-wrap:anywhere}
-main{max-width:1180px;margin:auto;padding:20px clamp(16px,4vw,48px) 36px}
-header,nav,.group,.title,.summary{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-header,small,code,pre{font:600 14px/1.65 ui-monospace,monospace}
-header{border-bottom:1px solid var(--line);padding-bottom:12px;color:var(--hi)}
-h1,p,h2{margin:0}h1{font-size:clamp(34px,5vw,62px);letter-spacing:-.05em;line-height:1.04;margin:26px 0 12px}
-p{color:var(--dim);max-width:78ch}nav{margin:24px 0 14px}.group{gap:6px}
-button,label{font:600 14px system-ui;display:flex;align-items:center;gap:8px;cursor:pointer;min-height:44px;background:var(--card);color:inherit;border:1px solid var(--line);border-radius:7px;padding:8px 14px}input{width:18px;height:18px;accent-color:var(--hi);margin:0}
-button[aria-pressed=true]{background:var(--hi);color:var(--card)}button:hover,label:hover{border-color:var(--hi)}:focus-visible{outline:3px solid var(--hi);outline-offset:3px}
-.wire{display:grid;grid-template-columns:1fr 1fr;gap:16px}
-article{border:1px solid var(--line);border-radius:12px;background:var(--card);overflow:hidden}
-.title{padding:14px 18px;border-bottom:1px solid var(--line)}.title code{color:var(--hi)}
-pre{font-weight:400;padding:20px 18px;margin:0;white-space:pre-wrap;min-height:13em}
-#headers:not([hidden]){display:block;color:var(--hi);background:color-mix(in srgb,var(--hi) 10%,transparent);margin:0 -18px;padding:0 18px;font-weight:650}
-.summary{padding:16px 0;border-bottom:1px solid var(--line);margin-bottom:20px;align-items:baseline}
-.summary b{font-size:22px;letter-spacing:-.04em}.summary p{flex:1 1 50%}
-h2{font-size:21px;letter-spacing:-.025em;margin-bottom:8px}
-.diff{border-left:3px solid var(--hi);padding:4px 14px;display:grid;gap:4px}.diff del{color:var(--dim)}.diff ins{color:var(--hi);text-decoration:none}
-@media(max-width:740px){.wire{grid-template-columns:1fr;gap:10px}pre{min-height:0;padding-block:12px;font-size:13px}.title{padding-block:10px}.summary{gap:6px}.summary p{flex-basis:100%}header{font-size:12px}}
+  :root { color-scheme:light dark }
+  * { box-sizing:border-box; min-width:0 }
+  body {
+    --page:var(--paper,light-dark(#edf1f3,#11161b));
+    --surface:var(--panel,light-dark(#fff,#1a222a));
+    --text:var(--ink,light-dark(#1d2735,#edf6fa));
+    --quiet:var(--muted,light-dark(#566479,#acc1d1));
+    --line:var(--rule,light-dark(#c1ccd4,#38495b));
+    --mark:var(--accent,light-dark(#414abd,#afbeff));
+    --mono-face:var(--mono,ui-monospace,"SFMono-Regular",Consolas,monospace);
+    --success:light-dark(#006248,#71e6b8);
+    --error:light-dark(#aa3421,#ffa491);
+    margin:0; color:var(--text); background:var(--page);
+    overflow-wrap:anywhere; font:1rem/1.5 system-ui,sans-serif;
+  }
+  main { max-width:69rem; margin:auto; padding:clamp(.65rem,3.8vw,3rem) clamp(.6rem,3.8vw,2.4rem) 2rem }
+  .terminal {
+    --inset:clamp(.85rem,2.1vw,1.65rem);
+    border:1px solid var(--line); background:var(--surface);
+    box-shadow:0 12px 32px color-mix(in srgb,var(--text) 6%,transparent);
+  }
+  .toolbar, .session, .row, .fields, label, .metrics, .key, .outcome {
+    display:flex; flex-wrap:wrap; align-items:center; gap:.45rem 1rem;
+  }
+  .toolbar, .row, .metrics { justify-content:space-between }
+  .toolbar { padding:.65rem var(--inset); border-bottom:1px solid var(--line) }
+  .session { gap:.15rem .8rem; flex:1 1 11rem }
+  .session h1 { margin:0; font:700 1.18rem/1.3 var(--mono-face); letter-spacing:-.04em }
+  .session span { font-size:.88rem; color:var(--quiet) }
+  main button {
+    background:transparent; color:var(--text); cursor:pointer; padding:.45rem .8rem;
+    min-height:44px; border:1px solid var(--line); border-radius:4px; box-shadow:none;
+    overflow-wrap:anywhere; font:600 .88rem/1.25 var(--control,system-ui,sans-serif);
+  }
+  main button:hover { border-color:var(--mark); color:var(--mark) }
+  main :focus-visible { outline:3px solid var(--mark); outline-offset:3px; z-index:1 }
+  #theme { padding-inline:.3rem; border-color:transparent }
+  .exchange { display:grid; grid-template-columns:1fr 1fr }
+  .exchange section { padding:.85rem var(--inset) 1rem }
+  .reply { border-left:1px solid var(--line) }
+  .row { gap:.4rem .6rem; min-height:44px; margin-bottom:.8rem }
+  .row h2 { font:600 1rem/1.35 var(--control,system-ui,sans-serif); margin:0; letter-spacing:0 }
+  .versions { display:flex }
+  .versions button {
+    border-radius:0; border-color:var(--line); padding-inline:1.15rem;
+    font:600 .96rem var(--mono-face);
+  }
+  .versions button[aria-pressed=true] { color:var(--surface); background:var(--mark); border-color:var(--mark) }
+  .versions button:first-child { border-right:0 }
+  .versions button:hover { text-decoration:underline; text-underline-offset:.2em }
+  code, #status { font:500 .92rem/1.7 var(--mono-face); white-space:pre-wrap; overflow-wrap:anywhere }
+  code:not([hidden]) { display:block }
+  #status { color:var(--success); font-weight:700 }
+  #method, #headers, #range { color:var(--mark); font-weight:650 }
+  #headers { padding:.1rem .35rem; margin:.1rem 0 0 -.35rem; background:color-mix(in srgb,var(--mark) 8%,transparent) }
+  .invalid :is(#status,#headers,#range) { color:var(--error) }
+  .invalid #headers { background:color-mix(in srgb,var(--error) 9%,transparent) }
+  .fields { margin-top:.65rem; justify-content:space-between; gap:.15rem .8rem }
+  label { min-height:44px; cursor:pointer; font-size:.91rem; gap:.55rem; font-weight:550 }
+  input { margin:0; accent-color:var(--mark); cursor:pointer }
+  .start { flex:1 1 10rem; flex-wrap:nowrap }
+  #start { flex:1; height:36px; width:6rem; max-width:12rem }
+  #start:disabled { cursor:default }
+  #seconds { font:600 .9rem var(--mono-face) }
+  #pastEnd { width:1.1rem; height:1.1rem; flex:none }
+  .monitor {
+    --extra:#ffb567; --wanted:#5aead1; --off:#607488;
+    padding:1.15rem var(--inset) 1rem; background:#0d1a26; color:#f0f7ff;
+    font:500 .85rem/1.5 var(--mono-face);
+  }
+  .metrics { gap:.6rem 1rem }
+  .metrics p { margin:0; color:#c8d6e4 }
+  #received { color:#fff; font-size:clamp(1.7rem,4vw,2.55rem); line-height:1.1; letter-spacing:-.045em }
+  .key { gap:.35rem 1.3rem }
+  .key span::before {
+    content:""; display:inline-block; width:.75rem; height:.75rem; margin-right:.45rem;
+    background:var(--wanted); vertical-align:baseline;
+  }
+  #other::before { background:var(--rest) }
+  .monitor.full { --rest:var(--extra) }
+  .monitor.partial { --rest:var(--off) }
+  #wave { width:100%; height:clamp(6.75rem,16vw,11rem); display:block; margin-top:.6rem; stroke-linecap:butt }
+  .scale { display:flex; justify-content:space-between; color:#c5d5e5; margin-top:.35rem; font-size:.8rem }
+  .outcome { padding:1rem var(--inset); gap:.7rem 1rem }
+  .outcome p { margin:0; flex:1 1 25rem }
+  #restore { color:var(--mark); border-color:currentColor }
+  @media (max-width:45rem) {
+    .exchange { grid-template-columns:1fr }
+    .exchange section { padding-block:.65rem }
+    .reply { border-left:0; border-top:1px solid var(--line) }
+    .reply .row { min-height:0 }
+    .row { margin-bottom:.35rem }
+    .fields { margin-top:.15rem }
+    .monitor { padding-block:.9rem }
+    .key { gap:.3rem .85rem; font-size:.79rem }
+    code, #status { font-size:.86rem }
+    .toolbar { gap:.35rem }
+    .session { flex-basis:9rem }
+    .session h1 { font-size:1.01rem }
+  }
 </style>
 <main>
-<header>API LAB / OFFLINE FIXTURE<button id="theme">Theme</button></header>
-<h1>Replay the same POST.</h1>
-<p>The first request created Q-81 but its response was lost. Switch client versions to see what the server would do with a retry of J-417. Each example starts with one row.</p>
-<nav aria-label="Client contract">
-<div class="group"><button id="v1">v1 · Legacy</button><button id="v2">v2 · Keyed</button></div>
-<label><input type="checkbox" id="omit">Omit key</label>
-</nav>
-<div class="wire">
-<article><div class="title"><small>01 → REQUEST</small><code id="endpoint"></code></div>
-<pre>Content-Type: application/json
-<span id="headers"></span>
-{
-  "job": "J-417",
-  "action": "export-invoices"
-}</pre></article>
-<article><div class="title"><small>02 ← RESPONSE</small><code id="status"></code></div><pre id="response"></pre></article>
-</div>
-<div class="summary" aria-live="polite"><b id="count"></b><p id="effect"></p></div>
-<h2>Client patch · keep the key across retries</h2>
-<div class="diff"><code><del>− POST /v1/jobs</del></code><code><ins>+ POST /v2/jobs</ins></code><code><ins>+ Idempotency-Key: job.ID</ins></code></div>
+  <div class="terminal" id="terminal">
+    <div class="toolbar">
+      <div class="session">
+        <h1>Audio preview API</h1>
+        <span>8 kB/s drum loop · fixture</span>
+      </div>
+      <button id="theme">Dark theme</button>
+    </div>
+    <div class="exchange">
+      <section aria-labelledby="requestTitle">
+        <div class="row">
+          <h2 id="requestTitle">Request</h2>
+          <div class="versions" role="group" aria-label="API version">
+            <button id="v1" aria-pressed="true">v1</button>
+            <button id="v2" aria-pressed="false">v2</button>
+          </div>
+        </div>
+        <code><span id="method">GET</span> <span id="endpoint"></span></code>
+        <code id="headers"></code>
+        <div class="fields">
+          <label class="start">Start
+            <input type="range" id="start" min="0" max="6" value="2">
+            <span id="seconds" aria-hidden="true"></span>
+          </label>
+          <label><input type="checkbox" id="pastEnd">Past end</label>
+        </div>
+      </section>
+      <section class="reply" aria-labelledby="responseTitle">
+        <div class="row">
+          <h2 id="responseTitle">Response</h2>
+          <strong id="status" role="status"></strong>
+        </div>
+        <code id="ranges"></code>
+        <code id="range" hidden></code>
+        <code id="bodyLength"></code>
+      </section>
+    </div>
+    <div class="monitor" id="monitor">
+      <div class="metrics">
+        <p><strong id="received"></strong> returned</p>
+        <div class="key"><span id="preview"></span><span id="other"></span></div>
+      </div>
+      <svg id="wave" role="img" aria-labelledby="waveTitle" viewBox="0 0 960 160" preserveAspectRatio="none">
+        <title id="waveTitle">Eight-second drum loop</title>
+        <defs>
+          <path id="samples" fill="none" stroke-width="2.5"/>
+          <clipPath id="selection"><rect id="sampleWindow" width="240" height="160"/></clipPath>
+        </defs>
+        <path stroke="#314354" d="M0 80H960M120 0V160M240 0V160M360 0V160M480 0V160M600 0V160M720 0V160M840 0V160"/>
+        <use href="#samples" stroke="var(--rest)"/>
+        <g clip-path="url(#selection)">
+          <rect fill="var(--wanted)" opacity=".085" width="960" height="160"/>
+          <use href="#samples" stroke="var(--wanted)"/>
+          <path stroke="var(--wanted)" stroke-width="4" d="M0 0H960M0 160H960"/>
+        </g>
+      </svg>
+      <div class="scale" aria-hidden="true"><span>0 s</span><span>2 s</span><span>4 s</span><span>6 s</span><span>8 s</span></div>
+    </div>
+    <div class="outcome">
+      <p id="effect" aria-live="polite"></p>
+      <button id="restore" hidden>Restore preview</button>
+    </div>
+  </div>
 </main>
 <script>
-const $ = id => document.getElementById(id);
-function theme(dark) {
-  document.documentElement.style.colorScheme = document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-  $('theme').textContent = dark ? 'Light theme' : 'Dark theme';
-}
-theme(matchMedia('(prefers-color-scheme: dark)').matches);
-$('theme').onclick = () => theme(document.documentElement.dataset.theme !== 'dark');
-const replies = {
-  v1: {status:'201 Created', body:{job:'J-417',row:'Q-82'}, effect:'Legacy dispatch accepts a new POST as new work. Both queue rows can run.'},
-  v2: {status:'200 OK', body:{job:'J-417',row:'Q-81',reused:true}, effect:'The queue returns the matching row. Save its ID as the local receipt; no new work is enqueued.'},
-  missing: {status:'400 Bad Request', body:{error:'missing_key',field:'Idempotency-Key'}, effect:'Validation failed before the queue write. Restore the original key before retrying.'}
-};
-let version = 'v1';
-function replay() {
-  const missing = $('omit').checked;
-  const reply = replies[version === 'v2' && missing ? 'missing' : version];
-  for (const id of ['v1','v2']) $(id).setAttribute('aria-pressed', id === version);
-  $('endpoint').textContent = `POST /${version}/jobs`;
-  $('omit').disabled = version === 'v1';
-  $('headers').hidden = version === 'v1' || missing;
-  $('headers').textContent = $('headers').hidden ? '' : 'Idempotency-Key: J-417';
-  $('status').textContent = reply.status;
-  $('response').textContent = JSON.stringify(reply.body,null,2);
-  $('count').textContent = version === 'v1' ? '2 rows · Q-81 + Q-82' : '1 row · Q-81';
-  $('effect').textContent = reply.effect;
-}
-for (const id of ['v1','v2']) $(id).onclick = () => {version = id; replay()};
-$('omit').onchange = replay;
-replay();
+  const $ = id => document.getElementById(id);
+  function theme(dark) {
+    const mode = dark ? 'dark' : 'light';
+    document.documentElement.dataset.theme = mode;
+    document.documentElement.style.colorScheme = mode;
+    $('theme').textContent = dark ? 'Light theme' : 'Dark theme';
+  }
+  theme(matchMedia('(prefers-color-scheme: dark)').matches);
+  $('theme').onclick = () => theme(document.documentElement.dataset.theme !== 'dark');
+
+  // Draw one repeatable envelope. Each quarter-second has a different attack.
+  const hits = [1, .24, .68, .21, .94, .46, .71, .2, 1, .27, .61, .45, .89, .16, .69, .56];
+  let samples = '';
+  for (let i = 0; i < 320; i++) {
+    const hit = hits[Math.floor(i / 10) % hits.length];
+    const decay = Math.exp(-(i % 10) * .28);
+    const peak = Math.round(3 + 73 * hit * decay * (.76 + .24 * Math.cos(i * 4.1)));
+    samples += `M${i * 3 + 1.5} ${80 - peak}v${2 * peak}`;
+  }
+  $('samples').setAttribute('d', samples);
+
+  const bytesPerSecond = 8000, duration = 8, previewSeconds = 2;
+  const total = duration * bytesPerSecond;
+  const size = previewSeconds * bytesPerSecond;
+  let version = 'v1', start = 2;
+  function render() {
+    const legacy = version === 'v1';
+    const pastEnd = $('pastEnd').checked;
+    const second = pastEnd ? duration + 1 : start;
+    const first = second * bytesPerSecond;
+    const last = first + size - 1; // Both ends of an HTTP byte range are inclusive.
+    const rejected = !legacy && pastEnd;
+    const returned = legacy ? total : rejected ? 0 : size;
+    const preview = pastEnd ? 0 : size;
+
+    for (const id of ['v1', 'v2']) $(id).setAttribute('aria-pressed', version === id);
+    $('start').disabled = pastEnd;
+    $('start').max = pastEnd ? second : duration - previewSeconds;
+    $('start').value = second;
+    $('start').setAttribute('aria-valuetext', `${second} ${second === 1 ? 'second' : 'seconds'}`);
+    $('seconds').textContent = `${second} s`;
+    $('endpoint').textContent = `/${version}/clips/drums.pcm`;
+    $('headers').textContent = `Range: bytes=${first}-${last}`;
+    $('terminal').classList.toggle('invalid', rejected);
+    $('status').textContent = legacy ? '200 OK' : rejected ? '416 Range Not Satisfiable' : '206 Partial Content';
+    $('ranges').textContent = `Accept-Ranges: ${legacy ? 'none' : 'bytes'}`;
+    $('range').hidden = legacy;
+    $('range').textContent = legacy ? '' : `Content-Range: bytes ${rejected ? '*' : first + '-' + last}/${total}`;
+    $('bodyLength').textContent = `Content-Length: ${returned}`;
+
+    $('monitor').className = `monitor ${legacy ? 'full' : 'partial'}`;
+    $('received').textContent = `${returned / 1000} kB`;
+    $('preview').textContent = `${preview / 1000} kB preview`;
+    $('other').textContent = legacy ? `${(total - preview) / 1000} kB extra` : `${(total - returned) / 1000} kB skipped`;
+    $('sampleWindow').setAttribute('x', 960 * second / duration);
+    $('waveTitle').textContent = `Drum loop, 0 to ${duration} seconds. Requested ${second} to ${second + previewSeconds} seconds. ${returned} bytes returned.`;
+    $('restore').hidden = !pastEnd;
+    if (pastEnd) {
+      $('effect').textContent = legacy
+        ? 'v1 ignores Range. The server sends the whole loop even when the preview starts past the end.'
+        : `v2 rejects byte ${first}. The last byte is ${total - 1}. Restore the preview to start at ${start} s.`;
+    } else {
+      $('effect').textContent = legacy
+        ? 'v1 ignores Range. The client must cut the two-second preview from the full download.'
+        : `v2 returns only the preview from ${second} to ${second + previewSeconds} s. Play the response without trimming it again.`;
+    }
+  }
+  for (const id of ['v1', 'v2']) $(id).onclick = () => { version = id; render(); };
+  $('start').oninput = event => { start = event.target.valueAsNumber; render(); };
+  $('pastEnd').onchange = render;
+  $('restore').onclick = () => {
+    $('pastEnd').checked = false;
+    render();
+    $('pastEnd').focus();
+  };
+  render();
 </script>
 </html>

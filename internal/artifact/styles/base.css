@@ -1,5 +1,4 @@
-/* The original three standalone examples also run without the kit. Match
-   their local names without replacing semantic success/error colors. */
+/* Match standalone palette names without replacing semantic success/error colors. */
 html:root, html:root[data-theme] {
   --bg:var(--paper); --board:var(--panel); --line:var(--rule);
   --purple:var(--accent); --blue:var(--accent);
@@ -19,12 +18,12 @@ body h1 {
   line-height:1.08; margin-block:calc(var(--space)*2) var(--space);
 }
 body h2 { font-size:var(--subtitle); line-height:1.2 }
-body h1:first-of-type::before {
+body h1.ka-masthead::before {
   content:""; display:block; width:72px; height:24px; margin-bottom:var(--space);
   background:var(--accent); mask:var(--plate) center/contain no-repeat;
 }
 @media (min-width:950px) {
-  body main > h1:first-of-type::before { float:right; width:120px; height:40px; margin:0 0 0 var(--space) }
+  body main > h1.ka-masthead::before { float:right; width:120px; height:40px; margin:0 0 0 var(--space) }
 }
 :where(button,select,input,textarea) { font:inherit }
 body button { font-family:var(--control); border-radius:var(--radius); max-width:100%; cursor:pointer }

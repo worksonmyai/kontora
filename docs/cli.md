@@ -1155,11 +1155,13 @@ For other tickets, `review` opens the diff in `human_review` and `annotate` open
 Otherwise, the commands that write or check files use `KONTORA_ARTIFACT_DIR`.
 See [Artifacts](artifacts.md) for a complete example and the source-only viewer.
 
-### `kontora artifact list [TEMPLATE]`
+### `kontora artifact list [TEMPLATE|STYLE|library]`
 
-List the catalog version, templates, styles, components and motion patterns.
-With a template name, show its purpose, interaction, expected result, narrow
-layout and keyboard controls.
+List the catalog version, template purposes, styles, components and motion patterns.
+
+- `kontora artifact list recovery-replay` shows the interaction, expected result, narrow layout and keyboard controls for one template.
+- `kontora artifact list blueprint` shows the art direction for one style.
+- `kontora artifact list library` prints the HTML and TSX examples and the motion reference.
 
 ### `kontora artifact gallery [--dir PATH]`
 

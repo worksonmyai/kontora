@@ -21,18 +21,7 @@ type ArtifactOptions struct {
 // Artifact runs entirely locally. Never default to writing in the inspected checkout.
 func Artifact(sub string, args []string, opts ArtifactOptions, out io.Writer) error {
 	if sub == "list" {
-		if len(args) == 0 {
-			_, err := fmt.Fprintf(out, "Catalog: %s\nTemplates: %s\nStyles: %s\nComponents: %s\nMotion: %s\n",
-				artifact.Version, strings.Join(artifact.Templates, ", "), strings.Join(artifact.Styles, ", "),
-				strings.Join(artifact.Components, ", "), strings.Join(artifact.Motions, ", "))
-			return err
-		}
-		r, ok := artifact.Recipes[args[0]]
-		if !ok {
-			return fmt.Errorf("unknown template %q; see kontora artifact list", args[0])
-		}
-		_, err := fmt.Fprintf(out, "%s: %s\nTry: %s\nExpect: %s\nNarrow: %s\nKeyboard: %s\n", args[0], r.Use, r.Try, r.Expect, r.Narrow, r.Keyboard)
-		return err
+		return listArtifacts(args, out)
 	}
 	if opts.Dir == "" {
 		opts.Dir = os.Getenv(session.ArtifactDirEnvVar)
@@ -74,6 +63,34 @@ func Artifact(sub string, args []string, opts ArtifactOptions, out io.Writer) er
 	default:
 		return fmt.Errorf("unknown artifact command %q", sub)
 	}
+}
+
+func listArtifacts(args []string, out io.Writer) error {
+	if len(args) == 0 {
+		var index strings.Builder
+		fmt.Fprintf(&index, "Catalog: %s\nTemplates:\n", artifact.Version)
+		for _, name := range artifact.Templates {
+			fmt.Fprintf(&index, "  %s: %s\n", name, artifact.Recipes[name].Use)
+		}
+		_, err := fmt.Fprintf(out, "%sStyles: %s\nComponents: %s\nMotion: %s\nRun kontora artifact list TEMPLATE for an interaction, STYLE for art direction, or library for usage examples.\n",
+			index.String(), strings.Join(artifact.Styles, ", "), strings.Join(artifact.Components, ", "), strings.Join(artifact.Motions, ", "))
+		return err
+	}
+	name := args[0]
+	if name == "library" {
+		_, err := fmt.Fprintf(out, "%s\n## React\n\n```tsx\n%s```\n", artifact.LibraryGuide, artifact.LibrarySample)
+		return err
+	}
+	if direction := artifact.StyleDirection(name); direction != "" {
+		_, err := fmt.Fprintf(out, "%s: %s\n", name, direction)
+		return err
+	}
+	r, ok := artifact.Recipes[name]
+	if !ok {
+		return fmt.Errorf("unknown template or style %q; see kontora artifact list", name)
+	}
+	_, err := fmt.Fprintf(out, "%s: %s\nTry: %s\nExpect: %s\nNarrow: %s\nKeyboard: %s\n", name, r.Use, r.Try, r.Expect, r.Narrow, r.Keyboard)
+	return err
 }
 
 func compileArtifact(source string, opts ArtifactOptions, check bool, out io.Writer) error {

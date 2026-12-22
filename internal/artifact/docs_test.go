@@ -30,11 +30,11 @@ func TestArtifactGuide(t *testing.T) {
 
 	var catalog strings.Builder
 	fmt.Fprintf(&catalog, "\nVersion `%s`. Choose a template for the task and a style for its appearance.\n\n", artifact.Version)
-	catalog.WriteString("| Template | Use it to | Try this | Expected result |\n|---|---|---|---|\n")
+	catalog.WriteString("| Template | Suggested style | Use it to | Try this | Expected result |\n|---|---|---|---|---|\n")
 	require.ElementsMatch(t, artifact.Templates, slices.Collect(maps.Keys(artifact.Recipes)))
 	for _, name := range artifact.Templates {
 		r := artifact.Recipes[name]
-		fmt.Fprintf(&catalog, "| `%s` | %s | %s | %s |\n", name, r.Use, r.Try, r.Expect)
+		fmt.Fprintf(&catalog, "| `%s` | `%s` | %s | %s | %s |\n", name, r.Style, r.Use, r.Try, r.Expect)
 		source, err := artifact.Example(name)
 		require.NoError(t, err)
 		for _, style := range artifact.Styles {
@@ -42,7 +42,10 @@ func TestArtifactGuide(t *testing.T) {
 			require.NoError(t, err, "%s with %s", name, style)
 		}
 	}
-	fmt.Fprintf(&catalog, "\nStyles: `%s`.\n", strings.Join(artifact.Styles, "`, `"))
+	catalog.WriteString("\n| Style | Art direction |\n|---|---|\n")
+	for _, style := range artifact.Styles {
+		fmt.Fprintf(&catalog, "| `%s` | %s |\n", style, artifact.StyleDirection(style))
+	}
 	fmt.Fprintf(&catalog, "\nComponents in `@kontora/artifacts`: `%s`.\n", strings.Join(artifact.Components, "`, `"))
 	fmt.Fprintf(&catalog, "\nMotion patterns: `%s`.\n\n", strings.Join(artifact.Motions, "`, `"))
 	if os.Getenv("UPDATE_ARTIFACT_DOCS") == "1" {

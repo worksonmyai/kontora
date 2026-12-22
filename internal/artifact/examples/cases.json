@@ -1,19 +1,23 @@
 {
-  "fixture": {"name":"Durable dispatch", "job":"J-417", "writeMs":40, "receiptMs":80, "firstRow":"Q-81", "duplicateRow":"Q-82"},
+  "fixtures": {
+    "feature-review": {"width":1200, "cropWidth":400, "lighthouseX":180, "sailboatX":1020},
+    "recovery-replay": {"job":"J-417", "writeMs":40, "receiptMs":80, "firstRow":"Q-81", "duplicateRow":"Q-82"},
+    "plan-studio": {"coach":3, "windows":["6A","7D","9A","10D"]}
+  },
   "matrix": {"widths":[390,1024,1440], "colorSchemes":["light","dark"], "reducedMotion":["reduce","no-preference"]},
   "instructions": "Start each case from a fresh page. Use CSS selectors in the page, not the viewer. Run steps in order. Text matches trimmed textContent exactly; visible and hidden check rendering. Compare stable bounding boxes to the initial page at the same width. For setRange, set value and dispatch input. Test offline with no horizontal page overflow. Toggle #theme twice and verify html[data-theme] changes and returns without losing selection.",
   "cases": [
     {
       "file":"feature-review.html",
-      "name":"Compare retry paths without moving the cutaway or losing the finding",
-      "stable":["#existing","#duplicate","#journal"],
+      "name":"Keep the focal point and image positions while comparing crop algorithms",
+      "stable":["#source","#preview"],
       "steps":[
-        {"visible":"#key[aria-pressed=true]","text":{"#result":"1 queue row","#test":"TestRetryReusesQueueRow"}},
-        {"click":"#receipt","text":{"#route":"J-417 restart → reuse Q-81 → save receipt","#test":"TestRestartRepairsReceipt"}},
-        {"press":"Enter","selector":"#before","visible":"#receipt[aria-pressed=true]","text":{"#route":"J-417 restart → insert Q-82 → save receipt","#excerpt":"row := q.Insert(newRequestID(), job)\nreturn log.Save(job.ID, row.ID)","#test":"TestRestartOrphansFirstRow","#result":"2 queue rows"}},
-        {"click":"#after","visible":"#receipt[aria-pressed=true]","text":{"#branch":"J-417 → Q-81","#excerpt":"row := q.InsertOrGet(job.ID, job)\nreturn log.Save(job.ID, row.ID)","#test":"TestRestartRepairsReceipt"}},
-        {"click":"#key","visible":"#existing.focus"},
-        {"click":"#before","visible":"#duplicate.focus","text":{"#test":"TestRetryCreatesDuplicate"}}
+        {"visible":"#lighthouse[aria-pressed=true]","text":{"#result":"Lighthouse in frame","#test":"keepsCoverFocus"}},
+        {"click":"#sailboat","text":{"#result":"Sailboat in frame","#test":"scalesCardFocus"}},
+        {"press":"Enter","selector":"#before","visible":"#sailboat[aria-pressed=true]","text":{"#status":"Fail","#result":"Sailboat missing","#assertion":"Left edge: 0 px. Expected 800 px."}},
+        {"click":"#after","visible":"#sailboat[aria-pressed=true]","text":{"#status":"Pass","#assertion":"Left edge: 800 px. Expected 800 px."}},
+        {"click":"#lighthouse","text":{"#result":"Lighthouse in frame"}},
+        {"click":"#before","text":{"#result":"Lighthouse missing","#status":"Fail"}}
       ]
     },
     {
@@ -33,16 +37,16 @@
     },
     {
       "file":"plan-studio.html",
-      "name":"Change the plan, repair the fixture, and retain the original row",
+      "name":"Change the seating rule and move both riders after a conflicting sale",
       "steps":[
-        {"text":{"#changes":"0 / 4 changed","#designStep code":"TestInlineReceiptTrace","#title":"Receipt saved · Q-81"},"hidden":"#repair"},
-        {"click":"#drawer","visible":"#device.drawer","text":{"#changes":"2 / 4 changed","#designStep code":"TestInspectorFollowsJob","#sizeStep code":"TestDesktopReceiptPane"}},
-        {"press":"Space","selector":"#phone","visible":"#device.drawer.phone","text":{"#sizeStep code":"TestPhoneReceiptSheet"}},
-        {"click":"#error","visible":"#repair","text":{"#state":"Needs repair","#changes":"3 / 4 changed","#errorStep code":"TestRestartRepairsReceipt"}},
-        {"click":"#trace","visible":"#log","text":{"#log":"40 ms · Insert Q-81\n60 ms · Restart before save"}},
-        {"click":"#repair","hidden":"#repair","text":{"#title":"Receipt repaired · Q-81","#state":"Queued","#log":"40 ms · Insert Q-81\n60 ms · Restart before save\nRetry · Reuse Q-81\nSave receipt Q-81"}},
-        {"click":"#inline","visible":"#device.phone","text":{"#sizeStep code":"TestPhoneReceiptActions","#title":"Receipt repaired · Q-81"}},
-        {"click":"#error","text":{"#changes":"1 / 4 changed","#errorStep code":"TestSavedReceiptSkipsRetry"}}
+        {"text":{"#changes":"0 / 4 changed","#designStep code":"TestTwoWindowSeats","#title":"6A + 7D"},"hidden":"#repair"},
+        {"click":"#drawer","visible":"#device.drawer","text":{"#changes":"2 / 4 changed","#designStep code":"TestPairSkipsAisle","#sizeStep code":"TestDesktopPairPane"}},
+        {"press":"Space","selector":"#phone","visible":"#device.drawer.phone","text":{"#sizeStep code":"TestPhonePairSheet"}},
+        {"click":"#error","visible":"#repair","text":{"#state":"Seat conflict","#changes":"3 / 4 changed","#errorStep code":"TestReplaceSoldWindow"}},
+        {"click":"#trace","visible":"#log","text":{"#log":"Request 6A + 6B\nConflict: 6A sold\nOffer 7D + 7C"}},
+        {"click":"#repair","hidden":"#repair","text":{"#title":"7D + 7C","#state":"Together","#log":"Request 6A + 6B\nConflict: 6A sold\nOffer 7D + 7C\nHold 7D + 7C"}},
+        {"click":"#inline","visible":"#device.phone","text":{"#sizeStep code":"TestPhoneWindowMap","#title":"7D + 9A"}},
+        {"click":"#error","text":{"#changes":"1 / 4 changed","#errorStep code":"TestHoldBothSeats"}}
       ]
     }
   ]

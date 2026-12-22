@@ -34,6 +34,11 @@ func TestStylePacks(t *testing.T) {
 	seen := make(map[string]string)
 	for _, name := range Styles {
 		t.Run(name, func(t *testing.T) {
+			direction := StyleDirection(name)
+			if prior := seen[direction]; direction == "" || prior != "" {
+				t.Fatalf("art direction missing or identical to %s", prior)
+			}
+			seen[direction] = name
 			css, err := StyleCSS(name)
 			if err != nil {
 				t.Fatal(err)

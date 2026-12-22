@@ -2,14 +2,17 @@
 
 Both runtimes get the selected theme, `ka-*` CSS classes and `KontoraMotion`.
 The React runtime also resolves named imports from `@kontora/artifacts`.
-[Sample TSX](sample.tsx) exercises the whole component module in one page.
+`kontora artifact list library` prints this guide and a working TSX example with every component.
+Use only the parts that help the reader. For example, give a `Timeline` and `Scrubber` the same
+`value` and `onChange` to inspect one instant. Set a common `max` on `BarChart` for comparisons.
 Controls accept `value` and `onChange(next)` or manage their own `defaultValue`.
 Use IDs for findings, graph nodes, filters and states; use zero-based indices for
 slides, steps, sequence messages, timeline events and chart samples.
 
 ## HTML
 
-Use semantic elements and the same classes as [components.jsx](components.jsx).
+Use semantic elements. Both runtimes expose `--paper`, `--panel`, `--ink`, `--muted`, `--rule` and `--accent` for custom drawings.
+Use `--display` for headings and `--body` for text. Add `class="ka-masthead"` to an `h1` for the optional style illustration.
 For example, the following binds a keyboard-operable range to two views without
 keeping an animation loop running. The play button starts from the current
 position or replays from the beginning. Moving the slider interrupts playback.

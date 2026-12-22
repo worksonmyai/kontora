@@ -1,4 +1,3 @@
-// Local interaction fixture. This is built by components_test.go, not shipped.
 import React from 'react';
 import * as K from '@kontora/artifacts';
 

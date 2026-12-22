@@ -1744,7 +1744,7 @@ Proxy deployment. See
 
 ## kontora artifact
 
-Use `kontora artifact list [TEMPLATE]` to inspect the offline catalog. Set
+Use `kontora artifact list [TEMPLATE|STYLE|library]` for the index, a template's interaction checks, art direction or library examples. Set
 `KONTORA_ARTIFACT_DIR` to a private absolute path outside the checkout or pass
 `--dir PATH`. An artifact node supplies the directory for its invocation.
 

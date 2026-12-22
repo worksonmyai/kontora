@@ -2,54 +2,261 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Durable dispatch · Plan studio</title>
+<title>Two seats to Bergen · Plan studio</title>
 <style>
-:root{color-scheme:light;--bg:#fcfbfe;--ink:#221c34;--muted:#665f77;--line:#dbd6e7;--panel:#fff;--purple:#6235c3;--wash:#ede5ff;--dot:#c6b6e4;--green:#09664a;--mint:#dff7e9;--red:#a53321;--peach:#ffebe3;--key:#ffdc76}
-:root[data-theme=dark]{color-scheme:dark;--bg:#181620;--ink:#f4efff;--muted:#c0b9d1;--line:#494357;--panel:#242130;--purple:#c7acff;--wash:#33274d;--dot:#594775;--green:#8ce8bf;--mint:#183d33;--red:#ffab94;--peach:#482921;--key:#ffe192}
-*{box-sizing:border-box}body{margin:0;color:var(--ink);background:var(--bg);font:16px/1.5 system-ui,sans-serif}main{max-width:1380px;margin:auto;padding:22px clamp(14px,4vw,54px) 36px}header,.row,.tools,.switch,.appbar,.job{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}header{font-weight:720;letter-spacing:-.02em}header svg{vertical-align:middle;margin-right:8px}header span{margin-right:auto;font-size:13px;color:var(--muted)}h1,h2,h3,p{margin:0}h1{font-size:clamp(34px,4.7vw,64px);letter-spacing:-.055em;line-height:1.07;margin:24px 0 10px}p{color:var(--muted)}button{min-height:44px;background:var(--panel);border:1px solid var(--line);border-radius:11px;color:inherit;font:inherit;font-size:14px;font-weight:650;cursor:pointer;padding:9px 14px}button:hover{border-color:var(--purple)}button:focus-visible{outline:3px solid var(--purple);outline-offset:3px}.tools{margin:22px 0 18px;justify-content:flex-start}.switch{gap:4px;padding:4px;background:var(--wash);border-radius:14px}.switch button{background:transparent;border-color:transparent}.switch [aria-pressed=true]{color:var(--purple);background:var(--panel);box-shadow:0 2px 6px #2914531a}.tools>button{margin-left:auto}.tools>button[aria-pressed=true]{color:var(--red);background:var(--peach);border-color:var(--red)}
-.workspace{display:grid;grid-template-columns:1.45fr 1fr;gap:clamp(22px,3vw,48px);align-items:start}.canvas{padding:18px clamp(12px,2.4vw,32px) 26px;background:radial-gradient(var(--dot) 1px,transparent 1.2px) 0 0/14px 14px,var(--wash);border-radius:22px;min-height:500px;display:flex;flex-direction:column;justify-content:space-between;gap:20px}small,.tag{font:650 12px/1.4 ui-monospace,monospace;text-transform:uppercase;letter-spacing:.06em}.canvas small{color:var(--purple);background:var(--wash);padding:3px 6px;border-radius:4px}.device{width:100%;margin:auto;border-radius:16px;background:var(--panel);box-shadow:0 16px 38px #25153b20,0 2px 5px #25153b0d;overflow:hidden;border:1px solid var(--line);container-type:inline-size}.phone{max-width:320px;border:6px solid #282338;border-radius:34px;min-height:434px}.phone:before,.phone:after{content:'';display:block;width:68px;height:7px;background:#282338;margin:10px auto 0;border-radius:8px}.phone:after{margin:18px auto 10px;height:4px;width:96px;background:var(--muted)}.appbar{padding:14px 20px;font-size:14px;border-bottom:1px solid var(--line)}.appbar b{letter-spacing:-.04em}.avatar{display:grid;place-items:center;background:var(--key);color:#32284b;border-radius:50%;width:30px;height:30px;font-weight:750;font-size:12px}.appbody{padding:20px}.appbody h2{font-size:21px;letter-spacing:-.04em}.job{margin-top:16px;padding:16px 0;border-top:1px solid var(--line);gap:10px}.job div{font-size:15px}.job p,.detail p{font-size:14px}.pill{background:var(--mint);color:var(--green);font-size:13px;padding:5px 10px;border-radius:30px;font-weight:650}.problem .pill{color:var(--red);background:var(--peach)}.detail{padding:16px;background:var(--bg);border:1px solid var(--line);border-radius:12px;font-size:15px}.problem .detail{background:var(--peach)}.detail p{margin:5px 0 10px}.primary{background:var(--purple);color:var(--panel);border:none}.detail .row{justify-content:flex-start;gap:6px}#log{font:13px/1.7 ui-monospace,monospace;margin:12px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}#hint{align-self:center;text-align:center}.drawer .appbody{display:grid;grid-template-columns: .9fr 1.2fr;gap:14px}.drawer .detail{grid-column:2;grid-row:1/3;align-self:start;border-radius:4px 14px 14px 4px;border-left:3px solid var(--purple)}.drawer .job{align-self:start;margin:0}.drawer .appbody h2{align-self:end}
-@container(max-width:480px){.appbar{padding:10px 14px}.appbody{padding:14px}.drawer .appbody{display:block}.drawer .detail{margin:0 -14px -14px;border-radius:18px 18px 0 0;border:none;border-top:3px solid var(--purple);box-shadow:0 -6px 14px #2315300d}.drawer .job{margin-top:10px}.detail{padding:13px}.detail button{padding:8px 10px}.job{padding:10px 0}}
-aside{padding:6px 0}aside h2{font-size:26px;letter-spacing:-.045em}.tag{color:var(--purple);background:var(--wash);padding:6px 9px;border-radius:7px}ol{list-style:none;padding:0;margin:12px 0;counter-reset:step}li{position:relative;padding:15px 0 15px 42px;border-top:1px solid var(--line);counter-increment:step}li:before{content:counter(step,decimal-leading-zero);position:absolute;left:0;top:15px;background:var(--bg);border:1px solid var(--line);border-radius:50%;width:30px;height:30px;text-align:center;font:600 13px/30px ui-monospace,monospace;color:var(--muted)}li.changed:before{background:var(--purple);border-color:var(--purple);color:var(--panel)}li.changed h3:after{content:' • Changed';color:var(--purple);font-size:12px}h3{font-size:16px;letter-spacing:-.02em}li p,aside>p{font-size:14px;margin:4px 0}code{font:600 13px/1.5 ui-monospace,monospace;color:var(--purple);overflow-wrap:anywhere}code:before{content:'↳ ';color:var(--muted)}[hidden]{display:none!important}
-@media(max-width:900px){.workspace{grid-template-columns:1fr}.canvas{min-height:0}.tools>button{margin-left:0}}@media(max-width:560px){header span{flex-basis:100%;order:3}h1{margin-top:16px}.tools{gap:8px}.switch:first-child{width:100%}.switch button{flex:auto;padding-inline:10px}.tools>button{padding-inline:10px}.canvas{gap:12px}.workspace{gap:14px}.canvas small{font-size:11px}}
-@media(prefers-reduced-motion:no-preference){.device{transition:max-width .25s ease;max-width:720px}.device.phone{max-width:320px}.drawer .detail{animation:slide .23s ease-out}@keyframes slide{from{transform:translateX(12px);opacity:.5}}}
+:root {
+  color-scheme:light;
+  --paper:#f4f4ef; --panel:#fffefa; --ink:#142e34; --muted:#516368; --rule:#c9d1cc; --accent:#006856;
+  --rail:#abbcb9; --seat:#087367; --cushion:#daf1e6; --taken:#d6dfdc; --stitch:#95a7a5; --alert:#a93718;
+}
+:root[data-theme=dark] {
+  color-scheme:dark;
+  --paper:#101c20; --panel:#18292f; --ink:#eef7f5; --muted:#adc3c3; --rule:#3a5257; --accent:#8be3c9;
+  --rail:#546c73; --seat:#73e0c3; --cushion:#20473f; --taken:#32464d; --stitch:#5b7076; --alert:#ffab87;
+}
+* { box-sizing:border-box; min-width:0 }
+body {
+  margin:0; color:var(--ink); background:var(--paper); overflow-wrap:anywhere;
+  font:1rem/1.45 var(--body,system-ui,sans-serif);
+}
+main { max-width:82rem; padding:clamp(1rem,3vw,2.5rem) clamp(.75rem,3vw,2.5rem) 2rem; margin:auto }
+h1,h2,h3,p,pre { margin:0 }
+.intro,.tools,.pairing,.service,.actions,.summary,.plan-head,.key { display:flex; flex-wrap:wrap; gap:.625rem; align-items:center }
+.intro,.service,.plan-head { justify-content:space-between }
+.intro { border-bottom:1px solid var(--rule); padding-bottom:1.15rem; margin-bottom:1.25rem }
+.intro h1 {
+  font-size:clamp(1.7rem,3.8vw,3rem); margin:.18rem 0 0; letter-spacing:-.045em; line-height:1.1;
+  text-transform:none; font-family:var(--display,system-ui,sans-serif);
+}
+.intro p,.plan-head span { font:600 .85rem/1.4 var(--mono,ui-monospace,monospace); color:var(--accent) }
+button {
+  color:var(--ink); font:600 .9rem/1.25 var(--control,system-ui,sans-serif); background:transparent;
+  border:1px solid var(--rule); border-radius:.45rem; min-height:44px; cursor:pointer;
+  padding:.55rem .85rem; max-width:100%; overflow-wrap:anywhere;
+}
+button:hover { border-color:var(--accent) }
+button:focus-visible { outline:3px solid var(--accent); outline-offset:3px }
+[hidden] { display:none !important }
+.workspace { display:grid; grid-template-columns:1.68fr 1fr; gap:clamp(1.75rem,4vw,4rem) }
+.tools { justify-content:space-between; margin-bottom:1.25rem }
+.pairing { gap:0; flex-wrap:nowrap }
+.pairing button { flex:auto; padding-inline:clamp(.6rem,1.3vw,1.1rem); border-radius:0 }
+.pairing button:first-child { border-radius:.45rem 0 0 .45rem }
+.pairing button:last-child { border-radius:0 .45rem .45rem 0 }
+.pairing button[aria-pressed=true] { background:var(--ink); color:var(--paper); border-color:var(--ink) }
+.pairing button:focus-visible { z-index:1 }
+#phone svg,#desktop svg { width:1.15em; height:1.15em; vertical-align:-.22em; margin-right:.4em; fill:none; stroke:currentColor; stroke-width:1.6 }
+#error { color:var(--alert); border-color:currentColor }
+
+/* The booking preview switches layout independently of the page. */
+.device {
+  container-type:inline-size; width:100%; margin:auto; border:1px solid var(--rule); background:var(--panel);
+  border-radius:1rem; box-shadow:0 .6rem 1.4rem #132e3610;
+}
+.device.phone { max-width:22rem; border:.42rem solid #27333b; border-radius:1.75rem }
+.journey { background:#143643; color:#f8fffa; border-radius:.95rem .95rem 0 0; overflow:hidden }
+.phone .journey { border-radius:1.3rem 1.3rem 0 0 }
+.service { padding:1rem clamp(.8rem,4cqi,1.7rem) 0; gap:.35rem; font:600 1rem/1.35 system-ui,sans-serif }
+.service span { color:#ffcf74; font-size:.94rem }
+.journey svg { width:100%; display:block }
+.layout { display:grid }
+.drawer .layout { grid-template-columns:1.6fr 1fr }
+.cabin { padding:clamp(.6rem,3cqi,1.4rem) }
+#coach {
+  display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:.35rem clamp(.2rem,1.3cqi,.65rem);
+  border-block:.22rem solid var(--rail); padding:.75rem .125rem; margin:auto; max-width:33rem;
+}
+.bay { position:relative; display:grid; grid-column:var(--row); gap:.125rem; border-radius:.65rem }
+.left { grid-row:1 }
+.right { grid-row:3 }
+.bay::before { content:""; position:absolute; width:75%; left:12.5%; height:.22rem; background:var(--panel); border-inline:2px solid var(--rail) }
+.left::before { top:-.97rem }
+.right::before { bottom:-.97rem }
+.aisle {
+  grid-column:var(--row); grid-row:2; justify-self:center; align-self:center;
+  font:500 .8rem/1.25 var(--mono,ui-monospace,monospace); color:var(--muted);
+}
+.seat {
+  position:relative; width:min(100%,3.8rem); aspect-ratio:1; justify-self:center; display:grid; place-items:center;
+  container-type:inline-size; pointer-events:none; --pad:var(--taken); --edge:var(--stitch); color:var(--muted);
+}
+.seat svg { position:absolute; inset:0; width:100%; height:100%; transform:rotate(90deg) }
+.seat b { position:relative; font:700 min(27cqi,.95rem)/1 system-ui,sans-serif; white-space:nowrap }
+.open { --pad:var(--panel); --edge:var(--rail) }
+.choice { --pad:var(--cushion); --edge:var(--seat); color:var(--seat) }
+.selected { --pad:var(--seat); --edge:var(--seat); color:var(--panel) }
+.sold { --pad:var(--panel); --edge:var(--alert); color:var(--alert) }
+.sold b { text-decoration:line-through 2px }
+.drawer .bay:has(.choice,.selected) { background:var(--cushion); outline:1.5px solid var(--seat); outline-offset:1px }
+.drawer .bay:has(.selected) { outline-width:3px }
+.problem.drawer .bay:has(.selected),.problem:not(.drawer) .selected { outline:2px dashed var(--seat); outline-offset:1px }
+.bay .pick {
+  position:absolute; z-index:1; inset:0; width:100%; height:50%; min-height:0; border:0; padding:0;
+  border-radius:.55rem; background:none; box-shadow:none;
+}
+.right .pick { top:auto }
+.drawer .pick { height:100% }
+.bay .pick:hover { box-shadow:0 0 0 2px var(--seat) }
+.bay .pick:focus-visible { outline-offset:4px }
+.key { justify-content:center; gap:.35rem 1rem; padding-top:.85rem; font-size:.82rem; color:var(--muted) }
+.key span { display:inline-flex; gap:.35rem; align-items:center }
+.key i { width:.85rem; height:.85rem; border-radius:.25rem; background:var(--seat) }
+.key .free { background:var(--cushion); border:1px solid var(--seat) }
+.key .taken { background:var(--taken); border:1px solid var(--stitch) }
+.detail { padding:clamp(.9rem,3.5cqi,1.5rem); border-top:1px dashed var(--rail); align-content:center }
+.drawer .detail { border-top:0; border-left:1px dashed var(--rail) }
+.summary { gap:.5rem 1rem }
+#title { font:750 clamp(1.3rem,4cqi,1.8rem)/1.2 system-ui,sans-serif; letter-spacing:-.04em }
+#state { font-weight:650; color:var(--seat) }
+.problem #state { color:var(--alert) }
+#message { font-size:.94rem; color:var(--muted); margin:.45rem 0 .9rem }
+#repair { background:var(--seat); color:var(--panel); border-color:transparent }
+#log { padding-top:.9rem; font:500 .85rem/1.7 var(--mono,ui-monospace,monospace); white-space:pre-wrap; overflow-wrap:anywhere }
+@container (max-width:34rem) {
+  .drawer .layout { grid-template-columns:1fr }
+  .drawer .detail { border:0; border-top:3px solid var(--seat); background:color-mix(in srgb,var(--seat) 5%,transparent); border-radius:0 0 .9rem .9rem }
+}
+.phone #coach { grid-template-columns:1fr 1.25rem 1fr; border-block:0; border-inline:.22rem solid var(--rail); padding:.1rem .7rem }
+.phone .bay { grid-row:var(--row); grid-auto-flow:column; grid-template-columns:1fr 1fr }
+.phone .left { grid-column:1 }
+.phone .right { grid-column:3 }
+.phone .aisle { grid-row:var(--row); grid-column:2 }
+.phone .seat svg { transform:none }
+.phone .bay::before { top:12.5%; bottom:auto; width:.22rem; height:75%; border-inline:0; border-block:2px solid var(--rail) }
+.phone .left::before { left:-.92rem }
+.phone .right::before { left:auto; right:-.92rem }
+.phone .pick { height:100%; width:50% }
+.phone .right .pick { left:auto }
+.phone.drawer .pick { width:100% }
+
+.plan-head { justify-content:space-between; min-height:44px }
+.plan-head h2 { font-size:1.4rem; letter-spacing:-.035em }
+aside p { color:var(--muted); font-size:.92rem }
+aside ol { margin:1.1rem 0 0; list-style:none; padding:0; counter-reset:step }
+aside li { counter-increment:step; position:relative; padding:1rem 0 1rem 2.45rem; border-top:1px solid var(--rule) }
+aside li::before {
+  position:absolute; left:0; top:1rem; content:counter(step); border:1px solid var(--rule); border-radius:50%;
+  width:1.6rem; text-align:center; font:600 .85rem/1.6rem var(--mono,ui-monospace,monospace); color:var(--muted);
+}
+.changed::before { background:var(--accent); border-color:var(--accent); color:var(--panel) }
+.changed h3::after { content:"Changed"; margin-left:.7rem; font:600 .75rem/1.3 var(--control,system-ui,sans-serif); color:var(--accent) }
+aside h3 { font-size:1rem; line-height:1.45 }
+aside li p { margin:.25rem 0 .4rem }
+aside code { font:500 .84rem/1.45 var(--mono,ui-monospace,monospace); color:var(--accent); overflow-wrap:anywhere }
+@media (max-width:59rem) {
+  .workspace { grid-template-columns:1fr }
+  .tools { justify-content:flex-start }
+  #error { margin-left:auto }
+}
+@media (max-width:39rem) {
+  .intro { padding-bottom:.85rem; margin-bottom:.85rem }
+  .intro h1 { font-size:1.45rem }
+  .tools { gap:.5rem; margin-bottom:.85rem }
+  .pairing:first-child { width:100% }
+  .tools button { padding-inline:.55rem; font-size:.85rem }
+  #phone svg,#desktop svg { display:none }
+  .key { gap:.3rem .6rem }
+}
+@media (max-width:23rem) {
+  .intro h1 { font-size:1.25rem }
+  #theme { padding-inline:.55rem }
+  .tools button { padding-inline:.42rem }
+}
 </style>
 <main>
-<header><b><svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="10" fill="#6636cb"/><path d="M6 19L17 13L28 19L17 26Z" fill="#ffdc76"/><path d="M6 13L17 7L28 13L17 20Z" fill="white"/></svg>Plan studio</b><span>Durable dispatch · J-417 · Fixture</span><button id="theme">Dark theme</button></header>
-<h1>Where should recovery live?</h1>
-<p>Try a receipt in the job row or a separate inspector. Simulate a missing receipt, then repair it without dispatching twice.</p>
-<div class="tools">
-<div class="switch" role="group" aria-label="Design"><button id="inline">A · Inline</button><button id="drawer">B · Inspector</button></div>
-<div class="switch" role="group" aria-label="Preview size"><button id="desktop">Desktop</button><button id="phone">Phone</button></div>
-<button id="error">Simulate error</button>
-</div>
-<div class="workspace">
-<section class="canvas" aria-label="Working prototype">
-<div class="row"><small>Local prototype</small><small id="variant"></small></div>
-<div id="device" class="device">
-<div class="appbar"><b>◈ &nbsp; Relay / Jobs</b><span class="avatar">AK</span></div>
-<div class="appbody">
-<h2>Dispatch queue</h2>
-<div class="job"><div><b>J-417</b><p>Export invoices</p></div><span class="pill" id="state"></span></div>
-<section class="detail" aria-live="polite">
-<b id="title"></b><p id="message"></p>
-<div class="row"><button id="repair" class="primary">Repair receipt</button><button id="trace" aria-expanded="false" aria-controls="log">Show trace</button></div>
-<pre id="log" hidden></pre>
-</section>
-</div>
-</div>
-<small id="hint">1 queue row · No live actions</small>
-</section>
-<aside aria-live="polite">
-<div class="row"><h2>Implementation</h2><span class="tag" id="changes"></span></div>
-<p>Compared with A · Desktop · Receipt saved</p>
-<ol>
-<li><h3>Key dispatch by job ID</h3><p>Insert or return Q-81 for J-417. Keep one queue row across restarts.</p><code>TestRetryReusesQueueRow</code></li>
-<li id="designStep"><h3></h3><p></p><code></code></li>
-<li id="sizeStep"><h3></h3><p></p><code></code></li>
-<li id="errorStep"><h3></h3><p></p><code></code></li>
-</ol>
-</aside>
-</div>
+  <div class="intro">
+    <div><p>Plan studio · Booking fixture</p><h1>Two seats to Bergen</h1></div>
+    <button id="theme">Dark theme</button>
+  </div>
+  <div class="workspace">
+    <section aria-label="Booking prototype">
+      <div class="tools">
+        <div class="pairing" role="group" aria-label="Design">
+          <button id="inline">A · Windows</button><button id="drawer">B · Together</button>
+        </div>
+        <div class="pairing" role="group" aria-label="Preview size">
+          <button id="desktop"><svg viewBox="0 0 22 22" aria-hidden="true"><rect x="1" y="3" width="20" height="13" rx="2"/><path d="M11 16v4m-5 0h10"/></svg>Desktop</button>
+          <button id="phone"><svg viewBox="0 0 22 22" aria-hidden="true"><rect x="5" y="1" width="12" height="20" rx="2"/><path d="M9 17.5h4"/></svg>Phone</button>
+        </div>
+        <button id="error">Simulate sale</button>
+      </div>
+      <div id="device" class="device">
+        <div class="journey">
+          <div class="service"><b>08:40 · Oslo to Bergen</b><span>Coach 3</span></div>
+          <svg viewBox="0 0 640 74" aria-hidden="true">
+            <defs>
+              <g id="carriage">
+                <rect x="0" y="0" width="131" height="21" rx="4" fill="currentColor"/>
+                <path d="M0 16h131" stroke="#153a45" stroke-width="2"/>
+                <path fill="#143643" d="M5 5h8v15H5zM118 5h8v15h-8zM18 5h95v7H18z"/>
+                <path d="M28 5v7m11-7v7m10-7v7m11-7v7m11-7v7m10-7v7m11-7v7m10-7v7" stroke="currentColor" stroke-width="2"/>
+                <path d="M7 6h4v5H7zm113 0h4v5h-4z" fill="#ffefbd"/>
+                <path d="M6 22h19m81 0h19" stroke="#061f2a" stroke-width="5"/>
+              </g>
+              <g id="fir" fill="#0a2931"><path d="M0 0l-5 12h2l-5 10h6v4h4v-4h6L3 12h2Z"/></g>
+            </defs>
+            <path fill="#325462" d="M0 33 31 16l15 5 35-15 19 8 11-2 53 24 30-7 43 2L314 5l25 9 23-5 38 14 31 1 32-14 20 5 17-6 51 24 64-20 25 9v43H0Z"/>
+            <path fill="#669092" d="m63 14 18-8 19 8 11-2 18 8-20-4-10 3-17-8zm224 1 27-10 25 9 23-5 15 6-16-2-22 6-24-9z"/>
+            <path fill="#20505a" d="M0 21q45 8 91 19 59-22 107-16t90 13q93-26 184-9t168 3v34H0Z"/>
+            <path fill="#0a2931" d="M0 40q95-17 172 6t184-5q89-22 151-5t133 1v37H0Z"/>
+            <use href="#fir" x="16" y="20"/><use href="#fir" x="30" y="26"/><use href="#fir" x="232" y="21"/><use href="#fir" x="249" y="26"/>
+            <use href="#fir" x="443" y="22"/><use href="#fir" x="603" y="20"/><use href="#fir" x="620" y="27"/>
+            <path d="M0 63h640M0 67h640" stroke="#77a3a2" stroke-width="1.5"/>
+            <path d="M66 54h466" stroke="#91aeb2" stroke-width="4"/>
+            <use href="#carriage" x="56" y="37" color="#ffcb65"/>
+            <use href="#carriage" x="192" y="37" color="#b9d1ce"/>
+            <use href="#carriage" x="328" y="37" color="#b9d1ce"/>
+            <g transform="translate(464 37)">
+              <path d="M0 21V4Q0 0 4 0h73q17 0 33 12l8 6q1 3-4 3Z" fill="#e8e8d5"/>
+              <path d="M6 5h64v7H6zm78-1h12l13 8H91Z" fill="#143643"/>
+              <path d="M0 16h114" stroke="#c45c36" stroke-width="3"/>
+              <path d="M6 22h19m54 0h19" stroke="#061f2a" stroke-width="5"/>
+              <path d="m30 0-9-9h19l-7 9m-17-9h28" stroke="#c0d8cf" fill="none"/>
+            </g>
+          </svg>
+        </div>
+        <div class="layout">
+          <div class="cabin">
+            <template id="seatTemplate">
+              <div aria-hidden="true">
+                <svg viewBox="0 0 56 56">
+                  <rect x="8" y="6" width="40" height="43" rx="11" fill="var(--pad)" stroke="var(--edge)" stroke-width="1.8"/>
+                  <path d="M9 22v18q0 7 8 7h22q8 0 8-7V22" fill="none" stroke="var(--edge)" stroke-width="6" stroke-linecap="round"/>
+                  <path d="M16 43q12 2 24 0" fill="none" stroke="var(--panel)" opacity=".55" stroke-width="2"/>
+                </svg>
+                <b></b>
+              </div>
+            </template>
+            <div id="coach" role="group" aria-label="Seats in coach 3" aria-describedby="message"></div>
+            <div class="key" aria-hidden="true">
+              <span><i></i><b id="selection">Selected</b></span><span><i class="free"></i>Available</span><span><i class="taken"></i>Taken</span>
+            </div>
+          </div>
+          <div class="detail">
+            <div role="status">
+              <div class="summary"><strong id="title"></strong><span id="state"></span></div>
+              <p id="message"></p>
+            </div>
+            <div class="actions">
+              <button id="repair" hidden>Move both riders</button>
+              <button id="trace" aria-expanded="false" aria-controls="log">Show trace</button>
+            </div>
+            <pre id="log" hidden></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+    <aside>
+      <div class="plan-head"><h2>Implementation</h2><span id="changes" role="status"></span></div>
+      <p>Compared with A on desktop before the sale.</p>
+      <ol>
+        <li><h3>Read the seat map</h3><p>Load rows 6 to 10 from coach 3. Match each window to the seat next to it.</p><code>TestCoachInventory</code></li>
+        <li id="designStep"><h3></h3><p></p><code></code></li>
+        <li id="sizeStep"><h3></h3><p></p><code></code></li>
+        <li id="errorStep"><h3></h3><p></p><code></code></li>
+      </ol>
+    </aside>
+  </div>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -59,7 +266,54 @@ function theme(dark) {
 }
 theme(matchMedia('(prefers-color-scheme: dark)').matches);
 $('theme').onclick = () => theme(document.documentElement.dataset.theme !== 'dark');
-let drawer = false, phone = false, error = false, repaired = false;
+
+// A and D face the windows. The aisle separates B and C.
+const windows = ['6A', '7D', '9A', '10D'];
+const neighbor = seat => seat.replace('A', 'B').replace('D', 'C');
+const available = windows.concat(windows.map(neighbor));
+const seats = new Map();
+const choices = new Map();
+let drawer = false, phone = false, conflict = false;
+let first = windows[0], sold = null;
+
+function nextWindow(start, skip) {
+  const index = windows.indexOf(start);
+  const rest = windows.slice(index + 1).concat(windows.slice(0, index));
+  return rest.find(seat => seat !== skip);
+}
+function assignment(start, skip) {
+  return [start, drawer ? neighbor(start) : nextWindow(start, skip)];
+}
+function makeCoach() {
+  for (let row = 6; row <= 10; row++) {
+    const aisle = document.createElement('span');
+    aisle.className = 'aisle';
+    aisle.style.setProperty('--row', row - 5);
+    aisle.textContent = row;
+    aisle.setAttribute('aria-hidden', 'true');
+    $('coach').append(aisle);
+    for (const side of ['AB', 'CD']) {
+      const bay = document.createElement('div');
+      bay.className = 'bay ' + (side === 'AB' ? 'left' : 'right');
+      bay.style.setProperty('--row', row - 5);
+      for (const letter of side) {
+        const name = row + letter;
+        const seat = $('seatTemplate').content.firstElementChild.cloneNode(true);
+        if (available.includes(name)) seat.querySelector('b').textContent = name;
+        seats.set(name, seat);
+        bay.append(seat);
+        if (windows.includes(name)) {
+          const pick = document.createElement('button');
+          pick.className = 'pick';
+          pick.onclick = () => { first = name; render(); };
+          choices.set(name, pick);
+          bay.append(pick);
+        }
+      }
+      $('coach').append(bay);
+    }
+  }
+}
 function step(id, changed, title, copy, test) {
   const item = $(id);
   item.classList.toggle('changed', changed);
@@ -67,36 +321,74 @@ function step(id, changed, title, copy, test) {
   item.querySelector('p').textContent = copy;
   item.querySelector('code').textContent = test;
 }
-function render() {
-  for (const [id,active] of Object.entries({inline:!drawer,drawer,desktop:!phone,phone,error:error || repaired})) $(id).setAttribute('aria-pressed',active);
-  $('device').className = 'device' + (phone ? ' phone' : '') + (drawer ? ' drawer' : '') + (error ? ' problem' : '');
-  $('variant').textContent = (drawer ? 'B' : 'A') + (phone ? ' / Phone' : ' / Desktop');
-  $('state').textContent = error ? 'Needs repair' : 'Queued';
-  $('title').textContent = error ? 'Receipt missing' : repaired ? 'Receipt repaired · Q-81' : 'Receipt saved · Q-81';
-  $('message').textContent = error ? 'Restart at 60 ms interrupted the save. Look up J-417 to recover its queue ID.' : repaired ? 'Reused Q-81. No extra job was queued.' : 'J-417 is linked to its original queue row.';
-  $('repair').hidden = !error;
-  $('log').textContent = '40 ms · Insert Q-81\n' + (error || repaired ? '60 ms · Restart before save' : '80 ms · Save receipt Q-81') + (repaired ? '\nRetry · Reuse Q-81\nSave receipt Q-81' : '');
-  $('changes').textContent = `${Number(drawer)+Number(drawer || phone)+Number(error || repaired)} / 4 changed`;
-  if (drawer) step('designStep',true,'Build a job inspector','Bind the inspector to the selected job and keep the queue visible.','TestInspectorFollowsJob');
-  else step('designStep',false,'Place receipt in the row','Expand the trace directly under the receipt without leaving the job.','TestInlineReceiptTrace');
-  if (drawer && phone) step('sizeStep',true,'Dock a bottom sheet','Move details below the job and keep recovery controls within reach.','TestPhoneReceiptSheet');
-  else if (drawer) step('sizeStep',true,'Reserve a side pane','Split wide previews; fall back to a sheet in narrow spaces.','TestDesktopReceiptPane');
-  else if (phone) step('sizeStep',true,'Stack row actions','Wrap receipt controls below the job ID at phone width.','TestPhoneReceiptActions');
-  else step('sizeStep',false,'Align the status badge','Keep queue status next to the job summary on wide screens.','TestDesktopReceiptRow');
-  if (error || repaired) step('errorStep',true,'Recover a missing receipt','Retry with J-417, persist the original Q-81 and announce success.','TestRestartRepairsReceipt');
-  else step('errorStep',false,'Read the saved receipt','Show Q-81 from the journal without contacting the queue.','TestSavedReceiptSkipsRetry');
+function plan() {
+  if (drawer) step('designStep', true, 'Select both seats at once', 'Group A with B and D with C. Never pair riders across the aisle.', 'TestPairSkipsAisle');
+  else step('designStep', false, 'Find two windows', 'Start at the chosen window. After row 10, look for the next window from row 6.', 'TestTwoWindowSeats');
+  if (drawer && phone) step('sizeStep', true, 'Dock the pair below the map', 'Turn the rows upright. Put the pair and its actions in a bottom sheet.', 'TestPhonePairSheet');
+  else if (drawer) step('sizeStep', true, 'Show the pair beside the map', 'Move the side pane below the seats when space runs out.', 'TestDesktopPairPane');
+  else if (phone) step('sizeStep', true, 'Turn the coach upright', 'Run the aisle down the middle. Keep the two window choices on the outside.', 'TestPhoneWindowMap');
+  else step('sizeStep', false, 'Show the windows above the summary', 'Run the aisle from left to right. Put each row number between B and C.', 'TestDesktopWindowMap');
+  if (sold) step('errorStep', true, 'Replace a sold window', 'Skip the sold seat. Offer both new seats before the riders confirm the move.', 'TestReplaceSoldWindow');
+  else step('errorStep', false, 'Hold both seats', 'Check that both seats are still free before placing a single hold.', 'TestHoldBothSeats');
+  $('changes').textContent = `${document.querySelectorAll('li.changed').length} / 4 changed`;
 }
-$('inline').onclick = () => {drawer=false; render()};
-$('drawer').onclick = () => {drawer=true; render()};
-$('desktop').onclick = () => {phone=false; render()};
-$('phone').onclick = () => {phone=true; render()};
-$('error').onclick = () => {error=!(error || repaired); repaired=false; render()};
-$('repair').onclick = () => {error=false; repaired=true; render(); $('trace').focus()};
+function render() {
+  const pair = assignment(first, sold);
+  const names = pair.join(' + ');
+  for (const [id, active] of Object.entries({inline:!drawer, drawer, desktop:!phone, phone})) {
+    $(id).setAttribute('aria-pressed', active);
+  }
+  $('device').classList.toggle('drawer', drawer);
+  $('device').classList.toggle('phone', phone);
+  $('device').classList.toggle('problem', conflict);
+  $('error').textContent = sold ? 'Reset sale' : 'Simulate sale';
+  const unpaired = sold ? neighbor(sold) : null;
+  for (const [name, seat] of seats) {
+    let kind = 'open';
+    if (name === sold) kind = 'sold';
+    else if (!available.includes(name)) kind = 'taken';
+    else if (pair.includes(name)) kind = 'selected';
+    else if (windows.includes(name) || (drawer && name !== unpaired)) kind = 'choice';
+    seat.className = 'seat ' + kind;
+  }
+  for (const [name, pick] of choices) {
+    pick.hidden = name === sold;
+    pick.setAttribute('aria-label', drawer ? `Choose ${name} and ${neighbor(name)}` : `Choose window ${name}`);
+    pick.setAttribute('aria-pressed', name === first);
+  }
+  $('selection').textContent = conflict ? 'Proposed' : 'Selected';
+  $('title').textContent = conflict ? `${sold} just sold` : names;
+  $('state').textContent = conflict ? 'Seat conflict' : drawer ? 'Together' : 'Different rows';
+  $('message').textContent = conflict ? `Move both riders to ${names}?` : drawer ?
+    'Choose a pair for one window and one aisle seat.' : 'Choose the first window. The second rider gets the next one.';
+  $('repair').hidden = !conflict;
+  const events = sold ? [`Request ${assignment(sold, null).join(' + ')}`, `Conflict: ${sold} sold`, `Offer ${names}`] : [`Request ${names}`];
+  if (!conflict) events.push(`Hold ${names}`);
+  $('log').textContent = events.join('\n');
+  plan();
+}
+$('inline').onclick = () => { drawer = false; render(); };
+$('drawer').onclick = () => { drawer = true; render(); };
+$('desktop').onclick = () => { phone = false; render(); };
+$('phone').onclick = () => { phone = true; render(); };
+$('error').onclick = () => {
+  if (sold) {
+    first = sold;
+    sold = null;
+  } else {
+    sold = first;
+    first = nextWindow(sold);
+  }
+  conflict = Boolean(sold);
+  render();
+};
+$('repair').onclick = () => { conflict = false; render(); $('trace').focus(); };
 $('trace').onclick = () => {
   $('log').hidden = !$('log').hidden;
-  $('trace').setAttribute('aria-expanded',!$('log').hidden);
+  $('trace').setAttribute('aria-expanded', !$('log').hidden);
   $('trace').textContent = $('log').hidden ? 'Show trace' : 'Hide trace';
 };
+makeCoach();
 render();
 </script>
 </html>

@@ -37,6 +37,9 @@ func TestCatalogRelease(t *testing.T) {
 				t.Error("illustrative evidence must be labeled")
 			}
 			r := Recipes[name]
+			if !slices.Contains(Styles, r.Style) || StyleDirection(r.Style) == "" {
+				t.Errorf("missing suggested style or art direction for %q", name)
+			}
 			if r.Use == "" || r.Try == "" || r.Expect == "" || r.Narrow == "" || r.Keyboard == "" || r.Contains == "" {
 				t.Errorf("incomplete manual case: %+v", r)
 			}

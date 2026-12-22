@@ -1,63 +1,336 @@
 <!doctype html>
 <html lang="en">
+<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Durable dispatch · Architecture explorer</title>
+<title>Pine Pass · Offline map architecture</title>
 <style>
-:root{color-scheme:light dark}
-*{box-sizing:border-box;min-width:0}
-body{--bg:var(--paper,light-dark(#eef4f7,#0e1a25));--fg:var(--ink,light-dark(#142f41,#e0f0ff));--hi:var(--accent,light-dark(#006a76,#62e5db));--line:var(--rule,light-dark(#b7cbd4,#365062));--card:var(--panel,light-dark(#fcfeff,#182a39));--dim:var(--muted,light-dark(#506570,#a9c2cf));margin:0;color:var(--fg);background:var(--bg);font:16px/1.5 system-ui;overflow-wrap:anywhere}
-main{max-width:1220px;margin:auto;padding:24px clamp(16px,4vw,48px)}
-header,nav,.row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
-small,header,code{font:600 13px/1.5 ui-monospace,monospace;color:var(--hi)}
-header{border-bottom:1px solid var(--line);padding-bottom:12px;letter-spacing:.05em}
-h1{font-size:clamp(34px,5vw,62px);letter-spacing:-.055em;line-height:1.04;margin:26px 0 10px}
-p{margin:0;color:var(--dim)}
-button{border:1px solid var(--line);border-radius:5px;background:var(--card);color:var(--fg);font:600 14px system-ui;cursor:pointer;padding:9px 14px;min-height:44px}
-button[aria-pressed=true]{background:var(--fg);color:var(--bg)}button:hover{border-color:var(--hi)}button:focus-visible{outline:3px solid var(--hi);outline-offset:3px}
-.layout{display:grid;grid-template-columns:1.45fr 1fr;gap:clamp(20px,4vw,52px);margin-top:24px;align-items:start}
-figure{margin:0;padding:16px;border:1px solid var(--line);background:radial-gradient(var(--line) 1px, transparent 1px) 0 0/16px 16px,var(--card)}
-.map{position:relative;max-width:570px;aspect-ratio:1.48;margin:18px auto}
-svg{width:100%;height:100%;display:block;position:absolute;inset:0;fill:none;stroke:var(--line);stroke-width:3}
-#path,#read{stroke:var(--hi);stroke-width:5;stroke-dasharray:1;stroke-linecap:round;stroke-linejoin:round}
-#read{stroke-dasharray:10 7}.return{stroke-dasharray:6 6}
-.map button{position:absolute;width:36%;height:27%;padding:0 4px;box-shadow:4px 4px 0 var(--line);border-color:var(--fg);font-size:clamp(13px,1.8vw,18px)}
-.map button[aria-pressed=true]{background:var(--hi);color:var(--card);box-shadow:4px 4px 0 var(--fg)}
-.map span{display:block;font:12px ui-monospace,monospace}
-#daemon{left:32%;top:5%}#queue{left:3%;bottom:6%}#journal{right:3%;bottom:6%}
-figcaption{padding:10px;background:var(--bg);font:600 14px/1.5 ui-monospace,monospace}
-h2{font-size:clamp(26px,3vw,38px);letter-spacing:-.035em;margin:8px 0;line-height:1.2}
-pre{font:14px/1.6 ui-monospace,monospace;background:var(--card);border-left:4px solid var(--hi);padding:16px;white-space:pre-wrap}
-ol{padding:0;list-style:none;counter-reset:n;margin:8px 0}li{padding:11px 0;border-top:1px solid var(--line);counter-increment:n}li:before{content:counter(n,decimal-leading-zero);font:13px monospace;color:var(--hi);margin-right:12px}
-@media(max-width:780px){.layout{grid-template-columns:1fr}figure{padding:10px}nav{justify-content:start}}
-@media(max-width:360px){.map span{font-size:10px}.map button{font-size:12px}}
-@media(prefers-reduced-motion:no-preference){#path{animation:trace .55s ease-out}@keyframes trace{from{stroke-dashoffset:1}}}
+:root { color-scheme:light dark }
+* { box-sizing:border-box; min-width:0 }
+body {
+  --page:var(--paper,light-dark(#f8f6ec,#112421));
+  --text:var(--ink,light-dark(#193c35,#f1f3df));
+  --sub:var(--muted,light-dark(#49645d,#b0cbc1));
+  --edge:var(--rule,light-dark(#c6d3c7,#395852));
+  --leaf:var(--accent,light-dark(#00674f,#8fe0bc));
+  --warning:light-dark(#a03010,#ffac86);
+  --type:var(--mono,ui-monospace,monospace);
+  background:var(--page); color:var(--text); margin:0;
+  font:1rem/1.5 system-ui,sans-serif; overflow-wrap:anywhere; font-variant-numeric:tabular-nums;
+}
+main {
+  max-width:80rem; margin:auto; padding:clamp(1rem,3vw,2.5rem);
+  display:grid; grid-template-columns:1.35fr minmax(19rem,1fr); grid-template-rows:1fr 1fr;
+  column-gap:clamp(1.25rem,4vw,4rem); min-height:min(100svh,55rem);
+}
+.setup { grid-column:2; align-self:end }
+.intro { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.75rem }
+main h1 {
+  margin:0; font:600 clamp(2.1rem,4.2vw,3.8rem)/1.08 var(--display,Georgia,serif);
+  letter-spacing:-.05em; text-transform:none; text-shadow:none;
+}
+p { margin:0 }
+.intro p, .answer p { color:var(--sub) }
+button {
+  font:600 .94rem/1.4 var(--control,system-ui,sans-serif); color:inherit;
+  min-height:2.75rem; background:transparent; padding:.45rem; cursor:pointer;
+}
+main button { border:0; border-radius:0; box-shadow:none }
+main button:hover { color:var(--leaf); box-shadow:none }
+main button:focus-visible { outline:3px solid var(--leaf); outline-offset:3px; z-index:1 }
+#theme { font-size:.84rem; color:var(--sub); text-decoration:underline; text-underline-offset:.25em }
+#theme:hover { color:var(--leaf) }
+.conditions { display:flex; flex-wrap:wrap; column-gap:1.25rem; margin-block:1.4rem }
+.conditions button { display:flex; align-items:center; gap:.6rem; padding-inline:0; text-align:left }
+.switch { display:block; flex:none; width:2.35em; height:1.4em; border:2px solid var(--sub); border-radius:1em; padding:2px }
+.switch::before { content:""; display:block; height:100%; aspect-ratio:1; border-radius:50%; background:var(--sub) }
+[aria-pressed=true] .switch { background:var(--leaf); border-color:var(--leaf) }
+[aria-pressed=true] .switch::before { background:var(--page); transform:translateX(.95em) }
+.answer h2 { font-size:clamp(1.4rem,2.5vw,2.15rem); line-height:1.15; letter-spacing:-.035em; margin:0 0 .45rem; color:var(--leaf) }
+.interrupted .answer h2, .interrupted #packStatus { color:var(--warning) }
+.inspection { grid-column:2; align-self:start; margin-top:1.6rem }
+.inspection h2 { font-size:1rem; letter-spacing:0; font-weight:500; color:var(--sub); margin:0 0 .65rem }
+.owners { border-bottom:1px solid var(--edge) }
+.owners button {
+  width:100%; display:grid; grid-template-columns:auto 1fr auto; align-items:center;
+  gap:.65rem; border-top:1px solid var(--edge); text-align:left; padding:.7rem 0;
+  font-size:1rem; min-height:3.25rem;
+}
+.owners b { display:grid; place-items:center; color:var(--sub); border:1px solid var(--edge); border-radius:50%; width:1.85rem; height:1.85rem; font-size:.9rem }
+.owners [aria-pressed=true] { color:var(--leaf) }
+.owners [aria-pressed=true] b { color:var(--page); background:var(--leaf); border-color:var(--leaf) }
+.owners samp { color:var(--sub); text-align:right; font:500 .85rem/1.4 var(--type) }
+#contract { margin-block:1rem .7rem }
+#trace { font:500 .86rem/1.5 var(--type); color:var(--leaf) }
+.plate {
+  grid-column:1; grid-row:1/3; align-self:center; width:100%; height:auto;
+  background:radial-gradient(ellipse at 45% 50%,light-dark(#73c7b330,#469c921f),transparent 72%);
+  stroke-linejoin:round; stroke-linecap:round;
+}
+.plate :is(path,rect) { shape-rendering:geometricPrecision }
+.guide { stroke:var(--sub); fill:none; stroke-width:1.5; stroke-dasharray:4 7; opacity:.65 }
+[data-layer] { cursor:pointer }
+.callout { stroke:var(--sub); stroke-width:2; fill:var(--page) }
+.callout text { font:bold 24px system-ui,sans-serif; fill:var(--text); text-anchor:middle; stroke:none }
+.selected .callout, [data-layer]:hover .callout { stroke:var(--leaf); fill:var(--leaf) }
+.selected text, [data-layer]:hover text { fill:var(--page) }
+.halo { stroke:var(--leaf); fill:none; stroke-width:3; opacity:0 }
+.selected .halo { opacity:1 }
+#gap, #oldTrail, #emptyScreen, .interrupted #tile, .interrupted #newTrail, .empty #mapScreen { display:none }
+.interrupted #gap, .interrupted #oldTrail, .empty #emptyScreen { display:inline }
+@media (prefers-reduced-motion:no-preference) {
+  .switch::before, .drawing { transition:transform .23s ease-out }
+  .selected .drawing { transform:translateY(-5px) }
+}
+@media (max-width:44rem) {
+  main { display:flex; flex-direction:column; max-width:34rem; min-height:0; padding:1rem }
+  .setup, .inspection { align-self:stretch }
+  .conditions { margin:.6rem 0 .85rem; column-gap:1rem }
+  .conditions button { font-size:.875rem; gap:.4rem }
+  .plate { margin-top:.5rem; max-width:26rem }
+  .inspection { margin-top:.8rem }
+}
+@media (max-width:23rem) {
+  .owners button { grid-template-columns:auto 1fr }
+  .owners samp { grid-column:2; text-align:left }
+}
 </style>
+</head>
+<body>
 <main>
-<header>01 / SYSTEM MAP · FIXTURE J-417<button id="theme">Theme</button></header>
-<h1>Who owns the truth?</h1>
-<p>Three services remember different parts of a dispatch. Select a service to inspect its contract, then trace a restart.</p>
-<div class="layout">
-<figure>
-<nav aria-label="Call path"><div class="row"><button id="dispatch">Dispatch</button><button id="recovery">Recovery</button></div><small id="clock"></small></nav>
-<div class="map" role="group" aria-label="Inspect a service">
-<svg viewBox="0 0 480 320" preserveAspectRatio="none" aria-hidden="true">
-<path class="return" d="M410 222V58H324"/>
-<path id="read" d="M410 222V58H324M345 43L324 58L345 73"/>
-<path id="path" pathLength="1" d="M220 98V142H101V222M130 222V169H240V98M260 98V142H359V222"/>
-</svg>
-<button id="daemon">Daemon<span>orchestrate</span></button>
-<button id="queue">Queue<span>execute</span></button>
-<button id="journal">Journal<span>remember</span></button>
-</div>
-<figcaption id="route"></figcaption>
-</figure>
-<article aria-live="polite">
-<small id="service"></small><h2 id="owner"></h2><p id="contract"></p><pre id="excerpt"></pre>
-<small>CALL ORDER / J-417</small>
-<ol><li></li><li></li><li></li></ol>
-</article>
-</div>
+  <div class="setup">
+    <div class="intro">
+      <div><h1>Pine Pass</h1><p>Offline map tiles · fixture</p></div>
+      <button id="theme">Dark theme</button>
+    </div>
+    <div class="conditions" role="group" aria-label="Download conditions">
+      <button id="drop" aria-pressed="false"><span class="switch"></span>Lose tile C3</button>
+      <button id="saved" aria-pressed="true"><span class="switch"></span>Start with edition 7</button>
+    </div>
+    <div class="answer" aria-live="polite" aria-atomic="true">
+      <h2 id="route"></h2>
+      <p id="reason"></p>
+    </div>
+  </div>
+
+  <svg class="plate" viewBox="0 0 640 748" role="img" aria-labelledby="scene">
+    <title id="scene"></title>
+    <defs>
+      <!-- The survey, tile sheet and phone share one set of trail coordinates. -->
+      <path id="extent" d="M0 102 264 0 528 102 264 204Z"/>
+      <clipPath id="surveyEdge"><use href="#extent"/></clipPath>
+      <path id="river" d="M303 23C292 42 310 47 282 57S267 63 247 66C221 70 206 82 223 87S272 86 264 101C255 116 247 126 262 140S305 152 288 166Q277 180 306 198L337 187C314 181 300 180 305 172C324 148 291 148 280 137C261 119 304 104 278 85C260 73 286 66 302 59Q324 48 314 25Z"/>
+      <path id="shortcut" d="M119 120C137 104 150 132 166 118S190 110 201 120S217 130 240 129L289 124Q306 121 316 110C331 86 353 114 371 106S391 88 410 94"/>
+      <path id="detour" d="M119 120C131 110 152 125 155 133S192 139 185 147C178 159 213 155 231 167S266 173 293 165C325 155 355 158 346 142S364 140 373 124S395 118 410 94"/>
+      <path id="c3" d="M264 102 330 127.5 264 153 198 127.5Z"/>
+      <clipPath id="tileEdge"><use href="#c3"/></clipPath>
+      <clipPath id="glass"><rect x="12" y="11" width="328" height="154" rx="25"/></clipPath>
+      <linearGradient id="meadow" x2="0" y2="1">
+        <stop stop-color="#65a994"/><stop offset="1" stop-color="#d7db83"/>
+      </linearGradient>
+      <linearGradient id="lake" x2=".4" y2="1">
+        <stop stop-color="#237e9b"/><stop offset=".7" stop-color="#28c0bd"/><stop offset="1" stop-color="#83ebe3"/>
+      </linearGradient>
+      <linearGradient id="case" x2=".15" y2="1">
+        <stop stop-color="#496172"/><stop offset="1" stop-color="#112e3c"/>
+      </linearGradient>
+      <pattern id="missing" width="12" height="12" patternUnits="userSpaceOnUse" patternTransform="rotate(40)">
+        <rect width="12" height="12" fill="#9d3429"/><rect width="5" height="12" fill="#eb704a"/>
+      </pattern>
+      <pattern id="vacant" width="26" height="26" patternUnits="userSpaceOnUse">
+        <rect width="26" height="26" fill="#d5ded6"/><path d="M26 0H0V26" stroke="#91a6a8" stroke-width="2" fill="none"/>
+      </pattern>
+      <g id="fir">
+        <path d="M-2 0 12 -5 16 -3 3 2Z" fill="#275743" opacity=".35"/>
+        <path d="M0 0V-12" stroke="#53492b" stroke-width="3"/>
+        <path d="M0 -39 -7 -22 -4 -22 -11 -10 -6 -11 -12 -5 0 -3 11 -5 6 -12 10 -11 4 -23 7 -22Z" fill="#145144"/>
+        <path d="M0 -39 -7 -22 -4 -22 -11 -10 -6 -11 -12 -5 0 -7 -3 -12 0 -14 -2 -22 1 -24Z" fill="#329070"/>
+        <path d="M0 -39 -7 -22 -3 -26M-4 -22 -11 -10 -5 -15" fill="#9bc572"/>
+      </g>
+      <g id="grove">
+        <use href="#fir" transform="translate(13 -6) scale(.8)"/>
+        <use href="#fir"/><use href="#fir" transform="translate(23 4) scale(.68)"/>
+        <use href="#fir" transform="translate(11 7) scale(.55)"/>
+      </g>
+      <g id="bridge">
+        <path d="M237 132 290 127" stroke="#533c28" stroke-width="8"/>
+        <path d="M237 128 290 123" stroke="#ffe0a2" stroke-width="9"/>
+        <path d="M237 128 290 123" stroke="#936038" stroke-width="8" stroke-dasharray="1 5"/>
+        <path d="M238 134V120M250 132V119M277 130V116M289 128V115M238 121Q261 125 289 116" fill="none" stroke="#6b3924" stroke-width="2.5"/>
+      </g>
+      <g id="contours" fill="none" stroke="currentColor" stroke-width="1.7">
+        <path d="M-12 75Q67 96 87 76T42 39M-12 64Q41 81 63 71T38 44M-10 53Q59 71 30 55"/>
+        <path d="M18 127Q57 93 93 96C167 101 148 45 189 42S264 48 262 -15M8 116Q49 87 88 87C140 87 139 47 172 37S252 40 242 -8M86 78Q115 77 142 47T211 23Q233 20 229 0M155 51C161 64 145 77 125 92S77 95 59 123M185 55C200 73 150 107 128 104S88 114 74 139"/>
+        <path d="M230 43C192 38 181 58 196 80S203 94 189 102C164 116 194 140 225 145S253 158 249 207M257 52C230 47 196 54 207 72S225 94 206 101S201 131 231 137 271 159 264 210M179 106Q157 119 180 140T224 168L202 194M175 146Q129 105 93 135T80 160M162 155Q117 121 110 155"/>
+        <path d="M324 -15Q360 38 320 60C279 83 331 99 301 121S358 138 344 183M352 -8Q370 32 346 51C313 76 335 81 326 104S359 120 361 150 343 171 375 186M374 8Q390 42 358 59T377 76C418 67 425 28 457 74S500 81 552 85M375 108Q388 68 432 85T482 97L546 90M379 123Q410 93 426 114T492 118L525 105M389 143Q410 119 426 130T486 137"/>
+        <path d="M342 77C365 93 346 111 368 115S370 151 399 153M403 119Q415 103 421 120T466 126M137 98Q151 101 174 81T174 51Q173 74 150 83Z"/>
+      </g>
+      <g id="waypoints" fill="#f6512a" stroke="#fff8e4" stroke-width="3">
+        <circle cx="119" cy="120" r="7"/><circle cx="410" cy="94" r="7"/>
+      </g>
+    </defs>
+
+    <path class="guide" d="M32 177V536L49 544M560 180V612M296 280V666M143 243V574M466 204V551"/>
+    <!-- Draw back to front so each sheet overlaps its projection lines. -->
+    <g data-layer="reader">
+      <g class="drawing">
+        <g transform="matrix(1 .46 -1 .46 208 455)">
+          <rect y="69" x="69" width="352" height="176" rx="37" fill="#0c4940" opacity=".09"/>
+          <rect y="49" x="49" width="352" height="176" rx="37" fill="#0c4940" opacity=".15"/>
+          <rect class="halo" x="-9" y="-9" width="370" height="194" rx="45"/>
+          <rect x="23" y="23" width="352" height="176" rx="35" fill="#0b2330"/>
+          <rect x="20" y="20" width="352" height="176" rx="35" fill="#547380"/>
+          <rect x="16" y="16" width="352" height="176" rx="35" fill="#254052"/>
+          <rect x="8" y="8" width="352" height="176" rx="35" fill="#254052"/>
+          <rect width="352" height="176" rx="35" fill="url(#case)" stroke="#7798a4" stroke-width="3"/>
+          <g clip-path="url(#glass)">
+            <g id="mapScreen" transform="translate(-50 -72) scale(.86 1.31)">
+              <rect width="528" height="220" fill="#f5ebc7"/>
+              <path d="M38 52 205 26Q173 72 187 97T111 103L57 144M221 126 263 170 309 169 300 228H81L123 146M330 50 350 97Q420 85 453 129L438 36M298 178Q341 161 382 131T436 134L466 204" fill="#b5d593"/>
+              <use href="#contours" color="#9ba973" opacity=".7"/>
+              <use href="#river" fill="#43baca" stroke="#70dce3" stroke-width="5"/>
+              <g id="newTrail" fill="none">
+                <use href="#shortcut" stroke="#fff" stroke-width="16"/>
+                <use href="#shortcut" stroke="#e5481d" stroke-width="9"/>
+              </g>
+              <g id="oldTrail" fill="none">
+                <use href="#detour" stroke="#fff" stroke-width="16"/>
+                <use href="#detour" stroke="#6741ae" stroke-width="9" stroke-dasharray="14 9"/>
+              </g>
+              <use href="#waypoints"/>
+              <circle cx="119" cy="120" r="12" fill="#116bb2" stroke="#fff" stroke-width="5"/>
+            </g>
+            <g id="emptyScreen">
+              <rect width="352" height="176" fill="url(#vacant)"/>
+              <path d="M144 56 177 88 209 55M145 120 177 88 209 121" fill="none" stroke="#a53624" stroke-width="13"/>
+            </g>
+          </g>
+          <rect x="19" y="68" width="9" height="40" rx="5" fill="#123043"/>
+          <rect x="325" y="52" width="5" height="72" rx="2.5" fill="#173e48"/>
+        </g>
+        <path d="M110 584l26 12M151 603l25 12" stroke="#96acb1" stroke-width="5"/>
+        <path d="M453 676l31 -14" stroke="#0b2232" stroke-width="8"/>
+        <path d="M421 691l20 -9M496 657l20 -9" stroke="#081e28" stroke-width="5" stroke-dasharray="1 6"/>
+      </g>
+      <g class="callout"><path d="M546 626H601"/><circle cx="546" cy="626" r="5"/><circle cx="601" cy="626" r="24"/><text x="601" y="634">3</text></g>
+    </g>
+
+    <g data-layer="installer">
+      <g class="drawing">
+        <g transform="translate(32 275)">
+          <use class="halo" href="#extent" transform="translate(-11 -4) scale(1.042)"/>
+          <use href="#extent" y="20" fill="#092b33" opacity=".15"/>
+          <path d="M0 102V115L264 217 528 115V102Z" fill="#113d49"/>
+          <path d="M0 102V115L264 217V204Z" fill="#31737d"/>
+          <g clip-path="url(#surveyEdge)">
+            <use href="#extent" fill="#17605f"/>
+            <use href="#contours" color="#8ecaba"/>
+            <use href="#river" fill="#4cccd1"/>
+            <use href="#shortcut" fill="none" stroke="#ffca64" stroke-width="6"/>
+            <use href="#waypoints"/>
+          </g>
+          <path d="M66 76.5 330 178.5M132 51 396 153M198 25.5 462 127.5M66 127.5 330 25.5M132 153 396 51M198 178.5 462 76.5" fill="none" stroke="#d7efdb" stroke-width="3"/>
+          <use href="#extent" fill="none" stroke="#538e83" stroke-width="2"/>
+          <use href="#c3" fill="#0c3741" stroke="#ffdf91" stroke-width="3"/>
+          <g id="tile" transform="translate(0 -10)">
+            <path d="M198 127.5V137.5L264 163 330 137.5V127.5" fill="#c07739"/>
+            <use href="#c3" fill="#ffda74" stroke="#fff2bc" stroke-width="3"/>
+            <g clip-path="url(#tileEdge)">
+              <use href="#river" fill="#2394a1"/>
+              <use href="#shortcut" stroke="#a7331e" stroke-width="6" fill="none"/>
+            </g>
+          </g>
+          <g id="gap">
+            <use href="#c3" fill="url(#missing)" stroke="#ffa66f" stroke-width="4"/>
+            <path d="M250 119 278 136M250 136 278 119" stroke="#fff7e2" stroke-width="7"/>
+          </g>
+        </g>
+      </g>
+      <g class="callout"><path d="M548 377H601"/><circle cx="548" cy="377" r="5"/><circle cx="601" cy="377" r="24"/><text x="601" y="385">2</text></g>
+    </g>
+
+    <g data-layer="survey">
+      <g class="drawing">
+        <g transform="translate(32 63)">
+          <use class="halo" href="#extent" transform="translate(-12 -5) scale(1.045)"/>
+          <use href="#extent" y="42" fill="#082f3d" opacity=".12"/>
+          <!-- Exposed rock, soil and the lip of the falls. -->
+          <path d="M0 102V137L264 239 528 137V102Z" fill="#584b42"/>
+          <path d="M0 102V137L264 239V204Z" fill="#997454"/>
+          <path d="M0 125 67 143 122 173 163 179 231 212 264 221 352 189 420 166 528 116V126L412 180 346 196 264 227 221 215 160 185 128 181 66 149 0 132Z" fill="#e2b875" opacity=".6"/>
+          <path d="M0 102V115L48 132 92 141 134 165 205 191 264 216 329 192 381 167 447 149 501 123 528 114V102Z" fill="#75533a"/>
+          <path d="M0 102V108L80 140 116 148 168 175 219 189 264 211 335 182 406 155 471 133 528 110V102Z" fill="#527445"/>
+          <use href="#extent" fill="url(#meadow)"/>
+          <path d="M15 102 100 59 191 38 226 84 164 112 106 103ZM368 46 528 102 451 115 412 103 359 86 316 89Z" fill="#75a850"/>
+          <path d="M51 121 138 109 211 140 150 134 101 140M195 177 255 163 272 171 245 185 263 192M323 156 439 127 413 146 361 165" fill="#f3df85" opacity=".7"/>
+          <!-- Sunlit ridges and their shaded faces. -->
+          <path d="M213 34 251 -15 269 -1 301 -38 340 9 357 6 400 48 351 61 296 44Z" fill="#6393a0"/>
+          <path d="M265 22 301 -38 294 3 321 27 306 20 295 30Z" fill="#dae0c3"/>
+          <path d="M270 0 301 -38 333 1 314 -7 317 5 304 -6 296 -4 293 -18Z" fill="#f8fff8"/>
+          <path d="M301 -38 333 1 314 -7 317 5 304 -6Z" fill="#c6e8ed"/>
+          <path d="M45 87 108 31 130 33 202 -45 221 -21 240 -10 263 20 279 17 314 52 259 73 183 63 149 91 97 76Z" fill="#627f87"/>
+          <path d="M102 57 202 -45 192 1 160 26 162 44 131 44 110 67Z" fill="#e1cfa3"/>
+          <path d="M202 -45 218 11 248 47 200 27 185 37 191 5Z" fill="#3e6176"/>
+          <path d="M141 21 202 -45 221 -21 240 -10 259 15 235 1 239 13 223 6 214 10 203 -6 197 8 189 11 183 0 158 24 165 10Z" fill="#fffde9"/>
+          <path d="M202 -45 221 -21 240 -10 259 15 235 1 239 13 223 6 214 10 203 -6 197 8Z" fill="#c7e7ed"/>
+          <path d="M58 90 108 31 102 54 133 69 168 36 183 49 205 43 232 69 218 86 170 102 104 78Z" fill="#629576"/>
+          <path d="M58 90 108 31 93 72ZM124 86 168 36 161 68 174 81 150 75Z" fill="#bfc875"/>
+          <path d="M303 64 351 17 372 27 393 12 481 88 437 74 421 90 371 73 337 84Z" fill="#4c817c"/>
+          <path d="M303 64 351 17 331 58 345 54 381 30 393 12 393 48 413 71 371 63 337 80Z" fill="#afbd82"/>
+          <path d="M376 29 393 12 419 35 400 29 394 35 390 25Z" fill="#fff6d8"/>
+          <g clip-path="url(#surveyEdge)">
+            <use href="#river" fill="url(#lake)" stroke="#a9e3ce" stroke-width="3"/>
+            <path d="M228 78h12m4 0h19M250 72h13m7 37h6m-15 9h6m8 25h5m8 8h6m-1 14h10" stroke="#e7fffc" stroke-width="2"/>
+          </g>
+          <path d="M291 193Q293 185 304 184L324 181V212L310 224 305 215 298 221 293 216Z" fill="url(#lake)"/>
+          <path d="M298 190V208M304 191V214M316 186V209M321 185V202" stroke="#e7fff5" stroke-width="2.5"/>
+          <use href="#grove" transform="translate(91 93) scale(.86)"/>
+          <use href="#grove" transform="translate(139 89) scale(.65)"/>
+          <use href="#grove" transform="translate(180 97) scale(.75)"/>
+          <use href="#grove" transform="translate(42 104) scale(.83)"/>
+          <use href="#grove" transform="translate(75 115) scale(1.04)"/>
+          <use href="#grove" transform="translate(304 86) scale(.71)"/>
+          <use href="#grove" transform="translate(341 94) scale(.85)"/>
+          <use href="#grove" transform="translate(449 91) scale(.9)"/>
+          <use href="#grove" transform="translate(472 107) scale(.68)"/>
+          <use href="#detour" fill="none" stroke="#ebe1ad" stroke-width="4" stroke-dasharray="3 6"/>
+          <use href="#shortcut" fill="none" stroke="#fff6d4" stroke-width="9"/>
+          <use href="#shortcut" fill="none" stroke="#ed5124" stroke-width="4.5"/>
+          <use href="#bridge"/>
+          <use href="#grove" transform="translate(144 145) scale(.65)"/>
+          <use href="#grove" transform="translate(208 166) scale(.8)"/>
+          <use href="#fir" transform="translate(178 158) scale(.94)"/>
+          <use href="#grove" transform="translate(244 183) scale(.87)"/>
+          <use href="#grove" transform="translate(316 145) scale(.8)"/>
+          <use href="#grove" transform="translate(359 153) scale(1.05)"/>
+          <use href="#grove" transform="translate(400 132) scale(.79)"/>
+          <path d="M119 122V86" stroke="#472e24" stroke-width="3"/>
+          <path d="M120 85 144 91 120 100Z" fill="#e44323"/>
+          <!-- Refuge on the far bank. -->
+          <path d="M402 92V74L414 61 447 75V90L425 99Z" fill="#854b2a"/>
+          <path d="M402 92V74L414 61 426 80V99Z" fill="#ffdb8d"/>
+          <path d="M396 77 412 56 437 49 454 73 427 83 412 62 400 80Z" fill="#ac3828"/>
+          <path d="M412 56 437 49 454 73 427 83Z" fill="#fa6a31"/>
+          <path d="M431 56V46L437 44V58L434 60Z" fill="#834533"/>
+          <path d="M410 94V81L418 83V96M432 83V89L437 87V81M441 80V86L445 84V78" fill="#3d3729"/>
+        </g>
+      </g>
+      <g class="callout"><path d="M535 165H601"/><circle cx="535" cy="165" r="5"/><circle cx="601" cy="165" r="24"/><text x="601" y="173">1</text></g>
+    </g>
+  </svg>
+
+  <section class="inspection" aria-labelledby="inspect">
+    <h2 id="inspect">Inspect a layer</h2>
+    <div class="owners" role="group" aria-label="Map pipeline">
+      <button id="survey"><b>1</b>Survey team<samp>Bridge added</samp></button>
+      <button id="installer"><b>2</b>Tile installer<samp id="packStatus"></samp></button>
+      <button id="reader"><b>3</b>Offline reader<samp id="edition"></samp></button>
+    </div>
+    <div aria-live="polite" aria-atomic="true">
+      <p id="contract"></p>
+      <samp id="trace"></samp>
+    </div>
+  </section>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -67,31 +340,60 @@ function theme(dark) {
 }
 theme(matchMedia('(prefers-color-scheme: dark)').matches);
 $('theme').onclick = () => theme(document.documentElement.dataset.theme !== 'dark');
-const services = {
-  daemon: {owner:'Job identity · J-417', contract:'The daemon assigns one stable job ID. It can repeat an enqueue, but cannot infer whether a remote write committed.', calls:['dispatch(job.ID)', 'resume(job.ID)']},
-  queue: {owner:'Execution row · Q-81', contract:'Only the queue can enforce one row per job. A unique index turns a competing insert into a lookup of the original row.', calls:['InsertOrGet(J-417) → new Q-81', 'InsertOrGet(J-417) → reuse Q-81']},
-  journal: {owner:'Receipt · J-417 → Q-81', contract:'The journal stores a local pointer, not a second copy of the job. A missing receipt is not evidence that dispatch failed.', calls:['Save(J-417, Q-81)', 'Load(J-417) → missing\nSave(J-417, Q-81)']}
-};
-let selected = 'daemon', recovering = false;
+
+let selected = 'installer';
+const layers = document.querySelectorAll('[data-layer]');
+const pressed = id => $(id).getAttribute('aria-pressed') === 'true';
 function render() {
-  for (const id of Object.keys(services)) $(id).setAttribute('aria-pressed', id === selected);
-  $('dispatch').setAttribute('aria-pressed', !recovering);
-  $('recovery').setAttribute('aria-pressed', recovering);
-  const service = services[selected];
-  $('clock').textContent = recovering ? 'Restart · 60 ms' : 'Normal run';
-  $('service').textContent = selected.toUpperCase() + ' / BOUNDARY';
-  $('owner').textContent = service.owner;
-  $('contract').textContent = service.contract;
-  $('excerpt').textContent = service.calls[Number(recovering)];
-  $('route').textContent = recovering ? 'Read → reuse → repair' : 'Send → insert → record';
-  const steps = recovering ? ['Read journal: no receipt at 60 ms.', 'Retry J-417; queue returns Q-81.', 'Repair the receipt with the same ID.'] : ['Send J-417 to the queue.', 'Commit Q-81 at 40 ms.', 'Record receipt at 80 ms.'];
-  document.querySelectorAll('li').forEach((item,i) => item.textContent = steps[i]);
-  $('read').setAttribute('display', recovering ? 'inline' : 'none');
-  for (const animation of $('path').getAnimations()) animation.currentTime = 0;
+  const lost = pressed('drop');
+  const prior = pressed('saved') ? 7 : null;
+  const edition = lost ? prior : 8;
+  const main = document.querySelector('main');
+  main.classList.toggle('interrupted', lost);
+  main.classList.toggle('empty', !edition);
+  $('packStatus').textContent = lost ? 'C3 missing' : '16 of 16 tiles';
+  $('edition').textContent = edition ? `Edition ${edition}` : 'No map';
+  $('route').textContent = !edition ? 'No offline route' : lost ? '2.6 km via the ford' : '1.8 km via the bridge';
+  $('reason').textContent = !edition ? 'The phone has no complete map. Download tile C3 before going offline.'
+    : lost ? 'Edition 8 lacks the bridge tile. The phone keeps edition 7, which shows the longer crossing.'
+    : 'Edition 8 includes the new footbridge. The route is 800 m shorter.';
+  $('scene').textContent = `Pine Pass with its new bridge, a tile sheet (${$('packStatus').textContent}) and a phone. ${$('route').textContent}.`;
+
+  for (const layer of layers) {
+    const id = layer.dataset.layer;
+    $(id).setAttribute('aria-pressed', id === selected);
+    layer.classList.toggle('selected', id === selected);
+  }
+  const facts = {
+    survey: [
+      'The survey team owns the trail geometry. It publishes the bridge in tile C3 and lists all 16 tiles in the edition 8 manifest.',
+      'survey/8/C3 · footbridge · open'
+    ],
+    installer: [
+      lost ? 'The installer keeps the 15 tiles in staging. It can retry C3 without changing the active map.'
+        : 'The installer checks every tile against the manifest. Only the installer can switch the active edition.',
+      lost ? `stage(8): 15/16 · keep(${prior ?? 'none'})` : `stage(8): 16/16 · switch(${prior ?? 'none'}, 8)`
+    ],
+    reader: [
+      !edition ? 'The reader found no active edition. It cannot build a route from staged tiles.'
+        : lost ? 'The reader opens only edition 7. It cannot use the 15 newer tiles to patch the route.'
+        : 'The reader opens one edition for the whole route. It can draw the bridge without contacting the survey service.',
+      !edition ? 'open(): no active map' : `open(${edition}): ${lost ? 'ford' : 'footbridge'} · network off`
+    ]
+  };
+  [$('contract').textContent, $('trace').textContent] = facts[selected];
 }
-for (const id of Object.keys(services)) $(id).onclick = () => {selected = id; render()};
-$('dispatch').onclick = () => {recovering = false; render()};
-$('recovery').onclick = () => {recovering = true; render()};
+for (const id of ['drop', 'saved']) {
+  $(id).onclick = () => {
+    $(id).setAttribute('aria-pressed', !pressed(id));
+    render();
+  };
+}
+for (const layer of layers) {
+  const id = layer.dataset.layer;
+  layer.onclick = $(id).onclick = () => { selected = id; render() };
+}
 render();
 </script>
+</body>
 </html>

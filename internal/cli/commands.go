@@ -406,7 +406,7 @@ func artifactCommands() []Command {
 		{Name: "title", Value: "text", Desc: "Document title (fixed by the artifact node; default outside a workflow: Artifact)"},
 	}
 	return []Command{
-		{Name: "list", Args: "[TEMPLATE]", Desc: "List the offline catalog or show one recipe and its interaction checks"},
+		{Name: "list", Args: "[TEMPLATE|STYLE|library]", Desc: "List the offline catalog or show interaction checks, art direction or library examples"},
 		{Name: "init", Args: "TEMPLATE", Desc: "Create editable source.html from a catalog example without overwriting existing work", Flags: []Flag{dir}},
 		{Name: "build", Args: "[SOURCE]", Desc: "Compile SOURCE (default: source.html in the output directory) to page.html and print the outputs.documents entry as JSON", Flags: build},
 		{Name: "check", Args: "[SOURCE]", Desc: "Recompile with the same build options and compare page.html without executing it", Flags: build[:3:3]},

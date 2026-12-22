@@ -5,59 +5,113 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-src data:; base-uri 'none'; form-action 'none'">
 <title>Kontora artifact gallery</title>
 <style>
-  :root {color-scheme:light dark; font:16px/1.5 system-ui; --line:color-mix(in srgb,CanvasText 22%,Canvas)}
-  * {box-sizing:border-box}
-  body {margin:0}
-  header,aside {padding:1rem}
-  header, label {display:flex;align-items:center;gap:.6rem;flex-wrap:wrap}
-  header {border-bottom:1px solid var(--line);gap:1rem}
-  strong {margin-right:auto}
-  select,button,textarea {background:Canvas;color:CanvasText;border:1px solid var(--line);border-radius:.4rem;padding:.5rem;font:inherit}
-  button,select {cursor:pointer;min-height:44px}
-  textarea {width:100%;font:14px/1.6 monospace;resize:vertical}
-  main {display:grid;grid-template-columns:17rem 1fr}
-  aside {border-right:1px solid var(--line)}
-  h2 {font-size:1rem;margin:1.2rem 0 .2rem}
-  p {margin:0}
-  section {min-width:0;background:var(--line)}
-  iframe {display:block;margin:auto;width:100%;height:calc(100dvh - 80px);min-height:680px;border:0;background:Canvas}
-  iframe.phone {max-width:390px}
-  @media(max-width:850px){main{display:flex;flex-direction:column-reverse}iframe{height:76dvh;min-height:460px}header{gap:.4rem}strong{width:100%}}
+  :root {
+    color-scheme:light dark; font:15px/1.5 system-ui,sans-serif;
+    --ink:light-dark(#242522,#edece7); --muted:light-dark(#5c6059,#b6b9b1);
+    --paper:light-dark(#f9f9f6,#191a1a); --edge:light-dark(#d5d7cf,#40413f);
+    --mark:light-dark(#b43a19,#ff9269); --well:light-dark(#eeefe9,#111212);
+  }
+  * { box-sizing:border-box }
+  body { margin:0; color:var(--ink); background:var(--paper) }
+  header, .row, label, strong { display:flex; align-items:center; gap:8px }
+  header { gap:16px; padding:12px 20px; border-bottom:1px solid var(--edge); flex-wrap:wrap }
+  strong { margin-right:auto; font-size:17px; letter-spacing:-.03em }
+  svg { color:var(--mark) }
+  label, #version, #number { font-size:13px; color:var(--muted) }
+  #number { font-variant-numeric:tabular-nums }
+  button, select, textarea { font:inherit; border:1px solid var(--edge); border-radius:7px; color:var(--ink); background:var(--paper) }
+  button, select, label:has(input) { min-height:44px; cursor:pointer; padding:6px 11px }
+  button, select { font-size:14px; font-weight:550 }
+  button:hover, select:hover { border-color:var(--mark) }
+  :focus-visible { outline:3px solid var(--mark); outline-offset:2px }
+  input { margin:0; accent-color:var(--mark); width:17px; height:17px }
+  main { display:grid; grid-template-columns:19rem minmax(0,1fr) }
+  aside { padding:24px 20px; border-right:1px solid var(--edge) }
+  #use { font-size:19px; line-height:1.35; letter-spacing:-.025em; font-weight:550; margin:10px 0 24px }
+  h2, summary { font-size:14px; font-weight:650; margin:0; line-height:1.4 }
+  h2:first-of-type { color:var(--mark) }
+  p { margin:5px 0 16px }
+  details { border-top:1px solid var(--edge); padding:12px 0 }
+  details p { color:var(--muted); font-size:14px; margin:6px 0 0 }
+  summary { cursor:pointer }
+  .node { border-top:1px solid var(--edge); margin-top:8px; padding-top:16px }
+  textarea { width:100%; display:block; font:13px/1.6 ui-monospace,monospace; padding:10px; background:var(--well); resize:vertical; margin:10px 0 }
+  #copy { background:var(--ink); color:var(--paper); border:0 }
+  #copy:hover { opacity:.85 }
+  [role=status] { font-size:13px }
+  section { min-width:0; background:var(--well) }
+  iframe { display:block; width:100%; height:calc(100dvh - 69px); min-height:690px; border:0; margin:auto; background:Canvas }
+  iframe.phone { max-width:390px }
+  @media(max-width:1020px) {
+    header { gap:10px; padding:10px 14px }
+    strong { flex-basis:100% }
+    main { grid-template-columns:16rem minmax(0,1fr) }
+    aside { padding:18px 14px }
+  }
+  @media(max-width:800px) {
+    main { display:flex; flex-direction:column-reverse }
+    header { gap:6px 12px }
+    label:has(select) { flex:1 1 43%; display:grid; min-width:0; gap:3px }
+    select { width:100%; min-width:0; padding:5px }
+    aside { border:0; padding:18px }
+    iframe { height:76dvh; min-height:480px }
+  }
 </style>
-<header><strong>Kontora / <span id="version"></span></strong>
-<label>Template <select id="recipe"></select></label>
-<label>Style <select id="style"></select></label>
-<label><input id="phone" type="checkbox"> Phone</label>
-<button id="reset">Restart example</button></header>
-<main><aside>
-<p id="use"></p><h2>Try this</h2><p id="try"></p><h2>Expected result</h2><p id="expect"></p>
-<h2>Keyboard</h2><p id="keyboard"></p><h2>On phones</h2><p id="narrow"></p>
-<h2>Workflow node</h2><textarea readonly rows="4" aria-label="Workflow YAML"></textarea>
-<button id="copy">Copy YAML</button><span role="status"></span>
-</aside><section><iframe sandbox="allow-scripts" title="Bundled example"></iframe></section></main>
+<header>
+  <strong>
+    <svg aria-hidden="true" viewBox="0 0 32 32" width="27" height="27" fill="currentColor">
+      <path d="M2 3h7v26H2zM12 16 22 3h9L21 16l10 13h-9z"/>
+    </svg>
+    Artifact gallery
+  </strong>
+  <label>Template <select id="recipe"></select></label>
+  <label>Style <select id="style"><option value="">Suggested</option></select></label>
+  <label><input id="phone" type="checkbox"> Phone</label>
+  <button id="reset">Restart example</button>
+</header>
+<main>
+  <aside>
+    <div class="row"><span id="number"></span><span id="version"></span></div>
+    <p id="use"></p>
+    <h2>Try this</h2><p id="try"></p>
+    <h2>Expected result</h2><p id="expect"></p>
+    <details open><summary id="styleName"></summary><p id="direction"></p></details>
+    <details><summary>Keyboard and phone</summary><p id="keyboard"></p><p id="narrow"></p></details>
+    <div class="node">
+      <h2>Workflow node</h2>
+      <textarea readonly rows="4" aria-label="Workflow YAML"></textarea>
+      <div class="row"><button id="copy">Copy YAML</button><span role="status"></span></div>
+    </div>
+  </aside>
+  <section><iframe sandbox="allow-scripts" title="Bundled example"></iframe></section>
+</main>
 <script>
 const catalog = /*catalog*/;
 const get = id => document.getElementById(id);
 const frame = document.querySelector('iframe');
 const yaml = document.querySelector('textarea');
 const statusLabel = document.querySelector('[role=status]');
-get('version').textContent = `Artifact gallery ${catalog.Version}`;
-for (const {Name} of catalog.Examples) get('recipe').add(new Option(Name, Name));
-for (const name of Object.keys(catalog.Styles)) get('style').add(new Option(name, name));
-get('style').value = 'native';
+const recipe = get('recipe'), styles = get('style');
+get('version').textContent = `Catalog v${catalog.Version}`;
+for (const {Name} of catalog.Examples) recipe.add(new Option(Name, Name));
+for (const name of Object.keys(catalog.Styles)) styles.add(new Option(name, name));
 function render() {
-  const {Name, HTML, Recipe} = catalog.Examples[get('recipe').selectedIndex];
-  const style = get('style').value;
+  const {Name, HTML, Recipe} = catalog.Examples[recipe.selectedIndex];
+  const style = styles.value || Recipe.Style;
+  const {CSS, Direction} = catalog.Styles[style];
+  get('number').textContent = `Example ${recipe.selectedIndex + 1} of ${catalog.Examples.length}`;
+  get('styleName').textContent = `Art direction: ${style}`;
+  get('direction').textContent = Direction;
   for (const key of ['Use', 'Try', 'Expect', 'Keyboard', 'Narrow']) get(key.toLowerCase()).textContent = Recipe[key];
   yaml.value = `- id: ${Name}\n  type: artifact\n  template: ${Name}\n  style: ${style}`;
   statusLabel.textContent = '';
-  frame.srcdoc = HTML.replace('/*style-pack*/', () => catalog.Styles[style]) + `<span hidden id="gallery-${Name}-${style}"></span>`;
+  frame.srcdoc = HTML.replace('/*style-pack*/', () => CSS) + `<span hidden id="gallery-${Name}-${style}"></span>`;
 }
-get('recipe').onchange = get('style').onchange = get('reset').onclick = render;
+recipe.onchange = styles.onchange = get('reset').onclick = render;
 get('phone').onchange = event => frame.classList.toggle('phone', event.target.checked);
 get('copy').onclick = async () => {
-  try { await navigator.clipboard.writeText(yaml.value); statusLabel.textContent = ' Copied'; }
-  catch { yaml.select(); statusLabel.textContent = ' Copy the selected text.'; }
+  try { await navigator.clipboard.writeText(yaml.value); statusLabel.textContent = 'Copied'; }
+  catch { yaml.select(); statusLabel.textContent = 'Copy the selected text.'; }
 };
 render();
 </script>

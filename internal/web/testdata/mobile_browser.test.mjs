@@ -9312,7 +9312,11 @@ describe('embedded responsive browser UI', { concurrency: shards === 1 ? 4 : 2 }
             : page.locator('[x-ref="bodyPreview"]:visible');
           await preview.click();
           const editor = model(page, 'editForm.body');
-          await editor.fill('Edited primary description.\n\n' + 'long-token-'.repeat(20));
+          // The desktop editor measures the caret by assigning .value before it takes focus.
+          if (width >= 768) await expect(editor).toBeFocused();
+          const description = 'Edited primary description.\n\n' + 'long-token-'.repeat(20);
+          await editor.fill(description);
+          await expect(editor).toHaveValue(description);
           await editor.blur();
           await page.waitForFunction(() => Alpine.$data(document.body).selectedTicket?.description?.startsWith('Edited primary description.'));
           assert.equal(fixture.records.get('primary/kon-draft').description_tail, tail);

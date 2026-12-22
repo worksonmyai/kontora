@@ -9995,17 +9995,19 @@ async function terminalBuffer(page, phase = '') {
   return state;
 }
 
+let historySequence = 0;
 async function seedTerminalHistory(page, fixture, { alternate = false, mouse = false, count = 180, reset = true } = {}) {
+  const marker = `synthetic-live-${++historySequence}`;
   const ws = fixture.socketRoutes.at(-1);
   const { cols, rows } = await page.evaluate(() => ({ cols: termState.term.cols, rows: termState.term.rows }));
   if (reset) ws.send(JSON.stringify({ type: 'reset', cols, rows }));
   ws.send(Buffer.from((alternate ? '\x1b[?1049h' : '') + (mouse ? '\x1b[?1000h\x1b[?1002h\x1b[?1006h' : '') +
-    Array.from({ length: count }, (_, i) => `Synthetic output row ${i}`).join('\r\n') + '\r\nsynthetic-live'));
-  await page.waitForFunction(({ alternate }) => {
+    Array.from({ length: count }, (_, i) => `Synthetic output row ${i}`).join('\r\n') + '\r\n' + marker));
+  await page.waitForFunction(({ alternate, marker }) => {
     const term = termState.term, buffer = term.buffer.active;
     return buffer.type === (alternate ? 'alternate' : 'normal') &&
-      buffer.getLine(buffer.baseY + term.rows - 1)?.translateToString(true) === 'synthetic-live';
-  }, { alternate });
+      buffer.getLine(buffer.baseY + term.rows - 1)?.translateToString(true) === marker;
+  }, { alternate, marker });
   return ws;
 }
 

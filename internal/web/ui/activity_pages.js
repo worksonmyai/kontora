@@ -52,7 +52,7 @@ export function activityList() {
   };
 }
 
-export function activityPage(root, onReveal) {
+export function activityPage(root, onReveal, onHide) {
   let observer;
   const disconnect = () => {
     observer?.disconnect();
@@ -82,6 +82,7 @@ export function activityPage(root, onReveal) {
           const box = el.getBoundingClientRect();
           const viewport = owner.root?.getBoundingClientRect();
           if (viewport && box.bottom > viewport.top && box.top < viewport.bottom) return;
+          onHide?.(box.height);
           this.spacer = box.height;
         }
       }, { root: root || el.closest('.overflow-y-auto'), rootMargin: '1000px 0px' });

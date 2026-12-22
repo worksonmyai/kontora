@@ -198,9 +198,13 @@ export function kontoraCreate() {
     formSettingsScope(host) {
       const app = this;
       return {
-        get configCache() { return host === 'init' ? app.initConfig() : app.createConfig(); },
+        get configCache() {
+          if (host === 'move') return app.moveRunConfig();
+          return host === 'init' ? app.initConfig() : app.createConfig();
+        },
         agentRunningCount(name) {
-          const remote = host === 'init' ? app.isServer(app.initForm) : app.createSource !== 'primary';
+          const remote = host === 'move' ? app.isServer(app.moveRunDestination())
+            : host === 'init' ? app.isServer(app.initForm) : app.createSource !== 'primary';
           return remote ? 0 : app.agentRunningCount(name);
         },
       };

@@ -112,6 +112,13 @@ const twoStageHistory = `history:
     session_ref: ` + sessionsReviewUUID + `
 `
 
+func TestSessionsSkipsImportedHistory(t *testing.T) {
+	f := newSessionsFixture(t, "imported_history_count: 2\n"+twoStageHistory)
+	f.claude(sessionsUUID)
+	local := f.claude(sessionsReviewUUID)
+	require.Equal(t, []string{"review 1 session " + local}, f.run(SessionsOptions{}))
+}
+
 func TestSessionsArtifactSelection(t *testing.T) {
 	tests := []struct {
 		name string

@@ -642,6 +642,11 @@ func recoverTransfers(destinationDir, targetID string) (map[string]bool, error) 
 			if fresh.SourceDir != r.SourceDir {
 				return fmt.Errorf("transfer source changed while taking locks")
 			}
+			for _, dir := range []string{fresh.SourceDir, destination} {
+				if err := ticket.CheckPeerTransfer(dir, fresh.ID); err != nil {
+					return err
+				}
+			}
 			return finishTransfer(txn, fresh, nil)
 		})
 		if err != nil {

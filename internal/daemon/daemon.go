@@ -1365,7 +1365,8 @@ func (d *Daemon) adoptObservedTicket(path string, observed os.FileInfo, data []b
 	t, parseErr := ticket.ParseBytes(data)
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.transferBlocked[strings.TrimSuffix(filepath.Base(path), ".md")] {
+	id := strings.TrimSuffix(filepath.Base(path), ".md")
+	if d.transferBlocked[id] || ticket.CheckPeerTransfer(filepath.Dir(path), id) != nil {
 		return nil
 	}
 	// A daemon replacement during parsing already updated the cached state.

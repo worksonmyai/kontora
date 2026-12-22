@@ -21,6 +21,9 @@ func Edit(tasksDir, editor, taskID string) error {
 	path := filepath.Join(tasksDir, resolvedID+".md")
 	var before []byte
 	if err := ticket.WithOfflineWrite(tasksDir, func() error {
+		if err := ticket.CheckPeerTransfer(tasksDir, resolvedID); err != nil {
+			return err
+		}
 		var err error
 		before, err = os.ReadFile(path)
 		return err
@@ -59,6 +62,9 @@ func Edit(tasksDir, editor, taskID string) error {
 		return fmt.Errorf("editor cannot change ticket id")
 	}
 	return ticket.WithOfflineWrite(tasksDir, func() error {
+		if err := ticket.CheckPeerTransfer(tasksDir, resolvedID); err != nil {
+			return err
+		}
 		current, err := os.ReadFile(path)
 		if err != nil {
 			return err

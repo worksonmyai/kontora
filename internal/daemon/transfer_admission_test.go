@@ -18,7 +18,7 @@ import (
 )
 
 func TestPendingTransferRejectsPrimaryAdmission(t *testing.T) {
-	for _, name := range []string{"recovery exclusion", "new durable record", "recoverable transfer"} {
+	for _, name := range []string{"recovery exclusion", "new durable record", "recoverable transfer", "peer transfer"} {
 		t.Run(name, func(t *testing.T) {
 			persisted := name != "recovery exclusion"
 			h := newHarness(t)
@@ -36,6 +36,8 @@ func TestPendingTransferRejectsPrimaryAdmission(t *testing.T) {
 			}
 			d.mu.Unlock()
 			switch name {
+			case "peer transfer":
+				require.NoError(t, ticket.SetPeerTransfer(h.tasksDir, id, "abcd1234-1234-4000-8000-0123456789ab"))
 			case "new durable record":
 				txn := filepath.Join(h.tasksDir, ".kontora-transfers", "transfer-"+hex.EncodeToString([]byte(id))+"-interrupted")
 				require.NoError(t, os.MkdirAll(txn, 0o700))
@@ -97,6 +99,24 @@ func TestPendingTransferRejectsPrimaryAdmission(t *testing.T) {
 			assert.ErrorIs(t, err, os.ErrNotExist)
 		})
 	}
+}
+
+func TestPeerTransferExcludesScanAndWatcher(t *testing.T) {
+	h := newHarness(t)
+	d := h.newDaemon(h.cfg)
+	const id = "tst-held"
+	const operation = "abcd1234-1234-4000-8000-0123456789ab"
+	require.NoError(t, ticket.SetPeerTransfer(h.tasksDir, id, operation))
+	path := h.writeTicket(id+".md", h.taskMD(id, "todo", "one-stage"))
+	h.writeTicket("tst-other.md", h.taskMD("tst-other", "todo", "one-stage"))
+	require.NoError(t, d.initialScan(h.tasksDir))
+	d.handleFileChanged(path)
+	require.NotContains(t, d.tickets, id)
+	require.False(t, d.queued[id])
+	require.True(t, d.queued["tst-other"])
+	require.NoError(t, ticket.ClearPeerTransfer(h.tasksDir, id, operation))
+	d.handleFileChanged(path)
+	require.True(t, d.queued[id])
 }
 
 func TestNewTicketPublicationWaitsForTransferMutationLock(t *testing.T) {

@@ -77,7 +77,7 @@ func WithPeers(access config.RemoteAccess, servers []config.RemoteServer) Server
 			}
 			s.peerCredentials = append(s.peerCredentials, peerCredential{
 				token:    token,
-				identity: config.RemoteClient{Name: c.Name, PluginAccess: c.EffectivePluginAccess(), Transport: c.Transport},
+				identity: config.RemoteClient{Name: c.Name, PluginAccess: c.EffectivePluginAccess(), Transport: c.Transport, TicketTransfer: c.TicketTransfer},
 			})
 		}
 		s.peers = make(map[string]*PeerClient, len(servers))
@@ -173,6 +173,7 @@ func (s *Server) peerTransport(next http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	s.registerPeerOperations(mux, true)
 	s.registerPeerPluginRoutes(mux, true)
+	mux.HandleFunc("POST "+peerPrefix+"transfers/{action}", s.handlePeerTransfer)
 	mux.HandleFunc("GET "+peerPrefix+"cards", s.handlePeerCards)
 	mux.HandleFunc("GET "+peerPrefix+"cards/stream", s.handlePeerCardStream)
 	mux.HandleFunc("GET "+peerPrefix+"events", s.handlePeerEvents)

@@ -168,6 +168,103 @@ function studioTicket(app, fields = {}) {
   return ticket;
 }
 
+test('only an online, permitted direct peer offers a transfer', async t => {
+  const app = setup();
+  const remote = studioTicket(app);
+  const local = app.selectedTicket;
+  const pending = Promise.withResolvers();
+  t.mock.method(app, 'transferRequest', async (action, { source }) => {
+    assert.equal(action, 'capabilities');
+    if (source !== 'primary') throw new Error('not supported');
+    return pending.promise;
+  });
+  const old = app.refreshTransferCapabilities(app.ticketSources);
+  await app.refreshTransferCapabilities([]);
+  pending.resolve({ enabled: true });
+  await old;
+  assert.deepEqual(app.transferChoices(local), []);
+  await app.refreshTransferCapabilities(app.ticketSources);
+  assert.deepEqual(app.transferChoices(local), [{ destination: remote.source, label: 'Move to Studio…' }]);
+  assert.deepEqual(app.transferChoices(remote), []);
+  for (const fields of [{ source: 'folder' }, { kind: 'epic' }, { scheduled_at: 'later' }, { status: 'todo' },
+    { execution_active: true }, { graph_execution: { wait: {} } }, { can_control: false }, { inputs: { doc: { type: 'file' } } }]) {
+    assert.deepEqual(app.transferChoices({ ...local, ...fields }), []);
+  }
+  app.ticketSources[0].available = false;
+  assert.deepEqual(app.transferChoices(local), []);
+});
+
+test('a stale transfer preview cannot authorize a move', async t => {
+  for (const mode of ['dismissed', 'wrong source', 'edited again', 'revision changed', 'queued', 'new draft', 'new config', 'server rejected']) await t.test(mode, async t => {
+    const app = setup({ path: '/repo' });
+    const remote = studioTicket(app);
+    const destination = remote.source;
+    app.transferRoutes = [{ source: 'primary', destination }];
+    t.mock.method(app, 'loadOwnerConfig', async () => app.ownerConfig(remote));
+    const calls = [];
+    t.mock.method(app, 'transferRequest', async (action, request) => {
+      calls.push(action);
+      if (mode === 'dismissed') app.closeMoveRun();
+      if (action === 'confirm') throw Object.assign(new Error('Source changed'), { refused: true });
+      return { revision: mode === 'revision changed' && request.settings ? 'new' : 'old', review: 'review',
+        ticket: mode === 'wrong source' ? app.selectedTicket : remote };
+    });
+    await app.openMoveRun(app.selectedTicket, { destination });
+    if (mode === 'edited again' || mode === 'revision changed') {
+      await app.toggleMoveRunEdit();
+      app.moveRunDraft.path = '/other';
+      await app.toggleMoveRunEdit();
+      if (mode === 'edited again') app.moveRunDraft.path = '/different';
+    }
+    if (mode === 'queued') app.tickets[0].status = 'todo';
+    if (mode === 'new draft') app.selectedTicket.edit_revision = 'new description';
+    if (mode === 'new config') app._ownerConfigs[destination].revision = 2;
+    await app.confirmMoveRun(true);
+    assert.equal(calls.filter(action => action === 'confirm').length, mode === 'server rejected' ? 1 : 0);
+    if (mode === 'server rejected') assert.equal(app.moveRunError, 'Source changed');
+    assert.equal(app.pendingTransfers.length, 0);
+    assert.equal(app.claimSubmitting, false);
+    if (mode === 'dismissed') assert.equal(app.transferReview, null);
+  });
+});
+
+test('a lost confirmation saves just the status query and never replays the run', async t => {
+  const app = setup({ path: '/repo' });
+  const remote = studioTicket(app);
+  const destination = remote.source;
+  app.transferRoutes = [{ source: 'primary', destination }];
+  t.mock.method(app, 'loadOwnerConfig', async () => app.ownerConfig(remote));
+  t.mock.method(localStorage, 'setItem', (key, value) => { localStorage[key] = value; });
+  t.mock.method(localStorage, 'getItem', key => localStorage[key]);
+  t.mock.method(localStorage, 'removeItem', key => { delete localStorage[key]; });
+  const calls = [];
+  const request = async (action, body) => {
+    calls.push({ action, body });
+    if (action === 'preview') return { ticket: remote, revision: 'original', review: 'reviewed' };
+    if (action === 'confirm') throw new Error('Connection lost');
+    return { state: 'completed', ticket: remote };
+  };
+  t.mock.method(app, 'transferRequest', request);
+  app.selectedTicket = null;
+  await app.openMoveRun(app.tickets[0], { fromBoard: true, destination });
+  await app.confirmMoveRun(true);
+  const query = { source: 'primary', destination, id: 'subject', operation: calls[1].body.operation };
+  assert.deepEqual(app.pendingTransfers, [{ ...query, error: 'Connection lost' }]);
+  assert.deepEqual(app.transferChoices(app.tickets[0]), []);
+  const next = setup();
+  t.mock.method(next, 'transferRequest', request);
+  t.mock.method(next, 'refreshTickets', async () => {});
+  const dispatch = t.mock.method(next, 'dispatchLifecycle');
+  next.restoreTransfers();
+  assert.deepEqual(next.pendingTransfers, [query]);
+  assert.equal(calls.length, 2);
+  await next.checkTransferStatus(next.pendingTransfers[0]);
+  assert.deepEqual(calls.slice(2), [{ action: 'status', body: query }]);
+  assert.equal(dispatch.mock.callCount(), 0);
+  next.restoreTransfers();
+  assert.deepEqual(next.pendingTransfers, []);
+});
+
 test('dragging a server card reviews the owner without selecting or moving a local namesake', async t => {
   for (const status of ['open', 'cancelled']) await t.test(status, async t => {
     const app = setup();

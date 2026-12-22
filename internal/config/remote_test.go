@@ -31,7 +31,8 @@ remote_access:
     - name: studio
       token_file: ~/.kontora/tokens/from-studio
       transport: tailnet-http
-    - {name: tablet, token_file: /tokens/tablet, plugin_access: off}
+      ticket_transfer: move
+    - {name: tablet, token_file: /tokens/tablet, plugin_access: off, ticket_transfer: off}
     - {name: desktop, token_file: /tokens/desktop, plugin_access: views}
     - {name: laptop, token_file: /tokens/laptop, plugin_access: commands}
 `))
@@ -44,8 +45,8 @@ remote_access:
 	assert.Equal(t, "linux-1", cfg.RemoteServers[1].BoardID())
 	assert.Equal(t, TailnetHTTP, cfg.RemoteServers[1].Transport)
 	require.Equal(t, RemoteAccess{ID: "macbook", Clients: []RemoteClient{
-		{Name: "studio", TokenFile: "~/.kontora/tokens/from-studio", Transport: TailnetHTTP},
-		{Name: "tablet", TokenFile: "/tokens/tablet", PluginAccess: "off"},
+		{Name: "studio", TokenFile: "~/.kontora/tokens/from-studio", Transport: TailnetHTTP, TicketTransfer: "move"},
+		{Name: "tablet", TokenFile: "/tokens/tablet", PluginAccess: "off", TicketTransfer: "off"},
 		{Name: "desktop", TokenFile: "/tokens/desktop", PluginAccess: "views"},
 		{Name: "laptop", TokenFile: "/tokens/laptop", PluginAccess: "commands"},
 	}}, cfg.RemoteAccess)
@@ -93,6 +94,10 @@ func TestLoadRemoteConnectionsInvalid(t *testing.T) {
 		{"missing token", "remote_servers: [{name: studio, url: https://studio}]", "token_file"},
 		{"relative token", "remote_servers: [{name: studio, url: https://studio, token_file: private-value}]", "token_file"},
 		{"inline server token", "remote_servers: [{name: studio, url: https://studio, token_file: /token, token: private-value}]", "field token"},
+		{"outbound transfer", "remote_servers: [{name: studio, url: https://studio, token_file: /token, ticket_transfer: move}]", "field ticket_transfer"},
+		{"invalid transfer", "remote_access: {id: studio, clients: [{name: laptop, token_file: /token, ticket_transfer: copy}]}", "remote_access.clients[0].ticket_transfer"},
+		{"empty transfer", "remote_access: {id: studio, clients: [{name: laptop, token_file: /token, ticket_transfer: ''}]}", "ticket_transfer"},
+		{"boolean transfer", "remote_access: {id: studio, clients: [{name: laptop, token_file: /token, ticket_transfer: true}]}", "ticket_transfer"},
 		{"outbound plugin access", "remote_servers: [{name: studio, url: https://studio, token_file: /token, plugin_access: commands}]", "field plugin_access"},
 		{"unexpected server field", "remote_servers: [{name: studio, url: https://studio, token_file: /token, insecure: 'yes'}]", "field insecure"},
 		{"bad color", "remote_servers: [{name: studio, url: https://studio, token_file: /token, color: black}]", "color"},

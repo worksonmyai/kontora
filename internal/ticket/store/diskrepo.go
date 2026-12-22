@@ -41,6 +41,10 @@ func (r *DiskRepo) Resolve(idOrPrefix string) (string, error) {
 	if !ticket.IsSafeID(idOrPrefix) {
 		return "", fmt.Errorf("unsafe ticket id %q", idOrPrefix)
 	}
+	// A departed exact ID must not resolve to a different ticket by prefix.
+	if err := ticket.CheckPeerTransfer(r.dir, idOrPrefix); err != nil {
+		return "", err
+	}
 	path := filepath.Join(r.dir, idOrPrefix+".md")
 	info, err := os.Lstat(path)
 	if err == nil {
@@ -144,7 +148,11 @@ func (r *DiskRepo) List() ([]*app.StoredTicket, error) {
 	var result []*app.StoredTicket
 	for _, path := range paths {
 		if r.archiveSnapshots {
-			st, err := r.Get(strings.TrimSuffix(filepath.Base(path), ".md"))
+			id := strings.TrimSuffix(filepath.Base(path), ".md")
+			if ticket.CheckPeerTransfer(r.dir, id) != nil {
+				continue
+			}
+			st, err := r.Get(id)
 			if err == nil {
 				result = append(result, st)
 			}
@@ -229,6 +237,9 @@ type diskMutationRepository struct {
 }
 
 func (r diskMutationRepository) Get(id string) (*app.StoredTicket, error) {
+	if err := ticket.CheckPeerTransfer(r.disk.dir, id); err != nil {
+		return nil, err
+	}
 	return r.disk.GetRegular(id)
 }
 

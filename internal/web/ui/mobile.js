@@ -831,7 +831,9 @@ export function kontoraMobile() {
     mobileCommitSwipe(ticket, command) {
       const key = this.ticketKey(ticket);
       this.mobileClearGesture();
-      if (this.mobileGestureCommandCurrent(key, command)) return this.dispatchLifecycle(key, command);
+      if (!this.mobileGestureCommandCurrent(key, command)) return;
+      if (command.id === 'queue-saved' && this.transferChoices(ticket).length) return this.openMobileRun(ticket, true);
+      return this.dispatchLifecycle(key, command);
     },
 
     mobileResetListInteraction() {
@@ -844,7 +846,8 @@ export function kontoraMobile() {
     async mobileQueueSaved(ticket) {
       if (!this.lifecycleCanQueueSaved(ticket)) return;
       const key = this.ticketKey(ticket);
-      if (this.isServer(this.ticketIdentity(key))) return this.openMobileRun(this.lifecycleResolve(key), true);
+      const current = this.lifecycleResolve(key);
+      if (this.isServer(this.ticketIdentity(key)) || this.transferChoices(current).length) return this.openMobileRun(current, true);
       return this.dispatchLifecycle(key, this.lifecycleCommand(key, 'queue-saved'));
     },
 
@@ -1882,7 +1885,7 @@ export function kontoraMobile() {
       const command = !this.isSecondary(t) && t?.status === 'human_review' && !this.executionActive(t)
         ? this.lifecycleCommand(key, 'move:done') : this.lifecycleActions(key)[0];
       if (!command || command.id === 'pause') return { hidden: true };
-      const reviewRun = command.id === 'start' && this.lifecycleCanQueueSaved(key);
+      const reviewRun = command.id === 'start' && (this.lifecycleCanQueueSaved(key) || this.transferChoices(t).length);
       return { label: command.id === 'move:done' ? 'Approve' : reviewRun && !this.isServer(t) ? 'Run…' : command.label, play: command.id === 'start',
         disabled: this.lifecycleBusy(key) || this.lifecycleNeedsReconciliation(key) ||
           (['start', 'retry'].includes(command.id) && !!this.ticketRunInputBlock?.(t)),
@@ -1890,7 +1893,7 @@ export function kontoraMobile() {
     },
 
     openMobileRun(t, fromList = false) {
-      if (!this.lifecycleCanQueueSaved(t) || this.lifecycleBusy(t) || this.ticketRunInputBlock?.(t) ||
+      if ((!this.lifecycleCanQueueSaved(t) && !this.transferChoices(t).length) || this.lifecycleBusy(t) || this.ticketRunInputBlock?.(t) ||
           (!fromList && (!this.sameTicket(t, this.selectedTicket) || this.detailLoading))) return;
       this.closeAgentPicker(false);
       this.sheet = { type: 'run', ticket: t };
@@ -2264,12 +2267,19 @@ export function kontoraMobile() {
         add('Set status', 'default', () => this.openMoveSheet(t));
       }
       if (this.ticketCanControl(current) && !refreshRequired) {
+        const transfers = this.transferChoices(current);
+        const reviewRun = transfers.length || ((this.sheet?.ticketMenu || this.isServer(t)) && this.lifecycleCanQueueSaved(key));
         this.lifecycleActions(key).forEach(command => {
-          if (command.id === 'start' && (this.sheet?.ticketMenu || this.isServer(t)) && this.lifecycleCanQueueSaved(key)) {
+          if (command.id === 'start' && reviewRun) {
             add(this.isServer(t) ? command.label : 'Run…', 'default', () => this.openMobileRun(t, !this.sameTicket(t, this.selectedTicket)));
             add('Set up and run…', 'default', () => this.dispatchLifecycle(key, command));
           } else addCommand(command);
         });
+        for (const { destination, label } of transfers) rows.push({ label, kind: 'default', run: () => {
+          const origin = sheetFocus?.returnFocus;
+          this.closeSheet(false);
+          return this.openMoveRun(current, { destination, origin, fromBoard: !this.sameTicket(current, this.selectedTicket) });
+        } });
         if (this.lifecycleDestinations(key).length) add('Set status', 'default', () => this.openMoveSheet(t));
         for (const id of ['cancel', 'skip', 'review', 'annotate', 'archive', 'delete']) {
           const command = this.lifecycleCommand(key, id);

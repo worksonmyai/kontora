@@ -1436,7 +1436,7 @@ kontora activity --json --stage implement --run 2 TICKET_ID
 ## kontora sessions
 
 `kontora sessions [flags] TICKET_ID` — print the files behind the ticket's
-runs, one row per history row. Columns are stage, run, artifact, path, and a
+runs, skipping imported history. Columns are stage, run, artifact, path, and a
 reason when the path is `-`. Local only: every path names a file on this
 machine.
 

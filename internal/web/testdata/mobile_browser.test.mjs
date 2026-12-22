@@ -30,6 +30,7 @@ import { registerBranchInputTests } from './branch_inputs_browser.mjs';
 import { registerSupervisorTests } from './supervisor_browser.mjs';
 import { registerWorkflowPolishTests } from './workflow_polish_browser.mjs';
 import { registerReviewQueueTests } from './review_queue_browser.mjs';
+import { registerTransferTests } from './transfers_browser.mjs';
 import { registerRemoteServerTests } from './remote_servers_browser.mjs';
 import { registerPluginTests } from './plugins_browser.mjs';
 import {
@@ -141,6 +142,7 @@ registerBranchInputTests(test, withPage);
 registerWorkflowPolishTests(test, withPage);
 registerReviewQueueTests(test, withPage);
 registerRemoteServerTests(test, withPage, pickRun);
+registerTransferTests(test, withPage);
 registerPluginTests(test, withPage);
 
 // Bindings are used only to locate existing controls; tests never call mutating

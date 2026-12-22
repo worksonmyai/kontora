@@ -38,6 +38,9 @@ func Delete(cfg *config.Config, id string) error {
 			if err != nil {
 				return err
 			}
+			if err := ticket.CheckPeerTransfer(dir, resolved); err != nil {
+				return err
+			}
 			st, err := repo.Get(resolved)
 			if err != nil {
 				return err

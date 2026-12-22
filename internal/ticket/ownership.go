@@ -200,6 +200,9 @@ func writeOffline(ctx context.Context, path string, data []byte, create bool) er
 		if !IsSafeID(t.ID) || !IsCanonicalPath(path, t.ID) {
 			return fmt.Errorf("ticket id does not match destination")
 		}
+		if err := CheckPeerTransfer(filepath.Dir(path), t.ID); err != nil {
+			return err
+		}
 		if create {
 			if _, err := os.Lstat(filepath.Join(filepath.Dir(path), t.ID+".notes.json")); !errors.Is(err, os.ErrNotExist) {
 				if err == nil {

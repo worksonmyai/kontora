@@ -51,6 +51,7 @@ type Server struct {
 
 	boardID         string
 	peerCredentials []peerCredential
+	transferMu      sync.Mutex
 	peers           map[string]*PeerClient
 	peerStop        context.Context
 	stopPeers       context.CancelFunc
@@ -176,6 +177,7 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	s.registerPeerPluginRoutes(mux, false)
 	s.registerAutomationRoutes(mux)
 	s.registerBotRoutes(mux)
+	mux.HandleFunc("POST /api/transfers/{action}", s.handleTransfer)
 	mux.HandleFunc("POST /api/bootstrap", s.handleBootstrap)
 	mux.HandleFunc("POST /api/board/query", s.handleBoardQuery)
 	mux.HandleFunc("GET /api/board/activity", s.handleBoardActivity)

@@ -1,4 +1,4 @@
-import { runPreviewKind, runReviewKey } from './run_confirm.js';
+import { runCheckoutStart, runPreviewKind, runReviewKey } from './run_confirm.js';
 
 const MONITOR_SVG = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>';
 
@@ -116,7 +116,8 @@ export function kontoraSources() {
       this.syncOwnerForms?.(source);
       if (this._appDestroyed || this.needsAuth || this.serverOffline(ticket)) return;
       const active = () => this.createSource === source || this.selectedTicket?.source === source ||
-        (this.initModal && this.initForm.source === source) || this.runConfirmBoardTicket?.source === source;
+        (this.initModal && this.initForm.source === source) || this.runConfirmBoardTicket?.source === source ||
+        this.transferTarget === source;
       if (!active()) return;
       try {
         await this.loadOwnerConfig(ticket);
@@ -568,8 +569,17 @@ export function kontoraSources() {
       finally { this.sourceRelationSubmitting = false; }
     },
 
-    async openMoveRun(ticket, { origin = globalThis.document?.activeElement, fromBoard = false } = {}) {
-      if (!this.ticketCanClaim(ticket) || this.claimSubmitting || this.detailLoading || this.interactionOwner()) return;
+    moveRunDestination() {
+      return { source: this.transferTarget || 'primary' };
+    },
+
+    moveRunConfig() {
+      return this.ownerConfig(this.moveRunDestination());
+    },
+
+    async openMoveRun(ticket, { origin = globalThis.document?.activeElement, fromBoard = false, destination } = {}) {
+      if (destination ? !this.canTransferTo(ticket, destination) : !this.ticketCanClaim(ticket)) return;
+      if (this.claimSubmitting || this.detailLoading || this.interactionOwner()) return;
       this.closeMoveRun(false);
       const seq = ++moveRunSequence;
       const navigation = this._navigationSeq;
@@ -581,8 +591,9 @@ export function kontoraSources() {
       moveRunOrigin = origin;
       moveRunFromBoard = fromBoard;
       this.moveRunLoading = true;
+      this.transferTarget = destination;
       this.moveRunTicket = ticket;
-      if (this.isMobile || fromBoard) {
+      if (this.isMobile || fromBoard || destination) {
         this.rememberDialogTrigger('move-run', origin);
         this.moveRunModal = true;
       }
@@ -590,6 +601,14 @@ export function kontoraSources() {
         const key = this.ticketKey(ticket);
         if (!await this.lifecycleDraftBarrier(key)) throw new Error('Save the latest ticket changes before moving it.');
         if (!current()) return;
+        if (destination) {
+          if (this._noteHasTail(key)) await this._noteWaitForTail(key);
+          if (!current()) return;
+          if (destination !== 'primary') await this.loadOwnerConfig(this.moveRunDestination(), { fresh: true });
+          else if (!this.configCache) await this.loadConfigCache({ current });
+          if (current()) await this.previewTransfer(current);
+          return;
+        }
         const fresh = await this._readRunPreview(ticket);
         if (!current()) return;
         if (!this.sameTicket(fresh, ticket) || !fresh.revision) throw new Error('Could not verify the source ticket.');
@@ -629,6 +648,8 @@ export function kontoraSources() {
       this.moveRunModal = false;
       this.moveRunTicket = null;
       this.moveRunReviewed = null;
+      this.transferTarget = null;
+      this.transferReview = null;
       this.moveRunDraft = null;
       this.moveRunEditing = false;
       this.moveRunLoading = false;
@@ -641,8 +662,9 @@ export function kontoraSources() {
 
     resetMoveRunSettings() {
       const { notify, notify_channels, ...settings } = savedMoveSettings(this.moveRunReviewed);
+      const config = this.moveRunConfig();
       this.moveRunDraft = { ...settings, notifyFollowsDefaults: notify === null,
-        notify: (notify ?? this.projectForPath(settings.path)?.notify ?? this.configCache?.default_notify ?? []).slice(),
+        notify: (notify ?? this.projectForPath(settings.path, config)?.notify ?? config?.default_notify ?? []).slice(),
         notifyChannels: notify_channels.slice() };
       this.moveRunValidationError = '';
     },
@@ -661,6 +683,21 @@ export function kontoraSources() {
 
     async toggleMoveRunEdit() {
       this.closeAgentPickerHost('move');
+      if (this.transferTarget) this.moveRunValidationError = '';
+      if (this.transferTarget && this.moveRunEditing && !this.transferReviewed()) {
+        const seq = moveRunSequence;
+        const current = () => seq === moveRunSequence && !this._appDestroyed;
+        this.moveRunLoading = true;
+        try {
+          await this.previewTransfer(current);
+          if (!current()) return;
+        } catch (e) {
+          if (current()) this.moveRunValidationError = e.message;
+          return;
+        } finally {
+          if (current()) this.moveRunLoading = false;
+        }
+      }
       this.moveRunEditing = !this.moveRunEditing;
       if (this.moveRunEditing) {
         await this.$nextTick();
@@ -670,41 +707,49 @@ export function kontoraSources() {
 
     moveRunPathChanged() {
       const draft = this.moveRunDraft;
-      if (draft.notifyFollowsDefaults) draft.notify = (this.projectForPath(draft.path)?.notify ?? this.configCache?.default_notify ?? []).slice();
+      const config = this.moveRunConfig();
+      if (draft.notifyFollowsDefaults) draft.notify = (this.projectForPath(draft.path, config)?.notify ?? config?.default_notify ?? []).slice();
     },
 
     moveRunView() {
-      const reviewed = this.moveRunReviewed;
+      const transfer = !!this.transferTarget;
+      const changes = this.moveRunChanges();
+      const verified = transfer && this.transferReviewed(changes);
+      const reviewed = verified ? this.transferReview.ticket : this.moveRunReviewed;
+      const config = this.moveRunConfig();
       const preview = reviewed?.run_preview;
       const epic = reviewed?.kind === 'epic';
       const draft = this.moveRunDraft;
       const settings = !!reviewed?.kontora && !epic;
-      const changes = this.moveRunChanges();
-      const pipelines = this.configCache?.pipelines || [];
-      const stored = reviewed ? savedMoveSettings(reviewed).pipeline : '';
-      const storedOption = this.configCache && stored && !pipelines.includes(stored) ? stored : '';
+      const pipelines = config?.pipelines || [];
+      const stored = this.moveRunReviewed ? savedMoveSettings(this.moveRunReviewed).pipeline : '';
+      const storedOption = config && stored && !pipelines.includes(stored) ? stored : '';
       const missing = !!storedOption && draft?.pipeline === storedOption;
       const setup = !!reviewed && !epic && (!settings || missing);
       const name = draft?.pipeline || '';
-      const info = this.configCache?.pipeline_infos?.find(row => row.name === name);
-      const stages = !missing && !Object.hasOwn(changes, 'pipeline') && !preview?.error ? preview?.stages || []
+      const info = config?.pipeline_infos?.find(row => row.name === name);
+      const changed = key => !verified && Object.hasOwn(changes, key);
+      const stages = !missing && !changed('pipeline') && !preview?.error ? preview?.stages || []
         : info?.graph_definition?.entry ? [info.graph_definition.entry] : info?.stages || [];
-      const previewChanged = ['pipeline', 'agent', 'path', 'branch', 'base_branch'].some(key => Object.hasOwn(changes, key));
-      const error = settings && !setup && (this.ticketRunInputBlock({ ...reviewed, source: 'primary', pipeline: name }) ||
-        (draft.agent && this.configCache?.agents && !this.configCache.agents.includes(draft.agent) ? `Agent ${draft.agent} is not configured here.` : '') ||
+      const previewChanged = ['pipeline', 'agent', 'path', 'branch', 'base_branch'].some(changed);
+      const error = settings && !setup && (this.ticketRunInputBlock({ ...reviewed, ...this.moveRunDestination(), pipeline: name }) ||
+        (draft.agent && config?.agents && !config.agents.includes(draft.agent) ? `Agent ${draft.agent} is not configured on ${this.sourceName(this.moveRunDestination())}.` : '') ||
         (!draft?.path.trim() ? 'Set a repository path to run here.' : '') ||
         (!previewChanged && (preview?.error || (!preview ? 'Could not read the saved run settings.' : ''))));
       const rows = settings ? [
         ['workflow', name || 'none', 'pipeline'],
-        ['agent', !Object.hasOwn(changes, 'agent') && !Object.hasOwn(changes, 'pipeline') ? preview?.agent || this.agentPickerLabel('move') : this.agentPickerLabel('move'), 'agent'],
-        ['branch', draft.branch || (!Object.hasOwn(changes, 'path') && !Object.hasOwn(changes, 'branch') ? preview?.branch : '') || 'automatic', 'branch'],
-        ['repo', Object.hasOwn(changes, 'path') ? draft.path : preview?.repo || draft.path, 'path'],
+        ['agent', !changed('agent') && !changed('pipeline') ? preview?.agent || this.agentPickerLabel('move') : this.agentPickerLabel('move'), 'agent'],
+        ['branch', draft.branch || (!changed('path') && !changed('branch') ? preview?.branch : '') || 'automatic', 'branch'],
+        ['repo', changed('path') ? draft.path : preview?.repo || draft.path, 'path'],
         ['base', draft.base_branch, 'base_branch'],
-        ['notify', draft.notifyFollowsDefaults ? 'inherit' : this.notifyLabel(draft), 'notify'],
+        ['starts', verified && runCheckoutStart(reviewed), 'starts'],
+        ['notify', draft.notifyFollowsDefaults ? 'inherit' : this.formSettings(config).notifyLabel(draft), 'notify'],
       ].filter(([, value]) => value) : [];
       return { settings, changes, storedOption, missing, stages, rows, error, setup, epic,
         kind: setup ? '' : previewChanged ? runPreviewKind({ stages, kind: info?.graph_definition ? 'graph' : '' }) : runPreviewKind(preview),
-        canMove: !!reviewed && !this.moveRunError && this.ticketCanClaim(reviewed),
+        canMove: !!reviewed && !this.moveRunError && !this.moveRunLoading && (transfer
+          ? verified && !this.moveRunEditing && this.canTransferTo(this.moveRunTicket, this.transferTarget)
+          : this.ticketCanClaim(reviewed)),
         canRun: !!reviewed && !error && !epic && (setup || settings),
         warnings: reviewed?.claim_warnings || [], blockers: reviewed?.blockers || [] };
     },
@@ -714,6 +759,8 @@ export function kontoraSources() {
       if (!view.canMove || (run && !view.canRun) || this.moveRunLoading || this.claimSubmitting) return;
       const seq = moveRunSequence;
       this.moveRunValidationError = '';
+      if (this.transferTarget) return this.confirmTransfer({ run, setup: view.setup, fromBoard: moveRunFromBoard,
+        current: () => seq === moveRunSequence && !this._appDestroyed });
       const ok = await this.claimTicket(this.moveRunReviewed, { run, setup: view.setup, fromBoard: moveRunFromBoard,
         settings: Object.keys(view.changes).length ? view.changes : undefined,
         confirmCurrent: () => seq === moveRunSequence });

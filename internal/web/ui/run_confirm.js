@@ -43,7 +43,7 @@ export function runCheckoutStart(ticket) {
 
 export function kontoraRunConfirm() {
   let previewSequence = 0;
-  let mobileOrigin = null;
+  let runOrigin = null;
   return {
     runConfirmOpen: false,
     runConfirmBoardTicket: null,
@@ -61,9 +61,10 @@ export function kontoraRunConfirm() {
 
     openBoardRun(key, expected, origin) {
       const ticket = this.lifecycleResolve(key);
-      if (!this.isServer(ticket) || this.lifecycleBusy(key) || this.interactionOwner() ||
+      const transfer = this.transferChoices(ticket).length > 0;
+      if ((!this.isServer(ticket) && !transfer) || this.lifecycleBusy(key) || this.interactionOwner() ||
           expected !== this._lifecycleState(ticket) || !this._lifecycleMoveStatuses(ticket).includes('todo')) return;
-      if (this.needsInitModal(ticket) && !this.lifecycleCanQueueSaved(ticket)) {
+      if (!transfer && this.needsInitModal(ticket) && !this.lifecycleCanQueueSaved(ticket)) {
         return this.dispatchWithDialogOrigin('init', key, origin, () => this.dispatchLifecycle(key, 'start'));
       }
       return this.openRunConfirm(ticket, { fromBoard: true, origin });
@@ -76,13 +77,14 @@ export function kontoraRunConfirm() {
 
     async openRunConfirm(ticket, { fromBoard = false, origin: trigger } = {}) {
       const retry = fromBoard && this._lifecycleActionID(ticket) === 'retry';
-      if (!retry && !this.lifecycleCanQueueSaved(ticket)) return this.dispatchLifecycle(ticket, 'start');
+      const setup = !retry && !this.lifecycleCanQueueSaved(ticket);
+      if (setup && !this.transferChoices(ticket).length) return this.dispatchLifecycle(ticket, 'start');
       const key = this.ticketKey(ticket);
       const retryCommand = retry && this.lifecycleCommand(key, 'retry');
       const seq = ++previewSequence;
       const origin = globalThis.document?.activeElement;
       const sheet = this.sheet?.type === 'run' ? this.sheet : null;
-      mobileOrigin = sheet ? origin : null;
+      runOrigin = trigger || (sheet ? origin : this.$refs.runConfirmTrigger);
       const current = () => this.runConfirmOpen && seq === previewSequence && !this._appDestroyed &&
         (!sheet || this.sheet === sheet) && this.ticketKey(this.runConfirmTarget()) === key;
       if (fromBoard) this.rememberDialogTrigger('run-confirm', trigger);
@@ -96,10 +98,14 @@ export function kontoraRunConfirm() {
         if (!current()) return;
         const fresh = await this._readRunPreview(ticket);
         if (!current()) return;
-        const command = retryCommand || this.lifecycleCommand(key, 'queue-saved');
+        const command = retryCommand || this.lifecycleCommand(key, setup ? 'start' : 'queue-saved');
         if (!this._runPreviewMatches(fresh, command)) throw new Error('The ticket changed. Close this dialog and try again.');
         const missingInputs = this.ticketRunInputBlock?.(fresh);
         if (missingInputs) throw new Error(missingInputs);
+        if (setup) {
+          this.runConfirmPreview = { command, setup: true };
+          return;
+        }
         if (!retry && !fresh.run_preview) throw new Error('The daemon did not return a run preview.');
         this.runConfirmPreview = {
           ...fresh.run_preview,
@@ -131,7 +137,7 @@ export function kontoraRunConfirm() {
       this.runConfirmLoading = false;
       this.runConfirmPreview = null;
       this.runConfirmError = '';
-      mobileOrigin = null;
+      runOrigin = null;
       if (this.sheet?.type === 'run') this.closeSheet(restoreFocus);
       else if (restoreFocus && !fromBoard) this.$refs.runConfirmTrigger?.focus({ preventScroll: true });
     },
@@ -165,17 +171,19 @@ export function kontoraRunConfirm() {
       const blocker = preview?.blocker;
       const move = this.runConfirmBlockerMove(blocker);
       const ticket = this.runConfirmTarget();
-      const machine = this.isServer(ticket) ? ' on ' + this.sourceName(ticket) : '';
+      const choices = this.transferChoices(this.runConfirmBoardTicket ? this.lifecycleResolve(ticket) : ticket);
+      const machine = this.isServer(ticket) || choices.length ? ' on ' + this.sourceName(ticket) : '';
       const error = this.runConfirmError || preview?.error || (this.serverOffline(ticket) ? this.sourceName(ticket) + ' is offline.' : '');
       return {
         title: 'Run ' + (ticket?.id || '') + machine,
-        label: (blocker ? 'Queue' : 'Run') + machine,
+        choices,
+        label: preview?.setup ? 'Set up' + machine + '…' : (blocker ? 'Queue' : 'Run') + machine,
         stages: preview?.stages || [],
         agent: preview?.agent || '',
         branch: preview?.branch || '',
         repo: preview?.repo || '',
         start: preview?.start || '',
-        kind: error ? '' : preview?.command?.kind === 'retry' ? preview.command.label : runPreviewKind(preview),
+        kind: error || preview?.setup ? '' : preview?.command?.kind === 'retry' ? preview.command.label : runPreviewKind(preview),
         error,
         blocker: blocker ? {
           id: blocker.id,
@@ -189,10 +197,22 @@ export function kontoraRunConfirm() {
       };
     },
 
+    chooseTransfer(destination) {
+      const ticket = this.lifecycleResolve(this.runConfirmTarget());
+      if (!this.runConfirmOpen || !this.canTransferTo(ticket, destination)) return;
+      const origin = runOrigin;
+      this.closeRunConfirm(false);
+      return this.openMoveRun(ticket, { destination, origin, fromBoard: !this.sameTicket(ticket, this.selectedTicket) });
+    },
+
     async confirmRun() {
       const preview = this.runConfirmPreview;
       if (!this.runConfirmOpen || !preview || this.runConfirmView().error) return;
       const ticket = this.runConfirmTarget();
+      if (preview.setup) {
+        this.closeRunConfirm(false);
+        return this.dispatchLifecycle(ticket, preview.command);
+      }
       const seq = previewSequence;
       const current = () => seq === previewSequence && this.runConfirmOpen && this.sameTicket(ticket, this.runConfirmTarget());
       const result = await this.dispatchLifecycle(ticket, preview.command, {
@@ -221,7 +241,7 @@ export function kontoraRunConfirm() {
     runBlockerFirst() {
       if (!this.runConfirmOpen || !this.runConfirmView().blocker?.action) return;
       const move = this.runConfirmBlockerMove();
-      const origin = mobileOrigin || this.$refs.runConfirmTrigger;
+      const origin = runOrigin || this.$refs.runConfirmTrigger;
       this.closeRunConfirm(true);
       return this.dispatchWithDialogOrigin('init', this.ticketKey(move.ref), origin, () =>
         this.lifecycleCanQueueSaved(move.ref)

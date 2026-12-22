@@ -31,6 +31,22 @@ Description saves merge with the current stored tail inside a transaction. They 
 
 The whole body, including notes and later sections, remains available to stage prompts.
 
+## Move between servers
+
+When [ticket transfers](remote.md#move-an-existing-ticket-between-machines) are enabled,
+you can move an idle ticket between the local board and a directly connected server.
+Unqueue it or clear its schedule first. Active runs, workflow waits, pending annotations,
+unresolved launches, managed tickets, archived tickets, epics and tickets with file inputs
+cannot move. A ticket with the same ID on the destination blocks the move.
+
+The ticket keeps its ID, description, notes, reactions, custom fields and history.
+The destination opens it without the old workflow position. Earlier runs appear as
+imported history. The old machine keeps its logs, sessions, worktrees and unpushed
+changes. Moving the ticket back does not resume a previous agent session.
+
+Related tickets stay on the original board. Check dependencies and links: a reference
+can be missing or resolve to a different ticket on the destination.
+
 ## Claim from a secondary folder
 
 Configured [secondary folders](configuration.md#secondary-ticket-folders) appear on

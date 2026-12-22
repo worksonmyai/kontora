@@ -595,6 +595,7 @@ export function kontoraTickets() {
       this.boardScoped = true;
       this.initTheme();
       this.initDialogs?.();
+      this.restoreTransfers?.();
       this.initMobile();
       this.boardFilterRestoreURL();
       this.boardFilterLoadViews();
@@ -624,9 +625,10 @@ export function kontoraTickets() {
       };
       this.$watch('selectedTicket', () => {
         dismissCoveredMenu();
-        if (this.isSecondary(this.selectedTicket) && !this.ticketSourcesLoaded) void this.refreshScopedSourceHealth().catch(() => {});
+        if (this.selectedTicket && !this.ticketSourcesLoaded) void this.refreshScopedSourceHealth().catch(() => {});
       });
       this.$watch('ticketSources', (sources, before) => {
+        this.refreshTransferCapabilities?.(sources);
         for (const source of sources) {
           if (source.kind !== 'server') continue;
           const previous = before?.find(s => s.id === source.id);
@@ -1764,6 +1766,7 @@ export function kontoraTickets() {
           // A reconnect may reach a daemon with a different instance name.
           this.invalidateConfigReads();
           void this.invalidateOwnerConfig?.();
+          void this.refreshTransferCapabilities?.(this.ticketSources);
           this._runOwnerIdentityStale = true;
           this.now = Date.now();
           if (this.boardScoped) this.ticketLookupRefresh?.();
@@ -1874,7 +1877,7 @@ export function kontoraTickets() {
         if (this.initModal && this.initForm.ticketId === ticket.id) this.closeInitModal();
         else this.refreshInitContext(ticket.id);
         if (this.createForm.parent === ticket.id && !this.createSubmitting) this.syncCreateInheritedDefaults();
-        if (wasSelected) {
+        if (wasSelected && this._claimKey !== ticket.id) {
           this.closeDetail();
           this.error = 'Historical ticket ' + ticket.id + ' is missing. It may have been deleted.';
         } else {
@@ -1894,6 +1897,7 @@ export function kontoraTickets() {
         const { source } = JSON.parse(e.data);
         if (this.isServer({ source })) {
           void this.invalidateOwnerConfig(source);
+          void this.refreshTransferCapabilities?.(this.ticketSources);
           this.pluginRefresh?.(source, {});
         }
       });

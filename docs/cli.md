@@ -887,8 +887,8 @@ Prints one stage run's structured transcript: the agent's messages and tool call
 ### `kontora sessions [flags] TICKET_ID`
 
 Prints the files behind the ticket's runs: by default the agent's own session
-JSONL, which is the transcript another tool would read. One row per history
-row, in history order, then the files no row claims.
+JSONL, which is the transcript another tool would read. Lists local runs in
+history order, then files no row claims. Skips imported history.
 
 | Flag | Description |
 |------|-------------|

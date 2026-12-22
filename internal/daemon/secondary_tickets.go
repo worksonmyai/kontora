@@ -788,6 +788,9 @@ func moveSecondaryStatus(cfg *config.Config, id, status string) error {
 			return err
 		}
 		defer release()
+		if err := ticket.CheckPeerTransfer(cfg.TicketsDir, id); err != nil {
+			return fmt.Errorf("%w: %w", web.ErrInvalidState, err)
+		}
 		st, before, err := secondaryStoredFile(cfg.TicketsDir, id)
 		if err != nil {
 			return err
@@ -840,6 +843,12 @@ func (d *Daemon) claimDestinationAllowed(id string) error {
 }
 
 func (d *Daemon) claimRelationshipWarnings(t *ticket.Ticket, incoming []string) []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.claimRelationshipWarningsLocked(t, incoming)
+}
+
+func (d *Daemon) claimRelationshipWarningsLocked(t *ticket.Ticket, incoming []string) []string {
 	refs := append(slices.Clone(t.Deps), t.Links...)
 	refs = append(refs, t.Parent)
 	refs = append(refs, t.Children...)
@@ -847,8 +856,6 @@ func (d *Daemon) claimRelationshipWarnings(t *ticket.Ticket, incoming []string) 
 	slices.Sort(refs)
 	refs = slices.Compact(refs)
 	var warnings []string
-	d.mu.Lock()
-	defer d.mu.Unlock()
 	for _, id := range refs {
 		if id == "" {
 			continue

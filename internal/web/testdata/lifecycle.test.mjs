@@ -260,13 +260,14 @@ function studioReview() {
   return { a, ticket, server };
 }
 
-test('server review excludes Done from status changes, drag, palette and bulk', async t => {
+test('server review allows a Done drop only to open the review dialog', async t => {
   const { a, ticket } = studioReview();
   const request = t.mock.method(globalThis, 'fetch', async () => Response.json(ticket));
   const key = a.ticketKey(ticket);
   const command = { id: 'review-complete', body: { review_revision: ticket.review_revision } };
   assert.ok(a.lifecycleDestinations(ticket).some(c => c.status === 'open'));
   assert.ok(!a.ticketMoves(ticket).some(c => c.status === 'done'));
+  assert.ok(a._lifecycleMoveStatuses(ticket, { allowReviewDialog: true }).includes('done'));
   assert.equal((await a.moveTask(key, 'done')).outcome, 'refused');
   assert.equal((await a.dispatchLifecycle(key, command)).outcome, 'refused');
   assert.equal((await a.dispatchLifecycle(key, command, { reviewedTicket: ticket, isOwner: () => true })).outcome, 'refused');

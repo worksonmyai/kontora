@@ -323,7 +323,7 @@ export function kontoraLifecycle() {
         ...(raw.note !== undefined ? { note: raw.note } : {}) };
     },
 
-    _lifecycleMoveStatuses(ticket) {
+    _lifecycleMoveStatuses(ticket, { allowReviewDialog = false } = {}) {
       if (this.isFolder(ticket)) return this.secondaryMoveStatuses(ticket);
       if (!this.ticketCanControl(ticket) || ticket.status === 'archived') return [];
       if (ticket.kind === 'epic' && !this.epicIsAgent(ticket)) return [];
@@ -333,7 +333,7 @@ export function kontoraLifecycle() {
       const review = this.isServer(ticket) && (ticket.status === 'human_review' ||
         (this.sameTicket(ticket, this.selectedTicket) && this.selectedTicket.status === 'human_review'));
       return statuses.filter(status => status !== ticket.status &&
-        (status !== 'done' || !review) &&
+        (status !== 'done' || !review || (allowReviewDialog && ticket.status === 'human_review' && !this.executionActive(ticket))) &&
         (status !== 'todo' || !ticket.graph_execution?.at_end) &&
         (status !== 'paused' || this.executionActive(ticket) || this.workflowWaiting?.(ticket)));
     },

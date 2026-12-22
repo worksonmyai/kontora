@@ -1301,6 +1301,9 @@ export function kontoraBoard() {
         });
       }
       let ownerRead;
+      function dragStatuses(ticket) {
+        return self._lifecycleMoveStatuses(ticket, { allowReviewDialog: true });
+      }
       function serverOnlyDrop(status) {
         return self._columnForStatus(status)?.serverOnly;
       }
@@ -1328,12 +1331,12 @@ export function kontoraBoard() {
           evt.item._lifecycleDragState = self._lifecycleState?.(ticket);
           const limited = ticket && (self.isServer(ticket) || (!self.isFolder(ticket) &&
             (ticket.graph_execution?.wait_authority || ticket.graph_execution?.at_end)));
-          evt.item._workflowDragStatuses = limited ? self._lifecycleMoveStatuses(ticket) : undefined;
+          evt.item._workflowDragStatuses = limited ? dragStatuses(ticket) : undefined;
           ownerRead = null;
           if (self.isServer(ticket) && !self.ownerConfig(ticket) &&
               (self.configCache?.custom_statuses?.length || self.columns.some(col => col.serverOnly))) {
             const read = self.loadOwnerConfig(ticket).then(() => {
-              if (self._dragging && ownerRead === read) evt.item._workflowDragStatuses = self._lifecycleMoveStatuses(ticket);
+              if (self._dragging && ownerRead === read) evt.item._workflowDragStatuses = dragStatuses(ticket);
             }).catch(() => {});
             ownerRead = read;
           }
@@ -1376,7 +1379,14 @@ export function kontoraBoard() {
             // A native drop can bypass Sortable's target check while the owner settings load.
             if (server && ownerRead && !evt.item._workflowDragStatuses?.includes(drop)) await ownerRead;
             const ticket = self.lifecycleResolve(ticketId);
-            if (server && (self._appDestroyed || !self.isServer(ticket) || !self._lifecycleMoveStatuses(ticket).includes(drop))) return;
+            if (server && (self._appDestroyed || !self.isServer(ticket) || !dragStatuses(ticket).includes(drop))) return;
+            if (server && drop === 'done' && ticket.status === 'human_review') {
+              if (expected !== self._lifecycleState(ticket)) return;
+              const navigation = ++self._navigationSeq;
+              await self.selectTicket(ticket, navigation);
+              if (navigation !== self._navigationSeq || !self.sameTicket(ticket, self.selectedTicket) || self.ticketDetailRefreshError) return;
+              return self.openServerReview();
+            }
             if (drop === 'todo') {
               const origin = [...evt.from.children].find(card => card.dataset.ticketId === ticketId);
               if (self.isServer(ticket)) return self.openBoardRun(ticketId, expected, origin, { fromDrop: true });

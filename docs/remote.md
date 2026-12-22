@@ -173,8 +173,9 @@ You can change the workflow, agent, branch and base branch before starting the r
 If Studio runs an older version, update Kontora on Studio to edit the base branch.
 **Move to…** discards edits from this form and opens the destination settings for the saved ticket.
 
-Review changes on each ticket. If Studio rejects a stale review, read the updated
-outcome before completing it.
+Drag a Studio ticket from **Human review** to **Done** to open its review.
+Read the outcome and select **Mark done**. If Studio rejects a stale review,
+read the updated outcome before completing it.
 
 You can also release a workflow wait, restart a workflow, or archive, restore
 and delete a ticket on Studio. Confirmations name Studio. The changes never

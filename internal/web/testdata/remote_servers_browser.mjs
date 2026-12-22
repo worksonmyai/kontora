@@ -25,6 +25,24 @@ async function rawLog(page) {
 }
 
 export function registerRemoteServerTests(test, withPage, pickRun) {
+  test('Studio: dragging Human review to Done opens the owner review before completion', async t => {
+    await withPage(t, 1920, 'dark', async (page, fixture) => {
+      const card = page.locator(`[data-ticket-id="${remote}"]`);
+      const done = page.locator('#col-done');
+      const dialog = page.getByRole('dialog', { name: 'Review on Studio', exact: true });
+      await card.dragTo(done);
+      await expect(dialog).toContainText('Studio result');
+      assert.deepEqual(fixture.reviewCompletions, []);
+      assert.equal(fixture.records.get(remote).status, 'human_review');
+      await dialog.getByRole('button', { name: 'Mark done', exact: true }).click();
+      await expect(dialog).toBeHidden();
+      assert.deepEqual(fixture.reviewCompletions, [{ path: studioPath + '/review-complete', body: { review_revision: 'studio-v1' } }]);
+      assert.equal(fixture.records.get(remote).status, 'done');
+      assert.equal(fixture.records.get(`primary/${id}`).status, 'human_review');
+    }, namesakes({ status: 'human_review', final_summary: 'Local result', review_revision: 'local' },
+      { final_summary: 'Studio result', review_revision: 'studio-v1' }));
+  });
+
   test('Studio: drag into a custom column declared only on the owner', async t => {
     const options = namesakes({ status: 'open' });
     options.records.push(ticket('kon-check', 'Another check', { source, status: 'checking' }));

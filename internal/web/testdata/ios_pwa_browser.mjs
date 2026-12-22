@@ -339,6 +339,10 @@ export function registerIOSPwaTests(test, withPage) {
       await composer.fill('Keep offset pagination');
       await page.goBack();
       await expect(page).toHaveURL(/#\/$/);
+      await page.waitForFunction(() => {
+        const app = Alpine.$data(document.body);
+        return app._applyingRoute === null && !app._mobileListRestore && !app.boardQueryDirty;
+      });
       await reply(second).click();
       await expect(composer).toBeFocused();
       await composer.fill('Verify the address');

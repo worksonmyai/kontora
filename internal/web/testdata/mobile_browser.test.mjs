@@ -2622,9 +2622,12 @@ describe('API-backed Automations', { concurrency: 2 }, () => {
         const agent = editor.locator('#automation-agent:visible');
         const fallback = editor.locator('select');
         if (await agent.count()) {
+          await agent.focus();
           await agent.evaluate(el => el.scrollIntoView({ block: 'center' }));
           await inViewport(agent);
+          await expect(agent).toBeFocused();
           await agent.click();
+          await expect(agent).toHaveAttribute('aria-expanded', 'true');
           await page.getByRole('option', { name: /fixture-agent/ }).click();
         } else if (await fallback.count()) await fallback.selectOption('fixture-agent');
         for (const name of ['every hour', 'every 6h', 'daily 09:00', 'weekdays 09:00', 'nightly 03:00', 'mondays 10:00']) {

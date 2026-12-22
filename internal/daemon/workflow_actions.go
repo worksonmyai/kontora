@@ -158,17 +158,17 @@ func (d *Daemon) overrideWorkflowStageLocked(cfg *config.Config, repo app.Mutati
 		return false, err
 	}
 	if target == nil {
-		if selection.Status == ticket.StatusTodo {
-			if pickupDependenciesResolved(cfg, repo, t.Deps) {
-				d.enqueueReadyLocked(t, true)
-			} else {
-				d.removeQueuedLocked(t.ID)
-			}
-		} else {
-			d.removeQueuedLocked(t.ID)
-		}
+		d.updateWorkflowSkipQueueLocked(cfg, repo, t, selection.Status)
 	}
 	return true, nil
+}
+
+func (d *Daemon) updateWorkflowSkipQueueLocked(cfg *config.Config, repo app.MutationRepository, t *ticket.Ticket, status ticket.Status) {
+	if status == ticket.StatusTodo && pickupDependenciesResolved(cfg, repo, t.Deps) {
+		d.enqueueReadyLocked(t, true)
+	} else {
+		d.removeQueuedLocked(t.ID)
+	}
 }
 
 func (d *Daemon) checkWorkflowOverrideStoppedLocked(cfg *config.Config, st *app.StoredTicket) error {

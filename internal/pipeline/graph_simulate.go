@@ -515,21 +515,26 @@ func PreflightGraph(graph *config.WorkflowGraph, catalog config.Catalog, limit i
 		result.Inconclusive = true
 		return result
 	}
-	if graph != nil {
-		for _, node := range graph.Nodes {
-			if node.Type != "condition" || !reached[node.ID] {
-				continue
-			}
-			for _, port := range []string{"true", "false"} {
-				if !taken[config.WorkflowPort{Node: node.ID, Port: port}] {
-					result.Diagnostics = append(result.Diagnostics, GraphPreflightDiagnostic{
-						Node: node.ID, Warning: true, Reason: fmt.Sprintf("condition branch never taken: %q", port),
-					})
-				}
+	result.warnUntakenBranches(graph, reached, taken)
+	return result
+}
+
+func (r *GraphPreflightResult) warnUntakenBranches(graph *config.WorkflowGraph, reached map[string]bool, taken map[config.WorkflowPort]bool) {
+	if graph == nil {
+		return
+	}
+	for _, node := range graph.Nodes {
+		if node.Type != "condition" || !reached[node.ID] {
+			continue
+		}
+		for _, port := range []string{"true", "false"} {
+			if !taken[config.WorkflowPort{Node: node.ID, Port: port}] {
+				r.Diagnostics = append(r.Diagnostics, GraphPreflightDiagnostic{
+					Node: node.ID, Warning: true, Reason: fmt.Sprintf("condition branch never taken: %q", port),
+				})
 			}
 		}
 	}
-	return result
 }
 
 // Preflight has no payloads. Keep each producer's latest port in PluginResults

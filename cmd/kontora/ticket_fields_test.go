@@ -32,8 +32,8 @@ func TestTicketFieldCommands(t *testing.T) {
 		body, err := io.ReadAll(r.Body)
 		assert.NoError(t, err)
 		switch r.Method + " " + r.URL.Path {
-		case "GET /api/tickets":
-			_, _ = io.WriteString(w, `{"tickets":[{"id":"t-1"}]}`)
+		case "GET /api/tickets/t-1":
+			_, _ = io.WriteString(w, `{"id":"t-1"}`)
 		case "GET /api/ticket-fields":
 			_, _ = io.WriteString(w, cliFieldCatalog)
 		case "GET /api/tickets/t-1/fields":
@@ -94,8 +94,8 @@ func TestTicketFieldCommands(t *testing.T) {
 func TestTicketFieldConflictIsReadOnly(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
-		case "GET /api/tickets":
-			_, _ = io.WriteString(w, `{"tickets":[{"id":"t-1"}]}`)
+		case "GET /api/tickets/t-1":
+			_, _ = io.WriteString(w, `{"id":"t-1"}`)
 		case "GET /api/ticket-fields":
 			_, _ = io.WriteString(w, cliFieldCatalog)
 		case "GET /api/tickets/t-1/fields":

@@ -330,8 +330,7 @@ func (d *Daemon) claimExecution(ctx context.Context, cfg *config.Config, id stri
 		if !pickupDependenciesResolved(cfg, repo, t.Deps) {
 			return errExecutionChanged
 		}
-		graph := cfg.Pipelines[t.Pipeline].Graph
-		if t.GraphState != nil && t.GraphState.Continuation || graph != nil && len(graph.TicketFields) != 0 {
+		if claimNeedsFileGuard(cfg, t) {
 			st.GuardFile = true
 		}
 		if err := d.initializeClaim(cfg, st, repo); err != nil {
@@ -379,6 +378,11 @@ func (d *Daemon) claimExecution(ctx context.Context, cfg *config.Config, id stri
 	taskCtx = context.WithValue(taskCtx, executionContextKey{}, claim)
 	d.broadcastTicketUpdateLocking(id)
 	return taskCtx, cancel, snapshot, filePath, branchKey, nil
+}
+
+func claimNeedsFileGuard(cfg *config.Config, t *ticket.Ticket) bool {
+	graph := cfg.Pipelines[t.Pipeline].Graph
+	return t.GraphState != nil && t.GraphState.Continuation || graph != nil && len(graph.TicketFields) != 0
 }
 
 func pickupRepositoryIdentity(cfg *config.Config, before *ticket.Ticket) (string, error) {

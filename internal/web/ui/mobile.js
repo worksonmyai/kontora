@@ -1779,20 +1779,28 @@ export function kontoraMobile() {
     },
 
     mobileDescriptionPreview() {
-      let observer;
+      let observer, frame = null;
       return {
         expanded: false,
         clipped: false,
         init() {
           const update = () => {
+            frame = null;
             const { prose, preview } = this.$refs;
             if (prose && preview) this.clipped = prose.scrollHeight > preview.clientHeight + 1;
           };
-          observer = new ResizeObserver(update);
+          // Changing the Show more button can reflow the observed preview.
+          // Measure and publish once outside the current resize delivery.
+          observer = new ResizeObserver(() => {
+            if (frame === null) frame = requestAnimationFrame(update);
+          });
           observer.observe(this.$refs.prose);
           observer.observe(this.$refs.preview);
         },
-        destroy() { observer?.disconnect(); },
+        destroy() {
+          observer?.disconnect();
+          if (frame !== null) cancelAnimationFrame(frame);
+        },
       };
     },
 

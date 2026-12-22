@@ -881,9 +881,7 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 		if err := config.ValidateWorkflowFields(d.config().Pipelines[current.Pipeline].Graph, current.GraphState); err != nil {
 			return errExecutionChanged
 		}
-		if h := after.State.Handoff; capture != nil && !after.Rejected && h != nil && h.Check != nil && h.InvocationID == rec.Invocation.ID {
-			h.Check = capture
-		}
+		attachWorkflowCheck(&after, rec.Invocation.ID, capture)
 		appendRunHistory(current, run, p.agentName, node.ID, p.run)
 		if err := d.finishStageAdvance(current, after, &run); err != nil {
 			return err
@@ -912,6 +910,12 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 		return
 	}
 	d.completeFinalization(rec, saved)
+}
+
+func attachWorkflowCheck(after *pipeline.GraphAdvance, invocationID string, capture *ticket.GraphCheckHandoff) {
+	if h := after.State.Handoff; capture != nil && !after.Rejected && h != nil && h.Check != nil && h.InvocationID == invocationID {
+		h.Check = capture
+	}
 }
 
 func (d *Daemon) finishStageAdvance(current *ticket.Ticket, after pipeline.GraphAdvance, run *agentRun) error {

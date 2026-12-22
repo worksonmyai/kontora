@@ -144,12 +144,15 @@ export function registerDuoTests(test, withPage) {
       // in-place update of a row already on the screen.
       const updated = { ...fixture.records.get('primary/kon-preview-1'), status: 'paused', title: 'Updated preview ticket' };
       fixture.records.set('primary/kon-preview-1', updated);
+      const before = fixture.boardQueries.length;
       await page.evaluate(ticket => window.__fixtureSSE.at(-1).emit('ticket_updated', ticket), updated);
+      await expect.poll(() => fixture.boardQueries.slice(before).some(q => q.view === 'phone-home')).toBe(true);
+      await page.waitForFunction(() => !Alpine.$data(document.body).boardQueryDirty);
       await expect(rows.first()).toContainText(updated.title);
 
       await more.focus();
       await expect(more).toBeFocused();
-      await page.keyboard.press('Enter');
+      await more.press('Enter');
       await expect.poll(() => fixture.boardQueries.some(q => q.view === 'phone-home' &&
         q.windows.some(w => w.column === ':progress' && w.continue))).toBe(true);
       await expect(offPage).toBeVisible();

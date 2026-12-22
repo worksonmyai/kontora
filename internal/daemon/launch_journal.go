@@ -193,16 +193,7 @@ func (d *Daemon) runTicketLaunch(ctx context.Context, t *ticket.Ticket, path str
 		}
 		return config.ValidateWorkflowFields(d.config().Pipelines[t.Pipeline].Graph, t.GraphState)
 	}
-	authority := func() bool {
-		if checkFields() != nil {
-			return false
-		}
-		if binding.poll == "" {
-			return d.executionCurrent(ctx, t, path)
-		}
-		current, err := d.readLaunchAuthority(t.ID)
-		return ctx.Err() == nil && err == nil && !current.missing && current.execution == executionOf(t)
-	}
+	authority := d.launchAuthorityCheck(ctx, t, path, binding.poll != "", checkFields)
 	if err := d.checkTicketLaunchInputs(ctx, d.config(), t, p.Dir, binding.poll != ""); err != nil {
 		return notStarted, err
 	}
@@ -273,6 +264,19 @@ func (d *Daemon) runTicketLaunch(ctx context.Context, t *ticket.Ticket, path str
 		}
 	}
 	return d.finishTicketLaunch(j, r, captured, result, runErr, debug)
+}
+
+func (d *Daemon) launchAuthorityCheck(ctx context.Context, t *ticket.Ticket, path string, polling bool, checkFields func() error) func() bool {
+	return func() bool {
+		if checkFields() != nil {
+			return false
+		}
+		if !polling {
+			return d.executionCurrent(ctx, t, path)
+		}
+		current, err := d.readLaunchAuthority(t.ID)
+		return ctx.Err() == nil && err == nil && !current.missing && current.execution == executionOf(t)
+	}
 }
 
 func (d *Daemon) recordActionLaunch(t *ticket.Ticket, checkout string) (*launchjournal.Journal, launchjournal.Record, error) {

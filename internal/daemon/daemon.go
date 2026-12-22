@@ -3049,6 +3049,15 @@ func (d *Daemon) finishAttempt(taskCtx context.Context, t *ticket.Ticket, p spaw
 	return attempt.run, attempt.ok
 }
 
+func resumePromptFailure(p spawnAgentParams, err error) agentAttempt {
+	p.log.Error("render resume prompt failed", "stage", p.stageName, "err", err)
+	attempt := agentAttempt{run: agentRun{Result: process.Result{Termination: process.TerminationNotStarted}}}
+	if p.graphState != nil && (len(p.graphState.TicketFields) != 0 || errors.Is(err, prompt.ErrTicketField)) {
+		attempt.pauseReason = "render resume prompt: " + err.Error()
+	}
+	return attempt
+}
+
 // runAgentOnce builds agent args, invokes the runner, materializes session logs,
 // and logs exit info. A non-nil rec continues that record's session. The resume
 // prompt replaces the stage prompt, except for an annotation run, whose
@@ -3062,12 +3071,7 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 		if !p.annotation {
 			resumePrompt, err := d.buildResumePrompt(t, p)
 			if err != nil {
-				p.log.Error("render resume prompt failed", "stage", p.stageName, "err", err)
-				attempt := agentAttempt{run: agentRun{Result: process.Result{Termination: process.TerminationNotStarted}}}
-				if p.graphState != nil && (len(p.graphState.TicketFields) != 0 || errors.Is(err, prompt.ErrTicketField)) {
-					attempt.pauseReason = "render resume prompt: " + err.Error()
-				}
-				return attempt
+				return resumePromptFailure(p, err)
 			}
 			rendered = resumePrompt
 		}

@@ -69,7 +69,12 @@ export function archiveChunks(rows) {
 
 export function archiveChunk(el) {
   const root = el.closest('.archive-table-scroll, .mobile-management-page');
-  return activityPage(root);
+  return activityPage(root, () => {
+    // Alpine clears the spacer style before x-for remounts the rows. If WebKit
+    // lays out the empty chunk in between, it clamps the list's scrollTop.
+    el.style.minHeight = el.style.height;
+    Alpine.nextTick(() => { el.style.minHeight = ''; });
+  });
 }
 
 export function archiveAnchor(app) {

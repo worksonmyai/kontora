@@ -38,20 +38,7 @@ func WorkflowSimulate(out io.Writer, opts WorkflowSimulationOptions) error {
 	report := bufio.NewWriter(out)
 	var resultErr error
 	if opts.Preflight {
-		if slices.ContainsFunc(graph.Nodes, config.WorkflowNode.CommandCondition) {
-			fmt.Fprintln(report, "Preflight uses only synthetic exit codes 0 and 1 for command conditions.")
-		}
-		if slices.ContainsFunc(graph.Nodes, func(n config.WorkflowNode) bool { return len(n.Bindings) != 0 }) {
-			fmt.Fprintln(report, "Preflight assumes each producer supplies valid data. Use --scenario to test missing or invalid data.")
-		}
-		for _, node := range graph.Nodes {
-			if len(node.Inputs) != 0 {
-				fmt.Fprintf(report, "Inputs at %q: %s\n", node.ID, strings.Join(node.Inputs, ", "))
-			}
-			for _, name := range slices.Sorted(maps.Keys(node.Bindings)) {
-				writeSimulationBinding(report, pipeline.GraphScenarioPluginBinding{Node: node.ID, Name: name, Source: node.Bindings[name]})
-			}
-		}
+		writePreflightHeader(report, graph)
 		result := pipeline.PreflightGraph(graph, catalog, pipeline.GraphPreflightLimit)
 		var rejected bool
 		var diagnostics int
@@ -182,6 +169,23 @@ func simulationGraph(opts WorkflowSimulationOptions) (*config.WorkflowGraph, con
 		return nil, nil, fmt.Errorf("pipeline %q is not a graph", opts.Pipeline)
 	}
 	return definition.Graph, cfg.PluginCatalog(), nil
+}
+
+func writePreflightHeader(report io.Writer, graph *config.WorkflowGraph) {
+	if slices.ContainsFunc(graph.Nodes, config.WorkflowNode.CommandCondition) {
+		fmt.Fprintln(report, "Preflight uses only synthetic exit codes 0 and 1 for command conditions.")
+	}
+	if slices.ContainsFunc(graph.Nodes, func(n config.WorkflowNode) bool { return len(n.Bindings) != 0 }) {
+		fmt.Fprintln(report, "Preflight assumes each producer supplies valid data. Use --scenario to test missing or invalid data.")
+	}
+	for _, node := range graph.Nodes {
+		if len(node.Inputs) != 0 {
+			fmt.Fprintf(report, "Inputs at %q: %s\n", node.ID, strings.Join(node.Inputs, ", "))
+		}
+		for _, name := range slices.Sorted(maps.Keys(node.Bindings)) {
+			writeSimulationBinding(report, pipeline.GraphScenarioPluginBinding{Node: node.ID, Name: name, Source: node.Bindings[name]})
+		}
+	}
 }
 
 func writeSimulationBinding(w io.Writer, b pipeline.GraphScenarioPluginBinding) {

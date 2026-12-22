@@ -667,18 +667,7 @@ func (f *boardRowFilter) matchAndCountFacets(res *web.BoardQueryResponse, row *b
 		{"epic", epic, boardMatchesToken(q.Epic, epicID, epic, false)},
 		{"project_pick", row.project, q.ProjectPick == "" || q.ProjectPick == row.project},
 	}
-	// Keep known facet values visible even when the row fails other filters.
-	failed := 0
-	for _, facet := range facets {
-		if !facet.pass {
-			failed++
-		}
-		if res != nil && facet.name != "" {
-			if _, ok := res.Facets[facet.key][facet.name]; !ok {
-				res.Facets[facet.key][facet.name] = 0
-			}
-		}
-	}
+	failed := registerBoardFacets(res, facets[:])
 	if !sourceMatches || q.Column != "" && q.Column != row.column || q.NeedsInput && !input ||
 		f.agentPick != "" && f.agentPick != agent || failed > 1 {
 		return false
@@ -703,6 +692,22 @@ func (f *boardRowFilter) matchAndCountFacets(res *web.BoardQueryResponse, row *b
 	}
 	countBoardFacets(res, facets[:], failed, &row.info)
 	return failed == 0
+}
+
+// Keep known facet values visible even when the row fails other filters.
+func registerBoardFacets(res *web.BoardQueryResponse, facets []boardFacetMatch) int {
+	failed := 0
+	for _, facet := range facets {
+		if !facet.pass {
+			failed++
+		}
+		if res != nil && facet.name != "" {
+			if _, ok := res.Facets[facet.key][facet.name]; !ok {
+				res.Facets[facet.key][facet.name] = 0
+			}
+		}
+	}
+	return failed
 }
 
 func countBoardActivityFacets(counts map[string]int, ranges map[string]web.MillisRange, latest *time.Time) {

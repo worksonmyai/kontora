@@ -11589,8 +11589,11 @@ for (const width of [390, 1280]) {
       const scroller = archive.locator(width === 390 ? '.mobile-management-page' : '.archive-table-scroll');
       const rows = archive.locator(width === 390 ? '[data-archive-mobile-open]' : '.archive-row-title');
       const more = archive.getByRole('button', { name: /^Show more/ });
+      await expect(rows).toHaveCount(100);
       for (let i = 2; i <= 6; i++) {
         await scroller.evaluate(el => { el.scrollTop = el.scrollHeight; });
+        // Check the button after the last spacer has been replaced by real rows.
+        await expect(archive.getByTitle(`Archived work ${(i - 1) * 100 - 1}`, { exact: true })).toBeInViewport();
         await expect(more).toBeInViewport({ ratio: 1 });
         await expect(more).toBeEnabled();
         const point = await more.evaluate(el => {

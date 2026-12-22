@@ -622,22 +622,7 @@ func cmdNew() {
 	}
 	title := strings.Join(fs.Args(), " ")
 	if *templateID != "" {
-		var conflicts []string
-		fs.Visit(func(f *flag.Flag) {
-			switch f.Name {
-			case "pipeline", "branch", "base-branch", "kind", "at", "after", "notify", "notify-channels", "description-file":
-				conflicts = append(conflicts, "--"+f.Name)
-			}
-		})
-		if title != "" {
-			conflicts = append([]string{"a title"}, conflicts...)
-		}
-		if len(conflicts) > 0 {
-			log.Fatalf("--template renders the title and decides the workflow and checkout; remove %s", strings.Join(conflicts, ", "))
-		}
-		if *status != "" && *status != "open" && *status != "todo" {
-			log.Fatalf("status must be open or todo, got %q", *status)
-		}
+		validateNewTemplate(fs, title, *status)
 		client := remoteClient(*urlFlag, *tokenFlag)
 		var patch web.TicketFieldPatch
 		if len(fields) != 0 {
@@ -683,16 +668,7 @@ func cmdNew() {
 	}
 
 	rc := remoteClient(*urlFlag, *tokenFlag)
-	path := *repoPath
-	switch {
-	case rc != nil && path == "":
-		log.Fatal("remote new requires --path (a path on the daemon host)")
-	case path == "" && *parent == "":
-		path, err = cli.GitRoot()
-		if err != nil {
-			log.Fatal(err)
-		}
-	}
+	path := newTicketPath(*repoPath, *parent, rc != nil)
 	if rc != nil || len(fields) != 0 {
 		req := web.CreateTicketRequest{
 			Title:          title,
@@ -767,6 +743,39 @@ func cmdNew() {
 	printNewTicket(id, *quiet)
 }
 
+func validateNewTemplate(fs *flag.FlagSet, title, status string) {
+	var conflicts []string
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "pipeline", "branch", "base-branch", "kind", "at", "after", "notify", "notify-channels", "description-file":
+			conflicts = append(conflicts, "--"+f.Name)
+		}
+	})
+	if title != "" {
+		conflicts = append([]string{"a title"}, conflicts...)
+	}
+	if len(conflicts) > 0 {
+		log.Fatalf("--template renders the title and decides the workflow and checkout; remove %s", strings.Join(conflicts, ", "))
+	}
+	if status != "" && status != "open" && status != "todo" {
+		log.Fatalf("status must be open or todo, got %q", status)
+	}
+}
+
+func newTicketPath(path, parent string, remote bool) string {
+	switch {
+	case remote && path == "":
+		log.Fatal("remote new requires --path (a path on the daemon host)")
+	case path == "" && parent == "":
+		var err error
+		path, err = cli.GitRoot()
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
+	return path
+}
+
 // printNewTicket acknowledges a creation. --quiet prints the bare id, which is
 // what a script reads back to address the ticket it just made.
 func printNewTicket(id string, quiet bool) {
@@ -787,21 +796,8 @@ func cmdView() {
 	fields := fs.Bool("fields", false, "print only typed fields and revisions (requires daemon)")
 	urlFlag, tokenFlag := addRemoteFlags(fs)
 	taskID := parseTicketFlags(fs, os.Args[2:])
-	lastSet := false
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "last" {
-			lastSet = true
-		}
-	})
-	if *bodyOnly && (*notesOnly || lastSet) {
-		log.Fatal("usage: --body cannot be combined with --notes or --last")
-	}
-	if *jsonOutput && (*bodyOnly || *notesOnly || lastSet) {
-		log.Fatal("usage: --json cannot be combined with --body, --notes, or --last")
-	}
-	if lastSet && *last <= 0 {
-		log.Fatal("usage: --last must be a positive integer")
-	}
+	lastSet := flagProvided(fs, "last")
+	validateViewFlags(*bodyOnly, *notesOnly, *jsonOutput, lastSet, *last)
 	if taskID == "" {
 		log.Fatal("ticket ID is required: kontora view TICKET_ID")
 	}
@@ -882,6 +878,18 @@ func cmdView() {
 	})
 	if err != nil {
 		log.Fatal(err)
+	}
+}
+
+func validateViewFlags(bodyOnly, notesOnly, jsonOutput, lastSet bool, last int) {
+	if bodyOnly && (notesOnly || lastSet) {
+		log.Fatal("usage: --body cannot be combined with --notes or --last")
+	}
+	if jsonOutput && (bodyOnly || notesOnly || lastSet) {
+		log.Fatal("usage: --json cannot be combined with --body, --notes, or --last")
+	}
+	if lastSet && last <= 0 {
+		log.Fatal("usage: --last must be a positive integer")
 	}
 }
 

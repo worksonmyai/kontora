@@ -279,8 +279,7 @@ func (d *Daemon) releaseApplication(t *ticket.Ticket, path string, receipt *tick
 			return nil, err
 		}
 	}
-	if w.Phase != "pending" || w.Disarmed || (!plugin && w.Kind != "human" && w.Kind != "deployment") ||
-		w.ExecutionID != s.ExecutionID || w.NodeID != t.Stage || w.VisitID != s.VisitID || w.InvocationID != "" {
+	if !waitReadyForRelease(t, plugin) {
 		return nil, workflowReleaseConflict("wait is disarmed, stale or requires recovery")
 	}
 	if !plugin {
@@ -323,6 +322,13 @@ func (d *Daemon) releaseApplication(t *ticket.Ticket, path string, receipt *tick
 		Pipeline: t.Pipeline, Stage: t.Stage, ExecutionID: s.ExecutionID, WaitID: w.ID, Revision: s.Revision,
 		Fingerprint: s.DefinitionFingerprint}
 	return &workflowEventApplication{workflowReleaseSource: source, After: after}, nil
+}
+
+func waitReadyForRelease(t *ticket.Ticket, plugin bool) bool {
+	s := t.GraphState
+	w := s.Wait
+	return w.Phase == "pending" && !w.Disarmed && (plugin || w.Kind == "human" || w.Kind == "deployment") &&
+		w.ExecutionID == s.ExecutionID && w.NodeID == t.Stage && w.VisitID == s.VisitID && w.InvocationID == ""
 }
 
 func (d *Daemon) prepareReleaseDestination(t *ticket.Ticket, after *pipeline.GraphAdvance, freezeWait bool) error {

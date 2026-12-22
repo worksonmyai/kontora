@@ -651,8 +651,8 @@ export function kontoraCreate() {
       const workflow = this.createWorkflow(name);
       const graph = workflow?.graph_definition;
       if (!workflow) return '';
-      const stages = graph ? graph.nodes.filter(node => ['agent', 'check', 'action'].includes(node.type))
-        .map(node => node.template || node.id).sort() : workflow.stages || [];
+      const stages = graph ? graph.nodes.filter(node => ['agent', 'artifact', 'check', 'action'].includes(node.type))
+        .map(node => node.type === 'artifact' ? node.id : node.template || node.id).sort() : workflow.stages || [];
       return stages.length ? `${stages.join(graph ? ', ' : ' → ')} · ${stages.length} ${stages.length === 1 ? 'stage' : 'stages'}` : '';
     },
 
@@ -676,8 +676,8 @@ export function kontoraCreate() {
       const workflow = this.createWorkflow();
       const graph = workflow?.graph_definition;
       const fallback = this.createConfig()?.default_agent || '';
-      if (graph) return graph.nodes.filter(node => node.type === 'agent')
-        .map(node => [node.template || node.id, node.agent || fallback]).filter(([, name]) => name)
+      if (graph) return graph.nodes.filter(node => node.type === 'agent' || node.type === 'artifact')
+        .map(node => [node.type === 'artifact' ? node.id : node.template || node.id, node.agent || fallback]).filter(([, name]) => name)
         .map(([stage, name]) => `${stage}: ${name}`).join(' · ');
       if (workflow) return (workflow.stages || []).map((stage, i) => {
         const name = workflow.stage_agents?.[i] || (i === 0 ? workflow.default_agent : '');

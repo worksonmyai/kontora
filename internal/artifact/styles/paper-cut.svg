@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40">
+  <path d="M0 24L12 9L23 14L27 33L11 38Z"/>
+  <path d="M26 2L66 8L43 39L31 31L28 13L20 9Z" opacity=".65"/>
+  <path d="M47 38Q60 33 67 11Q87 -7 100 10Q98 31 73 37Z"/>
+  <path d="M89 36L106 10L120 27L111 39Z" opacity=".5"/>
+</svg>

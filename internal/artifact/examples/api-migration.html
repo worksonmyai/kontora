@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Durable dispatch · API migration</title>
+<style>
+:root{color-scheme:light dark}
+*{box-sizing:border-box;min-width:0}
+body{--bg:var(--paper,light-dark(#f4f6fb,#131925));--fg:var(--ink,light-dark(#172742,#e7eeff));--hi:var(--accent,light-dark(#2851bc,#9bbaff));--line:var(--rule,light-dark(#cad1df,#414c61));--card:var(--panel,light-dark(white,#1b2435));--dim:var(--muted,light-dark(#52627c,#b3c2d9));margin:0;color:var(--fg);background:var(--bg);font:16px/1.5 system-ui;overflow-wrap:anywhere}
+main{max-width:1180px;margin:auto;padding:20px clamp(16px,4vw,48px) 36px}
+header,nav,.group,.title,.summary{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header,small,code,pre{font:600 14px/1.65 ui-monospace,monospace}
+header{border-bottom:1px solid var(--line);padding-bottom:12px;color:var(--hi)}
+h1,p,h2{margin:0}h1{font-size:clamp(34px,5vw,62px);letter-spacing:-.05em;line-height:1.04;margin:26px 0 12px}
+p{color:var(--dim);max-width:78ch}nav{margin:24px 0 14px}.group{gap:6px}
+button,label{font:600 14px system-ui;display:flex;align-items:center;gap:8px;cursor:pointer;min-height:44px;background:var(--card);color:inherit;border:1px solid var(--line);border-radius:7px;padding:8px 14px}input{width:18px;height:18px;accent-color:var(--hi);margin:0}
+button[aria-pressed=true]{background:var(--hi);color:var(--card)}button:hover,label:hover{border-color:var(--hi)}:focus-visible{outline:3px solid var(--hi);outline-offset:3px}
+.wire{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+article{border:1px solid var(--line);border-radius:12px;background:var(--card);overflow:hidden}
+.title{padding:14px 18px;border-bottom:1px solid var(--line)}.title code{color:var(--hi)}
+pre{font-weight:400;padding:20px 18px;margin:0;white-space:pre-wrap;min-height:13em}
+#headers:not([hidden]){display:block;color:var(--hi);background:color-mix(in srgb,var(--hi) 10%,transparent);margin:0 -18px;padding:0 18px;font-weight:650}
+.summary{padding:16px 0;border-bottom:1px solid var(--line);margin-bottom:20px;align-items:baseline}
+.summary b{font-size:22px;letter-spacing:-.04em}.summary p{flex:1 1 50%}
+h2{font-size:21px;letter-spacing:-.025em;margin-bottom:8px}
+.diff{border-left:3px solid var(--hi);padding:4px 14px;display:grid;gap:4px}.diff del{color:var(--dim)}.diff ins{color:var(--hi);text-decoration:none}
+@media(max-width:740px){.wire{grid-template-columns:1fr;gap:10px}pre{min-height:0;padding-block:12px;font-size:13px}.title{padding-block:10px}.summary{gap:6px}.summary p{flex-basis:100%}header{font-size:12px}}
+</style>
+<main>
+<header>API LAB / OFFLINE FIXTURE<button id="theme">Theme</button></header>
+<h1>Replay the same POST.</h1>
+<p>The first request created Q-81 but its response was lost. Switch client versions to see what the server would do with a retry of J-417. Each example starts with one row.</p>
+<nav aria-label="Client contract">
+<div class="group"><button id="v1">v1 · Legacy</button><button id="v2">v2 · Keyed</button></div>
+<label><input type="checkbox" id="omit">Omit key</label>
+</nav>
+<div class="wire">
+<article><div class="title"><small>01 → REQUEST</small><code id="endpoint"></code></div>
+<pre>Content-Type: application/json
+<span id="headers"></span>
+{
+  "job": "J-417",
+  "action": "export-invoices"
+}</pre></article>
+<article><div class="title"><small>02 ← RESPONSE</small><code id="status"></code></div><pre id="response"></pre></article>
+</div>
+<div class="summary" aria-live="polite"><b id="count"></b><p id="effect"></p></div>
+<h2>Client patch · keep the key across retries</h2>
+<div class="diff"><code><del>− POST /v1/jobs</del></code><code><ins>+ POST /v2/jobs</ins></code><code><ins>+ Idempotency-Key: job.ID</ins></code></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+function theme(dark) {
+  document.documentElement.style.colorScheme = document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  $('theme').textContent = dark ? 'Light theme' : 'Dark theme';
+}
+theme(matchMedia('(prefers-color-scheme: dark)').matches);
+$('theme').onclick = () => theme(document.documentElement.dataset.theme !== 'dark');
+const replies = {
+  v1: {status:'201 Created', body:{job:'J-417',row:'Q-82'}, effect:'Legacy dispatch accepts a new POST as new work. Both queue rows can run.'},
+  v2: {status:'200 OK', body:{job:'J-417',row:'Q-81',reused:true}, effect:'The queue returns the matching row. Save its ID as the local receipt; no new work is enqueued.'},
+  missing: {status:'400 Bad Request', body:{error:'missing_key',field:'Idempotency-Key'}, effect:'Validation failed before the queue write. Restore the original key before retrying.'}
+};
+let version = 'v1';
+function replay() {
+  const missing = $('omit').checked;
+  const reply = replies[version === 'v2' && missing ? 'missing' : version];
+  for (const id of ['v1','v2']) $(id).setAttribute('aria-pressed', id === version);
+  $('endpoint').textContent = `POST /${version}/jobs`;
+  $('omit').disabled = version === 'v1';
+  $('headers').hidden = version === 'v1' || missing;
+  $('headers').textContent = $('headers').hidden ? '' : 'Idempotency-Key: J-417';
+  $('status').textContent = reply.status;
+  $('response').textContent = JSON.stringify(reply.body,null,2);
+  $('count').textContent = version === 'v1' ? '2 rows · Q-81 + Q-82' : '1 row · Q-81';
+  $('effect').textContent = reply.effect;
+}
+for (const id of ['v1','v2']) $(id).onclick = () => {version = id; replay()};
+$('omit').onchange = replay;
+replay();
+</script>
+</html>

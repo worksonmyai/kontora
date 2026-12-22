@@ -1,0 +1,11 @@
+/* Put data-ka-track on a scrub target and set --ka-distance to its travel. */
+/* Assign offset-path to the message; its resting position is the destination. */
+[data-ka-message] { offset-distance: 100%; }
+[data-ka-track] { translate: calc(var(--ka-progress, 0) * var(--ka-distance, 100%)) 0; }
+[data-ka-fill] { transform-origin: left center; scale: var(--ka-progress, 1) 1; }
+[data-ka-wipe] { clip-path: inset(0 calc(100% - var(--ka-progress, 1) * 100%) 0 0); }
+[data-ka-branch] { opacity: .46; }
+[data-ka-branch][aria-current=true] { opacity: 1; stroke: var(--accent); stroke-width: 3; }
+@media (prefers-reduced-motion: reduce) {
+  :is([data-ka-track], [data-ka-fill], [data-ka-wipe], [data-ka-branch]) { transition: none; }
+}

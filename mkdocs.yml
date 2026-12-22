@@ -32,6 +32,7 @@ nav:
   - Getting started: getting-started.md
   - Guides:
       - Migrate a pipeline safely: workflow-migration.md
+      - Artifacts: artifacts.md
       - Remote access: remote.md
       - Automations: automations.md
   - Lua plugins:

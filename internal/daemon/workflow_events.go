@@ -385,7 +385,7 @@ func setReleaseWake(after *pipeline.GraphAdvance, w *ticket.WorkflowWait, port s
 		return
 	}
 	after.State.Continuation = true
-	if after.Condition != nil || after.Next.Type == "agent" || !ticket.IsPluginWaitKind(w.Kind) {
+	if after.Condition != nil || after.Next.RunsAgent() || !ticket.IsPluginWaitKind(w.Kind) {
 		after.State.Wake = &ticket.WakeContext{Reason: port, WaitID: w.ID, Receipt: receipt.Clone()}
 	}
 }

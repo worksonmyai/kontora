@@ -261,7 +261,7 @@ func actionAgent(cfg *config.Config, tmpl config.TicketTemplate, requested strin
 			return node.Agent
 		}
 		for _, node := range definition.Graph.Nodes {
-			if node.Type == "agent" && node.Agent != "" {
+			if node.RunsAgent() && node.Agent != "" {
 				return node.Agent
 			}
 		}

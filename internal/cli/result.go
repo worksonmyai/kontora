@@ -85,10 +85,15 @@ func publishInvocationResult(inv session.Invocation, result session.Result, out 
 	if err := session.ValidateInvocationResult(result, inv); err != nil {
 		return err
 	}
-	// Files are copied first: once the result exists the daemon may remove the worktree.
-	captured, err := session.CaptureOutputs(inv, result.Outputs)
-	if err != nil {
-		return err
+	// Copy before publication: the daemon may remove the checkout or artifact
+	// scratch directory as soon as the invocation finishes.
+	var captured int
+	if result.Outputs != nil {
+		var err error
+		captured, err = session.CaptureOutputs(inv, result.Outputs)
+		if err != nil {
+			return err
+		}
 	}
 	if _, err := inv.PublishResult(result); err != nil {
 		return err

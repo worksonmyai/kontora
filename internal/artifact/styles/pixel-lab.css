@@ -1,0 +1,16 @@
+/* Pixel Lab — low-resolution tile editor. Snap edges to the grid, step between frames and count in blocks. */
+:root {
+  --mono:var(--face),monospace; --display:var(--mono); --control:var(--mono); --body:system-ui,sans-serif;
+  --title:clamp(1.8rem,4.3vw,3.5rem); --subtitle:1.45rem; --weight:700; --tracking:-.04em;
+  --space:13px; --leading:1.52; --radius:0; --tempo:180ms steps(4,end);
+  --cap:square; --join:miter; --dash:4 4; --point:0;
+}
+body h1 { text-shadow:3px 3px var(--rule); text-transform:uppercase }
+body figure, body .scope, body .canvas {
+  background:conic-gradient(var(--faint) 25%,transparent 0 50%,var(--faint) 0 75%,transparent 0) 0 0/24px 24px,var(--panel);
+  border:3px solid var(--ink); border-radius:0; box-shadow:4px 4px var(--accent);
+}
+body button { border:2px solid var(--ink); box-shadow:inset -3px -3px var(--rule) }
+body svg :is(rect,polyline,path) { shape-rendering:crispEdges }
+body svg .box { rx:0; stroke-width:3 }
+body .ka-bars dd span, body .run { background:repeating-linear-gradient(90deg,var(--accent) 0 10px,var(--panel) 10px 12px) }

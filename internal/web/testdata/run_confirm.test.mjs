@@ -90,6 +90,7 @@ test('Run confirmation describes what Retry does for a disarmed blocker wait', (
 test('run preview shows daemon selection and never enables a broken pipeline', async t => {
   const cases = [
     ['legacy', savedPreview, ''],
+    ['artifact', { ...savedPreview, kind: 'artifact', stages: ['walkthrough'] }, 'Workflow graph · artifact'],
     ['check', { ...savedPreview, kind: 'check', stages: ['resume-check'], agent: undefined }, 'Workflow graph · check (no agent)'],
     ['action', actionPreview, 'Workflow graph · plugin action release/publish (no agent)'],
     ['condition', { ...savedPreview, kind: 'condition', stages: ['choose'], agent: undefined }, 'Workflow graph · next: command condition'],

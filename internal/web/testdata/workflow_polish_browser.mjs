@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { expect } from 'playwright/test';
 import { detailPath, openTicket, ticket } from './browser_fixture.mjs';
+import { artifactEntry, artifactFixture, artifactTab, capturePath, expectRevision, viewer } from './artifact_ticket_fixture.mjs';
 
 // Standalone synthetic snapshots shared with the graph model tests.
 const snapshot = kind => JSON.parse(readFileSync(new URL(`./workflow-polish-${kind}.ticket.json`, import.meta.url), 'utf8'));
@@ -48,7 +49,103 @@ async function expectLayout(nodes, inspector, stacked) {
 const continuousMotion = locator => locator.evaluate(el => el.getAnimations({ subtree: true })
   .some(animation => animation.playState === 'running' && animation.effect?.getTiming().iterations === Infinity));
 
+async function artifactWorkflow(page, phoneTrace) {
+  if (phoneTrace) {
+    await button(page.getByRole('navigation', { name: 'Ticket panels' }), 'Ticket').click();
+    await page.getByText('Workflow graph · execution finished', { exact: true }).filter({ visible: true }).click();
+    const trace = page.locator('[data-workflow-trace]:visible');
+    await trace.getByText('Full trace and runs', { exact: true }).click();
+    return { select: async () => {}, panel: trace.locator('[data-workflow-run]:visible') };
+  }
+  await button(page.locator('[data-ticket-tabs]:visible, .archive-detail-tabs:visible'), 'Workflow').click();
+  const pane = page.locator('[data-workflow-graph]:visible');
+  const nodes = pane.getByRole('region', { name: 'Workflow nodes' });
+  const panel = pane.getByRole('complementary', { name: 'Node inspector' });
+  return { panel, select: async node => {
+    await nodeButton(nodes, node).click();
+    await expect(panel.getByRole('heading', { name: node, exact: true })).toBeVisible();
+  } };
+}
+
 export function registerWorkflowPolishTests(test, withPage) {
+  for (const [width, archived] of [[390, false], [1440, false], [390, true], [1440, true]]) {
+    const kind = archived ? 'archived' : 'active';
+    test(`Artifacts: ${kind} Workflow opens exact runs and restores focus at ${width}px`, async t => {
+      const { options, reads, shells } = artifactFixture(archived);
+      await withPage(t, width, 'dark', async (page, fixture) => {
+        const trace = width === 390 && !archived;
+        const { panel, select } = await artifactWorkflow(page, trace);
+        await select('walkthrough');
+        const links = node => panel.locator(`[data-artifact-open="${node}"]`);
+        await expect(links('walkthrough')).toHaveCount(2);
+        await expect(panel.locator('[data-artifact-invocation="prior-report"]')).toHaveCount(0);
+        if (!trace) {
+          await expect(links('walkthrough').first()).toHaveAttribute('data-artifact-invocation', 'latest-report');
+          await expect(panel).toContainText('Run 3');
+        }
+        await expect(viewer(page)).toHaveCount(0);
+        assert.deepEqual([reads, shells], [[], []], 'Inspecting a node must not fetch or mount any page');
+        for (const [node, invocation] of [['walkthrough', 'first-report'], ['recovery', 'replay']]) {
+          if (node === 'recovery') await select(node);
+          const link = links(node).and(page.locator(`[data-artifact-invocation="${invocation}"]`));
+          await expect(link).toHaveText('Release report');
+          await link.press('Enter');
+          await expect(artifactTab(page)).toHaveAttribute('aria-pressed', 'true');
+          await expect(artifactEntry(page, node)).toHaveAttribute('aria-pressed', 'true');
+          const pre = await expectRevision(page, invocation);
+          // In source-only mode scroll is reader state. Neither frame may be rebuilt.
+          const original = await pre.elementHandle();
+          await original.evaluate(el => { el.ownerDocument.scrollingElement.scrollTop = 120; });
+          const expand = button(page, 'Expand');
+          await expand.press('Enter');
+          const exit = button(page, 'Exit focus');
+          await expect(exit).toBeFocused();
+          await expect(artifactEntry(page, node)).toBeHidden();
+          await expect(button(page, 'Back to Workflow')).toBeHidden();
+          await exit.press(node === 'walkthrough' ? 'Escape' : 'Enter');
+          await expect(expand).toBeFocused();
+          await expectRevision(page, invocation);
+          assert.equal(await original.evaluate(el => el.ownerDocument.scrollingElement.scrollTop), 120);
+          await button(page, 'Back to Workflow').click();
+          await expect(viewer(page)).toHaveCount(0);
+          if (!trace) await expect(panel.getByRole('heading', { name: node, exact: true })).toBeVisible();
+          await expect(links(node).and(page.locator(':focus'))).toHaveCount(1);
+        }
+        assert.deepEqual(reads, ['first-report', 'replay'].map(capturePath));
+        assert.equal(shells.length, 2);
+        assert.deepEqual(fixture.mutations, []);
+      }, options);
+    });
+  }
+
+  test('Artifacts: failed retry keeps prior success but Workflow never borrows a previous execution', async t => {
+    const { record, options, reads } = artifactFixture();
+    const execution = record.graph_execution;
+    record.status = 'paused';
+    record.stage = 'walkthrough';
+    Object.assign(execution, { current_node: 'walkthrough', at_end: false, visit: 1, visit_id: `${execution.execution_id}.1`,
+      revision: 1, attempt: 2, transitions: [], loops: [] });
+    const failure = { ...record.history[1], run_outcome: 'failed', exit_code: 1, outcome_reason: 'Page generation failed' };
+    delete failure.captures;
+    delete failure.outputs;
+    delete failure.summary;
+    record.history = [record.history[0], failure, { ...failure, run: 2, invocation_id: 'failed-retry', visit_attempt: 2 }];
+    await withPage(t, 1440, 'light', async page => {
+      const { panel } = await artifactWorkflow(page, false);
+      await expect(panel.getByRole('heading', { name: 'walkthrough', exact: true })).toBeVisible();
+      await expect(panel).toContainText('Page generation failed');
+      await expect(panel.locator('[data-artifact-open]')).toHaveCount(0);
+      await artifactTab(page).click();
+      const entry = artifactEntry(page, 'walkthrough');
+      await expect(entry).toContainText(/previous execution/i);
+      await expect(entry).toContainText(/retry failed/i);
+      await expect(entry).toContainText('1 revision');
+      assert.deepEqual(reads, []);
+      await entry.click();
+      await expectRevision(page, 'prior-report');
+    }, options);
+  });
+
   test('Workflow polish: keyboard inspection, trace and clipboard', async t => {
     await withPage(t, 1800, 'dark', async (page, fixture) => {
       await openTicket(page, finished.id);

@@ -174,6 +174,28 @@ func TestGraphHandoffPersistenceAndRestart(t *testing.T) {
 	require.NotContains(t, string(retained), "diagnostic")
 }
 
+func TestGraphArtifactEvidencePersistence(t *testing.T) {
+	state := workflowState()
+	state.WorkResult, state.LastResult = state.LastResult, nil
+	state.WorkHandoff = &GraphHandoff{InvocationID: "invocation", HookWarnings: []string{"warning"}, Check: &GraphCheckHandoff{Output: "trace"}}
+	cloned := state.Clone()
+	*cloned.WorkResult.ExitCode = 7
+	cloned.WorkHandoff.Check.Output = "different"
+	cloned.WorkHandoff.HookWarnings[0] = "changed"
+	require.Zero(t, *state.WorkResult.ExitCode)
+	require.Equal(t, "trace", state.WorkHandoff.Check.Output)
+	require.Equal(t, "warning", state.WorkHandoff.HookWarnings[0])
+	journal, err := json.Marshal(state)
+	require.NoError(t, err)
+	var replay GraphState
+	require.NoError(t, json.Unmarshal(journal, &replay))
+	require.Equal(t, state, &replay)
+	restarted := &GraphState{ExecutionID: "fresh"}
+	restarted.RetainExecution(state)
+	require.Nil(t, restarted.WorkResult)
+	require.Nil(t, restarted.WorkHandoff)
+}
+
 func TestGraphStateRetainsDisplayEvidence(t *testing.T) {
 	previous := workflowState()
 	next := &GraphState{ExecutionID: "next"}

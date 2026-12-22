@@ -43,7 +43,8 @@ See [Shell completions](configuration.md#shell-completions) for ticket ID sugges
 | `KONTORA_NODE_VISIT_ID` | graph results | Current executable visit identity, retained on retry. |
 | `KONTORA_DEFINITION_FINGERPRINT` | graph results | Bound effective workflow definition fingerprint. |
 | `KONTORA_RESULT_VERDICTS` | graph results | JSON array of this node's declared verdicts. |
-| `KONTORA_RESULT_ALLOW_OUTPUTS` | `result` and Pi | The daemon sets `1` for graph agent nodes and in-place follow-ups. Do not set it in agent or check configuration. |
+| `KONTORA_ARTIFACT_DIR` | `artifact`, `result` and Pi | Private directory outside the checkout for one artifact invocation. The daemon sets it. |
+| `KONTORA_RESULT_ALLOW_OUTPUTS` | `result` and Pi | The daemon sets `1` for graph agent and artifact nodes and in-place follow-ups. Do not set it in agent or check configuration. |
 | `KONTORA_ALLOW_STAGE_FAILURE` | `result` and Pi | The daemon sets `1` for supervised list steps and graph agents. Only these invocations can report `failed`. |
 | `KONTORA_EXIT_CODE_COMPLETION` | graph results and Pi | The daemon sets `1` for an invocation bound to `completion: exit_code`. Set the mode in the workflow definition, not the environment. |
 | `KONTORA_INVOCATION_ID` | `result` | Identity of this physical invocation; changes on retry and resume-to-fresh fallback. |
@@ -63,7 +64,7 @@ The ticket directory environment variables override the config file. A stray exp
 
 The daemon sets `KONTORA_WORKFLOW_EXECUTION_ID` and the following variables for
 [command conditions](configuration.md#command-conditions). The `KONTORA_LAST_*`
-values refer to the latest agent, check or plugin action result. A condition evaluation does not replace that result.
+values refer to the latest agent, check or plugin action result. Neither a condition nor an artifact replaces that result.
 Unavailable `KONTORA_LAST_*` values are empty strings.
 
 | Variable | Value |
@@ -505,7 +506,7 @@ On an agent epic, pause stops only the supervisor. Running children continue.
 For legacy execution, resets an initialized ticket to `todo` with the attempt counter cleared.
 At an executable graph node, repeats the same visit with a fresh invocation, preserving
 execution identity, visit identity, incoming handoff, and loop counts. For example,
-an ordinary failure with no agent `failed` or check `fail` edge pauses at that visit.
+an ordinary failure with no agent or artifact `failed` edge or check `fail` edge pauses at that visit.
 Retry is refused at an `end` node, even if its status is `paused`. Use [`set-stage`](#kontora-set-stage-ticket_id-stage_or_node) to select a
 node in the current execution, or [`workflow-restart`](#kontora-workflow-restart-ticket_id)
 to start at entry with a fresh execution. Retry is also refused for tickets in
@@ -585,10 +586,10 @@ field records where the new execution began. If the first node to run is an
 agent with `handoff: previous`, the command warns that there is no earlier output
 to pass.
 
-The ticket must have a saved execution. The target can be an agent, check,
+The ticket must have a saved execution. The target can be an agent, artifact, check,
 action, loop or wait. The daemon refuses any target that can reach a condition
 without producing the result it needs. A path to a node that binds `delivery.commit`
-or `previous.outputs` also needs a preceding executable in the new execution.
+or `previous.outputs` also needs a preceding work producer in the new execution.
 For plugin `bindings`, every path to the consumer must take the configured producer
 port in the new execution. Start at or before the producer. Unlike a restart at
 entry, `--from` does not cancel a wait or clear recovery records. An active wait, queued
@@ -1148,6 +1149,46 @@ Kontora refuses both [Plannotator](https://plannotator.ai) commands for graph ti
 
 For other tickets, `review` opens the diff in `human_review` and `annotate` opens the ticket markdown in `open`. The window opens on the daemon host, even in remote mode.
 
+## Artifact commands
+
+`kontora artifact` works offline without a daemon. Use `--dir` for local work.
+Otherwise, the commands that write or check files use `KONTORA_ARTIFACT_DIR`.
+See [Artifacts](artifacts.md) for a complete example and the source-only viewer.
+
+### `kontora artifact list [TEMPLATE]`
+
+List the catalog version, templates, styles, components and motion patterns.
+With a template name, show its purpose, interaction, expected result, narrow
+layout and keyboard controls.
+
+### `kontora artifact gallery [--dir PATH]`
+
+Write `gallery.html` with the bundled examples and print its path. This replaces
+any previous gallery in that directory. The gallery does not load ticket data.
+
+### `kontora artifact init [--dir PATH] TEMPLATE`
+
+Create `source.html` from the named template. The command refuses to overwrite
+an existing source. Replace the sample data before submitting a page.
+
+### `kontora artifact build [--dir PATH] [--runtime NAME] [--style NAME] [--title TEXT] [SOURCE]`
+
+Compile `SOURCE` or the output directory's `source.html`. The default runtime,
+`auto`, selects `html` if the first nonblank character is `<`. Otherwise it
+selects `react`, which expects a TSX component with a default export. The
+style defaults to `native`. In an artifact node, the build uses the resolved
+node title from `KONTORA_ARTIFACT_TITLE`. If you supply `--title`, it must match.
+Outside a workflow, the title defaults to `Artifact`.
+
+The command replaces `page.html` and prints one JSON document entry with
+`title`, `kind`, `path` and `sha256`. Building does not submit a result.
+
+### `kontora artifact check [--dir PATH] [--runtime NAME] [--style NAME] [SOURCE]`
+
+Recompile with the same source, runtime and style. Fail if the bytes differ
+from `page.html`. The command does not run the page, check types or verify
+interactions and layout.
+
 ## Supervised results
 
 <a id="kontora-supervisor-command"></a>
@@ -1322,7 +1363,13 @@ Omit signed or secret-bearing links rather than editing them. Local `path`
 values must be clean, slash-separated paths relative to the worktree without
 traversal. Kontora never opens a reported URL.
 
-`kontora result` copies each `artifacts` or `documents` entry that names a
+[Artifact nodes](configuration.md#artifact-nodes) reserve `kind: kontora-page-v1`.
+A complete version 2 result must supply exactly one `outputs.documents` entry
+from `kontora artifact build` and no other outputs. `kontora result` must copy
+and verify `page.html` from `KONTORA_ARTIFACT_DIR`. The board lists these pages
+under **Artifacts**, separately from ordinary delivery files.
+
+For ordinary files, `kontora result` copies each `artifacts` or `documents` entry that names a
 regular file inside the worktree before it publishes the result, so the file
 stays available after the worktree is removed. The worktree is the one
 `KONTORA_RESULT_WORKTREE` names. A copy is at most 100 MiB, and one result
@@ -1346,7 +1393,7 @@ invocation that reported them. The [Done badge](api.md#ticket-branch-fields) can
 use a saved `commit` or `pull_request` from the current workflow execution. A
 [GitHub checks wait](plugins.md#wait-for-the-pushed-commit) with
 `commit_source: delivery` selects its commit from those fields in the preceding
-executable's report. Neither feature uses the output lists.
+work producer's report, even across artifact nodes. Neither feature uses the output lists.
 
 Reporting does not authorize writes or trigger publication. A deployment output
 records a past observation and cannot replace the receipt needed to release a
@@ -1577,11 +1624,13 @@ for legacy shared-token or OAuth2 Proxy setups.
 
 All setup modes are local-only. Plain `setup` runs the interactive wizard to write a fresh config. `setup --agent` prints a brief for a coding agent without writing a config. The brief describes the schema the installed version accepts.
 
-`setup --recipe NAME` prints only the named YAML fragment to stdout. Choose `implement-review`, `plan-only`, or the opt-in graph `implement-test-review`. Preview needs no terminal and does not read or edit the config, create tickets, or start work. Do not combine `--recipe` with `--agent` or `--config`.
+`setup --recipe NAME` prints only the named YAML fragment to stdout. Choose `implement-review`, `plan-only`, or an opt-in graph: `implement-test-review`, `review-pages` or `plan-page`. Preview needs no terminal and does not read or edit the config, create tickets, or start work. Do not combine `--recipe` with `--agent` or `--config`.
+
+`review-pages` generates a walkthrough and a recovery replay after review. Releasing its human wait allows a local commit. `plan-page` generates a plan and one proposal page, then stops at `human_review`. See [Artifacts](artifacts.md#add-two-pages-to-a-workflow) for the review branches and an example graph.
 
 Before merging `implement-test-review`, simulate or preflight with `--recipe`. After merging, preflight with `--config FILE --pipeline NAME`. Verify the real test command separately; neither mode runs it.
 
-Replace `YOUR_AGENT` with a configured agent name in each step or agent node. Create `stages:` or `pipelines:` if absent. Otherwise, copy only the recipe entries under each key. Keep existing entries and rename any colliding recipe entry, updating any references to renamed stages. Keep one YAML document and run `kontora doctor`. See [Adding a starter recipe](configuration.md#adding-a-starter-recipe).
+Replace `YOUR_AGENT` with a configured agent name in each step, agent node or artifact node. Create `stages:` or `pipelines:` if absent. Otherwise, copy only the recipe entries under each key. Keep existing entries and rename any colliding recipe entry, updating any references to renamed stages. Keep one YAML document and run `kontora doctor`. See [Adding a starter recipe](configuration.md#adding-a-starter-recipe).
 
 For `implement-test-review`, replace the `tests` node's fail-closed `exit 2` and the repair prompt's `YOUR_TEST_COMMAND` with the same trusted test command for the target repository. Use exit `0` for pass, `1` only for repairable test failures, and another nonzero exit for other failures. The recipe is not installed by the wizard or Docker and does not change any defaults. Create a draft from the target repository (or pass `--path`), explicitly selecting the pipeline or its new name:
 
@@ -1601,8 +1650,9 @@ kontora workflow-simulate --recipe implement-test-review --preflight
 kontora workflow-simulate --config /path/to/config.yaml --pipeline implement-test-review --preflight
 ```
 
-Choose the built-in graph recipe (validated with a synthetic agent) or an explicit,
-complete config and graph pipeline. Choose exactly one mode: `--scenario FILE` or
+Use `--recipe implement-test-review` to simulate the built-in graph with a synthetic agent.
+For `review-pages`, `plan-page` or your own graph, supply the merged config with
+`--config FILE --pipeline NAME`. Choose exactly one mode: `--scenario FILE` or
 `--preflight`. The command is offline even with `KONTORA_URL` set. It never runs
 agents, checks, condition commands, hooks, or Git. It does not contact the daemon
 or create a config, tickets, worktrees, or logs. With `--config`, Kontora runs
@@ -1613,6 +1663,9 @@ A scenario is a JSON array of ordered events. Each event names an executable nod
 command condition, or declared wait in `node`. Event errors use a one-based index.
 Field names match regardless of case. Each field can appear only once per event.
 
+- An artifact event such as `{"node":"walkthrough"}` models a successful run.
+  Use `"outcome":"failed"` to model failure. The simulation does not build a page
+  and keeps the preceding work result for later conditions.
 - Agent and check events accept `outcome: complete` or `failed` and an integer
   `exit_code` from `0` to `255`. Checks require an exit code; agents default to
   zero. If omitted, `outcome` defaults to `complete` for zero and `failed` otherwise.
@@ -1663,7 +1716,7 @@ report on the action. The trace names the producer and the selected commit:
 ```
 
 A probe's outputs belong to the wait transition. They do not replace the
-preceding executable's report. To test missing evidence, omit `outputs` and
+preceding work producer's report. To test missing evidence, omit `outputs` and
 stop the scenario after `package`. The graph pauses at `checks` before the probe.
 For a complete example, run `kontora skills show plugins 'Test a workflow action'`.
 
@@ -1708,7 +1761,7 @@ Preflight reports incompatible condition inputs with the preceding result (if an
 and a witness path from entry. It warns if a reached condition never takes one
 of its branches.
 
-For a fresh ticket, preflight assumes there is no checkout until an agent, check,
+For a fresh ticket, preflight assumes there is no checkout until an agent, artifact, check,
 or action completes. It warns with a witness path if a deployment wait or a plugin wait that
 needs `worktree`, `commit` or `delivery.commit` can be reached before then.
 It can warn about a producer that cannot supply a required report, but cannot
@@ -1729,7 +1782,7 @@ configs the daemon accepts. For a migration example, see
 Checks the config, required tools (`git`, `tmux`), agent binaries, project repositories, Plannotator, plugin descriptors, and the web port. It also reports plugin reload errors if the local daemon's web API is available. Exits non-zero when a hard prerequisite fails. Missing directories and an occupied port are warnings. Local only.
 
 Doctor runs graph preflight. It warns when a path reaches a wait that needs a
-checkout before an agent, check, or action completes.
+checkout before an agent, artifact, check, or action completes.
 
 For each entry in [`remote_servers`](configuration.md#remote-servers), doctor
 connects to the server and checks its token and board ID. All these checks share
@@ -1911,12 +1964,13 @@ Reads Claude Code stream-json on stdin and prints it as readable text. Takes no 
 
 ### `kontora skills`
 
-Prints the reference topics embedded in the binary: `cli`, `tickets`, `pipelines`, `config`, and `plugins`. Use these topics offline for examples that match your installed version. Use the online guides for walkthroughs. `kontora skills -h` lists the topics and links to this page. The command reads neither the config file nor the ticket store, so it works in remote mode and before `kontora setup`.
+Prints the reference topics embedded in the binary: `cli`, `tickets`, `pipelines`, `config`, `plugins` and `artifacts`. Use these topics offline for examples that match your installed version. Use the online guides for walkthroughs. `kontora skills -h` lists the topics and links to this page. The command reads neither the config file nor the ticket store, so it works in remote mode and before `kontora setup`.
 
 ```bash
 kontora skills list                 # the topics, one line each
 kontora skills list cli             # that topic's section headings
 kontora skills show tickets         # the whole topic as markdown
+kontora skills show artifacts       # build and submit an offline page
 kontora skills show cli "kontora new"   # one section of it
 kontora skills show plugins 'Choose a plugin'
 kontora skills show plugins 'Test a workflow action'

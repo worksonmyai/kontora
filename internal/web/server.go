@@ -164,6 +164,7 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
+	mux.HandleFunc("GET /api/artifact-viewer", serveArtifactViewer)
 	mux.HandleFunc("GET /api/objectives", s.handleObjectives)
 	mux.HandleFunc("GET /api/objectives/{id}", s.handleObjective)
 	mux.HandleFunc("POST /api/objectives", s.handleObjectiveControl)

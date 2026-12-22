@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Durable dispatch · Presentation deck</title>
+<style>
+:root{color-scheme:light dark}
+*{box-sizing:border-box;min-width:0}
+body{--bg:var(--paper,light-dark(#f5f0e5,#16151b));--fg:var(--ink,light-dark(#24212c,#f4f0e9));--hi:var(--accent,light-dark(#9e3821,#ffad78));--line:var(--rule,light-dark(#cbc0b6,#494451));--card:var(--panel,light-dark(#fffcf6,#232028));--dim:var(--muted,light-dark(#675e68,#c9bfcb));margin:0;color:var(--fg);background:var(--bg);font:16px/1.5 system-ui;overflow-wrap:anywhere}
+main{max-width:1260px;padding:20px clamp(14px,4vw,48px) 36px;margin:auto}
+header,nav,.group{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+header,small,code{font:600 13px/1.5 ui-monospace,monospace}
+header{color:var(--hi);letter-spacing:.08em}
+button{border:1px solid var(--line);border-radius:8px;background:var(--card);color:inherit;min-height:44px;font:600 14px system-ui;cursor:pointer;padding:9px 14px}
+button:disabled{opacity:.5;cursor:default}#next,button[aria-expanded=true]{background:var(--fg);color:var(--bg)}button:enabled:hover{border-color:var(--hi)}button:focus-visible{outline:3px solid var(--hi);outline-offset:3px}
+article{margin:18px 0;display:grid;grid-template-columns:1.05fr 1fr;gap:3vw;align-items:center;padding:clamp(22px,5vw,68px);min-height:clamp(400px,44vw,566px);background:var(--card);border-block:3px solid var(--fg);position:relative}
+h1,p{margin:0}article h1{font-size:clamp(38px,5.6vw,78px);letter-spacing:-.06em;line-height:1.02;margin:18px 0}article h1:first-of-type:before{display:none}
+article p{color:var(--dim);font-size:clamp(17px,1.7vw,22px);max-width:40ch}small,code{color:var(--hi)}code{display:block;margin-top:22px;font-size:15px}
+svg{width:100%;display:block;max-height:350px;stroke:var(--fg);fill:none;stroke-width:3}
+svg text{font:600 20px ui-monospace,monospace;fill:var(--fg);stroke:none;text-anchor:middle}
+.hot{stroke:var(--hi);fill:color-mix(in srgb,var(--hi) 12%,var(--card))}.node{fill:var(--card)}.wire{stroke:var(--hi);stroke-width:4}
+#progress{position:absolute;height:6px;bottom:0;background:var(--hi)}
+.group{gap:6px}#pages button{width:44px;padding:0;border-radius:50%;font:600 14px monospace}button[aria-current=page]{background:var(--hi);color:var(--card);border-color:var(--hi)}
+aside{border-left:3px solid var(--hi);margin-top:20px;padding:10px 18px;max-width:76ch}aside p{margin-top:6px}
+@media(max-width:760px){article{grid-template-columns:1fr;gap:14px;padding:20px;align-content:start}article h1{margin:10px 0}code{margin-top:12px;font-size:13px}svg{max-height:220px}#pages{order:3;justify-content:center;flex-basis:100%}header{font-size:11px;letter-spacing:0}nav button{padding-inline:10px}}
+@media(prefers-reduced-motion:no-preference){#progress{transition:width .24s ease-out}svg g:not([display=none]){animation:appear .32s ease-out}@keyframes appear{from{opacity:.25;transform:translateX(16px)}}}
+</style>
+<main>
+<header>DURABLE DISPATCH · FIXTURE<button id="theme">Theme</button></header>
+<article aria-live="polite">
+<div><small id="number"></small><h1 id="headline"></h1><p id="copy"></p><code id="caption"></code></div>
+<svg viewBox="0 0 400 300" role="img" aria-labelledby="drawing">
+<title id="drawing"></title>
+<g>
+<path class="wire" d="M94 150H156V70H240M156 150V230H240"/>
+<circle class="node" cx="61" cy="150" r="53"/><text x="61" y="157">J-417</text>
+<rect class="node" x="240" y="25" width="145" height="90" rx="8"/><text x="312" y="78">Q-81</text>
+<rect class="hot" x="240" y="185" width="145" height="90" rx="8"/><text x="312" y="238">Q-82</text>
+</g>
+<g display="none">
+<rect class="hot" x="110" y="68" width="180" height="160" rx="8"/>
+<path d="M10 150H390M110 130V170M290 130V170"/>
+<path class="wire" d="M208 85L190 138H210L192 195"/>
+<text x="110" y="46">Write</text><text x="290" y="46">Save</text>
+<text x="110" y="260">40 ms</text><text x="290" y="260">80 ms</text><text x="200" y="218">restart</text>
+</g>
+<g display="none">
+<path class="wire" d="M70 97V150H200V200M330 97V150H200"/>
+<rect class="node" x="6" y="22" width="128" height="75" rx="8"/><text x="70" y="67">J-417</text>
+<rect class="node" x="266" y="22" width="128" height="75" rx="8"/><text x="330" y="67">J-417</text>
+<rect class="hot" x="122" y="200" width="156" height="80" rx="8"/><text x="200" y="248">Q-81</text>
+</g>
+<g display="none">
+<circle class="hot" cx="200" cy="144" r="130"/>
+<path d="M132 45H268V229L251 216L234 229L217 216L200 229L183 216L166 229L149 216L132 229Z" class="node"/>
+<text x="200" y="87">J-417</text><path d="M150 103H250"/><text x="200" y="136">Q-81</text>
+<path class="wire" d="M169 166L192 187L231 151"/>
+</g>
+</svg>
+<div id="progress"></div>
+</article>
+<nav aria-label="Slide navigation">
+<div class="group"><button id="previous">← Back</button><button id="next">Next →</button></div>
+<div id="pages" class="group"><button>1</button><button>2</button><button>3</button><button>4</button></div>
+<button id="notes" aria-expanded="false" aria-controls="speaker">Notes</button>
+</nav>
+<aside id="speaker" hidden><small>SPEAKER NOTES</small><p id="detail"></p></aside>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+function theme(dark) {
+  document.documentElement.style.colorScheme = document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  $('theme').textContent = dark ? 'Light theme' : 'Dark theme';
+}
+theme(matchMedia('(prefers-color-scheme: dark)').matches);
+$('theme').onclick = () => theme(document.documentElement.dataset.theme !== 'dark');
+const slides = [
+  {headline:'One job ran twice.', copy:'An invoice export reached the queue. Then recovery sent the same job with a new request ID.', caption:'J-417 → Q-81 + Q-82', drawing:'A single dispatch branches into two rows.', detail:'Start with the user impact: two copies of one export. Both workers followed valid instructions.'},
+  {headline:'A 40 ms gap.', copy:'The queue commits at 40 ms. The local receipt arrives at 80 ms. A restart in between erases the daemon’s certainty.', caption:'40 ≤ restart < 80 ms', drawing:'Restart at 60 ms between the write and the receipt.', detail:'At 39 ms nothing has been written. At 80 ms the receipt is already safe. Ask which store can resolve the uncertainty at 60 ms.'},
+  {headline:'Keep the job key.', copy:'Retry with J-417. A unique constraint lets both requests resolve to the original queue row.', caption:'InsertOrGet(J-417) → Q-81', drawing:'Two attempts with the same key converge on Q-81.', detail:'The queue enforces uniqueness atomically. A lookup followed by a separate insert would leave a race.'},
+  {headline:'One row survives.', copy:'Recover the receipt for Q-81. Assert one row for J-417 on both sides of each crash boundary.', caption:'TestRestartRepairsReceipt', drawing:'A repaired receipt links J-417 to Q-81.', detail:'Replay at 39, 40, 79 and 80 ms. Check the row count and receipt ID, not just a successful return.'}
+];
+let index = 0;
+const pages = document.querySelectorAll('#pages button');
+function show(position) {
+  index = Math.max(0, Math.min(slides.length - 1, position));
+  for (const [id,text] of Object.entries(slides[index])) $(id).textContent = text;
+  $('number').textContent = `SLIDE 0${index+1} / 0${slides.length}`;
+  $('progress').style.width = (index+1) / slides.length * 100 + '%';
+  document.querySelectorAll('svg g').forEach((group,i) => group.setAttribute('display', i === index ? 'inline' : 'none'));
+  pages.forEach((button,i) => button.setAttribute('aria-current', i === index ? 'page' : 'false'));
+  const active = document.activeElement;
+  $('previous').disabled = index === 0;
+  $('next').disabled = index === slides.length-1;
+  if (active.disabled || active.parentElement === $('pages')) pages[index].focus();
+}
+pages.forEach((button,i) => button.onclick = () => show(i));
+$('previous').onclick = () => show(index-1);
+$('next').onclick = () => show(index+1);
+$('notes').onclick = () => {
+  $('speaker').hidden = !$('speaker').hidden;
+  $('notes').setAttribute('aria-expanded', !$('speaker').hidden);
+};
+document.addEventListener('keydown', event => {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const target = {ArrowLeft:index-1, ArrowRight:index+1, Home:0, End:slides.length-1}[event.key];
+  if (target === undefined) return;
+  event.preventDefault();
+  show(target);
+});
+show(0);
+</script>
+</html>

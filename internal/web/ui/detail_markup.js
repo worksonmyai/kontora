@@ -108,6 +108,20 @@ export function kontoraDetailMarkup() {
 
     waitDeliverables: collectWaitDeliverables,
 
+    // Visits include hidden single runs and live attempts without history.
+    // Never use the ticket-wide latest revision for a restarted execution.
+    nodeArtifact(node) {
+      if (node.type !== 'artifact') return null;
+      for (let i = node.visits.length - 1; i >= 0; i--) {
+        const attempts = node.visits[i].attempts;
+        for (let j = attempts.length - 1; j >= 0; j--) {
+          const page = this.workflowRunArtifact(attempts[j].row);
+          if (page?.node === node.id) return page;
+        }
+      }
+      return null;
+    },
+
     nodeDeliverables(node) {
       if (this.selectedTicket?._graphDetailPending) return [];
       const rows = node.visits.flatMap(visit => visit.attempts.map(attempt => attempt.row));

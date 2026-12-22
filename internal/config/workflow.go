@@ -146,6 +146,11 @@ type WorkflowNode struct {
 	Type         string             `yaml:"type"`
 	Stage        string             `yaml:"stage,omitempty"`
 	Agent        string             `yaml:"agent,omitempty"`
+	Title        string             `yaml:"title,omitempty" json:",omitempty"`
+	Template     string             `yaml:"template,omitempty" json:",omitempty"`
+	Style        string             `yaml:"style,omitempty" json:",omitempty"`
+	Runtime      string             `yaml:"runtime,omitempty" json:",omitempty"`
+	Prompt       string             `yaml:"prompt,omitempty" json:",omitempty"`
 	Verdicts     []string           `yaml:"verdicts,omitempty"`
 	Command      string             `yaml:"command,omitempty"`
 	Timeout      Duration           `yaml:"timeout,omitempty"`
@@ -187,8 +192,17 @@ func (b *WorkflowBinding) UnmarshalYAML(value *yaml.Node) error {
 	return nil
 }
 
+func (n WorkflowNode) RunsAgent() bool {
+	return n.Type == "agent" || n.Type == "artifact"
+}
+
 func (n WorkflowNode) Executable() bool {
-	return n.Type == "agent" || n.Type == "check" || n.Type == "action"
+	return n.RunsAgent() || n.Type == "check" || n.Type == "action"
+}
+
+// Artifact visits have their own invocation, but do not replace the work result.
+func (n WorkflowNode) producesWorkResult() bool {
+	return n.Executable() && n.Type != "artifact"
 }
 
 func (n WorkflowNode) CommandCondition() bool {
@@ -273,6 +287,7 @@ type workflowNodePlain WorkflowNode
 
 var workflowNodeFields = map[string][]string{
 	"agent":     {"stage", "agent", "verdicts", "wake", "handoff", "final_outcome", "completion", "bindings"},
+	"artifact":  {"title", "template", "style", "runtime", "prompt", "agent", "timeout"},
 	"wait":      {"mode", "timeout", "environment", "poll", "inputs", "bindings", "with"},
 	"check":     {"command", "timeout"},
 	"action":    {"mode", "timeout", "inputs", "bindings", "with"},
@@ -306,7 +321,13 @@ func (n *WorkflowNode) UnmarshalYAML(value *yaml.Node) error {
 		if key == "timeout" && n.Type == "wait" && IsPluginType(n.Mode) && n.Timeout.Duration == 0 {
 			return fmt.Errorf("node %q: timeout must be positive for plugin wait modes", n.ID)
 		}
-		if key == "timeout" && n.Type == "action" && n.Timeout.Duration <= 0 {
+		if n.Type == "artifact" && !slices.Contains([]string{"id", "type", "timeout"}, key) {
+			field := value.Content[i+1]
+			if field.ShortTag() != "!!str" || strings.TrimSpace(field.Value) == "" {
+				return fmt.Errorf("node %q: %s must be a nonempty string", n.ID, key)
+			}
+		}
+		if key == "timeout" && (n.Type == "action" || n.Type == "artifact") && n.Timeout.Duration <= 0 {
 			return fmt.Errorf("node %q: timeout must be positive", n.ID)
 		}
 		if key == "handoff" && n.Handoff != WorkflowHandoffPrevious {
@@ -596,8 +617,11 @@ func (p PipelineDefinition) Resolve(nodeID, override string) (ResolvedNode, erro
 			return ResolvedNode{}, fmt.Errorf("unknown workflow node %q", nodeID)
 		}
 		resolved := ResolvedNode{ID: node.ID, Kind: node.Type}
-		if node.Type == "agent" {
+		if node.RunsAgent() {
 			resolved.Template, resolved.Agent = node.Stage, node.Agent
+			if node.Type == "artifact" {
+				resolved.Template = node.Template
+			}
 			resolved.FinalOutcome = node.FinalOutcome
 			if override != "" {
 				resolved.Agent = override
@@ -793,7 +817,7 @@ func (g *WorkflowGraph) index() (map[string]WorkflowNode, map[string][]WorkflowE
 }
 
 func walkWorkflowResultPaths(entry string, nodes map[string]WorkflowNode, adjacent map[string][]WorkflowEdge, visit func(WorkflowNode, WorkflowPort) error) error {
-	return walkProducerPaths(entry, nodes, adjacent, WorkflowNode.Executable, WorkflowNode.requiresProducer, visit)
+	return walkProducerPaths(entry, nodes, adjacent, WorkflowNode.producesWorkResult, WorkflowNode.requiresProducer, visit)
 }
 
 func walkProducerPaths(entry string, nodes map[string]WorkflowNode, adjacent map[string][]WorkflowEdge, produces, consumes func(WorkflowNode) bool, visit func(WorkflowNode, WorkflowPort) error) error {
@@ -871,14 +895,17 @@ func (c *Config) validateWorkflowNodes(g *WorkflowGraph, ports map[string]workfl
 		if _, exists := nodes[node.ID]; exists {
 			return nil, fmt.Errorf("duplicate workflow node ID %q", node.ID)
 		}
+		if node.Type == "artifact" {
+			node.resolveArtifact(c.DefaultAgent)
+		}
 		if err := c.validateWorkflowNode(g, node); err != nil {
 			return nil, fmt.Errorf("node %q: %w", node.ID, err)
 		}
 		var policy workflowPortPolicy
 		var err error
+		hasAgent = hasAgent || node.RunsAgent()
 		switch {
 		case node.Type == "agent":
-			hasAgent = true
 			policy, err = c.agentToolPorts(node)
 		case node.Type == "action":
 			policy, err = c.pluginActionPorts(node)
@@ -960,6 +987,8 @@ func workflowNodePorts(node WorkflowNode) workflowPortPolicy {
 	switch node.Type {
 	case "agent":
 		return workflowPortPolicy{required: []string{"complete"}, optional: []string{"failed", "blocked"}}
+	case "artifact":
+		return workflowPortPolicy{required: []string{"complete"}, optional: []string{"failed"}}
 	case "wait":
 		if node.Timeout.Duration == 0 {
 			return workflowPortPolicy{required: []string{"released"}}
@@ -1036,14 +1065,20 @@ func validateWorkflowCycles(g *WorkflowGraph, nodes map[string]WorkflowNode, adj
 	return nil
 }
 
+func (n WorkflowNode) hasUnsupportedAgentFields() bool {
+	return !n.RunsAgent() && n.Agent != "" ||
+		n.Type != "artifact" && (n.Title != "" || n.Template != "" || n.Style != "" || n.Runtime != "" || n.Prompt != "") ||
+		n.Type != "agent" && (n.Stage != "" || len(n.Verdicts) != 0 || n.Wake != nil || n.Handoff != "")
+}
+
 func validateWorkflowNodeFields(node WorkflowNode) error {
 	// In-memory definitions need the same kind restrictions as decoded YAML.
 	if node.FinalOutcome && node.Type != "agent" {
 		return fmt.Errorf("field final_outcome is not supported for type %q", node.Type)
 	}
-	if node.Type != "agent" && (node.Stage != "" || node.Agent != "" || len(node.Verdicts) != 0 || node.Wake != nil || node.Handoff != "") ||
+	if node.hasUnsupportedAgentFields() ||
 		node.Type != "check" && node.Type != "condition" && node.Command != "" ||
-		node.Type != "check" && node.Type != "wait" && node.Type != "condition" && node.Type != "action" && node.Timeout.Duration != 0 ||
+		node.Timeout.Duration != 0 && !slices.Contains(workflowNodeFields[node.Type], "timeout") ||
 		node.Type != "wait" && node.Type != "action" && (node.Mode != "" || len(node.With) != 0) ||
 		node.Type != "wait" && (node.Environment != "" || node.Poll != nil) ||
 		node.Type != "condition" && node.When != nil || node.Type != "loop" && node.Max != 0 ||
@@ -1093,6 +1128,8 @@ func (c *Config) validateWorkflowNode(g *WorkflowGraph, node WorkflowNode) error
 			return fmt.Errorf("handoff must be previous when configured")
 		}
 		return c.validateWorkflowAgent(g, node)
+	case "artifact":
+		return c.validateWorkflowArtifact(node)
 	case "wait":
 		return c.validateWorkflowWait(node)
 	case "check":

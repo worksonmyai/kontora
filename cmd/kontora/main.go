@@ -137,6 +137,7 @@ var handlers = map[string]func(){
 	"annotate":            func() { cmdPlannotator("annotate") },
 	"attach":              cmdAttach,
 	"automation":          cmdAutomation,
+	"artifact":            cmdArtifact,
 	"plugin":              cmdPlugin,
 	"start":               cmdStart,
 	"setup":               cmdSetup,
@@ -1654,6 +1655,38 @@ func cmdWait() {
 		log.Fatal("--until must not be blank")
 	}
 	if err := cli.ReportWait(opts, os.Stdout, os.Getenv); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func cmdArtifact() {
+	if len(os.Args) < 3 || os.Args[2] == "-h" || os.Args[2] == "--help" {
+		cli.WriteCommandHelp(os.Stdout, "artifact")
+		return
+	}
+	sub := os.Args[2]
+	name := "artifact " + sub
+	if _, ok := cli.LookupCommand(name); !ok {
+		log.Fatalf("unknown artifact command %q", sub)
+	}
+	fs := newFlagSet(name)
+	var opts cli.ArtifactOptions
+	if sub != "list" {
+		fs.StringVar(&opts.Dir, "dir", "", cli.ArtifactDirHelp)
+	}
+	if sub == "build" || sub == "check" {
+		fs.StringVar(&opts.Runtime, "runtime", "auto", "Source runtime: auto, html or react (TSX default export)")
+		fs.StringVar(&opts.Style, "style", "native", "Catalog style")
+	}
+	if sub == "build" {
+		fs.StringVar(&opts.Title, "title", cmp.Or(os.Getenv(session.ArtifactTitleEnvVar), "Artifact"), "Document title")
+	}
+	maxArgs := 1
+	if sub == "gallery" {
+		maxArgs = 0
+	}
+	args := parseArgs(fs, os.Args[3:], maxArgs)
+	if err := cli.Artifact(sub, args, opts, os.Stdout); err != nil {
 		log.Fatal(err)
 	}
 }

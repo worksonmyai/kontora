@@ -179,6 +179,15 @@ func TestTicketCaptureServesOnlyPreviewableFormatsInline(t *testing.T) {
 		require.NoError(t, err)
 		return resp.StatusCode, resp.Header, body
 	}
+	t.Run("viewer requires authentication and serves only the shell", func(t *testing.T) {
+		status, _, _ := get("/api/artifact-viewer", "")
+		require.Equal(t, http.StatusUnauthorized, status)
+		status, header, body := get("/api/artifact-viewer?source=untrusted", token)
+		require.Equal(t, http.StatusOK, status)
+		assert.Equal(t, artifactViewerCSP, header.Get("Content-Security-Policy"))
+		assert.Equal(t, "SAMEORIGIN", header.Get("X-Frame-Options"))
+		assert.Equal(t, artifactViewer, string(body))
+	})
 	for _, tc := range []struct {
 		name, path, auth    string
 		status              int

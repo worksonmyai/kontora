@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { inspect } from 'node:util';
 import { expect, test } from 'playwright/test';
 import { fixtureSession, mixedActivityEvents, openTicket, populatedStats, ready, routeTo, settingsRaw, stamp, ticket } from './browser_fixture.mjs';
@@ -702,6 +703,98 @@ async function newTicketPickerScene(page) {
   await page.keyboard.press('ArrowDown');
   await expect(picker.getByRole('heading', { name: 'Fix a pull request', exact: true })).toBeVisible();
   await expect(picker.getByText('May push', { exact: true })).toBeVisible();
+}
+
+// The browser suite rotates styles in the gallery. Open the bundled examples
+// directly here so the gallery sidebar doesn't reduce the tested viewport.
+const artifactScenes = {
+  async 'feature-review'(page) {
+    await page.locator('#receipt').press('Enter');
+    const diagram = page.getByRole('img');
+    await expect(diagram).toHaveAccessibleName(/reuse Q-81.*save receipt/);
+    const boxes = () => diagram.locator('.box').evaluateAll(nodes => nodes.map(node => {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      return [x + scrollX, y + scrollY, width, height];
+    }));
+    const positions = await boxes();
+    expect(positions).toHaveLength(4);
+    await page.locator('#before').press('Space');
+    await expect(diagram).toHaveAccessibleName(/insert Q-82.*save receipt/);
+    await expect(page.locator('#receipt')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('#excerpt')).toContainText('newRequestID');
+    await expect(page.locator('#test')).toHaveText('TestRestartOrphansFirstRow');
+    expect(await boxes()).toEqual(positions);
+  },
+  async 'recovery-replay'(page) {
+    await expect(page.locator('#afterEvent')).toContainText('J-417 → reuse Q-81');
+    await page.locator('#play').press('Enter');
+    await expect(page.locator('#outcome')).toHaveText('Receipt saved');
+    await expect(page.locator('#beforeCount')).toHaveText('1 queue row');
+    await page.locator('#restart').press('ArrowLeft');
+    await expect(page.locator('#when')).toHaveText('99 ms');
+    await expect(page.locator('#afterEvent')).toHaveText('Receipt Q-81 → skip retry');
+    const lanes = await page.locator('.lane .signal').evaluateAll(nodes => nodes.map(node => {
+      const { left, right } = node.getBoundingClientRect();
+      return [left, right];
+    }));
+    expect(lanes).toHaveLength(2);
+    expect(lanes[0]).toEqual(lanes[1]);
+  },
+  async 'plan-studio'(page) {
+    for (const id of ['drawer', 'phone', 'error']) await page.locator(`#${id}`).press('Space');
+    await expect(page.locator('#sizeStep')).toContainText('TestPhoneReceiptSheet');
+    await expect(page.locator('#errorStep')).toContainText('TestRestartRepairsReceipt');
+    await page.locator('#repair').press('Enter');
+    await expect(page.locator('#trace')).toBeFocused();
+    await page.keyboard.press('Space');
+    await expect(page.locator('#log')).toBeVisible();
+    await expect(page.locator('#log')).toContainText('Retry · Reuse Q-81');
+  },
+  async investigation(page) {
+    for (const id of ['worker', 'daemon']) await page.locator(`#${id}`).press('Space');
+    await expect(page.locator('#empty')).toBeVisible();
+    await expect(page.locator('#certainty')).toHaveText('NO EVIDENCE');
+    await expect(page.locator('#finding')).toHaveText('Cannot conclude.');
+  },
+  async 'api-migration'(page) {
+    await page.locator('#v2').press('Enter');
+    const header = page.locator('#headers');
+    await expect(header).toContainText('Idempotency-Key: J-417');
+    await header.evaluate(el => { el.textContent += 'a'.repeat(256); });
+    expect(await header.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  },
+};
+
+for (const width of [390, 1024, 1440]) {
+  test(`Artifacts: standalone catalog layouts at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.route('**/*', route => { errors.push(route.request().url()); return route.abort(); });
+    await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+    for (const [name, interact] of Object.entries(artifactScenes)) {
+      await test.step(name, async () => {
+        const source = new URL(`../../artifact/examples/${name}.html`, import.meta.url);
+        // Navigate to give each standalone script its own global scope.
+        await page.goto(`data:text/html;charset=utf-8;base64,${(await readFile(source)).toString('base64')}`);
+        await checkLayout('initial', 'light');
+        await page.locator('#theme').press('Enter');
+        await interact(page);
+        await checkLayout('changed', 'dark');
+
+        async function checkLayout(state, theme) {
+          const root = page.locator('html');
+          await expect(root).toHaveAttribute('data-theme', theme);
+          expect(await root.evaluate(el => el.scrollWidth)).toBeLessThanOrEqual(width);
+          expect(errors).toEqual([]);
+          // Promote to comparisons only after human review (docs/visual-tests.md).
+          if (process.env.KONTORA_VISUAL_MODE === 'update') {
+            await expect(page).toHaveScreenshot(`artifact-${name}-${width}-${state}-${theme}.png`, { fullPage: true });
+          }
+        }
+      });
+    }
+  });
 }
 
 const scenes = [

@@ -72,7 +72,11 @@ func TestDelete_RevokesAttachedFiles(t *testing.T) {
 	dir := t.TempDir()
 	cfg := &config.Config{TicketsDir: dir, AttachmentsDir: t.TempDir(), LogsDir: t.TempDir()}
 	logs := filepath.Join(cfg.LogsDir, "tst-001")
-	for _, path := range []string{"files/inv/handoff/a.zip", "results/inv.json", "results/inv.json.files/artifacts-0", "actions/act-1/result.json.files/documents-0", "actions/act-1/agent.log"} {
+	for _, path := range []string{
+		"files/inv/handoff/a.zip", "results/inv.json", "results/inv.json.files/artifacts-0",
+		"results/inv.json.artifact/.capture-123/documents-0",
+		"actions/act-1/result.json.files/documents-0", "actions/act-1/agent.log",
+	} {
 		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(logs, path)), 0o700))
 		require.NoError(t, os.WriteFile(filepath.Join(logs, path), []byte("x"), 0o600))
 	}
@@ -93,7 +97,10 @@ func TestDelete_RevokesAttachedFiles(t *testing.T) {
 
 	_, err = files.Path("tst-001", "gen", published["handoff"].ID, meta)
 	assert.ErrorIs(t, err, attachments.ErrNotFound)
-	for _, gone := range []string{"files", "results/inv.json.files", "actions/act-1/result.json.files"} {
+	for _, gone := range []string{
+		"files", "results/inv.json.files", "results/inv.json.artifact",
+		"actions/act-1/result.json.files",
+	} {
 		assert.NoDirExists(t, filepath.Join(logs, gone))
 	}
 	assert.FileExists(t, filepath.Join(logs, "results/inv.json"), "result records and logs stay")

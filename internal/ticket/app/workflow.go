@@ -136,6 +136,9 @@ func pipelineEditMismatch(cfg *config.Config, t *ticket.Ticket, target string, d
 	if err := pipeline.ValidateSavedGraphAssignment(graph, t.Stage, t.GraphState); err != nil {
 		return err.Error()
 	}
+	if err := pipeline.ValidateArtifactEvidence(t, graph); err != nil {
+		return err.Error()
+	}
 	return ""
 }
 
@@ -178,8 +181,15 @@ func validateWorkflowReentry(cfg *config.Config, t *ticket.Ticket, rearmWait boo
 		if t.Stage != "" && t.Stage != graph.Entry {
 			return fmt.Errorf("%w: a new graph workflow must start at entry %q; saved stage is %q; use workflow-restart", ErrInvalidState, graph.Entry, t.Stage)
 		}
+		if pipeline.RequiresWorkProducer(graph, graph.Entry) {
+			return fmt.Errorf("%w: graph entry %q requires a preceding work producer", ErrInvalidState, graph.Entry)
+		}
 		return nil
 	}
+	return validateSavedReentry(graph, t, rearmWait)
+}
+
+func validateSavedReentry(graph *config.WorkflowGraph, t *ticket.Ticket, rearmWait bool) error {
 	state := t.GraphState
 	if err := config.ValidateWorkflowFields(graph, state); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidState, err)
@@ -205,6 +215,11 @@ func validateWorkflowReentry(cfg *config.Config, t *ticket.Ticket, rearmWait boo
 	if !ok {
 		return fmt.Errorf("%w: unknown graph cursor %q", ErrInvalidState, t.Stage)
 	}
+	// A saved first visit or operator override starts a fresh path. A later
+	// artifact may legitimately have only named results from earlier waits.
+	if node.Type == "artifact" && state.WorkResult == nil && freshGraphPath(state) && pipeline.RequiresWorkProducer(graph, node.ID) {
+		return fmt.Errorf("%w: artifact %q requires a preceding work producer; use workflow-restart", ErrInvalidState, node.ID)
+	}
 	if node.Type == "end" {
 		return fmt.Errorf("%w: workflow is at an end node; use set-stage to select an executable node and keep the current execution, or use workflow-restart to start at entry with a fresh execution", ErrInvalidState)
 	}
@@ -218,10 +233,19 @@ func validateWorkflowReentry(cfg *config.Config, t *ticket.Ticket, rearmWait boo
 		if err := ValidateWorkflowWaitEvidence(graph, t, state); err != nil {
 			return fmt.Errorf("%w: %w", ErrInvalidState, err)
 		}
+	} else if err := pipeline.ValidateArtifactEvidence(t, graph); err != nil {
+		return fmt.Errorf("%w: %w; use workflow-restart", ErrInvalidState, err)
 	} else if _, err := ValidateWorkflowBindings(graph, t, state, node); err != nil {
 		return fmt.Errorf("%w: node %q: %w; use workflow-restart", ErrInvalidState, node.ID, err)
 	}
 	return nil
+}
+
+func freshGraphPath(state *ticket.GraphState) bool {
+	if len(state.Transitions) == 0 {
+		return true
+	}
+	return len(state.Overrides) != 0 && state.Overrides[len(state.Overrides)-1].Revision >= state.Transitions[len(state.Transitions)-1].Revision
 }
 
 func retryWorkflow(cfg *config.Config, t *ticket.Ticket) error {
@@ -313,7 +337,21 @@ func validateWorkflowWait(t *ticket.Ticket) error {
 // The daemon checks the live checkout separately. During replay, state can be the journal's destination.
 func ValidateWorkflowWaitEvidence(graph *config.WorkflowGraph, t *ticket.Ticket, state *ticket.GraphState) error {
 	w := state.Wait
-	if w == nil || !ticket.IsPluginWaitKind(w.Kind) {
+	if w == nil {
+		return nil
+	}
+	if t == nil {
+		return errors.New("workflow wait evidence requires the saved ticket")
+	}
+	if graph != nil {
+		// During release replay validate the destination path, not the old cursor.
+		atWait := *t
+		atWait.Stage, atWait.GraphState = w.NodeID, state
+		if err := pipeline.ValidateArtifactEvidence(&atWait, graph); err != nil {
+			return fmt.Errorf("%w; use workflow-restart to arm the wait again", err)
+		}
+	}
+	if !ticket.IsPluginWaitKind(w.Kind) {
 		return nil
 	}
 	if graph == nil {
@@ -470,7 +508,12 @@ func validateWaitDelivery(outputs *runoutput.Outputs, inputs *ticket.WorkflowInp
 }
 
 func waitProducerOutputs(t *ticket.Ticket, state *ticket.GraphState, p *ticket.GraphResult) *runoutput.Outputs {
-	if p.Outcome != "complete" || p.ExitCode == nil || *p.ExitCode != 0 || p.NodeID == "" || p.VisitID == "" || p.VisitID != state.VisitID || p.InvocationID == "" {
+	if p.Outcome != "complete" || p.ExitCode == nil || *p.ExitCode != 0 || p.NodeID == "" || p.VisitID == "" || p.InvocationID == "" {
+		return nil
+	}
+	// Only the work result authenticated against the recorded artifact path
+	// and accepted history can cross visits. Never select by history position.
+	if p.VisitID != state.VisitID && !reflect.DeepEqual(p, state.WorkResult) {
 		return nil
 	}
 	for i := len(t.History) - 1; i >= 0 && !t.IsImportedHistory(i); i-- {

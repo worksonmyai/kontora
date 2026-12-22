@@ -98,6 +98,51 @@ func validateOutputFields(outputs *runoutput.Outputs) error {
 	return nil
 }
 
+const artifactPageKind = "kontora-page-v1"
+
+func (inv Invocation) validateInvocationOutputs(result Result) error {
+	if result.Outputs != nil && (!inv.AllowOutputs || inv.AutomationID != "" || inv.RunNumber != 0 || !safeInvocationComponent(inv.TicketID)) {
+		return fmt.Errorf("outputs require a graph agent invocation")
+	}
+	if inv.ArtifactDir != "" {
+		if !inv.canReportArtifact() {
+			return fmt.Errorf("artifact requires a version 2 graph invocation without verdicts or exit-code completion")
+		}
+		if result.Outcome == "complete" {
+			return inv.validateArtifactOutputs(result.Outputs)
+		}
+	} else if result.Outputs != nil {
+		for _, doc := range result.Outputs.Documents {
+			if doc.Kind == artifactPageKind {
+				return fmt.Errorf("document kind %s is reserved for artifact nodes", artifactPageKind)
+			}
+		}
+	}
+	return inv.validateArtifactTitle()
+}
+
+func (inv Invocation) validateArtifactOutputs(outputs *runoutput.Outputs) error {
+	if err := inv.validateArtifactTitle(); err != nil {
+		return err
+	}
+	if outputs == nil || len(outputs.Documents) != 1 {
+		return fmt.Errorf("artifact requires exactly one outputs.documents entry")
+	}
+	doc := outputs.Documents[0]
+	if inv.ArtifactDir == "" || doc.Title != inv.ArtifactTitle {
+		return fmt.Errorf("artifact document title must match the resolved node title %q", inv.ArtifactTitle)
+	}
+	if doc.Kind != artifactPageKind || doc.Path != "page.html" || doc.SHA256 == "" {
+		return fmt.Errorf("artifact requires a %s document with path page.html and sha256", artifactPageKind)
+	}
+	other := *outputs
+	other.Documents = nil
+	if !other.Empty() {
+		return fmt.Errorf("artifact cannot report other outputs")
+	}
+	return nil
+}
+
 // DecodeOutputs applies the agent report limits to a standalone outputs object.
 // Plugin callbacks return diagnostic text separately from the report.
 func DecodeOutputs(raw []byte) (*runoutput.Outputs, error) {
@@ -221,7 +266,7 @@ func deliveryOutputLists(out *runoutput.Outputs) []outputList {
 		}, func(e *runoutput.Artifact) bool { return (e.URL != "") != (e.Path != "") }),
 		deliveryList("documents", &out.Documents, func(e *runoutput.Document) []outputField {
 			return []outputField{{"title", &e.Title, outputText}, {"url", &e.URL, optionalOutput(outputURL)}, {"path", &e.Path, optionalOutput(outputPath)},
-				{"kind", &e.Kind, optionalOutput(outputText)}}
+				{"kind", &e.Kind, optionalOutput(outputText)}, {"sha256", &e.SHA256, optionalOutput(outputHash)}}
 		}, func(e *runoutput.Document) bool { return (e.URL != "") != (e.Path != "") }),
 		deliveryList("issues", &out.Issues, func(e *runoutput.Issue) []outputField {
 			return []outputField{{"title", &e.Title, outputText}, {"url", &e.URL, outputURL}}

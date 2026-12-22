@@ -1742,6 +1742,19 @@ authority mode or bb embedding (`web.bb_origin`). Omit both `pocket_id` and
 Proxy deployment. See
 [Native Pocket ID setup](https://worksonmyai.github.io/kontora/remote/#sign-in-with-pocket-id).
 
+## kontora artifact
+
+Use `kontora artifact list [TEMPLATE]` to inspect the offline catalog. Set
+`KONTORA_ARTIFACT_DIR` to a private absolute path outside the checkout or pass
+`--dir PATH`. An artifact node supplies the directory for its invocation.
+
+- `kontora artifact init TEMPLATE` creates `source.html`.
+- `kontora artifact build --title TITLE [--runtime auto|html|react] [--style STYLE] [SOURCE]` writes `page.html` and prints the document metadata.
+- `kontora artifact check [--runtime auto|html|react] [--style STYLE] [SOURCE]` compares a fresh build with the saved page. Use the same options and source. This does not run the page or check TypeScript types.
+- `kontora artifact gallery` writes `gallery.html` with the bundled examples.
+
+See `kontora skills show artifacts` for authoring and reporting a revision.
+
 ## kontora setup
 
 `kontora setup [--agent | --recipe NAME]` — all setup modes are local-only.
@@ -1749,7 +1762,7 @@ Plain `setup` runs the interactive wizard to write a fresh config.
 `setup --agent` prints the setup brief without writing a config.
 
 Use `kontora setup --recipe NAME` to print only the named YAML fragment. Choose
-`implement-review`, `plan-only`, or the opt-in graph `implement-test-review`.
+`implement-review`, `plan-only`, `implement-test-review`, `review-pages` or `plan-page`.
 Preview needs no terminal and does not read or change the config, create tickets,
 or start work. Do not combine it with `--agent` or `--config`.
 

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { expect } from 'playwright/test';
-import { detailPath, ticket } from './browser_fixture.mjs';
+import { detailPath, routeTo, source, ticket } from './browser_fixture.mjs';
+import { artifactEntry, artifactFixture, artifactTab, capturePath, expectRevision, pageRun, viewer } from './artifact_ticket_fixture.mjs';
 
 const id = 'kon-results';
 // A 1x1 PNG.
@@ -18,7 +19,144 @@ async function showOverview(page, width) {
   else if (await page.getByRole('button', { name: 'Overview', exact: true }).count()) await page.getByRole('button', { name: 'Overview', exact: true }).click();
 }
 
+const action = (page, name) => page.getByRole('button', { name, exact: true });
+
+async function publishRevision(page, server) {
+  const execution = 'a0030000-0010-4000-8000-000000000003';
+  const prior = server.graph_execution;
+  server.history.push({ ...pageRun('recovery', 1, 1, 'new-replay', execution),
+    started_at: '2026-12-01T10:08:00Z', completed_at: '2026-12-01T10:09:00Z' });
+  server.outputs_revision = 'b'.repeat(64);
+  server.graph_execution = { version: 2, execution_id: execution, definition_fingerprint: prior.definition_fingerprint,
+    revision: 2, visit: 1, visit_id: `${execution}.1`, start_node: 'recovery', current_node: 'finished', at_end: true,
+    transitions: [{ from: 'recovery', port: 'complete', to: 'finished', revision: 2 }],
+    previous_executions: [...prior.previous_executions, { execution_id: prior.execution_id,
+      definition_fingerprint: prior.definition_fingerprint, transitions: prior.transitions }] };
+  // Ticket events carry identity but no reports or files. The new page must come from detail.
+  const event = structuredClone(server);
+  for (const run of event.history) { delete run.outputs; delete run.captures; }
+  for (const key of ['body', 'description', 'description_tail', 'graph_definition']) delete event[key];
+  delete event.graph_execution.transitions;
+  delete event.graph_execution.previous_executions;
+  await page.evaluate(data => window.__fixtureSSE.findLast(s => s.url === '/api/events' && !s.closed).emit('ticket_updated', data), event);
+}
+
 export function registerResultFileTests(test, withPage) {
+  for (const [width, archived] of [[390, false], [1440, false], [390, true], [1440, true]]) {
+    const kind = archived ? 'archived' : 'active';
+    test(`Artifacts: ${kind} list, exact revisions and pinned detail refresh at ${width}px`, async t => {
+      const { record, options, reads, shells } = artifactFixture(archived);
+      await withPage(t, width, 'dark', async (page, fixture) => {
+        const tab = artifactTab(page), report = artifactEntry(page, 'walkthrough'), replay = artifactEntry(page, 'recovery');
+        await expect(tab).toHaveCount(1);
+        await expect(tab).toContainText('2');
+        await tab.click();
+        await expect(page.locator('[data-artifact-entry]:visible')).toHaveCount(2);
+        for (const entry of [report, replay]) await expect(entry).toContainText('Release report');
+        await expect(report).toContainText(/walkthrough/i);
+        await expect(report).toContainText(/Run 3 · 3 revisions/i);
+        await expect(replay).toContainText(/recovery/i);
+        await expect(viewer(page)).toHaveCount(0);
+        assert.deepEqual([reads, shells], [[], []]);
+
+        await report.click();
+        await expectRevision(page, 'latest-report');
+        const picker = page.getByRole('combobox', { name: 'Revision' });
+        await expect(picker.locator('option')).toHaveCount(3);
+        await expect(picker.locator('option').last()).toContainText(record.history[0].workflow_execution_id);
+        await picker.selectOption({ index: 2 });
+        await expectRevision(page, 'prior-report');
+        if (width === 390) {
+          await expect(report).toBeHidden();
+          await action(page, 'Back to artifacts').click();
+          await expect(viewer(page)).toHaveCount(0);
+        } else {
+          const box = await report.boundingBox(), frame = await viewer(page).boundingBox();
+          assert.ok(box.x + box.width <= frame.x, 'Desktop keeps the list beside the open page');
+        }
+        await replay.click();
+        const pre = await expectRevision(page, 'replay');
+        const original = await pre.elementHandle();
+        const detailReads = fixture.detailReads.length;
+        await publishRevision(page, fixture.records.get(`primary/${record.id}`));
+        const newer = action(page, 'Newer revision available');
+        await expect(newer).toBeVisible();
+        assert.ok(fixture.detailReads.length > detailReads);
+        await expectRevision(page, 'replay');
+        assert.ok(await original.evaluate(el => el.isConnected), 'Refresh must preserve the open document');
+        assert.deepEqual(reads, ['latest-report', 'prior-report', 'replay'].map(capturePath));
+        await newer.click();
+        await expectRevision(page, 'new-replay');
+        await expect(newer).toBeHidden();
+        await expect(picker.locator('option')).toHaveCount(2);
+        if (width === 390) await action(page, 'Back to artifacts').click();
+        await expect(tab).toContainText('2');
+        await expect(page.locator('[data-artifact-entry]:visible')).toHaveCount(2);
+        await expect(replay).toContainText(/2 revisions/i);
+        assert.deepEqual(fixture.mutations, []);
+      }, options);
+    });
+
+    test(`Artifacts: ${kind} stale capture after navigation and missing file at ${width}px`, async t => {
+      const { options, reads } = artifactFixture(archived);
+      await withPage(t, width, 'light', async (page, fixture) => {
+        // Delay a completed fetch, even if navigation aborts its signal. Only the new selection owns the viewer.
+        await page.evaluate(() => {
+          const fetch = window.fetch;
+          window.fetch = async (...args) => {
+            const response = await fetch(...args);
+            if (!response.url.endsWith('/runs/latest-report/files/documents-0')) return response;
+            window.fetch = fetch;
+            const copy = new Response(await response.arrayBuffer(), { headers: response.headers });
+            await new Promise(resolve => { window.releaseCapture = resolve; });
+            return copy;
+          };
+        });
+        await artifactTab(page).click();
+        await artifactEntry(page, 'walkthrough').click();
+        await page.waitForFunction(() => !!window.releaseCapture);
+        await routeTo(page, archived ? '#/archive/t/kon-archived' : '#/t/kon-draft');
+        await expect(artifactTab(page)).toHaveCount(0);
+        await routeTo(page, options.hash);
+        await page.route(`**${capturePath('replay')}`, route => {
+          fixture.expectedHTTPFailures.push(route.request().url());
+          return route.fulfill({ status: 404, json: { error: 'Capture not found' } });
+        });
+        await artifactTab(page).click();
+        await artifactEntry(page, 'recovery').click();
+        const status = page.locator('[data-artifacts] [role="status"]');
+        await expect(status).toContainText('Unavailable');
+        await page.evaluate(async () => {
+          window.releaseCapture();
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        });
+        await expect(status).toContainText('Unavailable');
+        await expect(viewer(page)).toHaveCount(0);
+        assert.deepEqual(reads, [capturePath('latest-report')]);
+        if (width === 390) await action(page, 'Back to artifacts').click();
+        await artifactEntry(page, 'walkthrough').click();
+        await expectRevision(page, 'latest-report');
+        assert.deepEqual(fixture.mutations, []);
+      }, options);
+    });
+  }
+
+  test('Artifacts: imported, secondary and peer captures do not enable the tab', async t => {
+    const { record, options, reads, shells } = artifactFixture();
+    const peer = 'server-studio';
+    options.records.push({ ...record, source, kontora: false, can_control: false }, { ...record, source: peer });
+    options.ticketSources = [{ id: source, name: 'Secondary', available: true }, { id: peer, kind: 'server', name: 'Studio', available: true }];
+    record.history = record.history.map(run => ({ ...run, imported: true }));
+    await withPage(t, 1440, 'dark', async page => {
+      await expect(artifactTab(page)).toHaveCount(0);
+      for (const folder of [source, peer]) {
+        await routeTo(page, `#/s/${folder}/t/${record.id}`);
+        await expect(artifactTab(page)).toHaveCount(0);
+      }
+      assert.deepEqual([reads, shells], [[], []]);
+    }, options);
+  });
+
   for (const [width, source] of [[390], [1440], [1440, 'server-studio']]) test(`Results: captured ${source ? 'server ' : ''}files preview and download, paths and URLs are never read at ${width}px`, async t => {
     const fileRequests = [], remote = [], files = detailPath(source || 'primary', id) + '/runs/inv-1/files/artifacts-0';
     await withPage(t, width, 'dark', async page => {

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -55,7 +56,7 @@ func RemoveCaptures(dir string) error {
 			return nil
 		case err != nil:
 			return err
-		case path != dir && d.IsDir() && strings.HasSuffix(d.Name(), captureDirSuffix):
+		case path != dir && d.IsDir() && (strings.HasSuffix(d.Name(), captureDirSuffix) || strings.HasSuffix(d.Name(), ".json.artifact")):
 			removed = append(removed, os.RemoveAll(path))
 			return filepath.SkipDir
 		}
@@ -96,20 +97,110 @@ func capturePaths(outputs *runoutput.Outputs) []capturePath {
 	}
 	for i, d := range outputs.Documents {
 		if d.Path != "" {
-			out = append(out, capturePath{"documents", i, d.Path, "", ""})
+			out = append(out, capturePath{"documents", i, d.Path, strings.ToLower(d.SHA256), ""})
 		}
 	}
 	return out
 }
 
-// CaptureOutputs copies every regular file the outputs name by path from
-// the invocation's worktree into its capture directory. It runs before the
-// result is published, so the daemon never has to read the worktree. A
-// path that is missing, not a regular file, outside the worktree or over
-// the limit stays a reference only. A file whose bytes contradict a declared
-// sha256 refuses the whole result.
+// CaptureOutputs copies reported files before publication. Ordinary worktree
+// paths that are missing, unsafe or too large stay references. Artifact nodes
+// require a verified copy from ArtifactDir. A digest mismatch always fails.
 func CaptureOutputs(inv Invocation, outputs *runoutput.Outputs) (int, error) {
+	if inv.ArtifactDir != "" {
+		return captureArtifact(inv, outputs)
+	}
 	return captureOutputs(inv, outputs, MaxInvocationCapture)
+}
+
+// Artifact capture is mandatory and immutable, even across a crash between
+// installing the capture and linking the result. Never repair a published
+// result from mutable scratch files.
+func captureArtifact(inv Invocation, outputs *runoutput.Outputs) (int, error) {
+	if err := ValidateOutputs(outputs); err != nil {
+		return 0, err
+	}
+	if err := inv.validateArtifactOutputs(outputs); err != nil {
+		return 0, err
+	}
+	final := CaptureDir(inv.ResultPath)
+	verify := func() (int, error) {
+		files, err := VerifyArtifact(inv, outputs)
+		return len(files), err
+	}
+	for _, name := range []string{final, inv.ResultPath} {
+		if _, err := os.Lstat(name); err == nil {
+			return verify()
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return 0, err
+		}
+	}
+	root, err := os.Lstat(inv.ArtifactDir)
+	if err != nil || !root.IsDir() {
+		return 0, fmt.Errorf("artifact directory is missing or invalid: %s", inv.ArtifactDir)
+	}
+	p := capturePaths(outputs)[0]
+	p.media = "text/html"
+	info, err := os.Lstat(filepath.Join(inv.ArtifactDir, p.path))
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > MaxCaptureBytes {
+		return 0, fmt.Errorf("artifact page.html must be a nonempty regular file of at most %d bytes", MaxCaptureBytes)
+	}
+	rootPath, err := filepath.EvalSymlinks(inv.ArtifactDir)
+	if err != nil {
+		return 0, err
+	}
+	// Keep partial copies in the disposable workspace so confirmed-stop
+	// cleanup also covers a publisher killed before its defer runs. Only
+	// the atomic rename below moves a complete capture out of that tree.
+	tmp, err := os.MkdirTemp(rootPath, ".capture-")
+	if err != nil {
+		return 0, err
+	}
+	defer os.RemoveAll(tmp)
+	c, err := captureOne(rootPath, tmp, p, MaxCaptureBytes)
+	if err != nil {
+		return 0, err
+	}
+	if c == nil || c.Size != info.Size() {
+		return 0, fmt.Errorf("artifact page.html changed or could not be captured")
+	}
+	digest, err := outputsDigest(outputs)
+	if err != nil {
+		return 0, err
+	}
+	if err := writeCaptureManifest(tmp, captureManifest{Invocation: inv.ID, OutputsSHA256: digest, Files: []runoutput.Capture{*c}}); err != nil {
+		return 0, err
+	}
+	// Rename cannot replace another publisher's populated directory.
+	if err := os.Rename(tmp, final); err != nil {
+		if _, statErr := os.Lstat(final); statErr == nil {
+			return verify()
+		}
+		return 0, err
+	}
+	if err := syncDir(filepath.Dir(final)); err != nil {
+		return 0, err
+	}
+	return verify()
+}
+
+// VerifyArtifact binds the sole required page to the accepted invocation and
+// outputs. Recovery reads only the captured bytes, never the authoring directory.
+func VerifyArtifact(inv Invocation, outputs *runoutput.Outputs) ([]runoutput.Capture, error) {
+	if err := ValidateOutputs(outputs); err != nil {
+		return nil, err
+	}
+	if err := inv.validateArtifactOutputs(outputs); err != nil {
+		return nil, err
+	}
+	files, err := ReadCaptures(inv, outputs)
+	if err != nil {
+		return nil, fmt.Errorf("verifying artifact: %w", err)
+	}
+	if len(files) != 1 || files[0].Size <= 0 || files[0].MediaType != "text/html" {
+		return nil, fmt.Errorf("artifact requires one captured nonempty page.html")
+	}
+	return files, nil
 }
 
 func CaptureReview(inv Invocation, outputs *runoutput.Outputs) (int, error) {
@@ -251,6 +342,7 @@ func ReadCaptures(inv Invocation, outputs *runoutput.Outputs) ([]runoutput.Captu
 	for _, c := range m.Files {
 		p, ok := wanted[c.ID]
 		if !ok || !ValidCaptureID(c.ID) || p.path != c.Path || p.output != c.Output || p.index != c.Index ||
+			(p.sha256 != "" && p.sha256 != c.SHA256) || c.Size > MaxCaptureBytes ||
 			slices.ContainsFunc(out, func(o runoutput.Capture) bool { return o.ID == c.ID }) {
 			return nil, fmt.Errorf("capture manifest does not match the accepted outputs")
 		}
@@ -287,10 +379,11 @@ func VerifyCapture(p string, c runoutput.Capture) error {
 	}
 	defer f.Close()
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	n, err := io.Copy(h, io.LimitReader(f, c.Size+1))
+	if err != nil {
 		return err
 	}
-	if hex.EncodeToString(h.Sum(nil)) != c.SHA256 {
+	if n != c.Size || hex.EncodeToString(h.Sum(nil)) != c.SHA256 {
 		return fmt.Errorf("capture %s changed", c.ID)
 	}
 	return nil
@@ -298,11 +391,26 @@ func VerifyCapture(p string, c runoutput.Capture) error {
 
 func readCaptureManifest(dir string) (captureManifest, error) {
 	var m captureManifest
-	data, err := os.ReadFile(filepath.Join(dir, captureManifestName))
+	info, err := os.Lstat(dir)
 	if err != nil {
 		return m, err
 	}
-	if err := json.Unmarshal(data, &m); err != nil {
+	if !info.IsDir() {
+		return m, fmt.Errorf("invalid capture directory")
+	}
+	name := filepath.Join(dir, captureManifestName)
+	info, err = os.Lstat(name)
+	if err != nil {
+		return m, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		return m, fmt.Errorf("invalid capture manifest")
+	}
+	data, err := os.ReadFile(name)
+	if err != nil {
+		return m, err
+	}
+	if err := jsonv2.Unmarshal(data, &m); err != nil {
 		return m, err
 	}
 	return m, nil

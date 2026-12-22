@@ -22,7 +22,7 @@ const response = (tickets, fields) => ({ ok: true, status: 200, json: async () =
 const ids = state => [...state.archiveVisibleRows()].map(r => r.id);
 const query = request => JSON.parse(request.options.body);
 
-function harness({ reactive = false, events = false } = {}) {
+function harness({ reactive = false, events = false, pathname = '/' } = {}) {
   const requests = [];
   const listeners = new Map();
   const ctx = {
@@ -33,7 +33,7 @@ function harness({ reactive = false, events = false } = {}) {
     localStorage: { getItem() { return null; }, setItem() {} },
     window: { innerWidth: 1200, addEventListener() {} },
     document: { documentElement: { style: {} }, getElementById() { return null; } },
-    navigator: {}, location: { protocol: 'http:', host: 'localhost' },
+    navigator: {}, location: { protocol: 'http:', host: 'localhost', pathname },
     fetch(url, options) {
       const request = { url, options, ...deferred() };
       if (url === '/api/archive/query') {
@@ -86,6 +86,87 @@ function harness({ reactive = false, events = false } = {}) {
     listeners.get(type)({ data: JSON.stringify(payload) });
   } };
 }
+
+function pageRun(invocation) {
+  const path = 'page.html', sha256 = 'a'.repeat(64);
+  return { stage: 'report', workflow_execution_id: 'workflow', node_visit_id: invocation, invocation_id: invocation,
+    run_outcome: 'complete', exit_code: 0,
+    outputs: { documents: [{ title: 'Report', kind: 'kontora-page-v1', path, sha256 }] },
+    captures: [{ id: 'documents-0', output: 'documents', index: 0, path, sha256 }] };
+}
+
+function artifactHarness(options) {
+  const h = harness(options), { state } = h;
+  state.$refs = {};
+  state.fetchTicketCost = state.fetchActivity = () => {};
+  state.selectedTicket = row('saved', { status: 'archived', history: [pageRun('first')] });
+  state._archiveDetailId = 'saved';
+  h.first = state.artifactGroups()[0].revisions[0];
+  return h;
+}
+
+test('opening an archive row retires a retained board capture even before the archive tab changes', async () => {
+  const { state, requests, first } = artifactHarness();
+  state._archiveDetailId = null;
+  state.currentView = 'board';
+  state.selectedTicket.status = 'done';
+  state.activeTab = 'artifacts';
+  const reading = state.openArtifact(first);
+  state.currentView = 'archive';
+  const opening = state.archiveOpenRow(row('other'));
+  assert.equal(requests[0].options.signal.aborted, true);
+  assert.equal(state.artifactSelection, null);
+  requests[1].resolve({ ok: true, json: async () => row('other', { status: 'archived', history: [pageRun('second')] }) });
+  await opening;
+  state.archiveSelectTab('artifacts');
+  requests[0].resolve({ ok: true, text: async () => 'old board source' });
+  await reading;
+  assert.equal(state.artifactSourceText(first.key), null);
+  assert.equal(state.artifactStatus, '');
+  assert.equal(state.artifactSelection, null);
+});
+
+test('archive SSE reconnect refreshes revisions without unmounting or replacing the focused capture', async () => {
+  const { state, requests, first, emit } = artifactHarness({ events: true });
+  state.companionRefresh = state.automationsRefresh = state.botsRefreshActivity = state.resyncTickets = () => {};
+  const reading = state.openArtifact(first);
+  requests[0].resolve({ ok: true, text: async () => 'original' });
+  await reading;
+  state.artifactFocused = true;
+  emit('open');
+  assert.equal(state.archiveDetailLoading, false);
+  assert.equal(state.archiveTab, 'artifacts');
+  requests[1].resolve(response([row('saved')]));
+  assert.equal(requests[2].url, '/api/tickets/saved');
+  requests[2].resolve({ ok: true, json: async () => ({ ...state.selectedTicket, history: [pageRun('first'), pageRun('second')] }) });
+  await tick();
+  assert.equal(state.artifactRevisions()[0].invocation, 'second');
+  assert.equal(state.artifactSelection.key, first.key);
+  assert.equal(state.artifactFocused, true);
+  assert.equal(state.artifactSourceText(first.key), 'original');
+  assert.equal(requests.filter(r => r.url.includes('/files/')).length, 1);
+  const missing = state.archiveReconnectDetail();
+  requests.at(-1).resolve({ ok: false, status: 404 });
+  await missing;
+  assert.equal(state.archiveDetailOpen(), false);
+  assert.equal(state.artifactSelection, null);
+});
+
+test('bb embed shows literal source without framing the same-origin-only viewer', async () => {
+  const { state, requests, first } = artifactHarness({ pathname: '/embed/bb' });
+  assert.doesNotMatch(state.artifactPanelMarkup, /iframe|x-html/);
+  assert.match(state.artifactPanelMarkup, /<pre [^>]*x-text="artifactSourceText\(key\)"/);
+  assert.match(harness().state.artifactPanelMarkup, /iframe .*src="\/api\/artifact-viewer"/);
+  const source = '</pre><img src="/private"><script>location="/escaped"</script>';
+  const opening = state.openArtifact(first);
+  requests[0].resolve({ ok: true, text: async () => source });
+  await opening;
+  assert.equal(state.artifactSourceText(first.key), source);
+  assert.equal(state.artifactSourceText('stale'), null);
+  state.selectedTicket = { ...state.selectedTicket, source: 'peer' };
+  assert.equal(state.artifactSourceText(first.key), null);
+  assert.equal(state.archiveDetailOpen(), false);
+});
 
 function reopen(state) {
   state.closeArchive();

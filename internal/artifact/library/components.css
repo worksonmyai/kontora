@@ -1,0 +1,172 @@
+/* ka-* primitives are shared by HTML recipes and the optional JSX module. */
+:root {
+  --ka-gap: var(--space, 1rem);
+  --ka-corner: var(--radius, .5rem);
+  --ka-tint: color-mix(in srgb, var(--accent) 10%, var(--panel));
+}
+:where([class^="ka-"], [class*=" ka-"], [class^="ka-"] *) {
+  box-sizing: border-box;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+:where([class^="ka-"]) :where(input, select, button, summary, a):focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+:where([class^="ka-"]) :is(button, select, input[type=search]) {
+  min-height: 2.6rem;
+  padding: .5em .8em;
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--rule);
+  border-radius: var(--ka-corner);
+}
+:where([class^="ka-"]) :is(button, select, summary, input[type=range], input[type=checkbox]) { cursor: pointer; }
+:where([class^="ka-"]) button:is([aria-pressed=true], [aria-current=step]) {
+  color: var(--ink);
+  background: var(--ka-tint);
+  border-color: var(--accent);
+  box-shadow: inset 0 -3px var(--accent);
+}
+:where([class^="ka-"]) button:is(:disabled, [aria-disabled=true]) { cursor: default; opacity: .55; }
+:where([class^="ka-"]) :is(input, progress) { accent-color: var(--accent); }
+.ka-split {
+  display: grid;
+  grid-template-columns: minmax(0, var(--ka-primary, 3fr)) minmax(0, 2fr);
+  gap: var(--ka-gap);
+  align-items: start;
+}
+.ka-panel, .ka-inspector, .ka-callout, .ka-empty {
+  padding: var(--ka-gap);
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  border-radius: var(--ka-corner);
+}
+:is(.ka-panel, .ka-inspector, .ka-slide) > :first-child { margin-block-start: 0; }
+.ka-inspector { border-block-start: 3px solid var(--accent); }
+.ka-callout { background: var(--ka-tint); border-inline-start: .25rem solid var(--accent); }
+:is(.ka-callout, .ka-empty) > strong { display: block; margin-block-end: .25em; }
+.ka-empty { text-align: center; border-style: dashed; color: var(--muted); }
+.ka-disclosure { border-block-end: 1px solid var(--rule); }
+.ka-disclosure > summary { padding: .65em .2em; color: var(--ink); font-weight: 600; }
+.ka-disclosure[open] > summary { color: var(--accent); }
+.ka-badge {
+  display: inline-block;
+  border: 1px solid var(--rule);
+  border-radius: 2em;
+  padding: .1em .65em;
+  background: var(--ka-tint);
+  color: var(--ink);
+  font-size: .82em;
+}
+.ka-metric { border-inline-start: 2px solid var(--accent); padding-inline-start: .8em; }
+.ka-metric dt, .ka-pairs dt, .ka-timeline time { color: var(--muted); }
+.ka-metric dd { margin: 0; font-variant-numeric: tabular-nums; }
+.ka-metric dd:first-of-type { font: 600 clamp(1.6rem, 5vw, 3rem)/1.2 var(--display, sans-serif); }
+.ka-metric small { font-size: .5em; }
+.ka-toolbar, .ka-filter, .ka-segments, .ka-toggle, .ka-steps, .ka-navigation,
+.ka-crumbs, .ka-machine, .ka-scrubber, .ka-playback, .ka-progress, .ka-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .55em;
+}
+.ka-command, .ka-findings { display: grid; gap: .3em; }
+:is(.ka-command, .ka-findings, .ka-files) button { width: 100%; text-align: start; }
+.ka-command input { width: 100%; margin-bottom: .5em; }
+.ka-filter select { max-width: 100%; }
+.ka-segments { width: fit-content; gap: .25em; padding: .25em; background: var(--paper); border-radius: var(--ka-corner); }
+.ka-segments button { flex: 1 1 auto; }
+.ka-toggle, .ka-checklist label { min-height: 2.75rem; cursor: pointer; }
+.ka-toggle input, .ka-checklist input { width: 1.2em; height: 1.2em; flex: none; }
+.ka-steps, .ka-files, .ka-findings, .ka-timeline, .ka-legend, .ka-checklist { list-style: none; padding: 0; margin: 0; }
+.ka-steps li:not(:last-child)::after { content: '›'; padding-inline-start: .55em; color: var(--muted); }
+.ka-navigation { justify-content: space-between; }
+.ka-crumbs > * + *::before { content: '/'; color: var(--muted); padding-inline-end: .55em; }
+.ka-crumbs a, .ka-evidence { color: var(--accent); text-underline-offset: .17em; }
+.ka-evidence[aria-disabled=true] { color: var(--muted); }
+.ka-code, .ka-diff, .ka-table, .ka-graph, .ka-sequence {
+  max-width: 100%; overflow: auto; background: var(--panel); color: var(--ink);
+  border: 1px solid var(--rule); border-radius: var(--ka-corner); padding: .5rem;
+}
+.ka-code code, .ka-diff code { display: block; width: max-content; min-width: 100%; line-height: 1.65; tab-size: 4; }
+:is(.ka-code, .ka-diff) code > * { display: block; padding-inline: .5em; text-decoration: none; }
+.ka-code [data-line]::before {
+  content: attr(data-line); display: inline-block; min-width: 3ch; margin-inline-end: 1.25em;
+  color: var(--muted); text-align: end; user-select: none;
+}
+.ka-code [data-highlight=true], .ka-diff ins { background: var(--ka-tint); box-shadow: inset 3px 0 var(--accent); }
+.ka-diff del { background: color-mix(in srgb, #d35141 15%, var(--panel)); box-shadow: inset 3px 0 #d35141; }
+.ka-files .ka-files { padding-inline-start: 1rem; border-inline-start: 1px solid var(--rule); }
+.ka-files button { border-color: transparent; background: transparent; }
+.ka-table table { width: 100%; border-collapse: collapse; text-align: start; }
+.ka-table :is(caption, th, td) { text-align: start; padding: .55em; border-bottom: 1px solid var(--rule); }
+.ka-table th button { white-space: nowrap; }
+.ka-table tbody tr:nth-child(even) { background: var(--paper); }
+.ka-graph > div { position: relative; }
+.ka-graph g { stroke: var(--muted); stroke-width: 2; }
+.ka-graph g[data-active=true] { stroke: var(--accent); stroke-width: 3; }
+.ka-graph button { position: absolute; transform: translate(-50%, -50%); max-width: 9rem; }
+.ka-graph ul { padding-inline-start: 1.5em; font-size: .9em; }
+.ka-sequence > div { display: grid; gap: .6em; text-align: center; }
+.ka-sequence strong { padding: .6em; border-bottom: 2px solid var(--accent); }
+.ka-sequence button { margin-inline: 2em; border-style: dashed; }
+.ka-machine output { font-weight: 600; background: var(--ka-tint); border-radius: 2em; padding: .6em 1em; }
+.ka-timeline { margin-inline-start: .6em; border-inline-start: 2px solid var(--rule); }
+.ka-timeline li { position: relative; padding: .3em 0 .3em 1em; }
+.ka-timeline li::before {
+  content: ''; position: absolute; inset-inline-start: calc(-.35em - 1px); top: calc(50% - .35em);
+  width: .7em; height: .7em; border-radius: var(--point, 50%); background: var(--accent);
+}
+.ka-timeline button { width: 100%; text-align: start; }
+.ka-timeline time { font-variant-numeric: tabular-nums; margin-inline-end: .6em; }
+:is(.ka-scrubber, .ka-playback) input { height: 2.75rem; flex: 1 1 7rem; }
+:is(.ka-scrubber, .ka-playback) output { min-width: 3ch; text-align: end; }
+.ka-bars > div, .ka-pairs > div { display: grid; grid-template-columns: 1fr 2fr; gap: .75em; padding-block: .4em; }
+.ka-bars dd, .ka-pairs dd { margin: 0; }
+.ka-bars dd { display: flex; align-items: center; gap: .5em; font-variant-numeric: tabular-nums; }
+.ka-bars dd span { display: block; height: 1em; background: var(--accent); border-radius: var(--ka-corner); }
+.ka-spark { display: block; width: 100%; max-width: 12rem; fill: var(--accent); }
+.ka-spark polyline { fill: none; stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.ka-line, .ka-donut { margin: 0; }
+.ka-line .ka-spark {
+  max-width: none; margin-block: 1em;
+  background: repeating-linear-gradient(var(--rule) 0 1px, transparent 1px 25%);
+}
+.ka-donut { display: grid; justify-items: center; gap: .5em; }
+.ka-donut > div {
+  display: grid; place-items: center; width: min(100%, 10rem); aspect-ratio: 1; border-radius: 50%;
+  background: conic-gradient(var(--accent) var(--ka-share), var(--rule) 0);
+}
+.ka-donut strong { display: grid; place-items: center; text-align: center; width: 74%; aspect-ratio: 1; border-radius: 50%; background: var(--paper); }
+.ka-heat { display: grid; grid-template-columns: repeat(var(--ka-columns, 7), minmax(2.6rem, 1fr)); gap: .25em; padding: .35rem; overflow: auto; }
+.ka-heat button { padding: .25em; background: color-mix(in srgb, var(--accent) calc(var(--ka-share) * .45), var(--panel)); }
+.ka-heat button[aria-pressed=true] { outline: 2px solid var(--ink); }
+.ka-heat output { grid-column: 1 / -1; }
+.ka-progress progress { flex: 1 1 7rem; }
+.ka-compare > div { display: grid; position: relative; isolation: isolate; }
+.ka-compare > div > * { grid-area: 1 / 1; background: var(--paper); }
+.ka-compare > div > :last-child { clip-path: inset(0 calc(100% - var(--ka-share)) 0 0); }
+.ka-compare > div::after {
+  content: ''; position: absolute; inset-block: 0; left: clamp(0px, var(--ka-share), 100% - 2px);
+  width: 2px; background: var(--accent); pointer-events: none;
+}
+.ka-compare img { display: block; width: 100%; }
+.ka-device {
+  max-width: 100%; margin-inline: auto; padding: var(--ka-gap); overflow: auto;
+  border: .45rem solid var(--ink); border-radius: 1.6rem; background: var(--paper); container-type: inline-size;
+}
+.ka-device::before { content: ''; display: block; width: 20%; height: .35rem; margin: 0 auto 1em; border-radius: 1em; background: var(--ink); }
+.ka-slide { padding: clamp(1rem, 5vw, 4rem); min-height: min(50vw, 65vh); background: var(--panel); border-block-start: .35rem solid var(--accent); }
+.ka-legend li { display: flex; align-items: center; gap: .4em; }
+.ka-legend li span { width: .9em; height: .9em; flex: none; background: var(--accent); border-radius: var(--point, 50%); }
+.ka-checklist label { display: flex; gap: .5em; align-items: center; }
+.ka-checklist label:has(:checked) { color: var(--muted); text-decoration: line-through; }
+.ka-pairs > div { border-block-end: 1px solid var(--rule); }
+@container (max-width: 40rem) { .ka-split { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 40rem) {
+  .ka-split { grid-template-columns: minmax(0, 1fr); }
+  .ka-toolbar { align-items: stretch; }
+  :where([class^="ka-"]) :is(button, select, input[type=search]) { min-height: 2.75rem; }
+}

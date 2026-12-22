@@ -1513,7 +1513,7 @@
       :data-mobile-layout="mobileLayout" :data-mobile-rail="mobileRailSide || null"
       :data-bb-desktop="uiBB && !isMobile && !sessionFocused() ? '' : null"
       :data-mobile-ticket="currentView === 'board' && selectedTicket ? '' : null"
-      @keydown.escape.window="if (_agentPickerOpenHost) closeAgentPicker(true); else if (paletteOpen) paletteEscape(); else if (ticketWorkflowDialogOpen) cancelTicketInputDraft(); else if (deleteModal) closeDeleteModal(); else if (noteDeleteTarget) noteCloseDelete(); else if (initModal || _initOpening) closeInitModal(); else if (settingsGuard) { if (!settingsSaving) settingsGuardKeepEditing(); } else if (automationsDeleteOpen) automationsCloseDelete(); else if (automationsMenu) automationsMenu = false; else if (currentView === 'automations' && (automationsDetail || automationsEditing)) { if (terminalRW && terminalWanted()) toggleTerminalRW(); else if (!automationsEditing && automationsTab === 'runs' && automationsLogRun) automationsAllRuns(); else automationsBack(); } else if (sheet) closeSheet(); else if (currentView === 'new') closeCreateModal(); else if (moveRunTicket) { if (!claimSubmitting) closeMoveRun(true); } else if (runConfirmOpen) closeRunConfirm(true); else if (detailMenuOpen) detailMenuOpen = false; else if (colMenuOpen) colMenuOpen = null; else if (archivePromptId) closeArchivePrompt(); else if (!isMobile && runSettingsShown()) closeRunSettings(true); else if (sessionEscape($event)) {} else if (terminalRW && terminalWanted()) toggleTerminalRW(); else if (archiveDetailOpen()) archiveCloseDetail(); else if (isMobile && currentView === 'assistant') assistantEscape(); else if (selectedTicket) { if (dismissStageTooltip($event.repeat)) $event.preventDefault(); else if (isMobile) mobileDetailBack(); else closeDetail(); } else if (selectedEpic) { if (isMobile) mobileDetailBack(); else closeEpic(); } else if (isMobile && currentView === 'board' && mobileColumnKey) mobileColumnBack(); else if (assistantEscape()) {}"
+      @keydown.escape.window="if (_agentPickerOpenHost) closeAgentPicker(true); else if (paletteOpen) paletteEscape(); else if (ticketWorkflowDialogOpen) cancelTicketInputDraft(); else if (deleteModal) closeDeleteModal(); else if (noteDeleteTarget) noteCloseDelete(); else if (initModal || _initOpening) closeInitModal(); else if (settingsGuard) { if (!settingsSaving) settingsGuardKeepEditing(); } else if (automationsDeleteOpen) automationsCloseDelete(); else if (automationsMenu) automationsMenu = false; else if (currentView === 'automations' && (automationsDetail || automationsEditing)) { if (terminalRW && terminalWanted()) toggleTerminalRW(); else if (!automationsEditing && automationsTab === 'runs' && automationsLogRun) automationsAllRuns(); else automationsBack(); } else if (sheet) closeSheet(); else if (currentView === 'new') closeCreateModal(); else if (moveRunTicket) { if (!claimSubmitting) closeMoveRun(true); } else if (runConfirmOpen) closeRunConfirm(true); else if (detailMenuOpen) detailMenuOpen = false; else if (colMenuOpen) colMenuOpen = null; else if (archivePromptId) closeArchivePrompt(); else if (!isMobile && runSettingsShown()) closeRunSettings(true); else if (artifactFocused || sessionEscape($event)) {} else if (terminalRW && terminalWanted()) toggleTerminalRW(); else if (archiveDetailOpen()) archiveCloseDetail(); else if (isMobile && currentView === 'assistant') assistantEscape(); else if (selectedTicket) { if (dismissStageTooltip($event.repeat)) $event.preventDefault(); else if (isMobile) mobileDetailBack(); else closeDetail(); } else if (selectedEpic) { if (isMobile) mobileDetailBack(); else closeEpic(); } else if (isMobile && currentView === 'board' && mobileColumnKey) mobileColumnBack(); else if (assistantEscape()) {}"
       @keyup.escape.window.capture="_stageTooltipEscapeHeld = false"
       @blur.window="_stageTooltipEscapeHeld = false"
       @resize.window="assistantFloatingResize()"
@@ -3618,6 +3618,12 @@
                       :class="activeTab === 'workflow' ? 'text-tx-hi font-semibold border-accent' : 'text-tx-3 border-transparent hover:text-tx-2'">
                 <span class="workflow-tab-dot" x-show="workflowWaiting(selectedTicket) && selectedTicket.graph_execution.wait.kind === 'human'" aria-label="Human wait"></span>Workflow
               </button>
+              <template x-if="!isMobile && boardDetailOpen() && artifactGroups().length">
+                <button type="button" @click="switchTab('artifacts')" :aria-pressed="activeTab === 'artifacts'"
+                        class="font-sans text-[13px] pb-[9px] border-b-2 transition-colors"
+                        :class="activeTab === 'artifacts' ? 'text-tx-hi font-semibold border-accent' : 'text-tx-3 border-transparent hover:text-tx-2'">
+                  Artifacts <span class="font-mono text-[10.5px] text-tx-log" x-text="artifactGroups().length"></span></button>
+              </template>
               <button type="button" @click="switchTab('ticket')"
                       class="font-sans text-[13px] pb-[9px] border-b-2 transition-colors"
                       :aria-pressed="activeTab === 'ticket'" :class="activeTab === 'ticket' ? 'text-tx-hi font-semibold border-accent' : 'text-tx-3 border-transparent hover:text-tx-2'">Description</button>
@@ -3665,6 +3671,9 @@
           <!-- Tab content -->
           <div class="flex-1 min-h-0 overflow-hidden">
 
+            <template x-if="!isMobile && boardDetailOpen() && activeTab === 'artifacts'">
+              <div class="h-full overflow-y-auto" data-detail-scroll="artifacts" x-html="artifactPanelMarkup"></div>
+            </template>
             <template x-if="pluginTabAvailable(activeTab)">
               <div class="h-full overflow-y-auto p-6" data-detail-scroll="plugin" x-html="pluginMarkup('ticket_tab')" @click="pluginViewClick($event)"></div>
             </template>
@@ -3672,7 +3681,7 @@
               <template x-if="activeTab === 'workflow' && pluginViews('workflow_evidence').length">
                 <div class="space-y-4 p-4" x-html="pluginMarkup('workflow_evidence')" @click="pluginViewClick($event)"></div>
               </template>
-              <template x-if="showWorkflowGraph(selectedTicket)"><div x-html="detailWorkflowMarkup"></div></template>
+              <template x-if="boardDetailOpen() && showWorkflowGraph(selectedTicket)"><div x-html="detailWorkflowMarkup"></div></template>
             </div>
 
             <!-- Live session: the source of truth while a stage runs -->
@@ -9073,13 +9082,18 @@
         <button type="button" class="pause-notice" x-show="!detailLoading && pauseMessage && detailTab !== 'ticket'" @click="showPauseDetails()">
           <strong>View pause details</strong><span x-text="pauseMessage"></span>
         </button>
-        <nav class="mobile-detail-tabs" aria-label="Ticket panels" :style="pluginTabs().length ? { gridTemplateColumns: 'none', gridAutoFlow: 'column', gridAutoColumns: 'minmax(84px, max-content)', overflowX: 'auto' } : {}">
+        <nav class="mobile-detail-tabs" aria-label="Ticket panels" :style="mobileTicketTabsStyle()"
+             x-effect="if (isMobile && boardDetailOpen()) revealMobileTab($el, detailTab)">
           <button type="button" class="mobile-tab" @click="mobileSwitchPanel('ticket')" :aria-pressed="mobilePanel() === 'ticket'">Ticket</button>
           <button type="button" class="mobile-tab" @click="mobileSwitchPanel('output')" :aria-pressed="mobilePanel() === 'output'" :disabled="serverOffline(selectedTicket)"><i x-show="executionActive(selectedTicket) && !serverOffline(selectedTicket)" class="mobile-ticket-pulse" aria-hidden="true"></i>Output</button>
           <button type="button" class="mobile-tab" @click="mobileSwitchPanel('notes')" :aria-pressed="mobilePanel() === 'notes'">Notes</button>
           <button type="button" class="mobile-tab" @click="mobileSwitchPanel('changes')" :aria-pressed="mobilePanel() === 'changes'" :disabled="serverOffline(selectedTicket)" :aria-label="ticketChanges?.files?.length ? 'Changes ' + ticketChanges.files.length : 'Changes'">Changes<span x-show="ticketChanges?.files?.length" class="mobile-tab-count" x-text="ticketChanges?.files?.length"></span></button>
           <template x-for="view in pluginTabs()" :key="view.id">
             <button type="button" class="mobile-tab" @click="mobileSwitchTab('plugin:' + view.id)" :aria-pressed="detailTab === 'plugin:' + view.id" x-text="view.label"></button>
+          </template>
+          <template x-if="isMobile && boardDetailOpen() && artifactGroups().length">
+            <button type="button" class="mobile-tab" @click="mobileSwitchPanel('artifacts')" :aria-pressed="mobilePanel() === 'artifacts'">
+              Artifacts <span class="mobile-tab-count" x-text="artifactGroups().length"></span></button>
           </template>
         </nav>
         <div x-show="mobileFreshnessMessage" class="flex items-center justify-between gap-2 px-4 py-1 text-sm text-warn">
@@ -9107,8 +9121,13 @@
                            if (selectedTicket?.graph_execution?.wait || workflowReleaseMessages().length > 0 || workflowRestartPreviewFor(workflowRestartPreview?.node)) $el.open = true"
                  class="shrink-0 px-4 py-2 text-xs text-tx-3">
           <summary>Workflow graph · execution <span x-text="selectedTicket?.graph_execution?.current_node || ''"></span></summary>
-          <div class="max-h-[36vh] overflow-y-auto p-1" x-html="detailWorkflowTraceMarkup"></div>
+          <template x-if="boardDetailOpen()">
+            <div class="max-h-[36vh] overflow-y-auto p-1" data-detail-scroll="workflow-trace" x-html="detailWorkflowTraceMarkup"></div>
+          </template>
         </details>
+        <template x-if="isMobile && boardDetailOpen() && detailTab === 'artifacts'">
+          <div class="flex-1 min-h-0 overflow-y-auto" data-detail-scroll="artifacts" x-html="artifactPanelMarkup"></div>
+        </template>
         <template x-if="pluginTabAvailable(detailTab)">
           <div class="mobile-ticket-pane overflow-y-auto" data-detail-scroll="plugin" x-html="pluginMarkup('ticket_tab')" @click="pluginViewClick($event)"></div>
         </template>

@@ -142,7 +142,7 @@ function loadExtension(source, ticketID, resultEnv = {}) {
   const factory = new Function(fullSource + "\nreturn __factory;")();
   const env = { ...resultEnv, KONTORA_TICKET_ID: ticketID };
   const keys = [...RESULT_ENV_KEYS, "KONTORA_UNATTENDED", "KONTORA_RESULT_AUTOMATION", "KONTORA_RESULT_RUN_NUMBER", "KONTORA_TICKET_ID",
-    "KONTORA_RESULT_VERDICTS", "KONTORA_RESULT_ALLOW_OUTPUTS", "KONTORA_WORKFLOW_EXECUTION_ID", "KONTORA_NODE_VISIT_ID", "KONTORA_DEFINITION_FINGERPRINT",
+    "KONTORA_RESULT_VERDICTS", "KONTORA_RESULT_ALLOW_OUTPUTS", "KONTORA_ARTIFACT_DIR", "KONTORA_ARTIFACT_TITLE", "KONTORA_WORKFLOW_EXECUTION_ID", "KONTORA_NODE_VISIT_ID", "KONTORA_DEFINITION_FINGERPRINT",
     "KONTORA_WAKE_MAX", "KONTORA_CHECK_TIMEOUT", "KONTORA_EXIT_CODE_COMPLETION", "KONTORA_ALLOW_STAGE_FAILURE",
     "KONTORA_PLUGIN_TOOLS", "KONTORA_PLUGIN_TOOL_TOKEN", "KONTORA_PLUGIN_TOOL_URL"];
   const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
@@ -754,6 +754,21 @@ const deliveryOutputs = {
   deployments: [{ environment: "staging", sha: deliverySHA, url: "https://staging.example.test/42" }],
   releases: [{ tag: "v1", sha: deliverySHA, url: "https://release.example.test/42" }],
 };
+test('artifact agents report only the document from the local builder', (t) => {
+  const { api } = resultFixture(t, DISABLED_SOURCE, {
+    KONTORA_RESULT_VERSION: '2', KONTORA_RESULT_ALLOW_OUTPUTS: '1', KONTORA_RESULT_VERDICTS: '[]', KONTORA_ARTIFACT_DIR: '/private/output', KONTORA_ARTIFACT_TITLE: 'Review',
+  });
+  const tool = api.tools.kontora_result;
+  const args = { outcome: 'complete', summary: 'Walkthrough' };
+  assert.throws(() => tool.prepareArguments(args), /outputs.documents/);
+  assert.throws(() => tool.prepareArguments({ ...args, outputs: deliveryOutputs }), /Unknown outputs/);
+  const doc = { title: 'Review', kind: 'kontora-page-v1', path: 'page.html', sha256: 'a'.repeat(64) };
+  assert.throws(() => tool.prepareArguments({ ...args, outputs: { documents: [{ ...doc, title: 'Other' }] } }), /title must match/);
+  const payload = { ...args, outputs: { documents: [doc] } };
+  assert.equal(tool.prepareArguments(payload), payload);
+  assert.equal(tool.prepareArguments({ outcome: 'failed', summary: 'Build failed' }).outcome, 'failed');
+});
+
 // Opt in to the same assertions against a freshly built Kontora binary (absolute path).
 const resultTestCLI = process.env.KONTORA_PI_TEST_CLI;
 for (const version of ["2", "3"]) {

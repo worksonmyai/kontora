@@ -35,6 +35,8 @@ const (
 	AllowStageFailureEnvVar     = "KONTORA_ALLOW_STAGE_FAILURE"
 	AllowOutputsEnvVar          = "KONTORA_RESULT_ALLOW_OUTPUTS"
 	ResultWorktreeEnvVar        = "KONTORA_RESULT_WORKTREE"
+	ArtifactDirEnvVar           = "KONTORA_ARTIFACT_DIR"
+	ArtifactTitleEnvVar         = "KONTORA_ARTIFACT_TITLE"
 	ExitCodeCompletionEnvVar    = "KONTORA_EXIT_CODE_COMPLETION"
 	WakeMaxEnvVar               = "KONTORA_WAKE_MAX"
 	CheckTimeoutEnvVar          = "KONTORA_CHECK_TIMEOUT"
@@ -71,9 +73,11 @@ type Invocation struct {
 	ResultPath   string   `json:"result_path"`
 	Verdicts     []string `json:"verdicts,omitempty"`
 	AllowOutputs bool     `json:"allow_outputs,omitempty"`
-	// Worktree is the checkout that output paths are relative to. Only an
-	// invocation that allows outputs has one; without it nothing is captured.
+	// Worktree identifies the checkout even when an artifact invocation
+	// captures from its private authoring directory instead.
 	Worktree              string        `json:"worktree,omitempty"`
+	ArtifactDir           string        `yaml:"artifact_dir,omitempty" json:"artifact_dir,omitempty"`
+	ArtifactTitle         string        `yaml:"artifact_title,omitempty" json:"artifact_title,omitempty"`
 	AllowStageFailure     bool          `json:"allow_stage_failure,omitempty"`
 	ExitCodeCompletion    bool          `json:"exit_code_completion,omitempty"`
 	WorkflowExecutionID   string        `json:"workflow_execution_id,omitempty"`
@@ -129,6 +133,8 @@ func (inv Invocation) Env() map[string]string {
 		AllowStageFailureEnvVar:     allowStageFailure,
 		AllowOutputsEnvVar:          allowOutputs,
 		ResultWorktreeEnvVar:        worktree,
+		ArtifactDirEnvVar:           inv.ArtifactDir,
+		ArtifactTitleEnvVar:         inv.ArtifactTitle,
 		ExitCodeCompletionEnvVar:    exitCodeCompletion,
 		WakeMaxEnvVar:               wakeMax,
 		CheckTimeoutEnvVar:          checkTimeout,
@@ -222,10 +228,36 @@ func InvocationFromEnv(getenv func(string) string) (Invocation, error) {
 	return inv, nil
 }
 
+func (inv Invocation) canReportArtifact() bool {
+	return inv.Version == GraphResultVersion && inv.AllowOutputs && !inv.ExitCodeCompletion && len(inv.Verdicts) == 0
+}
+
+func (inv Invocation) validateArtifactTitle() error {
+	title := inv.ArtifactTitle
+	if inv.ArtifactDir == "" {
+		if title != "" {
+			return fmt.Errorf("%s requires %s", ArtifactTitleEnvVar, ArtifactDirEnvVar)
+		}
+		return nil
+	}
+	if title == "" || title != strings.TrimSpace(title) || !validResultText(title) || strings.ContainsAny(title, "\r\n") {
+		return fmt.Errorf("%s must be a nonblank, trimmed single line", ArtifactTitleEnvVar)
+	}
+	return nil
+}
+
 func (inv *Invocation) loadOutputsEnv(getenv func(string) string) error {
 	worktree := getenv(ResultWorktreeEnvVar)
+	inv.ArtifactDir = getenv(ArtifactDirEnvVar)
+	inv.ArtifactTitle = getenv(ArtifactTitleEnvVar)
+	if err := inv.validateArtifactTitle(); err != nil {
+		return err
+	}
 	raw := getenv(AllowOutputsEnvVar)
 	if raw == "" {
+		if inv.ArtifactDir != "" {
+			return fmt.Errorf("%s requires %s", ArtifactDirEnvVar, AllowOutputsEnvVar)
+		}
 		if worktree != "" {
 			return fmt.Errorf("%s requires %s", ResultWorktreeEnvVar, AllowOutputsEnvVar)
 		}
@@ -235,6 +267,9 @@ func (inv *Invocation) loadOutputsEnv(getenv func(string) string) error {
 		return fmt.Errorf("%s requires a version 2 or 3 graph ticket invocation", AllowOutputsEnvVar)
 	}
 	inv.AllowOutputs = true
+	if inv.ArtifactDir != "" && (inv.ArtifactDir != inv.ResultPath+".artifact" || !inv.canReportArtifact()) {
+		return fmt.Errorf("%s requires a version 2 artifact invocation and %s.artifact", ArtifactDirEnvVar, ResultFileEnvVar)
+	}
 	if worktree != "" && (!validResultText(worktree) || !filepath.IsAbs(worktree) || filepath.Clean(worktree) != worktree) {
 		return fmt.Errorf("%s must be a clean absolute path", ResultWorktreeEnvVar)
 	}

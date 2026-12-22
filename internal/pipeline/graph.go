@@ -64,6 +64,9 @@ func AdvanceGraph(graph *config.WorkflowGraph, stage string, state *ticket.Graph
 	if reason != "" {
 		return a.pause(reason)
 	}
+	if entering && node.Type == "artifact" && RequiresWorkProducer(graph, node.ID) {
+		return a.pause(fmt.Sprintf("artifact entry %q requires a preceding work producer", node.ID))
+	}
 	if a.State.Wait != nil {
 		return a.pause("graph has an active wait; release or wake it before advancing")
 	}
@@ -138,6 +141,9 @@ func selectGraphCursor(graph *config.WorkflowGraph, stage string, state *ticket.
 		if len(node.Bindings) != 0 {
 			return GraphSelection{}, fmt.Errorf("cannot %s to node %q: bindings require results from earlier nodes", kind, node.ID)
 		}
+		if err := validateOverrideStart(graph, target, state.LoopCounts); err != nil {
+			return GraphSelection{}, fmt.Errorf("cannot %s to node %q: %w", kind, target, err)
+		}
 		if !allocateGraphVisit(a.State) {
 			return GraphSelection{}, fmt.Errorf("graph visit overflow")
 		}
@@ -159,6 +165,7 @@ func selectGraphCursor(graph *config.WorkflowGraph, stage string, state *ticket.
 		s.WaitHistory = append(s.WaitHistory, *s.Wait)
 	}
 	s.Wait, s.LastResult, s.Handoff, s.Wake = nil, nil, nil, nil
+	s.WorkResult, s.WorkHandoff = nil, nil
 	s.Producer, s.Inputs = nil, nil
 	s.PluginResults, s.FrozenBindings = nil, nil
 	s.WakeCount, s.Continuation = 0, false
@@ -168,7 +175,7 @@ func selectGraphCursor(graph *config.WorkflowGraph, stage string, state *ticket.
 
 func graphSkipTarget(graph *config.WorkflowGraph, node config.WorkflowNode) string {
 	switch node.Type {
-	case "agent":
+	case "agent", "artifact":
 		target, _ := graph.Target(node.ID, "complete")
 		return target
 	case "check":
@@ -336,7 +343,10 @@ func (a *GraphAdvance) validateInput(graph *config.WorkflowGraph) string {
 	if reason := validateGraphStructure(graph); reason != "" {
 		return reason
 	}
-	return validateGraphState(graph, s)
+	if reason := validateGraphState(graph, s); reason != "" {
+		return reason
+	}
+	return validateArtifactPath(graph, a.Stage, s)
 }
 
 func validateGraphStructure(graph *config.WorkflowGraph) string {
@@ -403,12 +413,15 @@ func StartGraphAt(graph *config.WorkflowGraph, start string, state *ticket.Graph
 	case node.Type == "end" || node.Type == "condition":
 		return a.pause(fmt.Sprintf("%s node %s cannot start an execution", node.Type, node.ID))
 	}
+	if err := graph.ValidateStart(start); err != nil {
+		return a.pause(err.Error())
+	}
 	a.Stage = start
 	return a.traverse(graph)
 }
 
 func hasExecutionEvidence(s *ticket.GraphState) bool {
-	return s.Visit != 0 || s.LastResult != nil || s.Producer != nil || s.Inputs != nil || s.Handoff != nil || len(s.LoopCounts) != 0 || len(s.Transitions) != 0 || len(s.Overrides) != 0 ||
+	return s.Visit != 0 || s.LastResult != nil || s.WorkResult != nil || s.WorkHandoff != nil || s.Producer != nil || s.Inputs != nil || s.Handoff != nil || len(s.LoopCounts) != 0 || len(s.Transitions) != 0 || len(s.Overrides) != 0 ||
 		s.Wait != nil || s.Wake != nil || s.WakeCount != 0 || len(s.WaitHistory) != 0 || s.Continuation ||
 		len(s.PluginResults) != 0 || len(s.FrozenBindings) != 0
 }
@@ -458,7 +471,7 @@ func (a *GraphAdvance) complete(graph *config.WorkflowGraph, node config.Workflo
 		NodeID: node.ID, VisitID: s.VisitID, InvocationID: completion.InvocationID,
 		Outcome: completion.Outcome, Verdict: completion.Verdict, ExitCode: &exitCode,
 	}
-	if reason := validateGraphResult(graph, s); reason != "" {
+	if reason := validateResult(graph, s.LastResult); reason != "" {
 		s.LastResult = nil
 		return reason
 	}
@@ -469,7 +482,7 @@ func (a *GraphAdvance) complete(graph *config.WorkflowGraph, node config.Workflo
 		return err.Error()
 	}
 	if !a.follow(graph, node.ID, port, 0) {
-		if (node.Type == "agent" && port == "failed") || (node.Type == "check" && port == "fail") {
+		if (node.RunsAgent() && port == "failed") || (node.Type == "check" && port == "fail") {
 			// The caller records the failed run. It is not a producer for
 			// graph routing or handoff, and Retry can reuse this visit.
 			s.LastResult = nil
@@ -484,7 +497,20 @@ func (a *GraphAdvance) complete(graph *config.WorkflowGraph, node config.Workflo
 		return "missing executable transition"
 	}
 	a.recordPluginResult(result)
+	a.acceptWorkResult(graph, node, completion, port)
+	return ""
+}
+
+func (a *GraphAdvance) acceptWorkResult(graph *config.WorkflowGraph, node config.WorkflowNode, completion *GraphCompletion, port string) {
+	s := a.State
 	s.Producer, s.Inputs = nil, nil
+	if node.Type == "artifact" {
+		// The page's own result belongs only to its invocation history. Both
+		// accepted ports route with the preceding work, never the page.
+		s.LastResult, s.Handoff = s.WorkResult.Clone(), s.WorkHandoff.Clone()
+		return
+	}
+	s.WorkResult, s.WorkHandoff = nil, nil
 	s.Handoff = nil
 	if graph.UsesPreviousHandoff() {
 		handoff := &ticket.GraphHandoff{
@@ -493,7 +519,7 @@ func (a *GraphAdvance) complete(graph *config.WorkflowGraph, node config.Workflo
 		}
 		switch {
 		case node.Type == "check":
-			handoff.Check = &ticket.GraphCheckHandoff{ExitCode: exitCode}
+			handoff.Check = &ticket.GraphCheckHandoff{ExitCode: completion.ExitCode}
 		case port == "blocked" && node.Type == "agent":
 			handoff.Summary, handoff.NextStep = completion.Summary, completion.NextStep
 		case node.Type == "action" || port == "complete":
@@ -501,7 +527,6 @@ func (a *GraphAdvance) complete(graph *config.WorkflowGraph, node config.Workflo
 		}
 		s.Handoff = handoff
 	}
-	return ""
 }
 
 func pluginResult(s *ticket.GraphState, node config.WorkflowNode, port, invocationID string, data json.RawMessage) (*ticket.PluginResult, error) {
@@ -585,12 +610,21 @@ func (a GraphAdvance) traverse(graph *config.WorkflowGraph) GraphAdvance {
 			if !allocateGraphVisit(s) {
 				return a.pause("graph visit overflow")
 			}
-			if node.Type == "agent" && node.Handoff == config.WorkflowHandoffPrevious && matchesPendingHandoff(s) {
-				s.Handoff.DestinationVisitID = s.VisitID
-			} else {
-				s.Handoff = nil
-			}
 			bindProducer(s, node)
+			if node.Type == "artifact" {
+				s.WorkResult, s.WorkHandoff = s.LastResult, s.Handoff
+				s.Handoff = nil
+			} else {
+				s.WorkHandoff = nil
+				if node.Type == "agent" && node.Handoff == config.WorkflowHandoffPrevious && matchesPendingHandoff(s) {
+					s.Handoff.DestinationVisitID = s.VisitID
+				} else {
+					s.Handoff = nil
+				}
+				if s.Producer == nil && s.Handoff == nil {
+					s.WorkResult = nil
+				}
+			}
 			s.LastResult = nil
 			s.Wake = nil
 			s.WakeCount = 0
@@ -626,7 +660,7 @@ func (a GraphAdvance) traverse(graph *config.WorkflowGraph) GraphAdvance {
 			if status == "" {
 				return a.pause("invalid end status")
 			}
-			s.Handoff = nil
+			s.Handoff, s.WorkHandoff = nil, nil
 			a.Status = status
 			return a
 		default:
@@ -819,7 +853,17 @@ func cloneWorkflowNode(node config.WorkflowNode) *config.WorkflowNode {
 
 func validateGraphResult(graph *config.WorkflowGraph, s *ticket.GraphState) string {
 	r := s.LastResult
-	if s.Visit == 0 || r.VisitID != s.VisitID || r.InvocationID == "" {
+	if s.Visit == 0 || (r.VisitID != s.VisitID && !sameResult(r, s.WorkResult)) {
+		return "missing or stale executable result identity"
+	}
+	if producer, _ := graph.Node(r.NodeID); producer.Type == "artifact" {
+		return "artifact cannot be a work result producer"
+	}
+	return validateResult(graph, r)
+}
+
+func validateResult(graph *config.WorkflowGraph, r *ticket.GraphResult) string {
+	if r.InvocationID == "" || r.VisitID == "" {
 		return "missing or stale executable result identity"
 	}
 	producer, ok := graph.Node(r.NodeID)

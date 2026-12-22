@@ -18,6 +18,8 @@ import { registerBotsTests } from './bots_browser.mjs';
 import { registerFloatingChatTests } from './floating_chat_browser.mjs';
 import { registerPRTemplateTests } from './pr_templates_browser.mjs';
 import { registerFollowUpTests } from './follow_up_browser.mjs';
+import { registerArtifactExamples } from './artifact_examples.mjs';
+import { registerArtifactIsolation } from './artifact_isolation.mjs';
 import { registerResultFileTests } from './result_files_browser.mjs';
 import { registerReviewEvidenceTests } from './review_evidence_browser.mjs';
 import { registerTicketFieldsBoardTests } from './ticket_fields_board_browser.mjs';
@@ -119,6 +121,8 @@ async function closeFixtureContext(context) {
   }
 }
 
+registerArtifactExamples(test, () => browser);
+registerArtifactIsolation(test, () => browser, () => base);
 registerIOSPwaTests(test, withPage);
 registerDuoTests(test, withPage);
 registerWhatsNewTests(test, withPage);

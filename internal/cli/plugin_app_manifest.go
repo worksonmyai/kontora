@@ -162,16 +162,19 @@ func (o PluginAppOptions) bindGraph(g *config.WorkflowGraph, stages map[string]c
 	}
 	for i := range g.Nodes {
 		n := &g.Nodes[i]
-		switch n.Type {
-		case "agent":
+		if n.RunsAgent() {
 			if n.Agent != "" {
 				return fmt.Errorf("%s: agent is operator-bound", n.ID)
 			}
+			n.Agent = o.Agent
+		}
+		switch n.Type {
+		case "agent":
 			stage := o.Prefix + "-" + n.Stage
 			if _, ok := stages[stage]; !ok {
 				return fmt.Errorf("%s: unknown local stage %q", n.ID, n.Stage)
 			}
-			n.Stage, n.Agent = stage, o.Agent
+			n.Stage = stage
 		case "action", "wait":
 			if n.Type == "wait" && (n.Mode == "human" || n.Mode == "deployment") {
 				continue

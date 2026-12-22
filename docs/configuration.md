@@ -76,7 +76,10 @@ The preview prints only the named YAML fragment. It does not load or change the
 config, create tickets, or start work. It needs no terminal and cannot be combined
 with `--agent` or `--config`.
 
-1. Replace `YOUR_AGENT` with a configured agent name in each step.
+For opt-in graphs with [artifacts](artifacts.md), preview `kontora setup --recipe review-pages`
+or `kontora setup --recipe plan-page`. The wizard does not install these graphs.
+
+1. Replace `YOUR_AGENT` with a configured agent name in each step, agent node or artifact node.
 2. Merge the recipe into your editable config. Create `stages:` or `pipelines:`
    if absent. If a mapping already exists, copy only the entries under that key.
    Keep existing entries and rename any colliding recipe entry. Update recipe steps
@@ -1491,6 +1494,7 @@ Budget exhaustion still goes to `inspect`, an end node where Retry is refused.
 | Node `type` | Fields | Required outgoing ports |
 |-------------|--------|-------------------------|
 | `agent` | `stage` names a prompt template; `agent` names a configured agent. Optional `completion: exit_code` allows exit-code completion without a report. Optional `verdicts` declares allowed result strings; `wake` permits suspension; `handoff: previous` supplies predecessor evidence; `final_outcome: true` uses the agent's summary when the node ends the pipeline successfully. | `complete` |
+| `artifact` | Generates one offline HTML page. See [Artifact nodes](#artifact-nodes). | `complete` |
 | `wait` | Built-in `mode: human` or `deployment`; deployment requires `environment`. Optional positive `timeout`. | `released`; also `timeout` when a timeout is configured |
 | `wait` | Plugin `mode: <plugin-key>/<mode>`. Set a positive `timeout`. Use `poll` to override the default and `with` to supply mode settings, including any required fields. See [plugin waits](#plugin-waits) and [workflow inputs](#plugin-workflow-inputs). | Each port declared by the plugin, plus `timeout` |
 | `check` | `command` runs in the worktree; `timeout` must be positive. | `pass` (exit zero) |
@@ -1501,7 +1505,7 @@ Budget exhaustion still goes to `inspect`, an end node where Retry is refused.
 
 An agent node can set `final_outcome: true` only if at least one successful
 `complete` outcome can reach an `end` with a status other than `paused`. The path can be
-direct or pass through only `when` conditions and `loop` nodes. Only a successful
+direct or pass through `when` conditions, `loop` nodes and successful `artifact` nodes. Only a successful
 `complete` run that ends the workflow writes `final_summary`. A `blocked` run
 never writes it, even if its edge reaches `done`. See
 [final outcomes](#final-outcomes) for the text Kontora saves.
@@ -1510,8 +1514,9 @@ Kontora counts loop repeats from graph entry when checking this path. If Kontora
 cannot verify the path within 16,384 workflow states, it rejects the config.
 Reduce the loop allowances or remove `final_outcome` from that node.
 
-A `when` condition on `exit_code` or `verdict` reads only the latest executable
-result on the current path. It never falls back to an earlier result. Conditions do not replace that result.
+A `when` condition on `exit_code` or `verdict` reads only the latest work result
+on the current path. An `agent`, `check` or `action` produces a work result.
+Conditions and artifact nodes preserve it. Kontora never searches older runs for a match.
 A missing, stale, or incompatible result pauses execution.
 
 In each `when`, give exactly one of `equals`, `not_equals`, or `in` a non-null
@@ -1525,11 +1530,11 @@ comparisons reject `null`.
 `exit_code` requires a check result and integers from 0 to 255. `verdict`
 requires a successful agent result. Use nonblank strings without NUL. Each
 comparison value must match a verdict declared by an agent whose `complete`
-edge can reach the condition without passing through another executable node.
+edge can reach the condition without passing through another work producer.
 An `in` list must be nonempty and contain no duplicates.
 
-Config validation rejects result and command conditions reachable before the first executable node.
-An agent, check, or action is executable. An action replaces the previous result,
+Config validation rejects result and command conditions reachable before the first work producer.
+An action replaces the previous result,
 but cannot supply a `verdict` or `exit_code` to a `when` condition. Validation
 checks producer compatibility on each path to the condition. It skips a loop's `exhausted` edge unless the loop could have
 repeated earlier on that path. Validation can reject a path that preflight
@@ -1540,7 +1545,7 @@ preflight never takes.
 
 Quote `"true"` and `"false"` port names in YAML.
 
-Each required port must have exactly one edge. An agent can also have a `failed`
+Each required port must have exactly one edge. An agent or artifact can also have a `failed`
 edge, and a check can have a `fail` edge. On ordinary failure without that edge,
 Kontora records the failure and pauses at the current visit. Retry starts a fresh
 invocation of that visit without changing the incoming handoff or loop counts.
@@ -1597,7 +1602,7 @@ provider errors pause the visit. See [result submission](cli.md#supervised-resul
 
 Graph state, history and errors use these terms. An execution is one pass
 through the graph from `entry`; `workflow-restart` starts a new one. Agent,
-check and action nodes are executable nodes. A visit is one arrival at an
+artifact, check and action nodes are executable nodes. A visit is one arrival at an
 executable node within an execution, so a loop that returns to a node starts a
 new visit. An invocation is one launch within a visit: `retry` and a wake start
 a new invocation of the same visit.
@@ -1648,6 +1653,33 @@ Recovery can repeat unfinished checks, plugin actions, and start hooks. Make
 these operations safe to repeat. Recovery does not guarantee exactly-once
 effects, host-power-loss durability, or containment of arbitrary detached
 processes. A missing tmux window alone does not prove termination.
+
+### Artifact nodes
+
+In a version 2 graph, set `type: artifact` and give the node a unique `id`.
+Connect `complete` to the next node. An optional `failed` edge handles ordinary
+failures. Without it, the graph pauses at the artifact for Retry. A missing or
+invalid page cannot count as success.
+
+| Optional field | Meaning |
+|---|---|
+| `title` | Single line for the reader. By default, `job-recovery` becomes `Job Recovery`. |
+| `template` | A [catalog recipe](artifacts.md#catalog), such as `feature-review`. If omitted, the agent chooses a recipe. |
+| `style` | Independent of the template. Defaults to `native`. |
+| `runtime` | `auto` (default), `html` or `react`. Both HTML and React produce one offline file. |
+| `prompt` | Literal task brief. Replaces only the default brief. Kontora still supplies the ticket, available evidence and output rules. |
+| `agent` | Configured agent name. A ticket override takes priority, followed by this field and then `default_agent`. |
+| `timeout` | Positive duration such as `10m`. |
+
+Each artifact runs an agent with built-in instructions. Do not set `stage`,
+`verdicts`, `handoff`, `wake`, `completion` or `final_outcome` on the node.
+The artifact has its own visit and summary. Conditions, `handoff: previous`,
+`previous.outputs` and `delivery.commit` still use the preceding work result.
+A fresh execution cannot start at an artifact if a later node needs evidence
+from before that start. Effective artifact settings and the catalog version
+contribute to the graph fingerprint.
+
+See [Artifacts](artifacts.md) for a two-page graph, the source viewer and the required result format.
 
 ### Select ticket fields
 
@@ -1765,14 +1797,14 @@ after an agent or action that reports the commit it published. Add edges for
 |---------|----------------------------|
 | `worktree` | `worktree`, the ticket checkout path. This does not freeze the files or grant permission to execute commands. |
 | `commit` | `commit`, the checkout's HEAD at entry. |
-| `delivery.commit` | `commit`, the preceding executable's reported PR head or commit SHA. Kontora checks the repository, branch and commit, including that the SHA is HEAD or an ancestor. |
-| `previous.outputs` | `previous_outputs`, the preceding executable's accepted structured report. This binding alone needs no checkout. |
+| `delivery.commit` | `commit`, the preceding work producer's reported PR head or commit SHA. Kontora checks the repository, branch and commit, including that the SHA is HEAD or an ancestor. |
+| `previous.outputs` | `previous_outputs`, the preceding work producer's accepted structured report. This binding alone needs no checkout. |
 
 Choose at most one commit source. The first three bindings need a checkout;
 request `worktree` separately if the callback also needs its path. A binding
 that needs a report cannot start a fresh execution. Kontora matches the exact
-execution, graph fingerprint, node, visit and invocation. A wait or condition
-does not replace the producer. A later executable with no report does. Missing
+execution, graph fingerprint, node, visit and invocation. A wait, condition or artifact
+does not replace the producer. A later work producer with no report does. Missing
 or inconsistent evidence pauses the workflow before the callback. Kontora does
 not search older runs or fall back to HEAD.
 
@@ -1838,8 +1870,8 @@ Aliases start with a lowercase ASCII letter. Use up to 40 lowercase letters, dig
 ### Command conditions
 
 A fresh execution cannot reach a command condition before running an agent,
-check, or action. Before the first executable node, validation follows only a
-loop's `repeat` edge. A loop or wait can come between the producer and condition.
+check, or action. Before the first work producer, validation follows only a
+loop's `repeat` edge. A loop, wait or artifact can come between the producer and condition.
 A command condition is a control node. It does not satisfy the executable node
 requirement for a cycle.
 
@@ -1887,7 +1919,7 @@ Retry reruns the command, and a workflow restart can reach it again. After a
 daemon restart, the daemon requeues an interrupted evaluation once it confirms
 termination.
 
-The condition preserves the latest executable result and handoff evidence. A
+The condition preserves the latest work result and handoff evidence. A
 released wait can lead to a command condition without replacing its producer.
 When condition evaluation itself takes the graph to an `end`, it does not start
 a final summary. A later agent follows the normal summary rules.
@@ -1898,13 +1930,13 @@ See the [environment variables](cli.md#command-condition-environment) and
 ### Predecessor evidence
 
 Set `handoff: previous` on an agent node to include evidence from the last
-accepted executable on the path to that visit:
+accepted work producer on the path to that visit:
 
 ```yaml
 - {id: repair, type: agent, stage: repair, agent: claude, handoff: previous}
 ```
 
-Conditions, loops, and declared waits do not replace the producer. A check
+Conditions, loops, artifacts and declared waits do not replace the producer. A check
 supplies its exit code and exact invocation log reference, plus a UTF-8 excerpt
 of the first 16 KiB at most. The prompt distinguishes unavailable, empty, and
 truncated output. Kontora never substitutes another attempt's visit log. A
@@ -1976,7 +2008,7 @@ edges:
 
 For human and deployment waits, add one `released` edge. Add one `timeout` edge if the wait has a positive timeout. Omitted or zero timeout means no deadline and no `timeout` edge. [Plugin waits](#plugin-waits) use the mode's ports plus `timeout` instead.
 Human waits cannot set `environment`. Durations use Go units; use `168h`, not `7d`.
-Release or timeout follows the corresponding edge and preserves the preceding executable result for conditions.
+Release or timeout follows the corresponding edge and preserves the preceding work result for conditions.
 Declared waits create no executable visit or agent history row. They can register without an execution slot.
 A deployment wait requires an existing worktree and freezes its repository identity and HEAD commit at entry.
 
@@ -3619,7 +3651,7 @@ even when the recorded `exit_code` is `0`. The agent error kind remains
 `kontora.stage.transitions` counts actions produced at agent exit in a legacy
 pipeline: `advance`, `complete`, `retry`, `back`, `pause`, or `park`. It does
 not count edges taken in a workflow graph; those are recorded in the ticket's
-workflow trace. Graph agent, check, and plugin-action nodes use the stage run
+workflow trace. Graph agent, artifact, check and plugin-action nodes use the stage run
 and duration instruments with the node ID as `stage`.
 
 On `kontora.agent.errors`, `kind` is `session_api_error` for a failure

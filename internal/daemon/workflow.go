@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/worksonmyai/kontora/internal/artifact"
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/hook"
 	"github.com/worksonmyai/kontora/internal/metrics"
@@ -62,9 +63,17 @@ func workflowFingerprint(cfg *config.Config, t *ticket.Ticket, graph *config.Wor
 	})
 	stages := make(map[string]config.Stage)
 	agents := make(map[string]config.Agent)
+	var catalog string
 	for i := range normalized.Nodes {
 		node := &normalized.Nodes[i]
 		node.FinalOutcome = false
+		if node.Type == "artifact" {
+			catalog = artifact.Version
+			node.Title = node.ArtifactTitle()
+			node.Agent = cmp.Or(t.Agent, node.Agent, cfg.DefaultAgent)
+			node.Runtime = cmp.Or(node.Runtime, "auto")
+			node.Style = cmp.Or(node.Style, "native")
+		}
 		node.Verdicts = slices.Clone(node.Verdicts)
 		slices.Sort(node.Verdicts)
 		node.Inputs = slices.Clone(node.Inputs)
@@ -101,10 +110,12 @@ func workflowFingerprint(cfg *config.Config, t *ticket.Ticket, graph *config.Wor
 			name, _, _ := strings.CutLast(node.Mode, "/")
 			actionPlugins[name] = cfg.Plugins[name]
 		}
-		if node.Type != "agent" {
+		if !node.RunsAgent() {
 			continue
 		}
-		stages[node.Stage] = cfg.Stages[node.Stage]
+		if node.Type == "agent" {
+			stages[node.Stage] = cfg.Stages[node.Stage]
+		}
 		name := node.Agent
 		if t.Agent != "" {
 			name = t.Agent
@@ -132,18 +143,19 @@ func workflowFingerprint(cfg *config.Config, t *ticket.Ticket, graph *config.Wor
 		hooks[event] = cfg.HooksFor(t.Path, event)
 	}
 	data, err := json.Marshal(struct {
-		Graph          config.WorkflowGraph
-		Stages         map[string]config.Stage
-		Agents         map[string]config.Agent
-		Override       string
-		Hooks          map[string][]config.Hook
-		SystemPrompt   string
-		ResumePrompt   string
-		Environment    map[string]string
-		ActionPlugins  map[string]config.Plugin        `json:",omitempty"`
-		BoundModes     map[string]boundMode            `json:",omitempty"`
-		FieldContracts map[string]ticket.WorkflowField `json:",omitempty"`
-	}{normalized, stages, agents, t.Agent, hooks, cfg.SystemPrompt, cfg.ResumePrompt, cfg.Environment, actionPlugins, bound, contracts})
+		Graph           config.WorkflowGraph
+		Stages          map[string]config.Stage
+		Agents          map[string]config.Agent
+		Override        string
+		Hooks           map[string][]config.Hook
+		SystemPrompt    string
+		ResumePrompt    string
+		Environment     map[string]string
+		ActionPlugins   map[string]config.Plugin        `json:",omitempty"`
+		BoundModes      map[string]boundMode            `json:",omitempty"`
+		FieldContracts  map[string]ticket.WorkflowField `json:",omitempty"`
+		ArtifactCatalog string                          `json:",omitempty"`
+	}{normalized, stages, agents, t.Agent, hooks, cfg.SystemPrompt, cfg.ResumePrompt, cfg.Environment, actionPlugins, bound, contracts, catalog})
 	if err != nil {
 		return "", err
 	}
@@ -243,6 +255,9 @@ func workflowPickupCursor(t *ticket.Ticket, graph *config.WorkflowGraph, fingerp
 		if state.Wait != nil {
 			return nil, "", errors.New("workflow definition changed while the workflow waits; restore the definition or use workflow-restart")
 		}
+		if state.WorkResult != nil {
+			return nil, "", errors.New("workflow definition changed after saving artifact work evidence; restore the definition or use workflow-restart")
+		}
 		if state.Inputs != nil {
 			return nil, "", errors.New("workflow definition changed after freezing action inputs; restore the definition or use workflow-restart")
 		}
@@ -250,6 +265,9 @@ func workflowPickupCursor(t *ticket.Ticket, graph *config.WorkflowGraph, fingerp
 			return nil, "", errors.New("workflow definition changed after accepting plugin results; restore the definition or use workflow-restart")
 		}
 		state = adoptWorkflowDefinition(state, graph, fingerprint)
+	}
+	if err := pipeline.ValidateArtifactEvidence(t, graph); err != nil {
+		return nil, "", err
 	}
 	if err := validateSavedActionInputs(t, graph); err != nil {
 		return nil, "", err
@@ -311,6 +329,8 @@ func populateWorkflowDisplay(state *ticket.GraphState, graph *config.WorkflowGra
 		for _, node := range graph.Nodes {
 			if node.Type == "agent" {
 				state.NodeTemplates[node.ID] = node.Stage
+			} else if node.Type == "artifact" && node.Template != "" {
+				state.NodeTemplates[node.ID] = node.Template
 			}
 		}
 	}
@@ -387,7 +407,16 @@ func (d *Daemon) runAgentLaunch(ctx context.Context, t *ticket.Ticket, p spawnAg
 		}
 		d.bindStageStart(ctx, p.cfg, t, &params)
 	}
-	return d.runTicketLaunch(ctx, t, p.filePath, params, ticketLaunchBinding{annotation: p.annotation})
+	if rec != nil && rec.NodeKind == "artifact" {
+		if err := prepareArtifactDir(rec.Invocation); err != nil {
+			return process.Result{ExitCode: -1, ExitedAt: time.Now(), Termination: process.TerminationNotStarted}, fmt.Errorf("%w: artifact directory: %w", errWorkflowLaunchScope, err)
+		}
+	}
+	result, err := d.runTicketLaunch(ctx, t, p.filePath, params, ticketLaunchBinding{annotation: p.annotation})
+	if rec != nil && launchStopConfirmed(result.Termination) && !errors.Is(err, process.ErrTerminationUncertain) && !ordinaryReservationRetained(ctx) {
+		cleanupArtifactDir(rec)
+	}
+	return result, err
 }
 
 func workflowLaunchScopeRefused(result process.Result, err error) bool {
@@ -451,9 +480,13 @@ func (d *Daemon) runGraphExecutable(root, task context.Context, cfg *config.Conf
 	p := spawnAgentParams{cfg: cfg, ctx: root, log: log, ticketID: t.ID, filePath: path,
 		agentName: resolved.Agent, pipelineName: t.Pipeline, stageName: node.ID, run: stageRunIndex(t, node.ID),
 		branch: t.Branch, graphState: t.GraphState.Clone(), isPipeline: true, finalOutcome: resolved.FinalOutcome}
-	if node.Type == "agent" {
+	if node.RunsAgent() {
 		p.agentCfg = cfg.Agents[resolved.Agent]
-		p.stageCfg = cfg.Stages[resolved.Template]
+		if node.Type == "artifact" {
+			p.stageCfg = config.Stage{Timeout: node.Timeout}
+		} else {
+			p.stageCfg = cfg.Stages[resolved.Template]
+		}
 	}
 	epicID, err := d.supervision(t, false)
 	if err != nil {
@@ -528,16 +561,11 @@ func (d *Daemon) runGraphExecutable(root, task context.Context, cfg *config.Conf
 			finishFailure("workflow agent unavailable: " + lookupErr.Error())
 			return
 		}
-		rendered, renderErr := d.renderTicketPrompt(cfg, p.stageCfg.Prompt, t, path, wtPath)
-		if renderErr != nil {
-			finishFailure("render workflow prompt: " + renderErr.Error())
+		p.rendered, err = d.renderGraphAgentPrompt(t, p, node)
+		if err != nil {
+			finishFailure("render workflow prompt: " + err.Error())
 			return
 		}
-		if h := rec.GraphBefore.Handoff; node.Handoff == config.WorkflowHandoffPrevious && h != nil &&
-			h.ExecutionID == rec.Invocation.WorkflowExecutionID && h.DestinationVisitID == rec.Invocation.NodeVisitID {
-			rendered += prompt.PreviousHandoff(h)
-		}
-		p.rendered = rendered + buildOperationalAppendix(t.ID, path, wtPath, true, checkpointKind(p.agentCfg))
 		attempt, bound := d.runGraphAgent(task, t, p, binary)
 		if bound == nil {
 			return
@@ -566,8 +594,32 @@ func (d *Daemon) runGraphExecutable(root, task context.Context, cfg *config.Conf
 	d.finishGraphTicket(root, task, cfg, log, t, path, p, node, run, stageStartCompleted)
 }
 
+func (d *Daemon) renderGraphAgentPrompt(t *ticket.Ticket, p spawnAgentParams, node config.WorkflowNode) (string, error) {
+	tmpl := p.stageCfg.Prompt
+	if node.Type == "artifact" {
+		tmpl = "## Ticket (context only)\n{{ .Ticket.Description }}"
+	}
+	rendered, err := d.renderTicketPrompt(p.cfg, tmpl, t, p.filePath, p.wtPath)
+	if err != nil {
+		return "", err
+	}
+	if node.Type == "artifact" {
+		return artifactRunPrompt(p.cfg, node, t, rendered), nil
+	}
+	rec := p.boundExecution
+	if h := rec.GraphBefore.Handoff; node.Handoff == config.WorkflowHandoffPrevious && h != nil &&
+		h.ExecutionID == rec.Invocation.WorkflowExecutionID && h.DestinationVisitID == rec.Invocation.NodeVisitID {
+		rendered += prompt.PreviousHandoff(h)
+	}
+	return rendered + buildOperationalAppendix(t.ID, p.filePath, p.wtPath, true, checkpointKind(p.agentCfg)), nil
+}
+
 func (d *Daemon) runGraphAgent(ctx context.Context, t *ticket.Ticket, p spawnAgentParams, binary string) (agentAttempt, *executionRecord) {
 	p.inputFingerprint = resumeInputFingerprint(t)
+	// Each page starts from a new, empty workspace, even after a restart.
+	if p.boundExecution.NodeKind == "artifact" {
+		return d.runAgentOnce(ctx, t, p, binary, nil), p.boundExecution
+	}
 	previous := d.resumableRecord(p)
 	attempt := d.runAgentOnce(ctx, t, p, binary, previous)
 	if previous == nil || attempt.pauseReason != "" || !resumeCanStartFresh(ctx, attempt) {
@@ -594,7 +646,7 @@ func (d *Daemon) runGraphAgent(ctx context.Context, t *ticket.Ticket, p spawnAge
 
 func graphAgentPrompts(agent config.Agent, rendered, brief string, inv session.Invocation, reviewEvidence bool) (string, string, string) {
 	rendered += graphResultInstructions(inv)
-	if !inv.AllowOutputs {
+	if !inv.AllowOutputs || inv.ArtifactDir != "" {
 		return rendered, brief, ""
 	}
 	outputs := graphOutputInstructions
@@ -673,7 +725,7 @@ func (d *Daemon) pauseInterruptedWorkflow(ctx context.Context, cfg *config.Confi
 	run.ForcePause, run.Outcome, run.OutcomeReason = true, "failed", "workflow interrupted"
 	if ctx.Err() == nil && errors.Is(run.Result.Interruption, context.DeadlineExceeded) {
 		timeout := node.Timeout.Duration
-		if node.Type == "agent" {
+		if node.RunsAgent() {
 			timeout = p.stageCfg.Timeout.Duration
 		}
 		run.OutcomeReason = fmt.Sprintf("node %s timed out after %s", node.ID, timeout) + workflowTimeoutQuestion(run)
@@ -843,6 +895,9 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 		d.pauseInterruptedWorkflow(task, cfg, t, path, p, node, run)
 		return
 	}
+	if node.Type == "artifact" && len(cfg.HooksFor(t.Path, config.HookStageEnd)) > 0 {
+		recheckArtifactAfterHooks(&run)
+	}
 	completion := &pipeline.GraphCompletion{NodeID: node.ID, VisitID: t.GraphState.VisitID,
 		InvocationID: rec.Invocation.ID, Outcome: run.Outcome, Verdict: run.Verdict, Port: run.ActionPort, ExitCode: run.Result.ExitCode,
 		InfrastructureError: run.ForcePause, Interrupted: task.Err() != nil,
@@ -862,7 +917,7 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 	}
 	applyGraphPauseReason(&after, &run)
 	if after.Rejected {
-		run.Outputs = nil
+		run.Outputs, run.Captures = nil, nil
 	} else if result, ok := after.State.PluginResults[node.ID]; ok && result.InvocationID == rec.Invocation.ID {
 		run.AcceptedResult = &result
 	}
@@ -881,13 +936,16 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 		if err := config.ValidateWorkflowFields(d.config().Pipelines[current.Pipeline].Graph, current.GraphState); err != nil {
 			return errExecutionChanged
 		}
-		attachWorkflowCheck(&after, rec.Invocation.ID, capture)
+		if err := pipeline.ValidateArtifactEvidence(current, cfg.Pipelines[t.Pipeline].Graph); err != nil {
+			return errExecutionChanged
+		}
+		attachGraphCheckLog(after, rec.Invocation.ID, capture)
 		appendRunHistory(current, run, p.agentName, node.ID, p.run)
 		if err := d.finishStageAdvance(current, after, &run); err != nil {
 			return err
 		}
 		_ = current.SetField("attempt", 0)
-		if err := setGraphExitSummary(current, node, run); err != nil {
+		if err := setGraphExitSummary(current, cfg.Pipelines[t.Pipeline].Graph, node, run); err != nil {
 			return err
 		}
 		if after.Status == ticket.StatusDone {
@@ -910,12 +968,6 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 		return
 	}
 	d.completeFinalization(rec, saved)
-}
-
-func attachWorkflowCheck(after *pipeline.GraphAdvance, invocationID string, capture *ticket.GraphCheckHandoff) {
-	if h := after.State.Handoff; capture != nil && !after.Rejected && h != nil && h.Check != nil && h.InvocationID == invocationID {
-		h.Check = capture
-	}
 }
 
 func (d *Daemon) finishStageAdvance(current *ticket.Ticket, after pipeline.GraphAdvance, run *agentRun) error {
@@ -965,19 +1017,33 @@ func applyGraphEndHookError(log *slog.Logger, node config.WorkflowNode, run *age
 		return
 	}
 	reason := err.Error()
-	if node.Type == "agent" && run.Outcome == "failed" && run.OutcomeReason != "" {
+	if node.RunsAgent() && run.Outcome == "failed" && run.OutcomeReason != "" {
 		reason = run.OutcomeReason + "; " + reason
 	}
 	run.ForcePause, run.Outcome, run.OutcomeReason = true, "failed", reason
 }
 
-func setGraphExitSummary(t *ticket.Ticket, node config.WorkflowNode, run agentRun) error {
+func setGraphExitSummary(t *ticket.Ticket, graph *config.WorkflowGraph, node config.WorkflowNode, run agentRun) error {
+	if node.Type == "artifact" {
+		return restoreArtifactSummary(t, graph, run)
+	}
 	summary := runSummary(t.Summary, run.FinalMessage)
 	_ = t.SetField("summary", summary)
 	if node.FinalOutcome && graphTerminalSuccess(node, t.Status, run) {
 		return writeFinalOutcome(t, summary, run)
 	}
 	return nil
+}
+
+func attachGraphCheckLog(after pipeline.GraphAdvance, invocation string, capture *ticket.GraphCheckHandoff) {
+	if capture == nil || after.Rejected {
+		return
+	}
+	for _, h := range []*ticket.GraphHandoff{after.State.Handoff, after.State.WorkHandoff} {
+		if h != nil && h.Check != nil && h.InvocationID == invocation {
+			h.Check = capture
+		}
+	}
 }
 
 func freezeWorkflowCheckLog(cfg *config.Config, log *slog.Logger, t *ticket.Ticket, node config.WorkflowNode, run agentRun) *ticket.GraphCheckHandoff {

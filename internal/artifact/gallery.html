@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-src data:; base-uri 'none'; form-action 'none'">
+<title>Kontora artifact gallery</title>
+<style>
+  :root {color-scheme:light dark; font:16px/1.5 system-ui; --line:color-mix(in srgb,CanvasText 22%,Canvas)}
+  * {box-sizing:border-box}
+  body {margin:0}
+  header,aside {padding:1rem}
+  header, label {display:flex;align-items:center;gap:.6rem;flex-wrap:wrap}
+  header {border-bottom:1px solid var(--line);gap:1rem}
+  strong {margin-right:auto}
+  select,button,textarea {background:Canvas;color:CanvasText;border:1px solid var(--line);border-radius:.4rem;padding:.5rem;font:inherit}
+  button,select {cursor:pointer;min-height:44px}
+  textarea {width:100%;font:14px/1.6 monospace;resize:vertical}
+  main {display:grid;grid-template-columns:17rem 1fr}
+  aside {border-right:1px solid var(--line)}
+  h2 {font-size:1rem;margin:1.2rem 0 .2rem}
+  p {margin:0}
+  section {min-width:0;background:var(--line)}
+  iframe {display:block;margin:auto;width:100%;height:calc(100dvh - 80px);min-height:680px;border:0;background:Canvas}
+  iframe.phone {max-width:390px}
+  @media(max-width:850px){main{display:flex;flex-direction:column-reverse}iframe{height:76dvh;min-height:460px}header{gap:.4rem}strong{width:100%}}
+</style>
+<header><strong>Kontora / <span id="version"></span></strong>
+<label>Template <select id="recipe"></select></label>
+<label>Style <select id="style"></select></label>
+<label><input id="phone" type="checkbox"> Phone</label>
+<button id="reset">Restart example</button></header>
+<main><aside>
+<p id="use"></p><h2>Try this</h2><p id="try"></p><h2>Expected result</h2><p id="expect"></p>
+<h2>Keyboard</h2><p id="keyboard"></p><h2>On phones</h2><p id="narrow"></p>
+<h2>Workflow node</h2><textarea readonly rows="4" aria-label="Workflow YAML"></textarea>
+<button id="copy">Copy YAML</button><span role="status"></span>
+</aside><section><iframe sandbox="allow-scripts" title="Bundled example"></iframe></section></main>
+<script>
+const catalog = /*catalog*/;
+const get = id => document.getElementById(id);
+const frame = document.querySelector('iframe');
+const yaml = document.querySelector('textarea');
+const statusLabel = document.querySelector('[role=status]');
+get('version').textContent = `Artifact gallery ${catalog.Version}`;
+for (const {Name} of catalog.Examples) get('recipe').add(new Option(Name, Name));
+for (const name of Object.keys(catalog.Styles)) get('style').add(new Option(name, name));
+get('style').value = 'native';
+function render() {
+  const {Name, HTML, Recipe} = catalog.Examples[get('recipe').selectedIndex];
+  const style = get('style').value;
+  for (const key of ['Use', 'Try', 'Expect', 'Keyboard', 'Narrow']) get(key.toLowerCase()).textContent = Recipe[key];
+  yaml.value = `- id: ${Name}\n  type: artifact\n  template: ${Name}\n  style: ${style}`;
+  statusLabel.textContent = '';
+  frame.srcdoc = HTML.replace('/*style-pack*/', () => catalog.Styles[style]) + `<span hidden id="gallery-${Name}-${style}"></span>`;
+}
+get('recipe').onchange = get('style').onchange = get('reset').onclick = render;
+get('phone').onchange = event => frame.classList.toggle('phone', event.target.checked);
+get('copy').onclick = async () => {
+  try { await navigator.clipboard.writeText(yaml.value); statusLabel.textContent = ' Copied'; }
+  catch { yaml.select(); statusLabel.textContent = ' Copy the selected text.'; }
+};
+render();
+</script>
+</html>

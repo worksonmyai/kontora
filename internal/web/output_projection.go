@@ -26,7 +26,10 @@ func (t *TicketInfo) outputsRevision() string {
 	for i := range t.History {
 		row := &t.History[i]
 		if row.Outputs != nil || len(row.Captures) > 0 {
-			addReport("run", i, row.WorkflowExecutionID, row.Stage, row.NodeVisitID, row.InvocationID, row.RunOutcome, row.Outputs, row.Captures)
+			// Imported and failed runs cannot supply artifact revisions, even
+			// when the document and capture metadata are unchanged.
+			addReport("run", i, row.WorkflowExecutionID, row.DefinitionFingerprint, row.Stage, row.NodeVisitID,
+				row.InvocationID, row.Kind, row.Imported, row.RunOutcome, row.ExitCode, row.Outputs, row.Captures)
 		}
 	}
 	if x := t.GraphExecution; x != nil {

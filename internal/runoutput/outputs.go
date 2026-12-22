@@ -43,10 +43,11 @@ type Artifact struct {
 }
 
 type Document struct {
-	Title string `yaml:"title" json:"title"`
-	URL   string `yaml:"url,omitempty" json:"url,omitempty"`
-	Path  string `yaml:"path,omitempty" json:"path,omitempty"`
-	Kind  string `yaml:"kind,omitempty" json:"kind,omitempty"`
+	Title  string `yaml:"title" json:"title"`
+	URL    string `yaml:"url,omitempty" json:"url,omitempty"`
+	Path   string `yaml:"path,omitempty" json:"path,omitempty"`
+	Kind   string `yaml:"kind,omitempty" json:"kind,omitempty"`
+	SHA256 string `yaml:"sha256,omitempty" json:"sha256,omitempty"`
 }
 
 type Issue struct {

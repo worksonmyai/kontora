@@ -135,6 +135,14 @@ jobs:
           BROWSER_ENGINE: ${{ matrix.browser }}
         run: go test -count=1 -timeout 42m ./internal/web -run "^(TestMobileBrowserJS|TestBBFrameBrowser)$/^${BROWSER_ENGINE}$" -v
 
+      - name: Test artifact components and motion
+        if: matrix.shard == 1
+        env:
+          KONTORA_TEST_BROWSER: '1'
+          PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
+          BROWSER_ENGINE: ${{ matrix.browser }}
+        run: go test -count=1 -timeout 5m ./internal/artifact -run "^TestComponentKitBrowser$/^${BROWSER_ENGINE}$" -v
+
       - name: Test Forge clients against real daemons
         if: matrix.shard == 1
         env:

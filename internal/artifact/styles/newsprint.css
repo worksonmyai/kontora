@@ -1,0 +1,15 @@
+/* Newsprint — broadsheet masthead, hairlines and dense halftones. Pair a bold lead with a narrow caption. */
+:root {
+  --body:var(--face),Georgia,serif; --display:var(--body); --control:system-ui,sans-serif;
+  --title:clamp(2.4rem,6.6vw,5.25rem); --subtitle:1.9rem; --weight:850; --tracking:-.05em;
+  --space:10px; --leading:1.48; --radius:0; --tempo:110ms steps(2,end);
+  --cap:butt; --join:bevel; --dash:2 2; --point:50%;
+}
+body main > header, body main > nav { border-block:3px double var(--ink); padding-block:8px }
+body h2, body figcaption { font-style:italic }
+body figure, body .scope {
+  background:radial-gradient(var(--faint) 1px,transparent 1.2px) 0 0/4px 4px,var(--panel);
+  border:0; border-block:2px solid var(--ink); border-radius:0;
+}
+body svg .box { rx:0; stroke-width:2 }
+body .run { background:repeating-linear-gradient(90deg,var(--ink) 0 5px,transparent 5px 7px) }

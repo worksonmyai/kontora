@@ -98,9 +98,6 @@ Save a handoff note with what changed, which checks ran, any failures, and what 
 
 If you cannot verify the candidate, skip inspection, explain why, and report complete with changes_requested. Use the same result for actionable defects. Report complete with approved only after verifying and inspecting a candidate that needs no changes. Do not open a pull request. A verdict is not permission to publish.`},
 	}}
-	edge := func(from, port, to string) config.WorkflowEdge {
-		return config.WorkflowEdge{From: config.WorkflowPort{Node: from, Port: port}, To: to}
-	}
 	graph := &config.WorkflowGraph{Version: 2, Entry: "implement",
 		Nodes: []config.WorkflowNode{
 			{ID: "implement", Type: "agent", Stage: implementStage, Agent: agent},
@@ -128,26 +125,100 @@ If you cannot verify the candidate, skip inspection, explain why, and report com
 	return recipe, graph
 }
 
-const SetupRecipeHelp = "Print YAML for implement-review, plan-only, or implement-test-review. Replace YOUR_AGENT with a configured agent name and merge without replacing existing entries."
+func edge(from, port, to string) config.WorkflowEdge {
+	return config.WorkflowEdge{From: config.WorkflowPort{Node: from, Port: port}, To: to}
+}
+
+const (
+	reviewPagesName = "review-pages"
+	planPageName    = "plan-page"
+)
+
+// Keep artifact graphs out of setupRecipes: the wizard installs every entry there.
+func reviewPagesRecipe(agent string) (setupRecipe, *config.WorkflowGraph) {
+	recipe := setupRecipe{name: reviewPagesName, steps: []setupRecipeStage{
+		{name: "pages-implement", prompt: starterImplementPrompt, timeout: "60m"},
+		{name: "pages-review", timeout: "30m", prompt: strings.TrimSpace(starterReviewPrompt) + `
+
+Report complete with verdict approve only after verifying and inspecting the candidate and finding no defects. For actionable findings, report complete with verdict changes. If you cannot verify the candidate or skipped inspection, report failed and explain why.`},
+		{name: "pages-fix-review", timeout: "30m", prompt: `Read the latest review note for {{ .Ticket.ID }} and the workflow predecessor evidence. Fix the findings in the ticket worktree. Run the relevant tests and summarize the changes and results. Report failed if any finding remains unresolved. Do not commit, push or open a pull request.`},
+		{name: "pages-commit", timeout: "5m", prompt: `Commit only the reviewed changes for {{ .Ticket.ID }} locally. If you cannot verify the changes, report failed without committing. Do not push or open a pull request.`},
+	}}
+	return recipe, &config.WorkflowGraph{Version: 2, Entry: "implement",
+		Nodes: []config.WorkflowNode{
+			{ID: "implement", Type: "agent", Stage: "pages-implement", Agent: agent},
+			{ID: "review", Type: "agent", Stage: "pages-review", Agent: agent, Verdicts: []string{"approve", "changes"}},
+			{ID: "walkthrough", Type: "artifact", Agent: agent, Template: "feature-review"},
+			{ID: "recovery", Type: "artifact", Agent: agent, Template: "recovery-replay", Style: "blueprint", Prompt: "Follow one job through a daemon restart. Let me compare recovery before and after the change."},
+			{ID: "approved", Type: "condition", When: &config.WorkflowCondition{Field: "verdict", Equals: "approve"}},
+			{ID: "repairs", Type: "loop", Max: 1},
+			{ID: "fix-review", Type: "agent", Stage: "pages-fix-review", Agent: agent, Handoff: config.WorkflowHandoffPrevious},
+			{ID: "inspect", Type: "end", Status: "paused"},
+			{ID: "approval", Type: "wait", Mode: "human"},
+			{ID: "commit", Type: "agent", Stage: "pages-commit", Agent: agent},
+			{ID: "finish", Type: "end", Status: "human_review"},
+		},
+		Edges: []config.WorkflowEdge{
+			edge("implement", "complete", "review"), edge("review", "complete", "walkthrough"),
+			edge("walkthrough", "complete", "recovery"), edge("recovery", "complete", "approved"),
+			edge("approved", "false", "repairs"), edge("repairs", "repeat", "fix-review"),
+			edge("repairs", "exhausted", "inspect"), edge("fix-review", "complete", "review"),
+			edge("approved", "true", "approval"), edge("approval", "released", "commit"),
+			edge("commit", "complete", "finish"),
+		},
+	}
+}
+
+func planPageRecipe(agent string) (setupRecipe, *config.WorkflowGraph) {
+	recipe := setupRecipe{name: planPageName, steps: []setupRecipeStage{
+		{name: "pages-plan", prompt: starterPlanPrompt, timeout: "30m"},
+	}}
+	return recipe, &config.WorkflowGraph{Version: 2, Entry: "plan",
+		Nodes: []config.WorkflowNode{
+			{ID: "plan", Type: "agent", Stage: "pages-plan", Agent: agent},
+			{ID: "proposal", Type: "artifact", Agent: agent, Template: "plan-studio", Prompt: "Show the proposed plan. Let the reader compare options and see which steps depend on each choice. Label assumptions."},
+			{ID: "handoff", Type: "end", Status: "human_review"},
+		},
+		Edges: []config.WorkflowEdge{edge("plan", "complete", "proposal"), edge("proposal", "complete", "handoff")},
+	}
+}
+
+const SetupRecipeHelp = "Print YAML for implement-review, plan-only, implement-test-review, review-pages or plan-page. Replace YOUR_AGENT with a configured agent name and merge without replacing existing entries."
 
 // WriteSetupRecipe prints an editable YAML fragment without loading a config.
 func WriteSetupRecipe(name string, w io.Writer) error {
-	if name == graphRecipeName {
-		recipe, graph := graphRecipe("YOUR_AGENT")
+	var makeGraph func(string) (setupRecipe, *config.WorkflowGraph)
+	switch name {
+	case graphRecipeName:
+		makeGraph = graphRecipe
+	case reviewPagesName:
+		makeGraph = reviewPagesRecipe
+	case planPageName:
+		makeGraph = planPageRecipe
+	}
+	if makeGraph != nil {
+		recipe, graph := makeGraph("YOUR_AGENT")
 		var b strings.Builder
 		b.WriteString("stages:\n")
 		recipe.writeStages(&b)
-		b.WriteString("# Replace the tests node's exit 2 with a trusted test command.\n" +
-			"# Use the same command in place of YOUR_TEST_COMMAND in the repair prompt.\n" +
-			"# Use 0 for pass, 1 only for repairable test failures, and another nonzero exit for other failures.\n")
+		if name == reviewPagesName {
+			b.WriteString("# Releasing the human wait allows a local commit. Adapt the recovery prompt to your project.\n")
+		}
+		if name == graphRecipeName {
+			b.WriteString("# Replace the tests node's exit 2 with a trusted test command.\n" +
+				"# Use the same command in place of YOUR_TEST_COMMAND in the repair prompt.\n" +
+				"# Use 0 for pass, 1 only for repairable test failures, and another nonzero exit for other failures.\n")
+		}
 		err := yaml.NewEncoder(&b).Encode(map[string]map[string]*config.WorkflowGraph{
 			"pipelines": {recipe.name: graph},
 		})
 		if err != nil {
 			return err
 		}
-		b.WriteString("# Add handoff: previous to repair to pass the failed check's exit code.\n" +
-			"# Kontora also passes the invocation log reference and an output excerpt when available.\n")
+		if name == graphRecipeName {
+			b.WriteString("# Add handoff: previous to repair to pass the failed check's exit code.\n" +
+				"# Kontora also passes the invocation log reference and an output excerpt when available.\n")
+		}
 		_, err = io.WriteString(w, b.String())
 		return err
 	}
@@ -165,5 +236,5 @@ func WriteSetupRecipe(name string, w io.Writer) error {
 	if name == "" {
 		return fmt.Errorf("--recipe requires a name")
 	}
-	return fmt.Errorf("unknown setup recipe %q (choose %s, %s, or %s)", name, implementReviewRecipe.name, planOnlyRecipe.name, graphRecipeName)
+	return fmt.Errorf("unknown setup recipe %q (choose %s, %s, %s, %s or %s)", name, implementReviewRecipe.name, planOnlyRecipe.name, graphRecipeName, reviewPagesName, planPageName)
 }

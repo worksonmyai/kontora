@@ -1,0 +1,15 @@
+/* Signal — scope readout. Contrast a continuous bright pulse with faint scan lines and short sampling gates. */
+:root {
+  --mono:var(--face),monospace; --display:var(--mono); --body:system-ui,sans-serif; --control:var(--mono);
+  --title:clamp(1.85rem,4.4vw,3.55rem); --subtitle:1.42rem; --weight:700; --tracking:-.065em;
+  --space:8px; --leading:1.44; --radius:5px; --tempo:90ms linear;
+  --cap:round; --join:miter; --dash:3 6; --point:25%;
+}
+body main > header, body output { font-family:var(--mono); color:var(--accent) }
+body figure, body .scope, body .canvas {
+  background:repeating-linear-gradient(transparent 0 3px,var(--faint) 3px 4px),var(--panel);
+  border-block:2px solid var(--accent); border-radius:5px;
+}
+body .ka-bars dd span, body .run { background:repeating-linear-gradient(90deg,var(--accent) 0 6px,transparent 6px 8px) }
+body svg .active, body .ka-spark polyline { filter:drop-shadow(0 2px 2px var(--rule)); stroke-linejoin:miter }
+body .pin { width:5px; height:22px; top:13px }

@@ -2,6 +2,7 @@ const runKinds = {
   annotation: 'Apply Plannotator annotations',
   rework: 'Plannotator rework',
   graph: 'Workflow graph',
+  artifact: 'Workflow graph · artifact',
   check: 'Workflow graph · check (no agent)',
   action: 'Workflow graph · plugin action (no agent)',
   condition: 'Workflow graph · next: command condition',

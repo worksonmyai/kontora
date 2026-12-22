@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Durable dispatch · Architecture explorer</title>
+<style>
+:root{color-scheme:light dark}
+*{box-sizing:border-box;min-width:0}
+body{--bg:var(--paper,light-dark(#eef4f7,#0e1a25));--fg:var(--ink,light-dark(#142f41,#e0f0ff));--hi:var(--accent,light-dark(#006a76,#62e5db));--line:var(--rule,light-dark(#b7cbd4,#365062));--card:var(--panel,light-dark(#fcfeff,#182a39));--dim:var(--muted,light-dark(#506570,#a9c2cf));margin:0;color:var(--fg);background:var(--bg);font:16px/1.5 system-ui;overflow-wrap:anywhere}
+main{max-width:1220px;margin:auto;padding:24px clamp(16px,4vw,48px)}
+header,nav,.row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+small,header,code{font:600 13px/1.5 ui-monospace,monospace;color:var(--hi)}
+header{border-bottom:1px solid var(--line);padding-bottom:12px;letter-spacing:.05em}
+h1{font-size:clamp(34px,5vw,62px);letter-spacing:-.055em;line-height:1.04;margin:26px 0 10px}
+p{margin:0;color:var(--dim)}
+button{border:1px solid var(--line);border-radius:5px;background:var(--card);color:var(--fg);font:600 14px system-ui;cursor:pointer;padding:9px 14px;min-height:44px}
+button[aria-pressed=true]{background:var(--fg);color:var(--bg)}button:hover{border-color:var(--hi)}button:focus-visible{outline:3px solid var(--hi);outline-offset:3px}
+.layout{display:grid;grid-template-columns:1.45fr 1fr;gap:clamp(20px,4vw,52px);margin-top:24px;align-items:start}
+figure{margin:0;padding:16px;border:1px solid var(--line);background:radial-gradient(var(--line) 1px, transparent 1px) 0 0/16px 16px,var(--card)}
+.map{position:relative;max-width:570px;aspect-ratio:1.48;margin:18px auto}
+svg{width:100%;height:100%;display:block;position:absolute;inset:0;fill:none;stroke:var(--line);stroke-width:3}
+#path,#read{stroke:var(--hi);stroke-width:5;stroke-dasharray:1;stroke-linecap:round;stroke-linejoin:round}
+#read{stroke-dasharray:10 7}.return{stroke-dasharray:6 6}
+.map button{position:absolute;width:36%;height:27%;padding:0 4px;box-shadow:4px 4px 0 var(--line);border-color:var(--fg);font-size:clamp(13px,1.8vw,18px)}
+.map button[aria-pressed=true]{background:var(--hi);color:var(--card);box-shadow:4px 4px 0 var(--fg)}
+.map span{display:block;font:12px ui-monospace,monospace}
+#daemon{left:32%;top:5%}#queue{left:3%;bottom:6%}#journal{right:3%;bottom:6%}
+figcaption{padding:10px;background:var(--bg);font:600 14px/1.5 ui-monospace,monospace}
+h2{font-size:clamp(26px,3vw,38px);letter-spacing:-.035em;margin:8px 0;line-height:1.2}
+pre{font:14px/1.6 ui-monospace,monospace;background:var(--card);border-left:4px solid var(--hi);padding:16px;white-space:pre-wrap}
+ol{padding:0;list-style:none;counter-reset:n;margin:8px 0}li{padding:11px 0;border-top:1px solid var(--line);counter-increment:n}li:before{content:counter(n,decimal-leading-zero);font:13px monospace;color:var(--hi);margin-right:12px}
+@media(max-width:780px){.layout{grid-template-columns:1fr}figure{padding:10px}nav{justify-content:start}}
+@media(max-width:360px){.map span{font-size:10px}.map button{font-size:12px}}
+@media(prefers-reduced-motion:no-preference){#path{animation:trace .55s ease-out}@keyframes trace{from{stroke-dashoffset:1}}}
+</style>
+<main>
+<header>01 / SYSTEM MAP · FIXTURE J-417<button id="theme">Theme</button></header>
+<h1>Who owns the truth?</h1>
+<p>Three services remember different parts of a dispatch. Select a service to inspect its contract, then trace a restart.</p>
+<div class="layout">
+<figure>
+<nav aria-label="Call path"><div class="row"><button id="dispatch">Dispatch</button><button id="recovery">Recovery</button></div><small id="clock"></small></nav>
+<div class="map" role="group" aria-label="Inspect a service">
+<svg viewBox="0 0 480 320" preserveAspectRatio="none" aria-hidden="true">
+<path class="return" d="M410 222V58H324"/>
+<path id="read" d="M410 222V58H324M345 43L324 58L345 73"/>
+<path id="path" pathLength="1" d="M220 98V142H101V222M130 222V169H240V98M260 98V142H359V222"/>
+</svg>
+<button id="daemon">Daemon<span>orchestrate</span></button>
+<button id="queue">Queue<span>execute</span></button>
+<button id="journal">Journal<span>remember</span></button>
+</div>
+<figcaption id="route"></figcaption>
+</figure>
+<article aria-live="polite">
+<small id="service"></small><h2 id="owner"></h2><p id="contract"></p><pre id="excerpt"></pre>
+<small>CALL ORDER / J-417</small>
+<ol><li></li><li></li><li></li></ol>
+</article>
+</div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+function theme(dark) {
+  document.documentElement.style.colorScheme = document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  $('theme').textContent = dark ? 'Light theme' : 'Dark theme';
+}
+theme(matchMedia('(prefers-color-scheme: dark)').matches);
+$('theme').onclick = () => theme(document.documentElement.dataset.theme !== 'dark');
+const services = {
+  daemon: {owner:'Job identity · J-417', contract:'The daemon assigns one stable job ID. It can repeat an enqueue, but cannot infer whether a remote write committed.', calls:['dispatch(job.ID)', 'resume(job.ID)']},
+  queue: {owner:'Execution row · Q-81', contract:'Only the queue can enforce one row per job. A unique index turns a competing insert into a lookup of the original row.', calls:['InsertOrGet(J-417) → new Q-81', 'InsertOrGet(J-417) → reuse Q-81']},
+  journal: {owner:'Receipt · J-417 → Q-81', contract:'The journal stores a local pointer, not a second copy of the job. A missing receipt is not evidence that dispatch failed.', calls:['Save(J-417, Q-81)', 'Load(J-417) → missing\nSave(J-417, Q-81)']}
+};
+let selected = 'daemon', recovering = false;
+function render() {
+  for (const id of Object.keys(services)) $(id).setAttribute('aria-pressed', id === selected);
+  $('dispatch').setAttribute('aria-pressed', !recovering);
+  $('recovery').setAttribute('aria-pressed', recovering);
+  const service = services[selected];
+  $('clock').textContent = recovering ? 'Restart · 60 ms' : 'Normal run';
+  $('service').textContent = selected.toUpperCase() + ' / BOUNDARY';
+  $('owner').textContent = service.owner;
+  $('contract').textContent = service.contract;
+  $('excerpt').textContent = service.calls[Number(recovering)];
+  $('route').textContent = recovering ? 'Read → reuse → repair' : 'Send → insert → record';
+  const steps = recovering ? ['Read journal: no receipt at 60 ms.', 'Retry J-417; queue returns Q-81.', 'Repair the receipt with the same ID.'] : ['Send J-417 to the queue.', 'Commit Q-81 at 40 ms.', 'Record receipt at 80 ms.'];
+  document.querySelectorAll('li').forEach((item,i) => item.textContent = steps[i]);
+  $('read').setAttribute('display', recovering ? 'inline' : 'none');
+  for (const animation of $('path').getAnimations()) animation.currentTime = 0;
+}
+for (const id of Object.keys(services)) $(id).onclick = () => {selected = id; render()};
+$('dispatch').onclick = () => {recovering = false; render()};
+$('recovery').onclick = () => {recovering = true; render()};
+render();
+</script>
+</html>

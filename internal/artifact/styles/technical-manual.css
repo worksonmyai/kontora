@@ -1,0 +1,13 @@
+/* Technical Manual — indexed parts list with safety hatching, precise ticks and compact labels. */
+:root {
+  --mono:var(--face),monospace; --display:system-ui,sans-serif; --control:var(--mono); --body:var(--display);
+  --title:clamp(1.7rem,3.8vw,3rem); --subtitle:1.32rem; --weight:800; --tracking:-.02em;
+  --space:9px; --leading:1.46; --radius:3px; --tempo:135ms steps(3,end);
+  --cap:butt; --join:bevel; --dash:8 3; --point:1px;
+}
+body main > header, body h1 { text-transform:uppercase }
+body h2, body figcaption { font-family:var(--mono) }
+body figure, body .scope, body .canvas { background:var(--panel); border:1px solid var(--ink); border-radius:3px; box-shadow:inset 5px 0 var(--accent) }
+body svg .box { rx:2px; stroke-width:1.5 }
+body .ka-bars dd span, body .run { background:repeating-linear-gradient(120deg,var(--accent) 0 4px,var(--panel) 4px 5px) }
+body .pin { height:18px; width:8px; top:15px }

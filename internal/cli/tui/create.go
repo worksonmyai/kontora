@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/worksonmyai/kontora/internal/cli"
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
@@ -137,8 +138,16 @@ func (m createModel) View() string {
 
 	for _, pipeline := range m.pipelineInfos {
 		if pipeline.Name == strings.TrimSpace(m.fields[fieldPipeline].Value()) && pipeline.GraphDefinition != nil {
-			b.WriteString(styleFaint.Render("  graph · starts at configured entry: " + pipeline.GraphDefinition.Entry))
+			graph := pipeline.GraphDefinition
+			b.WriteString(styleFaint.Render("  graph · starts at configured entry: " + graph.Entry))
 			b.WriteByte('\n')
+			for _, n := range graph.Nodes {
+				if n.ID == graph.Entry && n.Type == "artifact" {
+					b.WriteString(styleFaint.Render("  artifact · " + cli.ArtifactNodeSettings(n)))
+					b.WriteByte('\n')
+					break
+				}
+			}
 			break
 		}
 	}

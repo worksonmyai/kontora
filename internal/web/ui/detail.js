@@ -322,10 +322,11 @@ export function kontoraDetail() {
       var detailSeq = ++this._ticketDetailSeq;
       var key = this.ticketKey(ticket);
       var mine = () => !this._appDestroyed && this.sameTicket(this.selectedTicket, ticket) && detailSeq === this._ticketDetailSeq;
-      // Do not inherit a previous ticket's Terminal while the new one is
-      // hydrating. restoreDetailView still takes precedence over the default.
+      // Do not inherit a previous ticket's Terminal or artifact while the new
+      // one is hydrating. restoreDetailView can reopen the list, not a page.
       const phoneTicketDefault = this.isMobile && ticket.kind !== 'epic';
-      if (phoneTicketDefault || this.isServer(ticket) || this.isServer(this.selectedTicket)) {
+      if (this.artifactSelection) this.closeArtifact();
+      if (phoneTicketDefault || this.activeTab === 'artifacts' || this.isServer(ticket) || this.isServer(this.selectedTicket)) {
         this.activeTab = 'ticket';
         this.detailTab = 'ticket';
       }
@@ -977,6 +978,7 @@ export function kontoraDetail() {
     },
 
     switchTab(tab) {
+      if (tab === 'artifacts' && !this.artifactGroups().length) return;
       if ((this.isFolder(this.selectedTicket) || this.serverOffline(this.selectedTicket)) &&
           !['ticket', 'summary', 'notes', 'workflow'].includes(tab)) return;
       // The tab content uses x-show, so leaving it would otherwise keep a
@@ -997,6 +999,7 @@ export function kontoraDetail() {
       var leftSession = changed && this.activeTab === 'session';
       if (changed) {
         this.rememberDetailView();
+        if (this.activeTab === 'artifacts') this.closeArtifact();
         this._invalidateStageLogs();
         this._invalidateRawLog();
       }
@@ -1046,6 +1049,7 @@ export function kontoraDetail() {
       // A phone column owns the return route even after widening to desktop.
       const returnToList = writeRoute && this.boardDetailOpen() && (this.isMobile || this.mobileColumnKey);
       this.rememberDetailView();
+      if (this.artifactSelection) this.closeArtifact();
       if (writeRoute) ++this._navigationSeq;
       this.closeAgentPicker(false);
       this.resetTicketInputDraft?.();

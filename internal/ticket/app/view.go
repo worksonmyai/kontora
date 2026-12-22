@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -147,6 +148,9 @@ type GraphNodeView struct {
 	ID           string              `json:"id"`
 	Type         string              `json:"type"`
 	Template     string              `json:"template,omitempty"`
+	Title        string              `json:"title,omitempty"`
+	Style        string              `json:"style,omitempty"`
+	Runtime      string              `json:"runtime,omitempty"`
 	Agent        string              `json:"agent,omitempty"`
 	Verdicts     []string            `json:"verdicts,omitempty"`
 	Command      string              `json:"command,omitempty"`
@@ -209,6 +213,7 @@ type GraphExecutionView struct {
 	Visit                 uint64                   `json:"visit"`
 	Attempt               int                      `json:"-"`
 	LastResult            *ticket.GraphResult      `json:"last_result,omitempty"`
+	WorkResult            *ticket.GraphResult      `json:"work_result,omitempty"`
 	SelectedEdges         []ticket.GraphTransition `json:"selected_edges,omitempty"`
 	Loops                 []GraphLoopView          `json:"loops,omitempty"`
 	// Full traces are detail-only; selected edges contain one row per port.
@@ -270,6 +275,11 @@ func BuildGraphDefinitionWithCatalog(graph *config.WorkflowGraph, catalog config
 		node := GraphNodeView{ID: n.ID, Type: n.Type, Template: n.Stage, Agent: n.Agent,
 			Verdicts: slices.Clone(n.Verdicts), Command: n.Command, Max: n.Max, Status: n.Status,
 			Mode: n.Mode, Environment: n.Environment, Handoff: n.Handoff, FinalOutcome: n.FinalOutcome}
+		if n.Type == "artifact" {
+			// As with stage prompts, keep the authoring brief out of board data.
+			node.Title, node.Template = n.ArtifactTitle(), n.Template
+			node.Style, node.Runtime = n.Style, cmp.Or(n.Runtime, "auto")
+		}
 		if n.Type == "action" || (n.Type == "wait" && ticket.IsPluginWaitKind(n.Mode)) {
 			node.With = projectPluginNodeSettings(n, catalog)
 		}
@@ -352,7 +362,7 @@ func buildGraphExecution(t *ticket.Ticket, detail bool, node config.WorkflowNode
 	}
 	v := &GraphExecutionView{Version: s.Version, ExecutionID: s.ExecutionID, Revision: s.Revision,
 		DefinitionFingerprint: s.DefinitionFingerprint, StartNode: s.StartNode, CurrentNode: t.Stage, CurrentTemplate: s.NodeTemplates[t.Stage], VisitID: s.VisitID,
-		Visit: s.Visit, LastResult: lastResult, omitAttempt: node.CommandCondition(),
+		Visit: s.Visit, LastResult: lastResult, WorkResult: s.WorkResult.Clone(), omitAttempt: node.CommandCondition(),
 		WaitAuthority: t.HasWorkflowWaitAuthority(), AtEnd: node.Type == "end",
 		Wait: projectWait(wait, t.Status == ticket.StatusPaused), Wake: wake, WakeCount: s.WakeCount, Continuation: graphVisitContinuation(t)}
 	if v.HasAttempt() {

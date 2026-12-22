@@ -4,6 +4,7 @@ import test from 'node:test';
 import { kontoraTickets } from '../ui/tickets.js';
 import { kontoraSources } from '../ui/sources.js';
 import { kontoraActivity } from '../ui/activity.js';
+import { kontoraArtifacts } from '../ui/artifacts.js';
 import { kontoraBoard } from '../ui/board.js';
 import { kontoraDetail } from '../ui/detail.js';
 import { kontoraDetailMarkup } from '../ui/detail_markup.js';
@@ -65,6 +66,65 @@ test('node deliverables use recorded attempts in the displayed execution, includ
   assert.deepEqual(rows.map(row => s.runDeliverables(row).map(item => item.subject)), [[], ['c'], ['d'], ['e']]);
   t._graphDetailPending = true;
   assert.deepEqual(s.nodeDeliverables(find('work')), []);
+});
+
+test('artifact links use only the displayed execution and the exact successful attempt', () => {
+  const t = graphTicket();
+  t.graph_definition = { entry: 'work', nodes: ['work', 'other', 'unused'].map(id => ({ id, type: 'artifact' })) };
+  const page = (stage, execution, visit, invocation, run_outcome = 'complete') => ({
+    stage, workflow_execution_id: execution, node_visit_id: `${execution}.${visit}`, invocation_id: invocation,
+    visit_attempt: 1, run_outcome, exit_code: 0,
+    outputs: { documents: [{ kind: 'kontora-page-v1', title: 'Review', path: 'page.html', sha256: 'A'.repeat(64) }] },
+    captures: [{ id: 'documents-0', output: 'documents', index: 0, path: 'page.html', sha256: 'a'.repeat(64) }],
+  });
+  t.history = [page('unused', 'old', 1, 'previous'), page('work', 'exec', 1, 'first'),
+    page('other', 'exec', 2, 'other'), page('work', 'exec', 3, 'second'),
+    { ...page('work', 'exec', 3, 'retry', 'failed'), visit_attempt: 2 }];
+  const s = Object.assign(state(t), kontoraArtifacts());
+  const [work, other, unused] = s.workflowGraph(t).nodes;
+  assert.equal(s.nodeArtifact(work).invocation, 'second');
+  assert.equal(s.nodeArtifact(work).run, 2);
+  assert.equal(s.nodeArtifact(other).invocation, 'other');
+  assert.equal(s.nodeArtifact(unused), null);
+  const rows = s.workflowRunRows(t, t.graph_execution);
+  assert.deepEqual(rows.map(row => s.workflowRunArtifact(row)?.invocation), ['first', 'other', 'second', undefined]);
+  assert.equal(s.workflowRunArtifact(s.historyArtifactRuns(t)[0]), null);
+  assert.deepEqual(s.nodeDeliverables(work), []);
+  assert.deepEqual(s.runDeliverables(rows[0]), []);
+  assert.deepEqual(s.ticketDeliverables(), []);
+  t._graphDetailPending = true;
+  assert.equal(s.nodeArtifact(work), null);
+  t._graphDetailPending = false;
+  t.history = t.history.map(row => ({ ...row }));
+  assert.equal(s.workflowRunArtifact(rows[0]), null);
+});
+
+test('artifact nodes show execution state and recipe details without replacing the work result', () => {
+  const t = graphTicket();
+  const nodes = [{ id: 'review', type: 'agent' },
+    { id: 'report', type: 'artifact', template: 'feature-review', runtime: 'react', style: 'native' },
+    { id: 'repair', type: 'agent' }];
+  const edges = ['review', 'report'].map((node, i) => ({ from: { node, port: 'complete' }, to: nodes[i + 1].id }));
+  t.graph_definition = { entry: 'review', nodes, edges };
+  t.status = 'in_progress';
+  t.started_at = new Date().toISOString();
+  t.graph_execution = { execution_id: 'exec', current_node: 'report', visit_id: 'exec.2',
+    transitions: [{ from: 'review', port: 'complete', to: 'report', revision: 1 }] };
+  t.history = [{ ...history[0], stage: 'review', run_outcome: 'complete', outcome_reason: 'Fix tests' }];
+  const s = state(t);
+  const report = s.workflowGraph(t).nodes.find(n => n.id === 'report');
+  assert.equal(report.typeLabel, 'artifact');
+  assert.equal(report.live, true);
+  assert.equal(report.detail, 'running · attempt 1');
+  assert.deepEqual(report.facts.slice(0, 3), [['template', 'feature-review'], ['style', 'native'], ['runtime', 'react']]);
+  t.graph_execution = { ...t.graph_execution, current_node: 'repair', visit_id: 'exec.3',
+    transitions: [...t.graph_execution.transitions, { from: 'report', port: 'complete', to: 'repair', revision: 2 }] };
+  t.history = [...t.history, { ...history[2], stage: 'report', run_outcome: 'complete', outcome_reason: 'Built page' }];
+  assert.equal(s.workflowGraph(t).trace.workingOn.reason, 'Fix tests');
+  edges.push({ from: { node: 'report', port: 'failed' }, to: 'repair' });
+  t.graph_execution.transitions[1].port = 'failed';
+  t.history = [t.history[0], { ...t.history[1], run_outcome: 'failed', outcome_reason: 'Missing file' }];
+  assert.equal(s.workflowGraph(t).trace.workingOn.reason, 'Fix tests');
 });
 
 test('graph topology and selected transitions never imply YAML-order progress', () => {
@@ -177,7 +237,7 @@ test('a command condition shows its command and evaluation without a live attemp
   assert.equal(choose(later).statusLabel, 'took true');
 });
 
-for (const type of ['agent', 'check', 'action']) {
+for (const type of ['agent', 'artifact', 'check', 'action']) {
   test(`a re-entered ${type} shows the current visit before it has an attempt`, () => {
     const t = graphTicket();
     t.graph_definition = { ...definition, nodes: definition.nodes.map(n => n.id === 'work' ? { ...n, type } : n) };
@@ -197,7 +257,7 @@ for (const type of ['agent', 'check', 'action']) {
   });
 }
 
-for (const type of ['agent', 'check', 'action', 'condition', 'loop', 'wait', 'end']) {
+for (const type of ['agent', 'artifact', 'check', 'action', 'condition', 'loop', 'wait', 'end']) {
   test(`a running graph adds a live attempt only for executable nodes: ${type}`, () => {
     const t = graphTicket();
     t.history = [];
@@ -205,7 +265,7 @@ for (const type of ['agent', 'check', 'action', 'condition', 'loop', 'wait', 'en
     t.graph_definition = { entry: 'work', nodes: [{ id: 'work', type, max: 2, status: 'done' }], edges: [] };
     const s = state(t);
     const [node] = s.workflowGraph(t).nodes;
-    const live = ['agent', 'check', 'action'].includes(type);
+    const live = ['agent', 'artifact', 'check', 'action'].includes(type);
     assert.deepEqual(node.visits.flatMap(v => v.attempts.map(a => a.key)), live ? ['live'] : []);
     assert.deepEqual(s.runningRun(), live ? { stage: 'work', run: 0 } : null);
     assert.notEqual(node.statusLabel, 'evaluating');

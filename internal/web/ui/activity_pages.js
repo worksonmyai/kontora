@@ -78,7 +78,11 @@ export function activityPage(root, onReveal) {
           this.spacer = 0;
           onReveal?.();
         } else if (entry.boundingClientRect.height && !el.contains(document.activeElement) && !window.getSelection()?.containsNode(el, true)) {
-          this.spacer = entry.boundingClientRect.height;
+          // A jump to the end of a list can overtake a queued offscreen entry.
+          const box = el.getBoundingClientRect();
+          const viewport = owner.root?.getBoundingClientRect();
+          if (viewport && box.bottom > viewport.top && box.top < viewport.bottom) return;
+          this.spacer = box.height;
         }
       }, { root: root || el.closest('.overflow-y-auto'), rootMargin: '1000px 0px' });
       observer.observe(el);

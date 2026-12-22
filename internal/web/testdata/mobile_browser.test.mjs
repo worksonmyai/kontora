@@ -11593,7 +11593,19 @@ for (const width of [390, 1280]) {
       for (let i = 2; i <= 6; i++) {
         await scroller.evaluate(el => { el.scrollTop = el.scrollHeight; });
         // Check the button after the last spacer has been replaced by real rows.
-        await expect(archive.getByTitle(`Archived work ${(i - 1) * 100 - 1}`, { exact: true })).toBeInViewport();
+        const tail = archive.getByTitle(`Archived work ${(i - 1) * 100 - 1}`, { exact: true });
+        try {
+          await expect(tail).toBeInViewport();
+        } catch (error) {
+          const layout = await scroller.evaluate(el => ({
+            top: el.scrollTop, height: el.clientHeight, total: el.scrollHeight,
+            chunks: [...el.querySelectorAll('.archive-chunk')].map(chunk => ({
+              y: chunk.getBoundingClientRect().top, height: chunk.offsetHeight,
+              spacer: chunk.style.height, rows: chunk.querySelectorAll('[data-archive-id]').length,
+            })),
+          }));
+          throw new Error(`Archive layout: ${JSON.stringify(layout)}`, { cause: error });
+        }
         await expect(more).toBeInViewport({ ratio: 1 });
         await expect(more).toBeEnabled();
         const point = await more.evaluate(el => {
@@ -15485,6 +15497,7 @@ describe('mobile management and Assistant real-control parity', { concurrency: 2
         ['kon-outside', 'kon-open-a', 'kon-review', 'kon-open-b', 'kon-unordered']);
       for (const id of ['kon-open-a', 'kon-open-b', 'kon-unordered', 'kon-review']) assert.equal(fixture.records.get(`primary/${id}`).parent.id, 'kon-order');
       assert.equal(fixture.records.get('primary/kon-outside').parent, undefined);
+      await page.waitForFunction(() => !Alpine.$data(document.body).epicMutationBusy('kon-order'));
       await more.press('Escape');
       await expect(more).toHaveAttribute('aria-expanded', 'false');
       await expect(moveUp).toBeHidden();

@@ -8,17 +8,19 @@ import (
 
 // Version identifies the authoring kit in workflow fingerprints. Bump when
 // changing the templates, styles or library supplied to an artifact agent.
-const Version string = "3"
+const Version string = "4"
 
 const Deck = "presentation-deck"
 
 var Templates = []string{
 	"feature-overview", "change-review", "architecture-explorer", "scenario-simulator",
-	"investigation", "plan-studio", "benchmark-report",
+	"investigation", "plan-studio", "benchmark-report", "codebase-tour",
+	"concept-explainer", "runbook", "threat-model", "release-notes",
 }
 
 var Specialized = []string{
 	"design-comparison", "api-migration", "test-explorer", "recovery-replay", "release-walkthrough",
+	"data-migration", "trace-explorer",
 }
 
 func ExampleNames() []string {
@@ -170,6 +172,71 @@ var Recipes = map[string]Recipe{
 		Narrow:   "The assumptions move below the plot. Both totals stay above it.",
 		Keyboard: "Press Enter for a preset and use the arrow keys on each slider.",
 		Selector: "#frequent", Result: "#choice", Contains: "Caching saves 12 min",
+	},
+	"codebase-tour": {
+		Style:    "pixel-lab",
+		Use:      "Follow one real input through the files that handle it. Mark the files that every input shares. Let the reader try an edit in the right place and in the wrong one.",
+		Try:      "Hit the bumper. Choose Edit score.c, then shoot the ramp.",
+		Expect:   "The bumper and the ramp share four of five files. Multiplying in score.c raises the ramp from 1,000 to 5,000 points and fails its test.",
+		Narrow:   "The table sits between the shots and the code.",
+		Keyboard: "Tab to a shot, an edit or a file and press Enter.",
+		Selector: "#hit", Result: "#outcome", Contains: "+100 from the bumper",
+	},
+	"concept-explainer": {
+		Style:    "paper-cut",
+		Use:      "Run a small real input through the mechanism. Let the reader change one part and count what moves. Compare it with the simpler rule it replaces.",
+		Try:      "Send Ben home. Choose Remainder, then return to Ring and give each chef three spots.",
+		Expect:   "Ten of 12 plates change chef with the remainder rule, six on a ring with one spot per chef and three with three spots.",
+		Narrow:   "The counter follows the result. The chefs and the comparison sit below it.",
+		Keyboard: "Press Enter on a rule, chef or plate. Space toggles the extra spots.",
+		Selector: "#leave", Result: "#moved", Contains: "6 of 12 plates",
+	},
+	"runbook": {
+		Style:    "technical-manual",
+		Use:      "Rehearse the steps for one alert. Show what each command returns, how long it takes and where the answer leads. Keep the tempting shortcut available.",
+		Try:      "Run all four steps. Select the shortcut to restart the compressor first, then run them again.",
+		Expect:   "The standby pump starts after five minutes and the ice recovers. Restarting first takes 12 minutes, and the rink closes at minute 15.",
+		Narrow:   "The steps follow the cutaway and the temperature chart.",
+		Keyboard: "Press Enter to run a step or go back. Space toggles the shortcut.",
+		Selector: "#next", Result: "#finding", Contains: "Both probes agree",
+	},
+	"threat-model": {
+		Style:    "cinema",
+		Use:      "Follow each attacker from the entry point to the asset. Let the reader add a control and see where the route stops. Show what each control leaves open.",
+		Try:      "Turn on Signed commands and select Stolen tablet. Then turn on Key expires each shift.",
+		Expect:   "Signatures stop the stranger but not the thief, whose tablet holds a key. Signatures and expiring keys together stop both.",
+		Narrow:   "The scene pans to the selected attacker. Attackers and controls stack below it.",
+		Keyboard: "Press Enter on an attacker and Space on a control.",
+		Selector: "#sign", Result: "#outcome", Contains: "Blocked at the gateway",
+	},
+	"release-notes": {
+		Style:    "native",
+		Use:      "Let the reader try each change in the product itself. Keep the previous version one click away. List what the release leaves out.",
+		Try:      "Press Play. Switch to 2.9, then return to 3.0 and raise the swing.",
+		Expect:   "In 2.9 every step sits on the grid. At 62% swing, every second step plays 30 ms late.",
+		Narrow:   "Each track wraps to two rows of eight pads. The notes stack below the instrument.",
+		Keyboard: "Press Enter to play, change version or cycle a pad. Use the arrow keys on the swing slider.",
+		Selector: "#v29", Result: "#shift", Contains: "0 ms",
+	},
+	"data-migration": {
+		Template: "scenario-simulator",
+		Style:    "field-notes",
+		Use:      "Rehearse a data move while writes continue. Let the reader insert a row during the copy, switch reads and find what was lost.",
+		Try:      "Pin a new specimen, finish the backfill and read from the new table. Undo all three, write to both tables and repeat.",
+		Expect:   "The backfill stops at ID 24, so specimen 25 disappears from the website. Writing to both tables keeps all 25.",
+		Narrow:   "The steps and the result come first. The drawers stack below them without labels.",
+		Keyboard: "Use the arrow keys on the backfill slider, Enter on the buttons and Space on the checkbox.",
+		Selector: "#pin", Result: "#finding", Contains: "Only in the old drawer",
+	},
+	"trace-explorer": {
+		Template: "benchmark-report",
+		Style:    "signal",
+		Use:      "Find the critical path in one trace. Let the reader speed up a span and see how much of the gain reaches the total.",
+		Try:      "Select fetch north, then undo it. Decode the frames in parallel and respond before the cache write.",
+		Expect:   "Doubling the speed of fetch north saves nothing. The two ordering changes cut 1,200 ms to 850 ms without making any span faster.",
+		Narrow:   "The radar sits above the trace. Span names move above their bars.",
+		Keyboard: "Press Enter on a span to speed it up. Use the arrow keys to move the cursor by 10 ms.",
+		Selector: "#fetchB", Result: "#verdict", Contains: "0 ms saved",
 	},
 	Deck: {
 		Style:    "cinema",

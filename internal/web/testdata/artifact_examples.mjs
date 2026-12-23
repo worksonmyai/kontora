@@ -173,6 +173,118 @@ const examples = {
     assert.equal(await page.isVisible('#cross'), true);
     assert.deepEqual(await cursor(), start);
   },
+  async 'codebase-tour'(page, capture) {
+    await page.press('#hit', 'Enter');
+    assert.equal(await page.textContent('#outcome'), '+100 from the bumper');
+    assert.match(await page.textContent('#route'), /rules\/bumper\.c/);
+    await page.press('#editRule', 'Enter');
+    await page.press('#hit', 'Enter');
+    assert.equal(await page.textContent('#outcome'), '+500 from the bumper');
+    assert.match(await page.textContent('#check'), /^PASS/);
+    await page.press('#editTotal', 'Space');
+    await page.press('#ramp', 'Enter');
+    assert.equal(await page.textContent('#outcome'), '+5,000 from the ramp');
+    assert.match(await page.textContent('#check'), /^FAIL test_ramp_points/);
+    assert.match(await page.textContent('#route'), /rules\/ramp\.c/);
+    await capture();
+    await page.press('#original', 'Enter');
+    assert.equal(await page.textContent('#score'), '0');
+  },
+  async 'concept-explainer'(page, capture) {
+    const moved = async count => assert.equal(await page.textContent('#moved'), `${count} of 12 plates change chef`);
+    await page.press('#leave', 'Enter');
+    await moved(6);
+    await page.press('#remainder', 'Enter');
+    assert.equal(await page.isDisabled('#spots'), true);
+    await moved(10);
+    await page.press('#ring', 'Enter');
+    await page.press('#spots', 'Space');
+    await moved(3);
+    await capture();
+    await page.locator('.plate').first().press('Enter');
+    assert.match(await page.textContent('#proof'), /^Salmon/);
+    await page.press('#leave', 'Enter');
+    assert.equal(await page.textContent('#moved'), '12 plates, 4 chefs');
+  },
+  async runbook(page, capture) {
+    for (const finding of ['Both probes agree', 'No brine is moving', 'Brine is moving again', 'Cooling since 5 min']) {
+      await page.press('#next', 'Enter');
+      assert.equal(await page.textContent('#finding'), finding);
+    }
+    await page.press('#shortcut', 'Space');
+    for (let i = 0; i < 5; i++) await page.press('#next', 'Enter');
+    assert.equal(await page.textContent('#finding'), 'Too late for this session');
+    assert.match(await page.textContent('#clock'), /Rink closed at 15 min/);
+    await capture();
+    await page.press('#probe', 'Enter');
+    await page.press('#shortcut', 'Space');
+    for (let i = 0; i < 3; i++) await page.press('#next', 'Enter');
+    assert.equal(await page.textContent('#finding'), 'False alarm');
+    await page.press('#back', 'Enter');
+    assert.equal(await page.textContent('#finding'), 'The ice is fine');
+  },
+  async 'threat-model'(page, capture) {
+    assert.match(await page.textContent('#outcome'), /lifts under/);
+    await page.press('#sign', 'Space');
+    assert.equal(await page.textContent('#outcome'), 'Blocked at the gateway');
+    await page.press('#tablet', 'Enter');
+    assert.match(await page.textContent('#outcome'), /lifts under/);
+    await page.press('#interlock', 'Space');
+    assert.equal(await page.textContent('#outcome'), 'The loaded bridge stays down');
+    assert.match(await page.textContent('#tally'), /^1 of 2/);
+    await capture();
+    await page.press('#interlock', 'Space');
+    await page.press('#expiry', 'Space');
+    assert.match(await page.textContent('#tally'), /^Both attackers stopped with two controls/);
+  },
+  async 'release-notes'(page, capture) {
+    const pad = page.getByRole('button', { name: /^Snare step 8/ });
+    const offset = () => pad.locator('i').evaluate(el => new DOMMatrix(getComputedStyle(el).transform).m41);
+    assert.equal(await page.textContent('#shift'), '+30 ms');
+    assert.equal(await pad.getAttribute('aria-label'), 'Snare step 8: half the time');
+    await page.press('#v29', 'Enter');
+    assert.equal(await page.textContent('#shift'), '0 ms');
+    assert.equal(await page.isDisabled('#swing'), true);
+    assert.equal(await pad.getAttribute('aria-label'), 'Snare step 8: on');
+    await capture();
+    await page.press('#v30', 'Enter');
+    await page.press('#swing', 'End');
+    assert.equal(await page.textContent('#shift'), '+60 ms');
+    assert.ok(await offset() > 0);
+    await pad.press('Enter');
+    assert.equal(await pad.getAttribute('aria-label'), 'Snare step 8: off');
+  },
+  async 'data-migration'(page, capture) {
+    await page.press('#pin', 'Enter');
+    assert.equal(await page.textContent('#finding'), 'Only in the old drawer');
+    await page.press('#batch', 'End');
+    await page.press('#switch', 'Enter');
+    assert.equal(await page.textContent('#finding'), 'Specimen 25 is gone');
+    assert.equal(await page.textContent('#newCount'), 'specimens_v2 24');
+    await capture();
+    await page.press('#pin', 'Enter');
+    await page.press('#dual', 'Space');
+    await page.press('#pin', 'Enter');
+    assert.equal(await page.textContent('#finding'), 'All 25 are on the website');
+    assert.equal(await page.textContent('#newCount'), 'specimens_v2 25');
+  },
+  async 'trace-explorer'(page, capture) {
+    await page.press('#fetchB', 'Enter');
+    assert.equal(await page.textContent('#verdict'), '0 ms saved');
+    await page.press('#fetchB', 'Enter');
+    await page.press('#fetchA', 'Enter');
+    assert.equal(await page.textContent('#verdict'), '170 ms saved');
+    await page.press('#reset', 'Enter');
+    await page.press('#parallel', 'Space');
+    await page.press('#early', 'Space');
+    assert.equal(await page.textContent('#total'), '850 ms');
+    assert.equal(await page.textContent('#budget'), '50 ms under budget');
+    await page.press('#cursor', 'Home');
+    assert.equal(await page.textContent('#phase'), 'Checking access');
+    await capture();
+    await page.press('#cursor', 'End');
+    assert.equal(await page.textContent('#phase'), 'Tile delivered');
+  },
   async 'presentation-deck'(page, capture) {
     const original = await page.getAttribute('#picture', 'href');
     await page.press('#notes', 'Enter');
@@ -217,7 +329,7 @@ export function registerArtifactExamples(test, browser) {
         }));
         assert.equal(styles.length, 12);
         const templates = await page.locator('#template option').evaluateAll(nodes => nodes.map(n => n.value));
-        assert.deepEqual(templates, ['feature-overview', 'change-review', 'architecture-explorer', 'scenario-simulator', 'investigation', 'plan-studio', 'benchmark-report']);
+        assert.deepEqual(templates, ['feature-overview', 'change-review', 'architecture-explorer', 'scenario-simulator', 'investigation', 'plan-studio', 'benchmark-report', 'codebase-tour', 'concept-explainer', 'runbook', 'threat-model', 'release-notes']);
         assert.deepEqual(recipes.map(r => r.Name).sort(), Object.keys(examples).sort());
         for (const [i, recipe] of recipes.entries()) {
           const { Name, Style, Selector, Result, Contains, Template } = recipe;

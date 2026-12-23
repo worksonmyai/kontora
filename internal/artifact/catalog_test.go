@@ -12,7 +12,7 @@ func TestCatalogRelease(t *testing.T) {
 	if Version == "" {
 		t.Fatal("workflow fingerprints require a catalog version")
 	}
-	want := []string{"feature-overview", "change-review", "architecture-explorer", "scenario-simulator", "investigation", "plan-studio", "benchmark-report"}
+	want := []string{"feature-overview", "change-review", "architecture-explorer", "scenario-simulator", "investigation", "plan-studio", "benchmark-report", "codebase-tour", "concept-explainer", "runbook", "threat-model", "release-notes"}
 	if !slices.Equal(Templates, want) {
 		t.Fatalf("primary templates: %v", Templates)
 	}

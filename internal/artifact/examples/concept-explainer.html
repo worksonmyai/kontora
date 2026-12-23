@@ -1,0 +1,357 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Consistent hashing at a sushi counter</title>
+<style>
+:root { color-scheme:light dark }
+* { box-sizing:border-box; min-width:0 }
+body {
+  --page:var(--paper,light-dark(#fff0dc,#251a38));
+  --sheet:var(--panel,light-dark(#fffbf6,#35254a));
+  --text:var(--ink,light-dark(#372048,#fff2dc));
+  --sub:var(--muted,light-dark(#6d5268,#d6bdd0));
+  --choice:var(--accent,light-dark(#803284,#ffc074));
+  --edge:var(--rule,light-dark(#dbbdd0,#5f4667));
+  --code:var(--mono,ui-monospace,monospace);
+  background:var(--page); color:var(--text); margin:0;
+  font:1rem/1.5 system-ui,sans-serif; font-variant-numeric:tabular-nums; overflow-wrap:anywhere;
+}
+p, h1, h2, ul { margin:0 }
+button {
+  background:var(--sheet); color:inherit; border:1px solid var(--edge); border-radius:.4rem;
+  font:600 .92rem/1.3 var(--control,system-ui,sans-serif); min-height:2.75rem; padding:.5rem .9rem; cursor:pointer;
+}
+button:focus-visible, input:focus-visible { outline:3px solid var(--choice); outline-offset:3px }
+main { max-width:80rem; margin:auto; padding:1.25rem clamp(1rem,3vw,2.5rem) 2.5rem; display:grid; grid-template-columns:minmax(0,1.35fr) minmax(0,1fr); gap:0 clamp(1.5rem,3.5vw,3.25rem); align-items:center }
+.counter svg { display:block; width:100%; height:auto; max-height:calc(100vh - 2.5rem) }
+.counter svg :is(path,rect) { shape-rendering:geometricPrecision }
+.mast { display:flex; justify-content:space-between; gap:1rem; align-items:start }
+.mast h1 { margin:0; font:600 clamp(1.8rem,3.4vw,2.75rem)/1.03 var(--display,system-ui,sans-serif); letter-spacing:-.05em; text-shadow:none; text-transform:none }
+.mast p { color:var(--sub); font-size:.94rem; margin-top:.4rem }
+#theme { background:none; border-color:transparent; box-shadow:none; font-size:.86rem; padding-inline:.4rem; flex:none }
+.rule { display:flex; flex-wrap:wrap; align-items:center; gap:.7rem 1.25rem; margin-top:1.2rem }
+.modes { display:flex }
+.modes button { border-radius:0; box-shadow:none; margin-left:-1px }
+.modes button[aria-pressed=true] { background:var(--text); color:var(--page); border-color:var(--text) }
+.check { display:flex; align-items:center; gap:.55rem; min-height:2.75rem; cursor:pointer; font-weight:550; font-size:.95rem }
+.check input { width:1.15rem; height:1.15rem; accent-color:var(--choice); margin:0 }
+.check:has(:disabled) { opacity:.5; cursor:default }
+.result { margin-top:1rem; min-height:5.3rem }
+#moved { font:600 clamp(1.45rem,2.6vw,1.95rem)/1.1 var(--display,system-ui,sans-serif); letter-spacing:-.04em; color:var(--choice) }
+#why { margin-top:.35rem; max-width:50ch }
+.chefs { list-style:none; padding:0; margin-top:.75rem; border-top:1px solid var(--edge) }
+.chefs li { display:grid; grid-template-columns:3.4rem 1fr auto; align-items:center; gap:.75rem; border-bottom:1px solid var(--edge); padding:.35rem 0 }
+.chefs b { font-weight:600 }
+.load { display:flex; flex-wrap:wrap; gap:.25rem }
+.load i { width:.95rem; height:.95rem; border-radius:50%; background:var(--own); border:2px solid var(--text) }
+.load i.new { box-shadow:0 0 0 2px var(--page),0 0 0 4px var(--text); margin-inline:.15rem }
+.load span { font-size:.92rem; color:var(--sub) }
+.chefs button { font-size:.86rem; min-width:7.2rem }
+.compare { margin-top:1rem; display:grid; gap:.3rem }
+.compare h2 { font:600 1.02rem/1.3 var(--display,system-ui,sans-serif); letter-spacing:-.015em }
+.compare div { display:grid; grid-template-columns:9.6rem 1fr 1.6rem; gap:.6rem; align-items:center; font-size:.92rem; color:var(--sub) }
+.compare .now { color:var(--text); font-weight:600 }
+.compare output { text-align:right; font:600 .95rem/1 var(--code) }
+.dots { display:grid; grid-template-columns:repeat(12,1fr); gap:2px }
+.dots i { height:.72rem; background:var(--edge) }
+.dots i.moved { background:var(--text) }
+.now .dots i.moved { background:var(--choice) }
+.proof { grid-column:1/-1; border-top:1px solid var(--edge); margin-top:1.25rem; padding-top:.9rem; display:flex; flex-wrap:wrap; gap:.3rem 1.5rem; align-items:baseline }
+.proof b { font-size:1.1rem }
+.proof code { font:600 .92rem/1.6 var(--code) }
+.proof span { color:var(--sub); font-size:.94rem }
+
+/* The counter keeps its own colors in both themes. */
+.plate { cursor:pointer }
+.plate .rim { stroke:var(--own); stroke-width:6; fill:#fffaf0 }
+.plate .ring { fill:none; stroke:#fffaf0; stroke-width:4; opacity:0 }
+.plate.picked .ring { opacity:1 }
+.plate:focus-visible { outline:none }
+.plate:focus-visible .ring { opacity:1; stroke:#ffd84d }
+.plate .flag { opacity:0 }
+.plate.moved .flag { opacity:1 }
+.chef text, .board text { font:700 15px var(--control,system-ui,sans-serif); text-anchor:middle }
+.away .person { display:none }
+.away .gone { display:inline }
+.gone { display:none }
+#walk { fill:none; stroke:#fffaf0; stroke-width:6; stroke-dasharray:1 11; stroke-linecap:round }
+@media (prefers-reduced-motion:no-preference) {
+  .rim { transition:stroke .35s ease-out }
+  #tread { animation:belt 5s linear infinite }
+}
+@keyframes belt { to { transform:rotate(10deg) } }
+@media (max-width:56rem) {
+  main { grid-template-columns:1fr; padding-top:1rem }
+  .panel { display:contents }
+  .counter { order:3; margin:1rem 0 0 }
+  .counter svg { max-width:34rem; margin:auto; max-height:none }
+  .mast, .rule, .result { order:1 } .chefs, .compare { order:4 } .proof { order:3; margin-top:.75rem }
+  .result { min-height:0 }
+}
+@media (max-width:30rem) {
+  .compare div { grid-template-columns:7.4rem 1fr 1.5rem }
+  .chefs li { grid-template-columns:2.8rem 1fr auto; gap:.5rem }
+  .chefs button { min-width:0; padding-inline:.65rem }
+}
+</style>
+</head>
+<body>
+<main>
+  <div class="counter">
+    <svg viewBox="-372 -372 744 744" role="group" aria-label="A round sushi belt seen from above. Plates ride clockwise to the next chef.">
+      <defs>
+        <radialGradient id="wood"><stop offset=".6" stop-color="#e9ae6b"/><stop offset="1" stop-color="#d28d4c"/></radialGradient>
+        <radialGradient id="floor"><stop stop-color="#3f8a87"/><stop offset="1" stop-color="#235a63"/></radialGradient>
+        <pattern id="tile" width="26" height="26" patternUnits="userSpaceOnUse" patternTransform="rotate(18)"><path d="M0 0H26V26" fill="none" stroke="#9fd6cb" stroke-width="1.2" opacity=".35"/></pattern>
+        <clipPath id="maki"><circle r="11"/></clipPath>
+      </defs>
+      <g id="stools"></g>
+      <circle r="333" cx="9" cy="12" fill="#372048" opacity=".22"/>
+      <circle r="333" fill="#8f5130"/><circle r="329" fill="url(#wood)"/>
+      <g fill="none" stroke="#b36c38" opacity=".45"><circle r="325"/><circle r="306"/></g>
+      <circle r="299" fill="#23183a"/><circle r="295" fill="#41345f"/>
+      <g id="tread" stroke="#5f5085" stroke-width="2.5"></g>
+      <circle r="215" fill="#23183a"/><circle r="211" fill="#e0a05e"/>
+      <circle r="177" fill="#8f5130"/><circle r="173" fill="url(#floor)"/><circle r="173" fill="url(#tile)"/>
+      <g id="band" fill="none" stroke-width="13"></g>
+      <path id="walk"/>
+      <!-- chopping block -->
+      <g transform="rotate(-14)">
+        <rect x="-49" y="-35" width="104" height="80" rx="13" fill="#153a42" opacity=".45"/><rect x="-54" y="-42" width="106" height="80" rx="13" fill="#8f5130"/><rect x="-51" y="-39" width="100" height="74" rx="11" fill="#f6d6a4"/>
+        <path d="M-40 -22H34M-44 4H42M-36 25H30" stroke="#dcae74" stroke-width="2.5" stroke-linecap="round"/>
+        <path d="M-39 -2Q-14 -24 17 -7L36 -19 32 -1 39 15 17 5Q-13 19 -39 -2Z" fill="#ff8366" stroke="#7b2f48" stroke-width="2.5" stroke-linejoin="round"/><path d="M-25 -10Q-19 -1 -25 7M-9 -11V8M1 -10V9M11 -7V5" stroke="#ffd9c4" stroke-width="3" fill="none"/><circle cx="-31" cy="-4" r="2.4" fill="#372048"/>
+        <path d="M-32 21H12L20 27 12 31H-32Z" fill="#eaf0f6" stroke="#54607c" stroke-width="2"/><path d="M-46 21H-31V31H-46Z" fill="#372048"/>
+      </g>
+      <g id="boards"></g><g id="chefs"></g><g id="plates"></g>
+    </svg>
+  </div>
+  <div class="panel">
+    <header class="mast"><div><h1>Who makes each plate?</h1><p>Consistent hashing · sushi counter fixture</p></div><button id="theme">Dark theme</button></header>
+    <div class="rule">
+      <div class="modes" role="group" aria-label="Assignment rule"><button id="ring" aria-pressed="true">Ring</button><button id="remainder" aria-pressed="false">Remainder</button></div>
+      <label class="check"><input type="checkbox" id="spots">Three spots per chef</label>
+    </div>
+    <div class="result" aria-live="polite"><p id="moved"></p><p id="why"></p></div>
+    <ul class="chefs">
+      <li><b>Aki</b><span class="load"></span><button id="leaveAki">Send home</button></li>
+      <li><b>Ben</b><span class="load"></span><button id="leave">Send home</button></li>
+      <li><b>Mika</b><span class="load"></span><button id="leaveMika">Send home</button></li>
+      <li><b>Noor</b><span class="load"></span><button id="leaveNoor">Send home</button></li>
+    </ul>
+    <div class="compare" id="compare"><h2>Plates that change chef</h2></div>
+  </div>
+  <p class="proof" id="proof"></p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+function theme(dark) {
+  document.documentElement.style.colorScheme = document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  $('theme').textContent = dark ? 'Light theme' : 'Dark theme';
+}
+theme(matchMedia('(prefers-color-scheme: dark)').matches);
+$('theme').onclick = () => theme(document.documentElement.dataset.theme !== 'dark');
+
+// Every position and count below comes from this hash. The salt was picked so
+// that twelve plates fit on the belt without touching.
+const salt = '6592315:';
+function hash(text) {
+  let x = 2166136261;
+  for (const letter of salt + text) x = Math.imul(x ^ letter.charCodeAt(0), 16777619) >>> 0;
+  x ^= x >>> 16; x = Math.imul(x, 2246822507) >>> 0; x ^= x >>> 13;
+  return x >>> 0;
+}
+const angle = text => hash(text) / 2 ** 32 * 360;
+const chefs = [
+  { name:'Aki', color:'#3f55c5', skin:'#f3c39c' }, { name:'Ben', color:'#e2503c', skin:'#8d5a3c' },
+  { name:'Mika', color:'#f0a818', skin:'#f7d2b0' }, { name:'Noor', color:'#1c9a78', skin:'#c98d62' }
+];
+const plates = ['Salmon','Tuna','Eel','Shrimp','Egg','Scallop','Octopus','Cucumber','Mackerel','Avocado','Squid','Roe']
+  .map(name => ({ name, hash:hash(name), at:angle(name) }));
+const away = new Set();
+let mode = 'ring', spots = 1, picked = plates[0];
+
+const present = () => chefs.filter(chef => !away.has(chef));
+const stations = (team, count) => team.flatMap(chef => Array.from({ length:count }, (_, i) => ({ chef, at:angle(`${chef.name}#${i + 1}`) })));
+// The ring rule: ride clockwise and stop at the first station.
+function nextStation(at, team, count) {
+  return stations(team, count).map(s => ({ ...s, ride:(s.at - at + 360) % 360 })).sort((a, b) => a.ride - b.ride)[0];
+}
+function owner(plate, team, rule = mode, count = spots) {
+  return rule === 'ring' ? nextStation(plate.at, team, count).chef : team[plate.hash % team.length];
+}
+const changed = (rule, count) => plates.filter(plate => owner(plate, chefs, rule, count) !== owner(plate, present(), rule, count));
+
+const NS = 'http://www.w3.org/2000/svg';
+function svg(tag, attributes, parent, text) {
+  const node = document.createElementNS(NS, tag);
+  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+  if (text !== undefined) node.textContent = text;
+  parent?.append(node);
+  return node;
+}
+function html(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+const point = (at, r) => [Math.sin(at * Math.PI / 180) * r, -Math.cos(at * Math.PI / 180) * r];
+const arc = (from, to, r) => {
+  const sweep = (to - from + 360) % 360 || 359.9;
+  return `M${point(from, r)}A${r} ${r} 0 ${sweep > 180 ? 1 : 0} 1 ${point(from + sweep, r)}`;
+};
+
+for (let i = 0; i < 14; i++) {
+  const [x, y] = point(i * 360 / 14 + 8, 351);
+  svg('circle', { cx:x, cy:y, r:19, fill:'#372048' }, $('stools'));
+  svg('circle', { cx:x - 1.5, cy:y - 2, r:16, fill:i % 2 ? '#c9402f' : '#f4b93f' }, $('stools'));
+}
+for (let i = 0; i < 36; i++) svg('path', { d:`M${point(i * 10, 217)}L${point(i * 10 + 3, 256)}L${point(i * 10, 293)}`, fill:'none' }, $('tread'));
+
+// Nigiri share a rice bed. Rolls show their cut face.
+const topping = {
+  Salmon:['#ff8a5c','#ffc9a8'], Tuna:['#d63a48','#f27a7a'], Eel:['#8a4a24','#c98242'], Shrimp:['#ff9d6e','#fff1e2'], Egg:['#ffd04a','#ffe79c'],
+  Scallop:['#fff0d2','#f1d3a4'], Octopus:['#b45a86','#ffe4ec'], Mackerel:['#7fa3bd','#dcebf3'], Avocado:['#8cbf4d','#e4f0a5'], Squid:['#f7f2f4','#d9c8d6']
+};
+function sushi(name, group) {
+  if (name === 'Cucumber' || name === 'Roe') {
+    for (const [x, y] of [[-10, 3], [10, -4]]) {
+      const roll = svg('g', { transform:`translate(${x} ${y})` }, group);
+      svg('circle', { r:12, fill:'#1f2f2c' }, roll); svg('circle', { r:9.3, fill:name === 'Roe' ? '#ff6a2b' : '#fffdf4' }, roll);
+      if (name === 'Cucumber') { svg('rect', { x:-4, y:-4, width:8, height:8, rx:2, fill:'#7cc04b', transform:'rotate(20)' }, roll); svg('circle', { r:1.8, fill:'#e3f3b8' }, roll) }
+      else for (const [a, b] of [[-4, -4], [2, -5], [5, 0], [-6, 1], [0, 0], [-2, 5], [4, 5]]) svg('circle', { cx:a, cy:b, r:2.5, fill:'#ffa34d', stroke:'#d8450f', 'stroke-width':.6 }, roll);
+    }
+    return;
+  }
+  const [base, light] = topping[name];
+  svg('rect', { x:-20, y:-9, width:40, height:20, rx:9, fill:'#fffdf4', stroke:'#d9cdb6', 'stroke-width':1.2 }, group);
+  svg('path', { d:name === 'Shrimp' ? 'M-21 -7Q0 -16 18 -7L28 -13 25 -1 28 9 17 5Q0 11 -21 5Z' : 'M-22 -7Q0 -16 22 -7Q25 0 20 6Q0 11 -20 6Q-25 0 -22 -7Z', fill:base }, group);
+  const lines = name === 'Octopus' || name === 'Scallop' ? '' : name === 'Squid' ? 'M-14 -9 -4 6M-4 -11 6 7M6 -10 15 5M-16 3 -4 -11M-6 7 6 -11M6 7 16 -7' : 'M-13 -10Q-9 -2 -13 6M-3 -12Q1 -2 -3 8M8 -11Q12 -2 8 7';
+  if (lines) svg('path', { d:lines, fill:'none', stroke:light, 'stroke-width':name === 'Squid' ? 1.4 : 3.2 }, group);
+  else for (const x of [-13, -4, 5, 14]) svg('circle', { cx:x, cy:x % 2 ? -5 : 3, r:3, fill:light }, group);
+  if (name === 'Eel' || name === 'Egg') svg('path', { d:'M-4 -12H5V9H-4Z', fill:'#1f2f2c' }, group);
+}
+for (const plate of plates) {
+  const [x, y] = point(plate.at, 255);
+  const group = plate.node = svg('g', { class:'plate', transform:`translate(${x} ${y})`, tabindex:0, role:'button' }, $('plates'));
+  svg('circle', { cx:4, cy:6, r:31, fill:'#160e28', opacity:.5 }, group);
+  svg('circle', { class:'rim', r:29 }, group);
+  svg('circle', { r:22, fill:'none', stroke:'#eadfc9', 'stroke-width':1.5 }, group);
+  sushi(plate.name, svg('g', { transform:`rotate(${plate.at})` }, group));
+  svg('circle', { class:'ring', r:36 }, group);
+  const flag = svg('g', { class:'flag', transform:'translate(21 -21)' }, group);
+  svg('circle', { r:10.5, fill:'#372048', stroke:'#fffaf0', 'stroke-width':2 }, flag);
+  svg('path', { d:'M-4.5 0H4M0.5 -4 4.5 0 0.5 4', fill:'none', stroke:'#fffaf0', 'stroke-width':2.4, 'stroke-linecap':'round', 'stroke-linejoin':'round' }, flag);
+  group.onclick = () => { picked = plate; render() };
+  group.onkeydown = event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); group.onclick() } };
+}
+for (const chef of chefs) {
+  const at = angle(chef.name + '#1'), group = chef.node = svg('g', { class:'chef' }, $('chefs'));
+  const person = svg('g', { class:'person', transform:`rotate(${at}) translate(0 -132)` }, group);
+  svg('ellipse', { cx:4, cy:7, rx:39, ry:23, fill:'#10333b', opacity:.45 }, person);
+  svg('path', { d:'M-31 -2Q-34 -26 -15 -37M31 -2Q34 -26 13 -37', fill:'none', stroke:chef.color, 'stroke-width':14, 'stroke-linecap':'round' }, person);
+  svg('circle', { cx:-13, cy:-38, r:6.5, fill:chef.skin }, person); svg('circle', { cx:12, cy:-38, r:6.5, fill:chef.skin }, person);
+  svg('path', { d:'M12 -39 19 -65Q24 -58 21 -39Z', fill:'#eaf0f6', stroke:'#54607c', 'stroke-width':1.3 }, person);
+  svg('ellipse', { rx:38, ry:21, fill:chef.color }, person);
+  svg('path', { d:'M-15 -20Q0 -11 15 -20L18 2H-18Z', fill:'#fffaf0' }, person);
+  svg('circle', { cy:1, r:19, fill:chef.skin }, person);
+  svg('path', { d:'M0 -17Q9 -23 14 -13 24 -10 20 1 25 11 14 15 9 25 0 19 -9 25 -14 15 -25 11 -20 1 -24 -10 -14 -13 -9 -23 0 -17Z', fill:'#fffdf7', stroke:'#d7c8c0', 'stroke-width':1.5, transform:'translate(0 3) scale(.94)' }, person);
+  svg('path', { d:'M0 -10V-3M9 -4 4 1M8 9 3 5M-8 9 -3 5M-9 -4 -4 1', stroke:'#d7c8c0', 'stroke-width':1.7, 'stroke-linecap':'round' }, person);
+  const gone = svg('g', { class:'gone', transform:`rotate(${at}) translate(0 -132)` }, group);
+  svg('ellipse', { rx:37, ry:22, fill:'none', stroke:'#cdeee6', 'stroke-width':2.5, 'stroke-dasharray':'6 6' }, gone);
+  const [x, y] = point(at, 90);
+  svg('text', { x, y:y + 5, fill:'#fffaf0', stroke:'#1d4c55', 'stroke-width':5, 'paint-order':'stroke' }, group, chef.name);
+
+  chef.button = $(chef.name === 'Ben' ? 'leave' : 'leave' + chef.name);
+  const row = chef.button.closest('li');
+  row.style.setProperty('--own', chef.color);
+  chef.load = row.querySelector('.load');
+  chef.button.onclick = () => {
+    if (away.has(chef)) away.delete(chef); else away.add(chef);
+    render();
+  };
+}
+const comparisons = [['Remainder', 'remainder', 1], ['Ring, one spot', 'ring', 1], ['Ring, three spots', 'ring', 3]].map(([title, rule, count]) => {
+  const row = html('div'), dots = html('span', 'dots'), total = html('output');
+  for (const _ of plates) dots.append(html('i'));
+  row.append(html('span', '', title), dots, total);
+  $('compare').append(row);
+  return { row, dots, total, rule, count };
+});
+
+function explain(moved, team) {
+  if (!away.size) {
+    if (mode === 'remainder') return 'Divide each hash by the number of chefs. The remainder picks the chef.';
+    return spots === 1 ? 'Each plate rides clockwise to the next chef. Ben waits after the longest stretch, so he gets half.'
+      : 'Two more spots per chef break up the long stretches. Everyone gets three plates.';
+  }
+  if (mode === 'remainder') return `The divisor went from 4 to ${team.length}, so plates move even between chefs who stayed.`;
+  const heirs = new Set(moved.map(plate => owner(plate, team).name));
+  const names = [...away].map(chef => chef.name).join(' and ');
+  if (heirs.size === 1) return `Only ${names}’s plates move, and all of them land on ${[...heirs][0]}. The rest stay put.`;
+  return `Only ${names}’s plates move. ${[...heirs].join(', ').replace(/, ([^,]*)$/, ' and $1')} share them.`;
+}
+function render() {
+  const team = present(), moved = changed(mode, spots);
+  $('ring').setAttribute('aria-pressed', mode === 'ring');
+  $('remainder').setAttribute('aria-pressed', mode === 'remainder');
+  $('spots').disabled = mode === 'remainder';
+  $('spots').checked = spots === 3;
+  $('moved').textContent = away.size ? `${moved.length} of 12 plates change chef` : `12 plates, ${chefs.length} chefs`;
+  $('why').textContent = explain(moved, team);
+  for (const plate of plates) {
+    const chef = owner(plate, team), shifted = moved.includes(plate);
+    plate.node.style.setProperty('--own', chef.color);
+    plate.node.classList.toggle('moved', shifted);
+    plate.node.classList.toggle('picked', plate === picked);
+    plate.node.setAttribute('aria-pressed', plate === picked);
+    plate.node.setAttribute('aria-label', `${plate.name}, made by ${chef.name}${shifted ? ', moved' : ''}`);
+  }
+  for (const chef of chefs) {
+    const own = plates.filter(plate => !away.has(chef) && owner(plate, team) === chef);
+    chef.node.classList.toggle('away', away.has(chef));
+    chef.button.textContent = away.has(chef) ? 'Call back' : 'Send home';
+    chef.button.setAttribute('aria-label', `${chef.button.textContent}: ${chef.name}`);
+    chef.button.disabled = team.length === 1 && !away.has(chef);
+    chef.load.replaceChildren(...own.map(plate => html('i', moved.includes(plate) ? 'new' : '')), ...(own.length ? [] : [html('span', '', away.has(chef) ? 'At home' : 'No plates')]));
+    chef.load.setAttribute('aria-label', `${own.length} plates`);
+    chef.load.setAttribute('role', 'img');
+  }
+  const ring = mode === 'ring' ? stations(team, spots).sort((a, b) => a.at - b.at) : [];
+  $('band').replaceChildren(...ring.map((station, i) => svg('path', { d:arc(ring.at(i - 1).at + .6, station.at - .6, 314), stroke:station.chef.color })));
+  $('boards').replaceChildren(...ring.map(({ chef, at }) => {
+    const group = svg('g', { class:'board', transform:`rotate(${at})` });
+    svg('path', { d:'M0 -320V-197', stroke:'#fffaf0', 'stroke-width':5 }, group);
+    svg('path', { d:'M0 -320V-197', stroke:chef.color, 'stroke-width':2.5 }, group);
+    svg('rect', { x:-16, y:-206, width:32, height:23, rx:5, fill:chef.color, stroke:'#fffaf0', 'stroke-width':2.5 }, group);
+    svg('text', { x:0, y:-189, fill:'#fff' }, group, chef.name[0]);
+    return group;
+  }));
+  for (const { row, dots, total, rule, count } of comparisons) {
+    const list = away.size ? changed(rule, count) : [];
+    row.className = rule === mode && (rule === 'remainder' || count === spots) ? 'now' : '';
+    [...dots.children].forEach((dot, i) => { dot.className = i < list.length ? 'moved' : '' });
+    total.textContent = list.length;
+  }
+  const name = html('b', '', picked.name), step = html('code'), note = html('span');
+  if (mode === 'ring') {
+    const goal = nextStation(picked.at, team, spots);
+    $('walk').setAttribute('d', arc(picked.at, goal.at, 314));
+    step.textContent = `hash = ${Math.round(picked.at)}° → ${goal.chef.name} at ${Math.round(goal.at)}°`;
+    note.textContent = `Rides ${Math.round(goal.ride)}° clockwise to the first chef it meets. Select any plate to trace it.`;
+  } else {
+    $('walk').setAttribute('d', '');
+    step.textContent = `${picked.hash} % ${team.length} = ${picked.hash % team.length} → ${owner(picked, team).name}`;
+    note.textContent = 'Its place on the belt doesn’t matter. Select any plate to see its remainder.';
+  }
+  $('proof').replaceChildren(name, step, note);
+}
+$('ring').onclick = () => { mode = 'ring'; render() };
+$('remainder').onclick = () => { mode = 'remainder'; render() };
+$('spots').onchange = () => { spots = $('spots').checked ? 3 : 1; render() };
+render();
+</script>
+</body>
+</html>

@@ -119,7 +119,7 @@ Choose the format separately. **Slide deck** requests slides with keyboard navig
   prompt: Let me try a remote run and see who owns the ticket after a disconnect.
 ```
 
-Catalog version 3 still accepts `feature-review` for `change-review`, `decision-simulator` for `scenario-simulator`, and all previous example names. `template: presentation-deck` still requests slides. Check [active workflows before upgrading](configuration.md#artifact-nodes).
+Catalog version 4 still accepts `feature-review` for `change-review`, `decision-simulator` for `scenario-simulator`, and all previous example names. `template: presentation-deck` still requests slides. Check [active workflows before upgrading](configuration.md#artifact-nodes).
 
 Give the agent the question, evidence and anything that should stay fixed. To review a cache change, ask for a plot of both strategies against hit rate. Let the reader change the cost of a miss and see where the lines cross. Keep the axes fixed. Label estimates separately from measurements.
 
@@ -153,7 +153,7 @@ For a successful version 2 [result](cli.md#supervised-results), copy the final b
 
 <!-- BEGIN generated artifact catalog -->
 
-Version `3`. Choose a template for the task and a style for its appearance.
+Version `4`. Choose a template for the task and a style for its appearance.
 
 | Template | Suggested style | Use it to | Try this | Expected result |
 |---|---|---|---|---|
@@ -164,6 +164,11 @@ Version `3`. Choose a template for the task and a style for its appearance.
 | `investigation` | `field-notes` | Reconstruct an incident from independent sources and rewind to check what was known. | Include the roof camera. Rewind to 12:10, then advance five minutes. | The alarm sounded at 12:10. The first photo showing the east vent shut arrives at 12:15. |
 | `plan-studio` | `native` | Explore a working design alongside the implementation steps it changes. | Choose Together, Phone and Simulate sale. Move both riders. | Three plan steps change. When 6A sells, the two riders can stay together in 7D and 7C. |
 | `benchmark-report` | `signal` | Compare measurements under matched conditions. Inspect individual cases and flag missing or incomparable trials before drawing conclusions. | Choose 16 tracks, then change the percentile from p95 to p50. | At p95, serial mixing takes exactly 4 ms. The pool exceeds the budget by 0.6 ms. At p50, the pool is 1 ms faster. |
+| `codebase-tour` | `pixel-lab` | Follow one real input through the files that handle it. Mark the files that every input shares. Let the reader try an edit in the right place and in the wrong one. | Hit the bumper. Choose Edit score.c, then shoot the ramp. | The bumper and the ramp share four of five files. Multiplying in score.c raises the ramp from 1,000 to 5,000 points and fails its test. |
+| `concept-explainer` | `paper-cut` | Run a small real input through the mechanism. Let the reader change one part and count what moves. Compare it with the simpler rule it replaces. | Send Ben home. Choose Remainder, then return to Ring and give each chef three spots. | Ten of 12 plates change chef with the remainder rule, six on a ring with one spot per chef and three with three spots. |
+| `runbook` | `technical-manual` | Rehearse the steps for one alert. Show what each command returns, how long it takes and where the answer leads. Keep the tempting shortcut available. | Run all four steps. Select the shortcut to restart the compressor first, then run them again. | The standby pump starts after five minutes and the ice recovers. Restarting first takes 12 minutes, and the rink closes at minute 15. |
+| `threat-model` | `cinema` | Follow each attacker from the entry point to the asset. Let the reader add a control and see where the route stops. Show what each control leaves open. | Turn on Signed commands and select Stolen tablet. Then turn on Key expires each shift. | Signatures stop the stranger but not the thief, whose tablet holds a key. Signatures and expiring keys together stop both. |
+| `release-notes` | `native` | Let the reader try each change in the product itself. Keep the previous version one click away. List what the release leaves out. | Press Play. Switch to 2.9, then return to 3.0 and raise the swing. | In 2.9 every step sits on the grid. At 62% swing, every second step plays 30 ms late. |
 
 | Specialized example | Template | Use it to | Try this | Expected result |
 |---|---|---|---|---|
@@ -172,6 +177,8 @@ Version `3`. Choose a template for the task and a style for its appearance.
 | `test-explorer` | `change-review` | Filter a regression suite and inspect the failing assertion and its boundary inputs. | Show Failures. Increase the top padding twice, then reset and compare with Patched. | At 3 px, two accents lose pixels. Both fit with 5 px. The patch reserves enough space at 3 px too. |
 | `recovery-replay` | `scenario-simulator` | Move a failure across a boundary and compare recovery on a shared timeline. | Select 100 · Saved, then drag the restart back across 80 and 40 ms. | Both runs skip retry at 100 ms. Only Before duplicates J-417 from 40 through 79 ms. |
 | `release-walkthrough` | `scenario-simulator` | Rehearse a staged deployment and decide when to roll back. | Select Expand, fill the buffer, then roll back. | Frame loss reaches 8.6%, above the 1% limit. The rollout stops. Rolling back returns all 24 cameras to version 4.1. |
+| `data-migration` | `scenario-simulator` | Rehearse a data move while writes continue. Let the reader insert a row during the copy, switch reads and find what was lost. | Pin a new specimen, finish the backfill and read from the new table. Undo all three, write to both tables and repeat. | The backfill stops at ID 24, so specimen 25 disappears from the website. Writing to both tables keeps all 25. |
+| `trace-explorer` | `benchmark-report` | Find the critical path in one trace. Let the reader speed up a span and see how much of the gain reaches the total. | Select fetch north, then undo it. Decode the frames in parallel and respond before the cache write. | Doubling the speed of fetch north saves nothing. The two ordering changes cut 1,200 ms to 850 ms without making any span faster. |
 
 Slide example (`presentation-deck`): Advance to Photos, mark lost detail, then jump to Result. Show the first blend. The exposures preserve different details. The first blend shows the same gull twice. The final blend keeps one gull and the steps.
 

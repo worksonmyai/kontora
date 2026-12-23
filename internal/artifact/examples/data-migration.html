@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Moving 24 butterflies to a new table</title>
+<style>
+:root { color-scheme:light dark }
+* { box-sizing:border-box; min-width:0 }
+body {
+  --page:var(--paper,light-dark(#f4f3df,#16241e));
+  --sheet:var(--panel,light-dark(#fffef2,#213129));
+  --text:var(--ink,light-dark(#293629,#f1f0cc));
+  --sub:var(--muted,light-dark(#536149,#afc4a4));
+  --choice:var(--accent,light-dark(#336338,#b3dd89));
+  --edge:var(--rule,light-dark(#c3caad,#455b45));
+  --bad:light-dark(#a3341f,#ffa389);
+  --code:var(--mono,ui-monospace,monospace);
+  background:var(--page); color:var(--text); margin:0;
+  font:1rem/1.5 var(--body,system-ui,sans-serif); font-variant-numeric:tabular-nums; overflow-wrap:anywhere;
+}
+p, h1, h2, dl, dd { margin:0 }
+button {
+  background:var(--sheet); color:inherit; border:1px solid var(--edge); border-radius:.4rem;
+  font:600 .95rem/1.3 var(--control,system-ui,sans-serif); min-height:2.75rem; padding:.5rem 1rem; cursor:pointer;
+}
+button:disabled { opacity:.5; cursor:default }
+button:focus-visible, input:focus-visible { outline:3px solid var(--choice); outline-offset:3px }
+main { max-width:80rem; margin:auto; padding:1rem clamp(1rem,2.6vw,2.25rem) 2.5rem; display:flex; flex-direction:column }
+.mast { display:flex; gap:1rem; align-items:center; margin-bottom:.8rem }
+.mast div { margin-right:auto }
+.mast h1 { margin:0; font:italic 600 clamp(1.7rem,3.3vw,2.6rem)/1.05 var(--display,Georgia,serif); letter-spacing:-.03em; text-shadow:none; text-transform:none }
+.mast p { color:var(--sub); font-size:.95rem; margin-top:.2rem; text-transform:none; letter-spacing:0 }
+#theme { background:none; border-color:transparent; box-shadow:none; font-size:.88rem; padding-inline:.4rem; flex:none }
+.drawers { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.17fr); gap:clamp(1rem,2vw,1.75rem) }
+.drawer h2 { display:flex; flex-wrap:wrap; gap:.2rem .8rem; align-items:baseline; margin-bottom:.45rem; font:600 1.05rem/1.3 var(--display,Georgia,serif) }
+.drawer h2 code { font:600 .92rem/1.3 var(--code) }
+.drawer h2 span { font-weight:400; font-size:.95rem; color:var(--sub); font-style:italic }
+.drawer h2 .live { margin-left:auto; font:600 .86rem/1.5 var(--body,system-ui,sans-serif); font-style:normal; color:var(--choice); display:none }
+.reading .live { display:inline }
+/* The cabinet keeps its own wood and lining in both themes. */
+.tray {
+  --label:#4b3a2a; position:relative; display:grid; border-radius:10px; padding:9px 13px 13px; color:var(--label);
+  background:linear-gradient(#0000000d,#0000 22px),radial-gradient(circle at 50% 30%,#fffdf3,#f1e6cd);
+  border:13px solid; border-color:#a9683a #8c5230 #6f3d25 #9b5d35; box-shadow:inset 0 6px 14px #5a321a66,0 10px 22px -10px #2d1a0f99;
+}
+.tray::after { content:""; position:absolute; left:50%; bottom:-11px; width:46px; height:8px; margin-left:-23px; border-radius:0 0 9px 9px; background:linear-gradient(#f4d58a,#a97a26) }
+.old .tray { grid-template-columns:repeat(5,1fr); gap:1px 2px }
+.new .tray { grid-template-columns:repeat(6,1fr); gap:1px 2px; grid-auto-flow:column; grid-template-rows:auto repeat(5,1fr) }
+.drawer { display:flex; flex-direction:column } .tray { flex:1 }
+.idle .tray { filter:saturate(.8) }
+.pinned { all:unset; box-sizing:border-box; position:relative; display:flex; flex-direction:column; align-items:center; border-radius:6px; padding:1px; text-align:center }
+button.pinned { cursor:pointer; box-shadow:none }
+button.pinned:hover { background:#d9a25326; box-shadow:none }
+button.pinned:focus-visible { outline:3px solid #336338; outline-offset:0 }
+.pinned svg { width:100%; max-width:5rem; height:auto; display:block; filter:drop-shadow(1px 4px 2px #6b4a2a59) }
+.pinned small { font:500 .74rem/1.2 var(--face,Georgia),Georgia,serif; color:#4b3a2a; min-height:1.78rem }
+.new .pinned small { min-height:.95rem; margin-top:2px }
+.pinned.picked { background:#e2b04a4d; outline:2px solid #a9683a; outline-offset:-1px }
+.pinned.copied::before { content:""; position:absolute; right:5px; top:4px; z-index:1; width:.6rem; height:.6rem; border-radius:50%; background:#2f8a4e; box-shadow:0 0 0 2px #fffdf3 }
+.slot svg { filter:none; opacity:.55 }
+.slot small { visibility:hidden }
+.gap small { color:#a3341f; font-weight:700 }
+.gap { outline:2px dashed #b9482f; outline-offset:-2px }
+.unclear { outline:1.5px dotted #8c6b2c; outline-offset:-2px }
+.unclear small { color:#7a4f00; font-weight:700 }
+.head span { display:none }
+.head b { font-weight:inherit }
+.head { font:italic 600 .84rem/1.15 var(--face,Georgia),Georgia,serif; text-align:center; align-self:end; padding-bottom:6px; border-bottom:1px solid #c9b48c }
+.fresh { background:#ffd86b66 }
+.work { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.17fr); gap:.9rem clamp(1rem,2vw,1.75rem); margin-top:1rem }
+.steps { display:grid; gap:.35rem }
+.steps label { display:flex; gap:.65rem; align-items:center; min-height:2.6rem; font-weight:600; cursor:pointer }
+.steps input[type=checkbox] { width:1.2rem; height:1.2rem; margin:0; accent-color:var(--choice); flex:none }
+.steps .copy { flex-wrap:wrap; gap:0 1rem; cursor:default }
+.steps output { margin-left:auto; font:600 .92rem/1.4 var(--code) }
+#batch { width:100%; accent-color:var(--choice); height:2rem; margin:0; cursor:pointer }
+.steps .row { display:flex; flex-wrap:wrap; gap:.6rem }
+.steps .row button { flex:1 1 11rem }
+#pin { background:var(--choice); border-color:var(--choice); color:var(--page) }
+#switch[aria-pressed=true] { background:var(--text); color:var(--page); border-color:var(--text) }
+#finding { font:italic 600 clamp(1.4rem,2.3vw,1.85rem)/1.15 var(--display,Georgia,serif); letter-spacing:-.025em }
+.lost #finding { color:var(--bad) }
+#reason { margin-top:.35rem; max-width:58ch }
+.count { display:flex; flex-wrap:wrap; gap:.1rem 1.6rem; margin-top:.6rem; font:600 .92rem/1.6 var(--code) }
+.lost #newCount { color:var(--bad) }
+.parse { border-top:1px solid var(--edge); margin-top:.8rem; padding-top:.7rem; display:flex; flex-wrap:wrap; gap:.2rem 1.5rem; align-items:baseline }
+.parse q { font-style:italic; font-size:1.08rem; flex:1 1 100% }
+.parse div { display:flex; gap:.4rem; font-size:.95rem }
+.parse dt { color:var(--sub) } .parse dd { font:600 .9rem/1.65 var(--code) }
+.parse .null { color:var(--bad) }
+@media (prefers-reduced-motion:no-preference) {
+  .arrive svg { animation:land .5s cubic-bezier(.2,1.2,.4,1) var(--wait,0s) both }
+}
+@keyframes land { from { transform:translate(-40px,-26px) rotate(-14deg) scale(1.15); opacity:0 } }
+@media (max-width:56rem) {
+  .drawers, .work { grid-template-columns:1fr }
+  .work { order:1; margin:0 0 1.1rem } .drawers { order:2 }
+}
+@media (max-width:36rem) {
+  .tray { border-width:9px; padding:9px 5px 12px }
+  .tray::after { bottom:-8px; height:6px }
+  .pinned small { display:none }
+  .old .tray { grid-template-columns:repeat(6,1fr) }
+  .head { font-size:.69rem; letter-spacing:-.03em; overflow-wrap:normal }
+  .old .tray, .new .tray { column-gap:0 } .head b { display:none } .head span { display:inline }
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <clipPath id="fore"><path d="M2 -5C8 -24 25 -37 45 -35 48 -22 41 -7 27 0 17 4 6 2 2 -1Z"/></clipPath>
+    <clipPath id="hind"><path d="M2 -2C13 1 29 0 35 9 38 21 28 32 17 31 8 28 3 16 2 4Z"/></clipPath>
+    <clipPath id="tailed"><path d="M2 -2C13 1 29 0 34 9 37 19 32 24 28 27L33 40 28 40 22 31C9 33 3 16 2 4Z"/></clipPath>
+    <clipPath id="hooked"><path d="M2 -5C8 -22 22 -33 41 -36 44 -34 42 -30 43 -27 44 -17 39 -6 27 0 17 4 6 2 2 -1Z"/></clipPath>
+    <g id="body"><path d="M-1 -13Q-6 -26 -13 -31M1 -13Q6 -26 13 -31" fill="none" stroke="#2a1d18" stroke-width="1.1" stroke-linecap="round"/><circle cx="-13" cy="-31" r="1.7" fill="#2a1d18"/><circle cx="13" cy="-31" r="1.7" fill="#2a1d18"/><path d="M0 -14Q4 -12 3 -4 4 6 0 17 -4 6 -3 -4 -4 -12 0 -14Z" fill="#2a1d18"/><path d="M-1 -9V8" stroke="#8a6a52" stroke-width="1.2" stroke-linecap="round"/><circle cy="-5" r="1.9" fill="#f7f0dc" stroke="#7d8790" stroke-width=".9"/></g>
+    <g id="machaonWing"><g clip-path="url(#tailed)"><path d="M0 -4H40V42H0Z" fill="#f6d14a"/><path d="M12 42Q36 30 38 4L44 12 38 44Z" fill="#241c1a"/><path d="M10 24Q26 22 30 6" stroke="#4d7fc4" stroke-width="5" fill="none"/><path d="M3 2 28 26M4 0 34 14M3 5 18 32" stroke="#241c1a" stroke-width="1.3"/><circle cx="14" cy="27" r="4" fill="#d5432e"/><path d="M33 13A3 3 0 0 0 30 18M29 21A3 3 0 0 0 25 25" stroke="#f6d14a" stroke-width="3" fill="none"/></g><g clip-path="url(#fore)"><path d="M0 -38H50V6H0Z" fill="#f6d14a"/><path d="M0 -10Q4 -14 8 -14L10 4H0Z" fill="#241c1a"/><path d="M46 -38Q46 -14 26 4" stroke="#241c1a" stroke-width="13" fill="none"/><path d="M4 -7Q20 -33 46 -36" stroke="#241c1a" stroke-width="4.5" fill="none"/><path d="M4 -4 40 -26M4 -3 37 -14M4 -1 31 -5M16 -19 20 -11M25 -26 29 -17" stroke="#241c1a" stroke-width="1.7"/><path d="M43 -31V-29M42 -24V-22M39 -17V-15M35 -10V-8M29 -5V-3" stroke="#f6d14a" stroke-width="3.6" stroke-linecap="round"/></g></g>
+    <g id="morphoWing"><g clip-path="url(#hind)"><path d="M0 -4H40V36H0Z" fill="#2f86e6"/><path d="M4 0Q22 4 24 16 18 24 10 20Z" fill="#6fc4ff"/><path d="M37 2Q38 30 12 33" stroke="#141a33" stroke-width="8" fill="none"/><path d="M3 1 30 12M3 3 24 25M3 5 14 28" stroke="#1b4a9c" stroke-width="1"/></g><g clip-path="url(#fore)"><path d="M0 -38H50V6H0Z" fill="#2f86e6"/><path d="M4 -4Q18 -26 36 -28 32 -12 18 -4Z" fill="#6fc4ff"/><path d="M4 -7Q20 -35 47 -37 48 -10 26 4" stroke="#141a33" stroke-width="8" fill="none"/><path d="M4 -4 40 -29M4 -3 40 -16M4 -1 32 -5" stroke="#1b4a9c" stroke-width="1"/><circle cx="42" cy="-26" r="1.5" fill="#fff"/><circle cx="40" cy="-18" r="1.5" fill="#fff"/></g></g>
+    <g id="peacockWing"><g clip-path="url(#hind)"><path d="M0 -4H40V36H0Z" fill="#a43b26"/><path d="M37 2Q38 30 12 33" stroke="#4a3a35" stroke-width="7" fill="none"/><circle cx="24" cy="13" r="8.5" fill="#e4d6b8"/><circle cx="24" cy="13" r="6.5" fill="#1d1a26"/><circle cx="25" cy="12" r="3.2" fill="#4d8fe0"/></g><g clip-path="url(#fore)"><path d="M0 -38H50V6H0Z" fill="#c14a2c"/><path d="M4 -7Q20 -35 47 -37 48 -10 26 4" stroke="#4a3a35" stroke-width="5" fill="none"/><path d="M15 -20 20 -14 15 -10ZM25 -29 29 -21 24 -18Z" fill="#1d1a26"/><circle cx="36" cy="-25" r="8" fill="#f1c84f"/><circle cx="37" cy="-25" r="5.6" fill="#7a2433"/><circle cx="38" cy="-26" r="2.7" fill="#7fb4ee"/></g></g>
+    <g id="admiralWing"><g clip-path="url(#hind)"><path d="M0 -4H40V36H0Z" fill="#32241f"/><path d="M36 10Q34 28 14 30" stroke="#dc4a26" stroke-width="7" fill="none"/><path d="M33 16V17M29 23V24M22 28V29" stroke="#32241f" stroke-width="2.6" stroke-linecap="round"/></g><g clip-path="url(#fore)"><path d="M0 -38H50V6H0Z" fill="#32241f"/><path d="M16 -28Q26 -18 29 0" stroke="#dc4a26" stroke-width="7" fill="none"/><path d="M33 -31 36 -24" stroke="#fff" stroke-width="4.5" stroke-linecap="round"/><circle cx="42" cy="-29" r="1.7" fill="#fff"/><circle cx="41" cy="-23" r="2" fill="#fff"/><circle cx="38" cy="-18" r="1.7" fill="#fff"/></g></g>
+    <g id="brimstoneWing"><g clip-path="url(#hind)"><path d="M0 -4H40V36H0Z" fill="#cfd957"/><path d="M3 1 32 10M3 3 27 25M3 5 14 29" stroke="#a8b53b" stroke-width="1.2"/><circle cx="20" cy="13" r="2.6" fill="#e8832a"/></g><g clip-path="url(#hooked)"><path d="M0 -38H50V6H0Z" fill="#e3ea6d"/><path d="M4 -4 40 -30M4 -3 41 -18M4 -1 33 -5" stroke="#b9c546" stroke-width="1.2"/><circle cx="24" cy="-17" r="2.6" fill="#e8832a"/></g><path d="M2 -5C8 -22 22 -33 41 -36 44 -34 42 -30 43 -27 44 -17 39 -6 27 0" fill="none" stroke="#98a432" stroke-width="1"/></g>
+    <g id="monarchWing"><g clip-path="url(#hind)"><path d="M0 -4H40V36H0Z" fill="#f0862a"/><path d="M37 2Q38 30 12 33" stroke="#241815" stroke-width="10" fill="none"/><path d="M3 1 30 12M3 3 24 25M3 5 14 28M14 8 22 16" stroke="#241815" stroke-width="2"/><path d="M34 11V12M32 18V19M27 24V25M21 28V29" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/></g><g clip-path="url(#fore)"><path d="M0 -38H50V6H0Z" fill="#f0862a"/><path d="M26 -34Q34 -20 46 -20V-40H26Z" fill="#241815"/><path d="M4 -7Q20 -35 47 -37 48 -10 26 4" stroke="#241815" stroke-width="7" fill="none"/><path d="M4 -4 34 -26M4 -3 38 -14M4 -1 31 -4" stroke="#241815" stroke-width="2"/><path d="M34 -28V-27M38 -24V-23M43 -31V-30M43 -24V-23M41 -17V-16M37 -9V-8M31 -4V-3" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/></g></g>
+    <g id="ghost" fill="none" stroke="#a08a63" stroke-width="1.2" stroke-dasharray="3 3"><path id="half" d="M2 -5C8 -24 25 -37 45 -35 48 -22 41 -7 27 0 34 2 36 6 35 11 37 21 28 32 17 31 8 28 3 16 2 4"/><use href="#half" transform="scale(-1 1)"/></g>
+  </defs>
+</svg>
+<main>
+  <header class="mast"><div><h1>Moving 24 butterflies to a new table</h1><p>Museum catalog · migration fixture</p></div><button id="theme">Dark theme</button></header>
+  <div class="drawers">
+    <section class="drawer old" id="old" aria-label="Old table"><h2><code>specimens</code><span>one free-text label</span><b class="live">The website reads this</b></h2><div class="tray" id="oldTray"></div></section>
+    <section class="drawer new" id="new" aria-label="New table"><h2><code>specimens_v2</code><span>species, place, year</span><b class="live">The website reads this</b></h2><div class="tray" id="newTray"></div></section>
+  </div>
+  <div class="work">
+    <section class="steps" aria-label="Migration steps">
+      <label class="copy" for="batch">Backfill<output id="copied" for="batch"></output><input type="range" id="batch" min="0" max="24" step="1" value="12"></label>
+      <label><input type="checkbox" id="dual">Write new specimens to both tables</label>
+      <div class="row"><button id="pin">Pin a new specimen</button><button id="switch" aria-pressed="false">Read from the new table</button></div>
+    </section>
+    <section id="report" aria-label="Result">
+      <div aria-live="polite"><h2 id="finding"></h2><p id="reason"></p></div>
+      <p class="count"><span id="oldCount"></span><span id="newCount"></span><span id="nullCount"></span></p>
+      <dl class="parse" id="parse"></dl>
+    </section>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+function theme(dark) {
+  document.documentElement.style.colorScheme = document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  $('theme').textContent = dark ? 'Light theme' : 'Dark theme';
+}
+theme(matchMedia('(prefers-color-scheme: dark)').matches);
+$('theme').onclick = () => theme(document.documentElement.dataset.theme !== 'dark');
+
+const species = [['machaon','Papilio machaon'], ['morpho','Morpho menelaus'], ['peacock','Aglais io'], ['admiral','Vanessa atalanta'], ['brimstone','Gonepteryx rhamni'], ['monarch','Danaus plexippus']];
+// Label text, species, place, year. Two labels can't be split safely, so the
+// backfill stores NULL and keeps the original text for a curator.
+const rows = [
+  ['P. machaon, Norfolk 1911',0,'Norfolk',1911], ['Peacock. Kent, 1923',2,'Kent',1923], ['D. plexippus Texas 1954',5,'Texas',1954], ['Morpho, Cayenne 1898',1,'Cayenne',1898], ['G. rhamni Surrey 1931',4,'Surrey',1931],
+  ['Red admiral, Devon 1902',3,'Devon',1902], ['Monarch / Ohio / 1961',5,'Ohio',1961], ['Machaon, Kyiv 1904',0,'Kyiv',1904], ['M. menelaus Belém 1922',1,'Belém',1922], ['A. io, Skåne 1940',2,'Skåne',1940],
+  ['V. atalanta Kent 19__',3,'Kent',null], ['Brimstone. Jutland 1917',4,'Jutland',1917], ['Morpho, Iquitos 1909',1,'Iquitos',1909], ['D. plexippus Texas 1955',5,'Texas',1955], ['P. machaon Crimea 1899',0,'Crimea',1899],
+  ['Aglais io, Fife 1928',2,'Fife',1928], ['V. atalanta Crete 1936',3,'Crete',1936], ['G. rhamni, Kent 1908',4,'Kent',1908], ['Morpho, “river camp”',1,null,null], ['Swallowtail Alsace 1913',0,'Alsace',1913],
+  ['Monarch, Iowa 1949',5,'Iowa',1949], ['Atalanta, Fife 1930',3,'Fife',1930], ['Peacock, Wales 1919',2,'Wales',1919], ['Brimstone, Essex 1926',4,'Essex',1926], ['M. menelaus Manaus 2026',1,'Manaus',2026]
+].map(([label, kind, place, year], i) => ({ id:i + 1, label, kind, place, year }));
+const extra = rows.at(-1);
+let backfill = 12, pinned = false, reading = 'old', picked = rows[7];
+// The backfill copies IDs up to the highest one it saw when it started.
+let coveredByBackfill = false, coveredByWrite = false;
+
+const isCopied = row => row === extra ? pinned && (coveredByWrite || coveredByBackfill && backfill === 24) : row.id <= backfill;
+const describe = row => `${row.place ?? 'NULL'} ${row.year ?? 'NULL'}`;
+function drawing(kind) {
+  const wings = kind === null ? '<use href="#ghost"/>' : `<use href="#${species[kind][0]}Wing"/><use href="#${species[kind][0]}Wing" transform="scale(-1 1)"/><use href="#body"/>`;
+  return `<svg viewBox="-49 -40 98 82" aria-hidden="true">${wings}</svg>`;
+}
+function specimen(tag, kind, text, className = '') {
+  const node = document.createElement(tag);
+  node.className = 'pinned ' + className;
+  node.innerHTML = drawing(kind) + '<small></small>';
+  node.querySelector('small').textContent = text;
+  return node;
+}
+const oldCells = rows.map(row => {
+  const cell = specimen('button', row.kind, row.label);
+  cell.onclick = () => { picked = row; render() };
+  $('oldTray').append(cell);
+  return cell;
+});
+const newCells = new Map();
+species.forEach(([, name], kind) => {
+  const head = document.createElement('p');
+  head.className = 'head';
+  head.innerHTML = `<b>${name}</b><span>${name.replace(/^(.)\S+/, '$1.')}</span>`;
+  $('newTray').append(head);
+  const members = rows.filter(row => row.kind === kind).sort((a, b) => (a.year ?? 9999) - (b.year ?? 9999));
+  for (let i = 0; i < 5; i++) {
+    const cell = document.createElement('div');
+    $('newTray').append(cell);
+    if (members[i]) newCells.set(members[i], cell);
+  }
+});
+let shown = new Set();
+function fill() {
+  let arriving = 0;
+  const next = new Set(rows.filter(isCopied));
+  for (const [row, cell] of newCells) {
+    const here = next.has(row), missing = row === extra && pinned && !here;
+    const kind = here ? '' : missing ? 'gap' : 'slot';
+    if (here !== shown.has(row) || !cell.firstChild || row === extra) {
+      const fresh = specimen('div', here ? row.kind : null, here ? describe(row) : missing ? 'Missing' : '', kind);
+      if (row === extra && !pinned) fresh.style.visibility = 'hidden';
+      if (here && !shown.has(row)) { fresh.classList.add('arrive'); fresh.style.setProperty('--wait', `${arriving++ * .035}s`) }
+      cell.replaceChildren(fresh);
+    }
+    const node = cell.firstChild;
+    node.classList.toggle('picked', here && row === picked);
+    node.classList.toggle('gap', missing);
+    node.classList.toggle('unclear', here && (row.year === null || row.place === null));
+  }
+  shown = next;
+}
+function report() {
+  const inNew = isCopied(extra), done = backfill === 24, live = reading === 'new';
+  if (pinned && !inNew && live) return ['Specimen 25 is gone', 'The website now reads a table that never received it. The old drawer still has the only copy, so switch back before you drop anything.', true];
+  if (live && !done) return [`${24 - backfill} specimens are gone`, 'The website reads the new table before the backfill has finished. Switch back, or finish the copy first.', true];
+  if (pinned && !inNew) return ['Only in the old drawer', done ? 'The backfill is done and 25 is still missing. It stopped at ID 24, the last row when it started.' : 'The backfill will stop at ID 24, the last row when it started. Nothing else will copy number 25.', true];
+  if (live) return pinned ? ['All 25 are on the website', 'Reads and writes now use the new table. Keep the old one until a curator settles the two unclear labels.', false]
+    : ['All 24 are on the website', 'Reads moved safely. Pin a new specimen to check that writes moved too.', false];
+  if (pinned) return ['In both drawers', coveredByWrite ? 'One write reached both tables. The backfill can take as long as it needs.' : 'You pinned 25 before the backfill started, so the copy includes it.', false];
+  if (done) return ['24 of 24 copied', 'Two labels need a curator. Someone can still pin a new specimen before you switch reads.', false];
+  return [backfill ? `${backfill} of 24 copied` : 'Nothing copied yet', 'The museum stays open during the copy. What happens if someone pins a new specimen now?', false];
+}
+function render() {
+  const [finding, reason, lost] = report();
+  $('batch').value = backfill;
+  $('batch').setAttribute('aria-valuetext', `${backfill} of 24 rows`);
+  $('copied').textContent = backfill ? `IDs 1–${backfill} of 24` : 'Not started';
+  oldCells.forEach((cell, i) => {
+    const row = rows[i];
+    cell.hidden = row === extra && !pinned;
+    cell.style.display = cell.hidden ? 'none' : '';
+    cell.classList.toggle('copied', isCopied(row));
+    cell.classList.toggle('picked', row === picked);
+    cell.classList.toggle('fresh', row === extra);
+    cell.setAttribute('aria-pressed', row === picked);
+    cell.setAttribute('aria-label', `Specimen ${row.id}: ${row.label}. ${isCopied(row) ? 'Copied' : 'Not copied'}`);
+  });
+  fill();
+  $('pin').textContent = pinned ? 'Remove specimen 25' : 'Pin a new specimen';
+  $('switch').setAttribute('aria-pressed', reading === 'new');
+  $('switch').textContent = reading === 'new' ? 'Read from the old table' : 'Read from the new table';
+  for (const id of ['old', 'new']) { $(id).classList.toggle('reading', id === reading); $(id).classList.toggle('idle', id !== reading) }
+  $('finding').textContent = finding;
+  $('reason').textContent = reason;
+  $('report').classList.toggle('lost', lost);
+  const copied = rows.filter(isCopied);
+  $('oldCount').textContent = `specimens ${pinned ? 25 : 24}`;
+  $('newCount').textContent = `specimens_v2 ${copied.length}`;
+  const unclear = copied.filter(row => row.year === null || row.place === null).length;
+  $('nullCount').textContent = unclear ? `${unclear} with NULL` : '';
+  $('parse').replaceChildren();
+  const quote = document.createElement('q');
+  quote.textContent = picked.label;
+  $('parse').append(quote);
+  for (const [name, value] of [['species', species[picked.kind][1]], ['place', picked.place], ['year', picked.year]]) {
+    const pair = document.createElement('div'), term = document.createElement('dt'), detail = document.createElement('dd');
+    term.textContent = name;
+    detail.textContent = value ?? 'NULL';
+    detail.classList.toggle('null', value === null);
+    pair.append(term, detail);
+    $('parse').append(pair);
+  }
+}
+$('batch').oninput = () => {
+  const next = Number($('batch').value);
+  // Starting again from zero takes a new snapshot of the old table.
+  if (backfill === 0 && next > 0 || next === 0) coveredByBackfill = pinned;
+  backfill = next;
+  render();
+};
+$('dual').onchange = render;
+$('pin').onclick = () => {
+  pinned = !pinned;
+  coveredByWrite = pinned && $('dual').checked;
+  coveredByBackfill = pinned && backfill === 0;
+  picked = pinned ? extra : rows[7];
+  render();
+};
+$('switch').onclick = () => { reading = reading === 'old' ? 'new' : 'old'; render() };
+render();
+</script>
+</body>
+</html>

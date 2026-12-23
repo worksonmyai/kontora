@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Loopbox 3.0 · Release notes</title>
+<style>
+:root { color-scheme:light dark }
+* { box-sizing:border-box; min-width:0 }
+body {
+  --page:var(--paper,light-dark(#f6f7fa,#17191e));
+  --sheet:var(--panel,light-dark(#ffffff,#22262e));
+  --text:var(--ink,light-dark(#20242d,#edf1fb));
+  --sub:var(--muted,light-dark(#565e71,#afb6cb));
+  --choice:var(--accent,light-dark(#3054bf,#a5baff));
+  --edge:var(--rule,light-dark(#cdd2de,#424956));
+  --code:var(--mono,ui-monospace,monospace);
+  background:var(--page); color:var(--text); margin:0;
+  font:1rem/1.5 system-ui,sans-serif; font-variant-numeric:tabular-nums; overflow-wrap:anywhere;
+}
+p, h1, h2 { margin:0 }
+button { cursor:pointer; color:inherit; font:600 .95rem/1.3 var(--control,system-ui,sans-serif) }
+button:focus-visible, input:focus-visible { outline:3px solid var(--choice); outline-offset:3px }
+main { max-width:78rem; margin:auto; padding:1.25rem clamp(1rem,2.6vw,2.25rem) 2.5rem }
+.mast { display:flex; flex-wrap:wrap; gap:.6rem 1rem; align-items:center; margin-bottom:1.1rem }
+.mast > div:first-child { margin-right:auto }
+.mast h1 { margin:0; font:600 clamp(1.8rem,3.4vw,2.7rem)/1.05 var(--display,system-ui,sans-serif); letter-spacing:-.05em; text-shadow:none; text-transform:none }
+.mast p { color:var(--sub); font-size:.95rem; margin-top:.2rem; text-transform:none; letter-spacing:0 }
+.versions { display:flex }
+.versions button { min-height:2.75rem; min-width:4.2rem; border:1px solid var(--edge); background:var(--sheet); border-radius:0; box-shadow:none; margin-left:-1px }
+.versions button[aria-pressed=true] { background:var(--text); color:var(--page); border-color:var(--text) }
+#theme { background:none; border:0; box-shadow:none; font-size:.86rem; min-height:2.75rem }
+
+/* The instrument keeps its own plastic in both themes. */
+.box { --shell:#f3e9d6; --line:#3a2d2a; color:var(--line); background:linear-gradient(#fbf4e6,#eadcc3); border-radius:26px; padding:clamp(.8rem,1.9vw,1.5rem); border:2px solid #cdb995; box-shadow:inset 0 3px 0 #fffdf6,inset 0 -9px 0 #d4c09c,0 24px 44px -22px #2b1d1499,0 3px 0 #a58f69 }
+.top { display:grid; grid-template-columns:7.5rem minmax(0,1fr) auto auto; gap:clamp(.7rem,1.8vw,1.5rem); align-items:center; margin-bottom:clamp(.8rem,1.6vw,1.25rem) }
+.grille { height:6.3rem; border-radius:12px; background:radial-gradient(circle,#4a3a34 0 2.6px,transparent 3.1px) 0 0/11.5px 11.5px }
+.screen { background:#0d2327; border-radius:12px; height:6.3rem; border:3px solid #2b1f1c; box-shadow:inset 0 0 22px #000,0 1px 0 #fff; position:relative; overflow:hidden; color:#9ff5dc }
+.screen svg { position:absolute; inset:0; width:100%; height:100% }
+.screen p { position:absolute; font:600 .82rem/1 var(--code); left:.75rem; top:.6rem; display:flex; gap:1.1rem }
+.screen p b { color:#ffce5c }
+.screen .side { left:auto; right:.75rem }
+.dials { display:flex; gap:1rem }
+.dial { text-align:center; font:600 .82rem/1.3 var(--body,system-ui,sans-serif) }
+.dial svg { width:4.6rem; display:block }
+.dial .turn { transform:rotate(var(--angle)); transform-origin:40px 40px }
+#play { width:5.4rem; height:5.4rem; border-radius:50%; border:0; background:radial-gradient(circle at 36% 28%,#ff9168,#ec4f2d 62%,#c93a1c); color:#fff7ea; box-shadow:0 0 0 5px #3a2d2a,0 6px 0 5px #a58f69; display:grid; place-items:center; padding:0 }
+#play:active { transform:translateY(2px) }
+#play svg { width:2.1rem }
+.track { display:grid; grid-template-columns:4.2rem minmax(0,1fr); gap:.6rem; align-items:center; margin-top:.5rem }
+.track b { font:600 .92rem/1.2 var(--body,system-ui,sans-serif) }
+.pads { display:grid; grid-template-columns:repeat(16,1fr) }
+.pad { all:unset; box-sizing:border-box; cursor:pointer; padding:0 13% ; height:3.1rem; position:relative; margin-inline:.5px }
+.pad i { display:block; height:100%; border-radius:8px; background:#dccbad; box-shadow:inset 0 3px 5px #8d7650a6,0 1px 0 #fffaf0; position:relative; transform:translateX(var(--late,0)) }
+.pad:nth-child(8n+5) i, .pad:nth-child(8n+6) i, .pad:nth-child(8n+7) i, .pad:nth-child(8n+8) i { background:#d0bd9b }
+.pad.on i { background:var(--hue); box-shadow:inset 0 3px 0 #ffffff73,inset 0 -4px 0 #00000030,0 3px 0 #a58f69 }
+.pad.half i { background:linear-gradient(135deg,var(--hue) 50%,#dccbad 50.5%); box-shadow:inset 0 0 0 3px var(--hue),0 3px 0 #a58f69 }
+.pad.now i { outline:3px solid #3a2d2a; outline-offset:2px }
+.pad.skip i { outline-style:dotted }
+.pad:focus-visible { outline:none } .pad:focus-visible i { outline:3px solid #2b4fc4; outline-offset:2px }
+.old .pad i { transform:none }
+.notes { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:1.5rem clamp(1.25rem,3vw,2.5rem); margin-top:1.6rem }
+.note h2 { font:600 1.28rem/1.2 var(--display,system-ui,sans-serif); letter-spacing:-.035em; display:flex; justify-content:space-between; align-items:baseline; gap:.75rem }
+.note h2 output, .note h2 span { font:600 1rem/1.2 var(--code); color:var(--choice); letter-spacing:0; white-space:nowrap }
+.old .note h2 output, .old .note h2 span { color:var(--sub) }
+.note > svg { display:block; width:100%; height:4.6rem; margin:.6rem 0 .5rem }
+.note p { min-height:3em }
+.note code { font:500 .84rem/1.6 var(--code); color:var(--sub) }
+#swing { width:100%; margin:.2rem 0 0; height:2.4rem; accent-color:var(--choice); cursor:pointer }
+.limit { border-top:1px solid var(--edge); margin-top:1.4rem; padding-top:.9rem; color:var(--sub); max-width:none }
+.limit b { color:var(--text) }
+@media (prefers-reduced-motion:no-preference) {
+  .pad i { transition:transform .25s cubic-bezier(.3,1.4,.5,1) }
+  .dial .turn { transition:transform .2s ease-out }
+}
+@media (max-width:52rem) {
+  .notes { grid-template-columns:1fr }
+  .note p { min-height:0 }
+  .grille { display:none }
+  .top { grid-template-columns:minmax(0,1fr) auto auto }
+}
+@media (max-width:40rem) {
+  .box { border-radius:20px }
+  .top { grid-template-columns:minmax(0,1fr) auto; gap:.8rem }
+  .screen { grid-column:1/-1 }
+  .dials { justify-content:space-evenly }
+  .pads { grid-template-columns:repeat(8,1fr); row-gap:.3rem }
+  .pad { height:2.6rem }
+  .track { grid-template-columns:1fr; gap:.2rem }
+}
+</style>
+</head>
+<body>
+<main id="page">
+  <header class="mast">
+    <div><h1>Loopbox 3.0</h1><p>Release notes you can play · fixture</p></div>
+    <div class="versions" role="group" aria-label="Version"><button id="v29" aria-pressed="false">2.9</button><button id="v30" aria-pressed="true">3.0</button></div>
+    <button id="theme">Dark theme</button>
+  </header>
+  <section class="box" aria-label="Loopbox">
+    <div class="top">
+      <div class="grille" aria-hidden="true"></div>
+      <div class="screen"><svg id="wave" viewBox="0 0 320 90" preserveAspectRatio="none" aria-hidden="true"></svg><p><b id="release"></b><span>4 TRACKS</span></p><p class="side" id="lcd"></p></div>
+      <div class="dials" aria-hidden="true">
+        <div class="dial"><svg viewBox="0 0 80 80"><circle cx="40" cy="42" r="36" fill="#a58f69"/><circle cx="40" cy="40" r="35" fill="#3a2d2a"/><circle cx="40" cy="38" r="28" fill="#54433d"/><g class="turn" style="--angle:-20deg"><path d="M40 38V12" stroke="#ffce5c" stroke-width="5" stroke-linecap="round"/></g></svg>120 BPM</div>
+        <div class="dial"><svg viewBox="0 0 80 80"><circle cx="40" cy="42" r="36" fill="#a58f69"/><circle cx="40" cy="40" r="35" fill="#1c6f6c"/><circle cx="40" cy="38" r="28" fill="#2b9a8d"/><g class="turn" id="dial"><path d="M40 38V12" stroke="#fff7ea" stroke-width="5" stroke-linecap="round"/></g></svg>Swing</div>
+      </div>
+      <button id="play" aria-label="Play"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path id="playIcon" d="M7 4 20 12 7 20Z"/></svg></button>
+    </div>
+    <div id="tracks"></div>
+  </section>
+  <div class="notes">
+    <section class="note" aria-labelledby="swingTitle"><h2><span id="swingTitle" style="all:unset">Swing</span><output id="shift" for="swing"></output></h2>
+      <svg id="grid" aria-hidden="true"></svg><p id="swingText"></p><input type="range" id="swing" min="50" max="74" step="1" value="62" aria-label="Swing amount"><code>LB-212 · clock/swing.go</code></section>
+    <section class="note" aria-labelledby="chanceTitle"><h2><b id="chanceTitle" style="font-weight:inherit">Step chance</b><span id="chances"></span></h2>
+      <svg id="bars" aria-hidden="true"></svg><p id="chanceText"></p><code>LB-219 · pattern/chance.go</code></section>
+    <section class="note" aria-labelledby="edgeTitle"><h2><b id="edgeTitle" style="font-weight:inherit">No click between bars</b><span id="jump"></span></h2>
+      <svg id="edge" aria-hidden="true"></svg><p id="edgeText"></p><code>LB-204 · audio/loop.go</code></section>
+  </div>
+  <p class="limit"><b>Not in 3.0:</b> shared links drop step chance, so a half pad arrives as a full one. LB-231 is open.</p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+function theme(dark) {
+  document.documentElement.style.colorScheme = document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  $('theme').textContent = dark ? 'Light theme' : 'Dark theme';
+}
+theme(matchMedia('(prefers-color-scheme: dark)').matches);
+$('theme').onclick = () => theme(document.documentElement.dataset.theme !== 'dark');
+
+// 120 BPM: a sixteenth lasts 125 ms and a pair lasts 250 ms. Swing moves the
+// second step of each pair, so 62% puts it 155 ms in, 30 ms late.
+const STEP = .125;
+const tracks = [
+  { name:'Kick', hue:'#ec5532', steps:'x.....x.x..x....', decay:3 },
+  { name:'Snare', hue:'#f0a41c', steps:'....x..h....x..h', decay:2 },
+  { name:'Hat', hue:'#1f9d8c', steps:'x.xxx.xhx.xxx.xx', decay:.7 },
+  { name:'Bass', hue:'#5a55c9', steps:'x..x..x...x..h..', decay:2.4 }
+].map(track => ({ ...track, steps:[...track.steps] }));
+let modern = true, playing = false, audio = null, timer = 0, step = 0, nextTime = 0, bar = 0;
+const swing = () => modern ? Number($('swing').value) : 50;
+const late = i => i % 2 ? (swing() - 50) / 50 : 0;
+const kind = value => value === 'h' && !modern ? 'x' : value;
+
+const NS = 'http://www.w3.org/2000/svg';
+function svg(tag, attributes, parent, text) {
+  const node = document.createElementNS(NS, tag);
+  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+  if (text !== undefined) node.textContent = text;
+  parent?.append(node);
+  return node;
+}
+for (const track of tracks) {
+  const row = document.createElement('div'), name = document.createElement('b'), pads = document.createElement('div');
+  row.className = 'track';
+  row.style.setProperty('--hue', track.hue);
+  name.textContent = track.name;
+  pads.className = 'pads';
+  track.pads = track.steps.map((_, i) => {
+    const pad = document.createElement('button');
+    pad.append(document.createElement('i'));
+    pad.onclick = () => {
+      const now = kind(track.steps[i]);
+      track.steps[i] = now === '.' ? 'x' : now === 'x' && modern ? 'h' : '.';
+      render();
+    };
+    pads.append(pad);
+    return pad;
+  });
+  row.append(name, pads);
+  $('tracks').append(row);
+}
+// Chance is decided per bar from a fixed sequence, so every replay matches.
+const plays = (value, i, bar) => value === 'x' || value === 'h' && (Math.imul(bar * 7 + i * 3 + 2, 2654435761) >>> 0) / 2 ** 32 < .5;
+
+function render() {
+  $('page').classList.toggle('old', !modern);
+  $('v29').setAttribute('aria-pressed', !modern);
+  $('v30').setAttribute('aria-pressed', modern);
+  $('release').textContent = modern ? 'V3.0' : 'V2.9';
+  $('swing').disabled = !modern;
+  const shift = Math.round((swing() - 50) / 50 * STEP * 1000);
+  $('shift').textContent = shift ? `+${shift} ms` : '0 ms';
+  $('swing').setAttribute('aria-valuetext', `${swing()}%, off-beats ${shift} ms late`);
+  $('lcd').textContent = modern ? `SWING ${swing()}%` : 'STRAIGHT';
+  $('dial').style.setProperty('--angle', `${(swing() - 62) * 10}deg`);
+  $('swingText').textContent = modern ? shift ? 'Every second step plays late, and the beat starts to roll.' : 'At 50% every step sits on the grid, as in 2.9.' : 'Every step sat on the grid.';
+  let half = 0;
+  for (const { name, steps, pads } of tracks) steps.forEach((raw, i) => {
+    const value = kind(raw), pad = pads[i];
+    if (value === 'h') half++;
+    pad.classList.add('pad');
+    pad.classList.toggle('on', value === 'x');
+    pad.classList.toggle('half', value === 'h');
+    pad.style.setProperty('--late', `${late(i) * 74}%`);
+    pad.setAttribute('aria-label', `${name} step ${i + 1}: ${{ x:'on', h:'half the time', '.':'off' }[value]}`);
+  });
+  $('chances').textContent = modern ? half === 1 ? '1 pad at 50%' : `${half} pads at 50%` : 'On or off';
+  $('chanceText').textContent = modern ? 'Select a lit pad to make it play half the time. Select it again to clear it.' : 'A pad played in every bar or never.';
+  $('jump').textContent = modern ? '5 ms fade' : '0.42 → 0';
+  $('edgeText').textContent = modern ? 'The end of each bar fades into the start of the next.' : 'The waveform dropped to zero in one sample. You heard a click every two seconds.';
+  draw();
+}
+function draw() {
+  // Loudness across one bar, summed from the pads that are lit.
+  const points = [];
+  for (let x = 0; x < 160; x++) {
+    const at = x / 10;
+    let level = 0;
+    for (const { steps, decay } of tracks) steps.forEach((raw, i) => {
+      const value = kind(raw), since = at - i - late(i);
+      if (value !== '.' && since >= 0) level += (value === 'h' ? .5 : 1) * Math.exp(-since / decay * 2.2);
+    });
+    points.push(Math.min(1, level / 2.6));
+  }
+  $('wave').replaceChildren();
+  points.forEach((level, x) => svg('rect', { x:x * 2, y:58 - level * 27, width:1.25, height:Math.max(1.5, level * 54), fill:x % 40 < 1 ? '#ffce5c' : '#5fe3c4', opacity:.35 + level * .65 }, $('wave')));
+  const wide = id => { const box = $(id).getBoundingClientRect(), width = Math.max(200, box.width); $(id).setAttribute('viewBox', `0 0 ${width} 74`); $(id).replaceChildren(); return width };
+
+  // Swing: hollow marks show the grid, solid marks show when a step sounds.
+  let width = wide('grid');
+  const cell = (width - 16) / 8;
+  for (let i = 0; i <= 8; i++) svg('path', { d:`M${8 + i * cell} 8V66`, stroke:'var(--edge)', 'stroke-width':i % 4 ? 1 : 2 }, $('grid'));
+  for (let i = 0; i < 8; i++) {
+    const x = 8 + i * cell, moved = late(i) * cell;
+    if (moved) {
+      svg('circle', { cx:x, cy:37, r:7, fill:'none', stroke:'var(--sub)', 'stroke-width':1.5, 'stroke-dasharray':'3 3' }, $('grid'));
+      svg('path', { d:`M${x + 7} 37H${x + moved}`, stroke:'var(--choice)', 'stroke-width':2.5 }, $('grid'));
+    }
+    svg('circle', { cx:x + moved, cy:37, r:8, fill:i % 2 ? 'var(--choice)' : 'var(--text)' }, $('grid'));
+  }
+  // Chance: the last half pad over the next eight bars.
+  width = wide('bars');
+  const pick = tracks.flatMap(track => track.steps.map((raw, i) => ({ track, i, value:kind(raw) }))).find(({ value }) => value === 'h');
+  for (let n = 0; n < 8; n++) {
+    const on = pick ? plays('h', pick.i, n) : true, size = Math.min(34, width / 8 - 8), x = n * (width / 8);
+    svg('rect', { x:x + 2, y:20, width:size, height:size, rx:7, fill:on ? pick?.track.hue || 'var(--sub)' : 'none', stroke:on ? 'none' : 'var(--sub)', 'stroke-width':1.75, 'stroke-dasharray':'4 4' }, $('bars'));
+  }
+  // Loop edge: 12 ms of samples around the seam.
+  width = wide('edge');
+  const seam = width / 2, start = x => Math.sin((x - seam) / 15) * 22 * Math.min(1, (x - seam) / 60);
+  const tail = x => Math.cos((x - seam) / 19 + .35) * 24;
+  const last = tail(seam);
+  let path = '';
+  for (let x = 0; x <= width; x += 2) {
+    let y = x < seam ? tail(x) : start(x);
+    if (modern && x < seam && x > seam - 80) y *= .5 + .5 * Math.cos((x - seam + 80) / 80 * Math.PI);
+    path += `${x ? 'L' : 'M'}${x} ${37 - y}`;
+    if (!modern && x < seam && x + 2 >= seam) path += `L${seam} ${37 - last}L${seam} 37`;
+  }
+  svg('path', { d:`M${seam} 4V70`, stroke:'var(--edge)', 'stroke-width':1.5, 'stroke-dasharray':'4 4' }, $('edge'));
+  if (modern) svg('rect', { x:seam - 80, y:4, width:80, height:66, fill:'var(--choice)', opacity:.13 }, $('edge'));
+  svg('path', { d:path, fill:'none', stroke:'var(--text)', 'stroke-width':2.5, 'stroke-linejoin':'round' }, $('edge'));
+  if (!modern) svg('path', { d:`M${seam} ${37 - last}V37`, stroke:'light-dark(#b4371c,#ff9b7d)', 'stroke-width':5 }, $('edge'));
+}
+
+function voice(name, at) {
+  const out = audio.createGain();
+  out.connect(audio.master);
+  const tone = (type, from, to, length, peak) => {
+    const wave = audio.createOscillator();
+    wave.type = type;
+    wave.frequency.setValueAtTime(from, at);
+    wave.frequency.exponentialRampToValueAtTime(to, at + length * .6);
+    out.gain.setValueAtTime(peak, at);
+    out.gain.exponentialRampToValueAtTime(.001, at + length);
+    wave.connect(out); wave.start(at); wave.stop(at + length);
+  };
+  const hiss = (cut, length, peak) => {
+    const source = audio.createBufferSource(), filter = audio.createBiquadFilter();
+    source.buffer = audio.noise; filter.type = 'highpass'; filter.frequency.value = cut;
+    out.gain.setValueAtTime(peak, at);
+    out.gain.exponentialRampToValueAtTime(.001, at + length);
+    source.connect(filter).connect(out); source.start(at); source.stop(at + length);
+  };
+  if (name === 'Kick') tone('sine', 150, 42, .32, .9);
+  if (name === 'Snare') { hiss(1400, .17, .4); }
+  if (name === 'Hat') hiss(7500, .05, .22);
+  if (name === 'Bass') tone('triangle', 82, 81, .24, .5);
+  if (name === 'Click') tone('square', 2400, 300, .012, .16);
+}
+function light(index, bar) {
+  for (const { steps, pads } of tracks) pads.forEach((pad, i) => {
+    const value = kind(steps[i]), active = i === index && value !== '.';
+    pad.classList.toggle('now', active);
+    pad.classList.toggle('skip', active && !plays(value, i, bar));
+  });
+}
+function tick() {
+  while (nextTime < audio.currentTime + .1) {
+    const index = step, now = bar, at = nextTime + late(index) * STEP;
+    for (const { name, steps } of tracks) if (plays(kind(steps[index]), index, now)) voice(name, at);
+    if (!modern && index === 0 && now) voice('Click', nextTime);
+    setTimeout(() => { if (playing) light(index, now) }, Math.max(0, (at - audio.currentTime) * 1000));
+    nextTime += STEP;
+    step = (step + 1) % 16;
+    if (!step) bar++;
+  }
+}
+function stop() {
+  playing = false;
+  clearInterval(timer);
+  light(-1, 0);
+  $('playIcon').setAttribute('d', 'M7 4 20 12 7 20Z');
+  $('play').setAttribute('aria-label', 'Play');
+}
+$('play').onclick = () => {
+  if (playing) return stop();
+  if (!audio) {
+    audio = new AudioContext();
+    audio.master = audio.createGain();
+    audio.master.gain.value = .6;
+    audio.master.connect(audio.destination);
+    audio.noise = audio.createBuffer(1, audio.sampleRate / 2, audio.sampleRate);
+    const samples = audio.noise.getChannelData(0);
+    for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
+  }
+  audio.resume();
+  playing = true;
+  step = bar = 0;
+  nextTime = audio.currentTime + .06;
+  timer = setInterval(tick, 25);
+  $('playIcon').setAttribute('d', 'M6 5H10V19H6ZM14 5H18V19H14Z');
+  $('play').setAttribute('aria-label', 'Stop');
+};
+$('v29').onclick = () => { modern = false; render() };
+$('v30').onclick = () => { modern = true; render() };
+$('swing').oninput = render;
+document.addEventListener('visibilitychange', () => { if (document.hidden && playing) stop() });
+new ResizeObserver(draw).observe($('grid'));
+render();
+</script>
+</body>
+</html>

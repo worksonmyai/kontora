@@ -1,0 +1,384 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>1,200 ms to draw a storm</title>
+<style>
+:root { color-scheme:light dark }
+* { box-sizing:border-box; min-width:0 }
+body {
+  --page:var(--paper,light-dark(#edf7f6,#071c20));
+  --sheet:var(--panel,light-dark(#fafffe,#10292d));
+  --text:var(--ink,light-dark(#082e32,#ddfff7));
+  --sub:var(--muted,light-dark(#365b5e,#9ebfbc));
+  --choice:var(--accent,light-dark(#00625c,#50f3bb));
+  --edge:var(--rule,light-dark(#a4cac6,#2a565a));
+  --bad:light-dark(#ad3414,#ff9e7d);
+  --code:var(--mono,ui-monospace,monospace);
+  background:var(--page); color:var(--text); margin:0;
+  font:1rem/1.5 system-ui,sans-serif; font-variant-numeric:tabular-nums; overflow-wrap:anywhere;
+}
+p, h1, h2, ol { margin:0 }
+button { cursor:pointer; color:inherit; font:600 .9rem/1.3 var(--control,system-ui,sans-serif) }
+button:focus-visible, input:focus-visible { outline:3px solid var(--choice); outline-offset:3px }
+main { max-width:84rem; margin:auto; padding:1.1rem clamp(1rem,2.6vw,2.25rem) 2.5rem }
+.mast { display:flex; gap:1rem; align-items:center; margin-bottom:1rem }
+.mast div { margin-right:auto }
+.mast h1 { margin:0; font:700 clamp(1.5rem,2.8vw,2.15rem)/1.1 var(--display,system-ui,sans-serif); letter-spacing:-.055em; text-shadow:none; text-transform:none }
+.mast p { color:var(--sub); font:400 .94rem/1.5 var(--body,system-ui,sans-serif); text-transform:none; letter-spacing:0 }
+#theme { background:none; border:0; box-shadow:none; font-size:.84rem; min-height:2.75rem; flex:none }
+.desk { display:grid; grid-template-columns:minmax(0,27rem) minmax(0,1fr); gap:clamp(1.25rem,2.6vw,2.5rem); align-items:start }
+/* The instrument stays dark in both themes. */
+.dish { position:relative; aspect-ratio:1; border-radius:50%; background:#04161a; border:10px solid #17363c; box-shadow:0 0 0 2px #041013,0 16px 34px -14px #021012b0,inset 0 0 40px #000 }
+.dish canvas { position:absolute; inset:0; width:100%; height:100%; border-radius:50% }
+.dish svg { position:absolute; inset:0; width:100%; height:100%; overflow:visible }
+.dish text { font:600 11.5px var(--code); fill:#a9dcd2; text-anchor:middle }
+.dish .place { font-size:12.5px; fill:#eafff9; stroke:#04161a; stroke-width:4; paint-order:stroke }
+.state { display:flex; justify-content:space-between; gap:1rem; align-items:baseline; margin-top:.9rem }
+.state b { font:700 1.05rem/1.3 var(--display,system-ui,sans-serif); letter-spacing:-.03em }
+.state span { white-space:nowrap; font:600 .92rem/1.3 var(--code); color:var(--sub) }
+.totals { display:flex; flex-wrap:wrap; align-items:baseline; gap:.1rem 1.2rem }
+#total { font:700 clamp(2.4rem,4.6vw,3.6rem)/1 var(--display,system-ui,sans-serif); letter-spacing:-.07em }
+#budget { font:600 1rem/1.4 var(--code); color:var(--bad) }
+.met #budget { color:var(--choice) }
+.trace { background:#04161a; color:#d9fff5; border-radius:.45rem; padding:.7rem .8rem .2rem; margin-top:.8rem }
+.axis { display:flex; justify-content:space-between; margin-left:10.2rem; margin-right:4.6rem; font:500 .8rem/1.4 var(--code); color:#8fbab4; position:relative; height:1.3rem }
+.axis span { position:absolute; transform:translateX(-50%); white-space:nowrap } .axis span:first-child { transform:none }
+.rows { list-style:none; padding:0; position:relative }
+.rows li { border-top:1px solid #14343a }
+.span { all:unset; box-sizing:border-box; cursor:pointer; display:grid; grid-template-columns:9.7rem 1fr 4.1rem; gap:.5rem; align-items:center; width:100%; min-height:1.95rem; font:500 .86rem/1.2 var(--code) }
+.span:hover { background:#0c2a30 }
+.span:focus-visible { outline:2px solid #50f3bb; outline-offset:-2px }
+.lane { position:relative; height:1.95rem }
+.was, .bar, .slack { position:absolute; top:.52rem; height:.92rem; left:calc(var(--from) * 100%); width:calc(var(--long) * 100%) }
+.was { border:1px dashed #4d7f7c; top:.42rem; height:1.12rem }
+.bar { background:#1c5a5c; border:1.5px solid #4fa39d }
+.critical .bar { background:#50f3bb; border-color:#50f3bb }
+.critical .title { color:#7dffd6 }
+.after .bar { background:repeating-linear-gradient(90deg,#1c5a5c 0 5px,#0d3338 5px 8px) }
+.slack { top:.93rem; height:0; border-top:2px dotted #6fa5a0 }
+.ms { text-align:right; white-space:nowrap }
+.twice .title::after { content:" 2×" }
+.twice .title { color:#ffd166 }
+.limit, .needle { position:absolute; top:0; bottom:0; left:calc(10.2rem + (100% - 14.8rem) * var(--at)); width:0; pointer-events:none }
+.limit { border-left:2px dashed #ff8a68 }
+.needle { border-left:2px solid #fff }
+.scrub { display:flex; align-items:center; gap:.7rem; padding:.35rem 0 .5rem }
+#play { width:9.5rem; flex:none; background:#123a40; border:1px solid #3a7674; color:#eafff9; border-radius:.3rem; min-height:2.5rem; box-shadow:none; font-size:.86rem }
+#cursor { flex:1; margin:0; height:2.5rem; accent-color:#50f3bb; cursor:pointer }
+.scrub output { width:4.1rem; flex:none; text-align:right; font:600 .86rem/1 var(--code); color:#eafff9 }
+.fix { display:grid; grid-template-columns:minmax(0,1.1fr) minmax(0,1fr); gap:.6rem clamp(1.25rem,2.4vw,2.25rem); margin-top:1rem }
+#verdict { font:700 1.5rem/1.15 var(--display,system-ui,sans-serif); letter-spacing:-.05em; color:var(--choice) }
+.wasted #verdict { color:var(--bad) }
+#reason { margin-top:.3rem }
+.fix label { display:flex; gap:.65rem; align-items:center; min-height:2.6rem; font-weight:600; cursor:pointer; line-height:1.3 }
+.fix input { width:1.15rem; height:1.15rem; margin:0; accent-color:var(--choice); flex:none }
+#reset { background:none; border:0; box-shadow:none; padding:.4rem 0; color:var(--choice); text-decoration:underline; text-underline-offset:.2em; min-height:2.5rem }
+@media (prefers-reduced-motion:no-preference) {
+  .bar, .slack { transition:left .35s ease-out,width .35s ease-out }
+  #beam { animation:sweep 5s linear infinite; transform-origin:200px 200px }
+}
+@keyframes sweep { to { transform:rotate(1turn) } }
+@media (max-width:62rem) {
+  .desk { grid-template-columns:1fr }
+  .view { max-width:26rem; width:100%; margin:auto }
+}
+@media (max-width:38rem) {
+  .trace { margin-inline:-1rem; border-radius:0; padding-inline:1rem }
+  .axis { margin-inline:0 3.9rem }
+  .span { grid-template-columns:1fr 3.6rem; gap:0 .3rem; padding-top:.3rem }
+  .title { grid-column:1/-1 }
+  .lane { height:1.45rem } .was { top:.05rem } .bar { top:.15rem } .slack { top:.55rem }
+  .limit, .needle { left:calc((100% - 3.9rem) * var(--at)) }
+  .fix { grid-template-columns:1fr }
+  #play { width:auto; padding-inline:.7rem }
+  .dish { border-width:7px }
+}
+</style>
+</head>
+<body>
+<main>
+  <header class="mast"><div><h1>1,200 ms to draw a storm</h1><p>Radar tile request · trace fixture</p></div><button id="theme">Dark theme</button></header>
+  <div class="desk" id="desk">
+    <section class="view" aria-label="Radar tile at the cursor">
+      <div class="dish"><canvas id="storm" width="800" height="800" role="img" aria-label="Radar tile"></canvas>
+        <svg viewBox="0 0 400 400" aria-hidden="true"><defs><linearGradient id="fade" x1="1" x2="0"><stop stop-color="#7dffd6" stop-opacity=".5"/><stop offset="1" stop-color="#7dffd6" stop-opacity="0"/></linearGradient><clipPath id="glass"><circle cx="200" cy="200" r="199"/></clipPath></defs>
+          <g clip-path="url(#glass)"><path d="M-10 262Q34 250 52 274 48 306 84 312 96 340 82 366 104 384 98 410M312 -10Q300 22 326 40 320 66 352 74 372 62 410 82" fill="none" stroke="#eafff9" stroke-width="1.6" opacity=".75"/></g>
+          <g fill="none" stroke="#6fd6c4" opacity=".28"><circle cx="200" cy="200" r="65"/><circle cx="200" cy="200" r="130"/><path d="M200 2V398M2 200H398M60 60 340 340M340 60 60 340"/></g>
+          <g id="ticks" stroke="#a9dcd2"></g>
+          <g id="beam"><path d="M200 200V4A196 196 0 0 0 108 27Z" fill="url(#fade)" opacity=".55"/><path d="M200 200V4" stroke="#b9ffe9" stroke-width="1.6"/></g>
+          <text class="place" x="98" y="312">Port Elin</text><text class="place" x="306" y="74">Cape Orr</text><text x="236" y="136">100 km</text></svg></div>
+      <p class="state"><b id="phase"></b><span id="when"></span></p>
+    </section>
+    <section aria-label="Trace">
+      <div class="totals"><p id="total"></p><p id="budget"></p></div>
+      <div class="trace">
+        <div class="axis" id="axis" aria-hidden="true"></div>
+        <ol class="rows" id="rows">
+          <li><button class="span" id="auth"></button></li>
+          <li><button class="span" id="fetchA"></button></li>
+          <li><button class="span" id="fetchB"></button></li>
+          <li><button class="span" id="fetchC"></button></li>
+          <li><button class="span" id="decodeA"></button></li>
+          <li><button class="span" id="decodeB"></button></li>
+          <li><button class="span" id="decodeC"></button></li>
+          <li><button class="span" id="align"></button></li>
+          <li><button class="span" id="color"></button></li>
+          <li><button class="span" id="encode"></button></li>
+          <li><button class="span" id="store"></button></li>
+          <li><button class="span" id="respond"></button></li>
+        </ol>
+        <div class="scrub"><button id="play">Play request</button><input type="range" id="cursor" min="0" max="1250" step="10" aria-label="Time in the request"><output id="at" for="cursor"></output></div>
+      </div>
+      <div class="fix">
+        <div aria-live="polite"><h2 id="verdict"></h2><p id="reason"></p></div>
+        <div><label><input type="checkbox" id="parallel">Decode the frames in parallel</label><label><input type="checkbox" id="early">Respond before the cache write</label><button id="reset">Undo all changes</button></div>
+      </div>
+    </section>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+function theme(dark) {
+  document.documentElement.style.colorScheme = document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  $('theme').textContent = dark ? 'Light theme' : 'Dark theme';
+}
+theme(matchMedia('(prefers-color-scheme: dark)').matches);
+$('theme').onclick = () => theme(document.documentElement.dataset.theme !== 'dark');
+
+// Durations in ms. A span starts when everything in `after` has finished.
+const BUDGET = 900, AXIS = 1250;
+const spans = [
+  { id:'auth', name:'auth', ms:40, after:[] },
+  { id:'fetchA', name:'fetch west', ms:380, after:['auth'] },
+  { id:'fetchB', name:'fetch north', ms:300, after:['auth'] },
+  { id:'fetchC', name:'fetch east', ms:360, after:['auth'] },
+  { id:'decodeA', name:'decode west', ms:90, after:['fetchA'] },
+  { id:'decodeB', name:'decode north', ms:90, after:['fetchB'], turn:'decodeA' },
+  { id:'decodeC', name:'decode east', ms:90, after:['fetchC'], turn:'decodeB' },
+  { id:'align', name:'align', ms:140, after:['decodeA', 'decodeB', 'decodeC'] },
+  { id:'color', name:'color', ms:70, after:['align'] },
+  { id:'encode', name:'encode png', ms:110, after:['color'] },
+  { id:'store', name:'write cache', ms:170, after:['encode'] },
+  { id:'respond', name:'respond', ms:20, after:['store'] }
+];
+const label = id => spans.find(span => span.id === id).name;
+function schedule({ twice, parallel, early }) {
+  const plan = {};
+  for (const { id, ms, after, turn } of spans) {
+    const waits = [...after, ...(turn && !parallel ? [turn] : [])].map(name => name === 'store' && early ? 'encode' : name);
+    const from = Math.max(0, ...waits.map(name => plan[name].to));
+    const long = twice.has(id) ? ms / 2 : ms;
+    plan[id] = { from, to:from + long, long, waits };
+  }
+  // Walk back from the response through whatever each span waited for last.
+  const critical = new Set();
+  for (let id = 'respond'; id;) {
+    critical.add(id);
+    id = plan[id].waits.find(name => plan[name].to === plan[id].from);
+  }
+  for (const { id } of spans) {
+    const users = spans.filter(span => plan[span.id].waits.includes(id));
+    plan[id].slack = users.length && !critical.has(id) ? Math.min(...users.map(user => plan[user.id].from)) - plan[id].to : 0;
+  }
+  return { plan, critical, total:plan.respond.to };
+}
+const state = { twice:new Set(), parallel:false, early:false };
+const baseline = schedule({ twice:new Set() });
+let last = null, time = baseline.total, frame = 0;
+
+const rows = spans.map(({ id, name }) => {
+  const button = $(id);
+  button.innerHTML = '<span class="title"></span><span class="lane"><i class="was"></i><i class="slack"></i><i class="bar"></i></span><span class="ms"></span>';
+  button.querySelector('.title').textContent = name;
+  button.onclick = () => {
+    if (state.twice.has(id)) { state.twice.delete(id); last = null } else { state.twice.add(id); last = id }
+    settle();
+  };
+  return button;
+});
+for (const className of ['limit', 'needle']) {
+  const line = document.createElement('li');
+  line.className = className;
+  line.setAttribute('aria-hidden', 'true');
+  line.style.setProperty('--at', BUDGET / AXIS);
+  line.style.borderTop = 0;
+  $('rows').append(line);
+}
+for (const ms of [0, 300, 600, 900, 1200]) {
+  const mark = document.createElement('span');
+  mark.textContent = ms;
+  mark.style.left = ms / AXIS * 100 + '%';
+  if (ms === BUDGET) mark.style.color = '#ff9e80';
+  $('axis').append(mark);
+}
+for (let i = 0; i < 72; i++) {
+  const line = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  line.setAttribute('d', `M200 2V${i % 6 ? 8 : 15}`);
+  line.setAttribute('transform', `rotate(${i * 5} 200 200)`);
+  line.setAttribute('opacity', i % 6 ? .5 : 1);
+  $('ticks').append(line);
+}
+
+function explain(now) {
+  const saved = baseline.total - now.total;
+  if (!last) return saved ? [`${saved} ms saved`, now.total <= BUDGET ? 'The request meets its budget. Undo one change at a time to see which ones it needs.' : 'Try another span, or change what waits for what.', false]
+    : ['What is worth speeding up?', 'Select a span to make it twice as fast. Solid bars are on the critical path: any delay there reaches the reader.', false];
+  const without = schedule({ ...state, twice:new Set([...state.twice].filter(id => id !== last)), ...(last in state ? { [last]:false } : {}) });
+  const gain = without.total - now.total, title = `${gain} ms saved`;
+  if (last === 'parallel') return [title, gain ? 'Each frame decodes as soon as it arrives. The slowest frame alone decides when alignment starts.' : 'Decoding no longer holds anything up.', !gain];
+  if (last === 'early') return [title, 'The cache write still runs, but the reader no longer waits for it. A failed write now needs its own alert.', false];
+  const cut = spans.find(span => span.id === last).ms / 2;
+  if (!gain) return [title, `“${label(last)}” got ${cut} ms faster, and nothing was waiting for it. The time turned into slack.`, true];
+  if (gain < cut) {
+    const takes = [...now.critical].find(id => !without.critical.has(id));
+    return [title, `“${label(last)}” got ${cut} ms faster. ${takes ? `Then “${label(takes)}” became the slow one.` : 'Something else became the slow one.'}`, false];
+  }
+  return [title, `“${label(last)}” is on the critical path, so the reader gets all ${gain} ms.`, false];
+}
+function settle() {
+  const now = schedule(state);
+  time = now.total;
+  render();
+}
+function render() {
+  const now = schedule(state), [verdict, reason, wasted] = explain(now);
+  rows.forEach((row, i) => {
+    const { id, name, ms } = spans[i], { from, long, slack } = now.plan[id], before = baseline.plan[id];
+    const critical = now.critical.has(id), after = id === 'store' && state.early;
+    row.className = `span${critical ? ' critical' : ''}${state.twice.has(id) ? ' twice' : ''}${after ? ' after' : ''}`;
+    const [was, wait, bar] = row.querySelector('.lane').children;
+    for (const [node, a, b] of [[was, before.from, before.long], [bar, from, long], [wait, from + long, slack]]) {
+      node.style.setProperty('--from', a / AXIS);
+      node.style.setProperty('--long', Math.max(0, b) / AXIS);
+    }
+    was.hidden = before.from === from && before.long === long;
+    was.style.display = was.hidden ? 'none' : '';
+    row.querySelector('.ms').textContent = `${long} ms`;
+    row.setAttribute('aria-pressed', state.twice.has(id));
+    row.setAttribute('aria-label', `${name}, ${long} of ${ms} ms, ${critical ? 'on the critical path' : after ? 'runs after the response' : `${slack} ms of slack`}. Make it twice as fast.`);
+  });
+  $('total').textContent = `${now.total.toLocaleString('en-US')} ms`;
+  const over = now.total - BUDGET;
+  $('budget').textContent = over > 0 ? `${over} ms over budget` : over ? `${-over} ms under budget` : 'Exactly on budget';
+  $('desk').classList.toggle('met', over <= 0);
+  $('desk').classList.toggle('wasted', wasted);
+  $('verdict').textContent = verdict;
+  $('reason').textContent = reason;
+  $('parallel').checked = state.parallel;
+  $('early').checked = state.early;
+  $('reset').style.visibility = state.twice.size || state.parallel || state.early ? '' : 'hidden';
+  paint(now);
+}
+
+// A synthetic storm: spiral rain bands around a clear eye. Three stations
+// each cover a third of the circle, and none of them agrees on north.
+const SIZE = 400;
+const lattice = Float32Array.from({ length:4096 }, (_, i) => { const s = Math.sin(i * 127.1 + 3) * 43758.5453; return s - Math.floor(s) });
+function noise(x, y) {
+  const xi = Math.floor(x), yi = Math.floor(y), u = x - xi, v = y - yi, a = u * u * (3 - 2 * u), b = v * v * (3 - 2 * v);
+  const at = (i, j) => lattice[(xi + i & 63) + (yi + j & 63) * 64];
+  return (at(0, 0) * (1 - a) + at(1, 0) * a) * (1 - b) + (at(0, 1) * (1 - a) + at(1, 1) * a) * b;
+}
+const palette = [[0,4,22,26,0],[.16,8,64,78,150],[.3,17,140,132,235],[.44,86,214,120,255],[.57,247,226,84,255],[.7,255,146,48,255],[.83,238,60,84,255],[.95,214,62,170,255],[1,255,232,250,255]];
+function tint(value, out, i) {
+  let k = 1;
+  while (k < palette.length - 1 && palette[k][0] < value) k++;
+  const a = palette[k - 1], b = palette[k], t = Math.min(1, Math.max(0, (value - a[0]) / (b[0] - a[0])));
+  for (let c = 0; c < 4; c++) out[i + c] = a[c + 1] + (b[c + 1] - a[c + 1]) * t;
+}
+function layer(fill) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = SIZE;
+  const context = canvas.getContext('2d'), image = context.createImageData(SIZE, SIZE);
+  for (let y = 0; y < SIZE; y++) for (let x = 0; x < SIZE; x++) fill(x, y, image.data, (y * SIZE + x) * 4);
+  context.putImageData(image, 0, 0);
+  return canvas;
+}
+function rain(px, py) {
+  const x = (px - 212) / 200, y = (py - 194) / 200, r = Math.hypot(x, y) + 1e-4, angle = Math.atan2(y, x);
+  const cloud = noise(px / 26, py / 26) * .55 + noise(px / 11 + 9, py / 11) * .3 + noise(px / 5, py / 5 + 21) * .15;
+  const band = Math.cos(2 * angle + 5.6 * Math.log(r * 3 + .08) + (cloud - .5) * 2.4);
+  const arms = Math.max(0, band * .62 + .38) * Math.exp(-r * 1.25) * (1 - Math.exp(-((r / .16) ** 2)));
+  const wall = Math.exp(-(((r - .13) / .05) ** 2)) * (.72 + .3 * Math.cos(angle - .6));
+  return Math.min(1, Math.max(0, (arms * 1.12 + wall * .75) * (.5 + cloud) - .05));
+}
+const field = new Float32Array(SIZE * SIZE);
+for (let y = 0; y < SIZE; y++) for (let x = 0; x < SIZE; x++) field[y * SIZE + x] = rain(x, y);
+const colored = layer((x, y, out, i) => tint(field[i / 4], out, i));
+const gray = layer((x, y, out, i) => { const v = field[i / 4]; out[i] = out[i + 1] = out[i + 2] = 40 + v * 215; out[i + 3] = Math.min(255, v * 420) });
+const bytes = layer((x, y, out, i) => {
+  const s = lattice[((x >> 2) * 37 + (y >> 2) * 101) & 4095];
+  out[i] = 70; out[i + 1] = 190; out[i + 2] = 176; out[i + 3] = s > .56 ? s * 130 : 0;
+});
+const stations = [['A', 90, 210, -11, -9, 7], ['B', 210, 330, 8, 6, -10], ['C', 330, 450, -6, 11, 6]];
+function paint({ plan, total }) {
+  const canvas = $('storm'), context = canvas.getContext('2d');
+  context.setTransform(1, 0, 0, 1, 0, 0);
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  context.scale(canvas.width / SIZE, canvas.height / SIZE);
+  const done = id => time >= plan[id].to;
+  if (done('align')) {
+    const mix = Math.min(1, Math.max(0, (time - plan.color.from) / plan.color.long));
+    context.drawImage(gray, 0, 0);
+    context.globalAlpha = mix;
+    if (mix) { context.clearRect(0, 0, SIZE, SIZE); context.globalAlpha = 1 - mix; context.drawImage(gray, 0, 0); context.globalAlpha = mix; context.drawImage(colored, 0, 0) }
+    context.globalAlpha = 1;
+  } else {
+    const settle = Math.min(1, Math.max(0, (time - plan.align.from) / plan.align.long));
+    for (const [name, start, end, turn, dx, dy] of stations) {
+      const fetched = Math.min(1, Math.max(0, (time - plan['fetch' + name].from) / plan['fetch' + name].long));
+      if (!fetched) continue;
+      context.save();
+      context.beginPath();
+      context.moveTo(200, 200);
+      context.arc(200, 200, 200 * (done('decode' + name) ? 1 : fetched), start * Math.PI / 180, end * Math.PI / 180);
+      context.closePath();
+      context.clip();
+      if (done('decode' + name)) {
+        context.translate(200 + dx * (1 - settle), 200 + dy * (1 - settle));
+        context.rotate(turn * (1 - settle) * Math.PI / 180);
+        context.translate(-200, -200);
+        context.drawImage(gray, 0, 0);
+      } else context.drawImage(bytes, 0, 0);
+      context.restore();
+    }
+  }
+  const active = spans.filter(({ id }) => time >= plan[id].from && time < plan[id].to).map(({ id }) => id);
+  const phase = time >= total ? 'Tile delivered' : active.includes('auth') ? 'Checking access' : active.includes('align') ? 'Aligning three frames' : active.includes('color') ? 'Coloring by rainfall'
+    : active.some(id => ['encode', 'store', 'respond'].includes(id)) ? 'Drawn, but not sent yet' : active.some(id => id.startsWith('decode')) ? 'Decoding frames' : 'Fetching three stations';
+  $('phase').textContent = phase;
+  $('when').textContent = `${Math.round(time)} of ${total} ms`;
+  $('cursor').value = time;
+  $('at').textContent = `${Math.round(time)} ms`;
+  $('cursor').setAttribute('aria-valuetext', `${Math.round(time)} ms. ${phase}`);
+  canvas.setAttribute('aria-label', `Radar tile. ${phase}.`);
+  document.querySelector('.needle').style.setProperty('--at', time / AXIS);
+}
+function stop() {
+  cancelAnimationFrame(frame);
+  frame = 0;
+  $('play').textContent = 'Play request';
+}
+$('play').onclick = () => {
+  if (frame) return stop();
+  const now = schedule(state);
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) { time = time >= now.total ? now.plan.align.from : now.total; return paint(now) }
+  let start = null;
+  $('play').textContent = 'Stop';
+  const advance = stamp => {
+    start ??= stamp;
+    time = Math.min(now.total, (stamp - start) / 2.6);
+    paint(now);
+    if (time < now.total) frame = requestAnimationFrame(advance); else stop();
+  };
+  frame = requestAnimationFrame(advance);
+};
+$('cursor').oninput = () => { stop(); const now = schedule(state); time = Math.min(now.total, Number($('cursor').value)); paint(now) };
+for (const id of ['parallel', 'early']) $(id).onchange = () => { stop(); state[id] = $(id).checked; last = state[id] ? id : null; settle() };
+$('reset').onclick = () => { stop(); state.twice.clear(); state.parallel = state.early = false; last = null; settle(); $('fetchB').focus() };
+settle();
+</script>
+</body>
+</html>

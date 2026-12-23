@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add five artifact templates: `codebase-tour`, `concept-explainer`, `runbook`, `threat-model` and `release-notes`. Add `data-migration` as an example for `scenario-simulator` and `trace-explorer` for `benchmark-report`. The catalog is now version 4, so finish active workflows with artifact nodes before you upgrade when possible.
 - Send only changed cards between connected servers, compressed. Each change used to send the whole board. Servers on older versions still work and get the whole board.
 - Release workflow waits, restart workflows, and archive, restore or delete tickets on another server from the combined board. The board also shows the cost and captured result files of server tickets. Upgrade Kontora on both machines to use these.
 - Say why a server connection failed, for example a refused connection, an untrusted certificate or a rejected token. `kontora doctor` now tests every `remote_servers` entry.

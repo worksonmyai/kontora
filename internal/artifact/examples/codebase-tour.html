@@ -1,0 +1,389 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Comet Run · Follow a hit through the firmware</title>
+<style>
+:root { color-scheme:light dark }
+* { box-sizing:border-box; min-width:0 }
+body {
+  --page:var(--paper,light-dark(#f7f1ff,#150d2b));
+  --sheet:var(--panel,light-dark(#ffffff,#22173f));
+  --text:var(--ink,light-dark(#24143f,#f8f0ff));
+  --sub:var(--muted,light-dark(#5f5178,#c7b7dc));
+  --choice:var(--accent,light-dark(#5b2bbd,#c6a8ff));
+  --edge:var(--rule,light-dark(#c3b2df,#4d3d6c));
+  --pass:light-dark(#0b6b45,#6fe3ac);
+  --fail:light-dark(#a92b17,#ff9f8a);
+  --code:var(--mono,ui-monospace,monospace);
+  background:var(--page); color:var(--text); margin:0;
+  font:1rem/1.5 system-ui,sans-serif; font-variant-numeric:tabular-nums; overflow-wrap:anywhere;
+}
+p, h1, h2, ol { margin:0 }
+button {
+  background:var(--sheet); color:inherit; border:1px solid var(--edge); border-radius:.4rem;
+  font:600 .94rem/1.3 var(--control,system-ui,sans-serif); min-height:2.75rem; padding:.55rem 1rem; cursor:pointer;
+}
+button:focus-visible { outline:3px solid var(--choice); outline-offset:3px }
+main { max-width:76rem; margin:auto; padding:1.5rem clamp(1rem,3vw,2.5rem) 2.5rem; display:grid; grid-template-columns:minmax(0,29rem) minmax(0,1fr); gap:clamp(1.5rem,4vw,3.5rem); align-items:start }
+.machine { position:sticky; top:1.25rem }
+.machine svg { display:block; width:100%; height:auto; max-height:calc(100vh - 2.5rem); min-height:24rem }
+.machine svg :is(path,rect,polyline) { shape-rendering:geometricPrecision }
+.mast { display:flex; gap:1rem; align-items:start; justify-content:space-between }
+.mast h1 { margin:0; font:700 clamp(1.9rem,3.6vw,2.9rem)/1.02 var(--display,system-ui,sans-serif); letter-spacing:-.045em }
+.mast p { color:var(--sub); font-size:.94rem; margin-top:.35rem }
+#theme { background:none; border-color:transparent; box-shadow:none; padding-inline:.5rem; font-size:.86rem; flex:none }
+.shots { display:grid; grid-template-columns:1fr 1fr; gap:.75rem; margin:1.1rem 0 .8rem }
+.shots button { min-height:3.25rem; display:flex; gap:.55rem; align-items:center; justify-content:center }
+.shots svg { width:1.3rem; flex:none }
+.shots svg path { shape-rendering:geometricPrecision }
+#hit { background:var(--choice); color:var(--page); border-color:var(--choice) }
+.result { display:flex; flex-wrap:wrap; align-items:baseline; gap:.15rem 1rem; min-height:4.4rem }
+#outcome { font:700 1.65rem/1.15 var(--display,system-ui,sans-serif); letter-spacing:-.035em }
+#note { color:var(--sub); flex:1 1 100% }
+.wrong #outcome, .wrong #check { color:var(--fail) }
+.route { list-style:none; padding:0; margin-top:1.1rem; border-top:1px solid var(--edge) }
+.route li { border-bottom:1px solid var(--edge) }
+.route li > button {
+  all:unset; box-sizing:border-box; display:grid; grid-template-columns:2rem 1fr auto; align-items:center; gap:.75rem;
+  width:100%; min-height:2.75rem; padding:.35rem 0; cursor:pointer;
+}
+.route li > button:focus-visible { outline:3px solid var(--choice); outline-offset:2px }
+.route li > button:hover b { text-decoration:underline; text-underline-offset:.2em }
+.num { width:1.75rem; height:1.75rem; display:grid; place-items:center; border-radius:50%; border:1.5px solid var(--edge); font:700 .85rem/1 var(--code) }
+.route b { font:700 .95rem/1.3 var(--code); display:block }
+.route .job { color:var(--sub); font-size:.92rem; line-height:1.35 }
+.route time { font:500 .84rem/1 var(--code); color:var(--sub) }
+.open .num { background:var(--choice); border-color:var(--choice); color:var(--page) }
+.open b { color:var(--choice) }
+.only { display:inline-block; font:600 .78rem/1.5 var(--body,system-ui,sans-serif); padding:0 .4rem; border:1px solid currentColor; border-radius:.25rem; margin-left:.35rem; white-space:nowrap }
+.stop { padding:.1rem 0 .95rem 2.75rem }
+.stop pre { margin:0; padding:.65rem 0; background:var(--sheet); border:1px solid var(--edge); border-radius:.35rem; font:500 .85rem/1.6 var(--code); overflow-x:auto }
+.stop pre span { display:block; padding-inline:.5rem .85rem; white-space:pre }
+.stop pre span::before { content:"  " }
+.stop pre .cut::before { content:"− " }
+.stop pre .add::before { content:"+ " }
+.stop .key { background:color-mix(in srgb,var(--choice) 14%,transparent) }
+.stop .cut { color:var(--fail) }
+.stop .add { color:var(--pass); background:color-mix(in srgb,var(--pass) 13%,transparent) }
+.stop p { font-size:.94rem; margin-top:.5rem; max-width:58ch }
+.edit { margin-top:.5rem }
+.edit h2 { font:700 1.1rem/1.25 var(--display,system-ui,sans-serif); letter-spacing:-.02em; margin-bottom:.6rem }
+.options { display:flex; flex-wrap:wrap }
+.options button { flex:1 1 auto; border-radius:0; margin-left:-1px; box-shadow:none; font-size:.9rem; padding-inline:.8rem }
+.options button[aria-pressed=true] { background:var(--text); color:var(--page); border-color:var(--text) }
+#check { font:600 .88rem/1.6 var(--code); color:var(--pass); margin-top:.65rem }
+
+/* The machine keeps its own paint in both themes. */
+.pin { cursor:pointer }
+.pin circle { fill:#fff8e8; stroke:#1b0b38; stroke-width:3 }
+.pin text { font:700 17px var(--code); text-anchor:middle; fill:#1b0b38 }
+.pin .halo { fill:none; stroke:#fff8e8; stroke-width:3; opacity:0 }
+.pin.on circle:not(.halo) { fill:#ffd84d }
+.pin.on .halo { opacity:1; stroke:#ffd84d }
+.pin:focus-visible { outline:none }
+.pin:focus-visible .halo { opacity:1; stroke:#fff }
+.led { font:700 46px var(--code); letter-spacing:4px; text-anchor:end; fill:#ff9d3c }
+.letter circle { fill:#5a2a70; stroke:#f8d9b0; stroke-width:2.5 }
+.letter text { font:800 17px var(--code); text-anchor:middle; fill:#c79bd0 }
+.letter.lit circle { fill:#ffd84d; stroke:#fff6cf }
+.letter.lit text { fill:#4a1a4f }
+.arrow { fill:#6b2f63; stroke:#f8d9b0; stroke-width:2 }
+.arrow.lit { fill:#ff7a4d }
+.worth { font:800 19px var(--code); text-anchor:middle; fill:#fff8e8 }
+@media (prefers-reduced-motion:no-preference) {
+  .pulse { animation:pulse .55s ease-out var(--wait,0s) both }
+  .pin.on .halo { animation:halo 1.8s ease-out infinite }
+}
+@keyframes pulse { 0% { transform:none } 35% { transform:scale(1.28); background:#ffd84d; color:#24143f; border-color:#ffd84d } }
+@keyframes halo { from { r:15px; opacity:1 } to { r:31px; opacity:0 } }
+@media (max-width:52rem) {
+  main { grid-template-columns:1fr; gap:1.25rem; padding-top:1rem }
+  .machine { position:static; order:2 }
+  .machine svg { max-height:none; max-width:26rem; margin:auto }
+  .tour { display:contents }
+  .mast { order:0 } .play { order:1 } .code { order:3 }
+  .stop { padding-left:0 }
+}
+@media (max-width:30rem) { .verb { display:none } }
+</style>
+</head>
+<body>
+<main>
+  <div class="machine">
+  <svg viewBox="0 0 560 860" role="group" aria-label="Comet Run pinball table with five numbered parts">
+    <defs>
+      <linearGradient id="field" x2=".25" y2="1"><stop stop-color="#170d45"/><stop offset=".42" stop-color="#3a1670"/><stop offset=".75" stop-color="#8d2373"/><stop offset="1" stop-color="#dd4a5e"/></linearGradient>
+      <linearGradient id="chrome" x2="1"><stop stop-color="#6d7390"/><stop offset=".28" stop-color="#f5f7ff"/><stop offset=".5" stop-color="#8f95b3"/><stop offset=".72" stop-color="#e4e8f7"/><stop offset="1" stop-color="#4e5474"/></linearGradient>
+      <linearGradient id="tail" x1="1" y2="1" x2="0"><stop stop-color="#ffe9a8"/><stop offset=".3" stop-color="#ff9e57" stop-opacity=".85"/><stop offset="1" stop-color="#ff5e7e" stop-opacity="0"/></linearGradient>
+      <radialGradient id="steel" cx=".34" cy=".28" r=".8"><stop stop-color="#fff"/><stop offset=".35" stop-color="#c9cfe4"/><stop offset=".75" stop-color="#666c8d"/><stop offset="1" stop-color="#2b2f4c"/></radialGradient>
+      <linearGradient id="glass" y1="1" x2="0" y2="0"><stop stop-color="#59f0e0" stop-opacity=".9"/><stop offset="1" stop-color="#3aa8ff" stop-opacity=".6"/></linearGradient>
+      <radialGradient id="teal" cx=".36" cy=".3"><stop stop-color="#a5fff0"/><stop offset=".55" stop-color="#1fb8ad"/><stop offset="1" stop-color="#0c6d78"/></radialGradient>
+      <radialGradient id="coral" cx=".36" cy=".3"><stop stop-color="#ffd0b0"/><stop offset=".55" stop-color="#ff6b4f"/><stop offset="1" stop-color="#b52a45"/></radialGradient>
+      <radialGradient id="gold" cx=".36" cy=".3"><stop stop-color="#fff3b8"/><stop offset=".55" stop-color="#ffb930"/><stop offset="1" stop-color="#c36a14"/></radialGradient>
+      <clipPath id="deck"><path d="M46 838V384Q46 206 280 206T514 384V838Z"/></clipPath>
+      <clipPath id="marquee"><rect x="26" y="16" width="508" height="164" rx="12"/></clipPath>
+    </defs>
+    <!-- cabinet -->
+    <path d="M24 186H536L548 846Q548 858 536 858H24Q12 858 12 846Z" fill="#22102f"/>
+    <path d="M24 186H46V850H20Q13 850 13 843ZM514 186H536L547 843Q547 850 540 850H514Z" fill="url(#chrome)"/>
+    <rect x="14" y="4" width="532" height="188" rx="20" fill="#22102f"/>
+    <rect x="14" y="4" width="532" height="188" rx="20" fill="none" stroke="url(#chrome)" stroke-width="5"/>
+    <!-- backglass -->
+    <g clip-path="url(#marquee)">
+      <rect x="26" y="16" width="508" height="164" fill="#1c1050"/>
+      <circle cx="92" cy="206" r="96" fill="#7b2a86"/><circle cx="92" cy="206" r="78" fill="#b03a7c"/><circle cx="92" cy="206" r="56" fill="#ff7459"/>
+      <path d="M-20 196Q180 150 500 40L520 62Q240 150 20 226Z" fill="url(#tail)"/>
+      <path d="M60 170Q250 128 500 44L512 56Q290 134 90 190Z" fill="url(#tail)"/>
+      <circle cx="500" cy="52" r="23" fill="#fff4cf"/><circle cx="493" cy="46" r="9" fill="#fff"/>
+      <g id="glassStars" fill="#fff"></g>
+      <g transform="translate(44 66) skewX(-9)" font-family="system-ui,sans-serif" font-weight="900" font-size="43" letter-spacing="-1.5">
+        <text fill="#160a3f" x="4" y="5">COMET RUN</text><text fill="#fff4cf" stroke="#ff5e6c" stroke-width="5" paint-order="stroke">COMET RUN</text>
+      </g>
+    </g>
+    <rect x="178" y="92" width="342" height="74" rx="8" fill="#120a20" stroke="#ffb930" stroke-width="3"/>
+    <text class="led" x="502" y="145" opacity=".12">8888888</text>
+    <text class="led" id="score" x="502" y="145">0</text>
+    <!-- controller behind a cutaway in the glass -->
+    <path d="M42 98 58 88 146 91 160 104 156 160 140 169 52 166 40 154Z" fill="#10291f" stroke="#ffb930" stroke-width="3"/>
+    <g stroke="#53d68e" stroke-width="2" fill="none"><path d="M52 112H76M52 122H76M52 132H70V148H92M124 112H146M124 122H140V146H112M124 132H132V156H70M92 100V104M102 98V104M112 100V104"/></g>
+    <rect x="77" y="105" width="47" height="35" rx="3" fill="#1a2430" stroke="#96a4b5" stroke-width="2"/><circle cx="84" cy="112" r="2.5" fill="#96a4b5"/>
+    <!-- playfield -->
+    <g clip-path="url(#deck)">
+      <rect x="40" y="200" width="480" height="650" fill="url(#field)"/>
+      <g id="stars" fill="#fff"></g>
+      <g fill="none" stroke="#ffb0c4" opacity=".34" stroke-width="2"><ellipse cx="180" cy="650" rx="270" ry="128" transform="rotate(-24 180 650)"/><ellipse cx="180" cy="650" rx="350" ry="180" transform="rotate(-24 180 650)"/><ellipse cx="180" cy="650" rx="430" ry="236" transform="rotate(-24 180 650)"/></g>
+      <circle cx="176" cy="654" r="92" fill="#ffb45e"/><path d="M92 616Q178 656 262 620M86 640Q180 684 267 646M92 690Q178 716 258 696" stroke="#f07a4a" stroke-width="13" fill="none"/>
+      <path d="M176 562A92 92 0 0 1 176 746 118 118 0 0 0 176 562Z" fill="#7d1d62" opacity=".42"/>
+      <path d="M62 712Q20 734 48 748 128 768 246 672 330 602 296 594 268 592 248 602 286 602 230 648 126 728 62 712Z" fill="#ffe4b0"/>
+      <path d="M400 470 214 838H60L380 440Z" fill="url(#tail)" opacity=".3"/>
+    </g>
+    <!-- rails, lanes -->
+    <path d="M52 838V384Q52 212 280 212T508 384V838" fill="none" stroke="url(#chrome)" stroke-width="9"/>
+    <path d="M462 838V420Q462 372 440 344" fill="none" stroke="url(#chrome)" stroke-width="7" stroke-linecap="round"/>
+    <path d="M112 548V404Q112 340 150 300" fill="none" stroke="url(#chrome)" stroke-width="6" stroke-linecap="round"/>
+    <path d="M144 322 148 256M196 246V290M262 230V276M326 238V282" stroke="#fff4cf" stroke-width="7" stroke-linecap="round" opacity=".9"/>
+    <!-- ramp -->
+    <path d="M356 588Q352 470 404 404 446 338 396 272L364 296Q390 338 352 386 296 462 302 588Z" fill="#0c0a2e" opacity=".4" transform="translate(9 12)"/>
+    <path d="M356 588Q352 470 404 404 446 338 396 272L364 296Q390 338 352 386 296 462 302 588Z" fill="url(#glass)" stroke="#d7fffb" stroke-width="3.5"/>
+    <g id="arrows"><path class="arrow" d="M329 516 351 550H337V572H321V550H307Z"/><path class="arrow" d="M340 448 360 482 345 480 341 500 325 497 329 477 315 474Z"/><path class="arrow" d="M371 388 382 424 368 417 358 434 345 426 355 409 343 402Z"/></g>
+    <!-- bumpers -->
+    <g id="bumpers"></g>
+    <!-- letter inserts -->
+    <g id="letters"></g>
+    <!-- drop targets -->
+    <g transform="translate(424 470)"><path d="M10 0 30 6V112L10 118Z" fill="#170a35"/><g fill="#ffd84d" stroke="#7b3b10" stroke-width="2"><path d="M4 6 20 10V34L4 36ZM4 46 20 49V73L4 75ZM4 85 20 87V111L4 114Z"/></g><path d="M9 14V30M9 53V69M9 92V107" stroke="#ff5e4d" stroke-width="4"/></g>
+    <!-- slings and flippers -->
+    <g stroke="#fff4cf" stroke-width="6" stroke-linejoin="round"><path d="M104 652V728L166 768Z" fill="#ff5e6c"/><path d="M412 652V728L350 768Z" fill="#ff5e6c"/></g>
+    <path d="M118 688 134 712 124 713 140 742M398 688 382 712 392 713 376 742" stroke="#ffd84d" stroke-width="6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M68 640V742L162 806M448 640V742L354 806" fill="none" stroke="url(#chrome)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+    <g stroke-linecap="round"><g id="leftFlip"><path d="M172 800 232 826" stroke="#170a35" stroke-width="28"/><path d="M172 797 232 823" stroke="#fff4cf" stroke-width="25"/><path d="M172 797 230 822" stroke="#ff4f5f" stroke-width="13"/><circle cx="172" cy="797" r="6" fill="#fff4cf"/></g>
+    <path d="M344 800 284 826" stroke="#170a35" stroke-width="28"/><path d="M344 797 284 823" stroke="#fff4cf" stroke-width="25"/><path d="M344 797 286 822" stroke="#ff4f5f" stroke-width="13"/><circle cx="344" cy="797" r="6" fill="#fff4cf"/></g>
+    <!-- plunger -->
+    <path d="M485 768V846" stroke="url(#chrome)" stroke-width="10"/><path d="M474 776H496M474 787H496M474 798H496M474 809H496M474 820H496M474 831H496" stroke="#dfe4f5" stroke-width="4"/>
+    <!-- rule card on the apron -->
+    <g transform="translate(64 780) rotate(3)"><rect width="84" height="58" rx="4" fill="#fff8e8" stroke="#22102f" stroke-width="3"/><g font-family="system-ui,sans-serif" font-size="10.5" font-weight="700" fill="#3b1c52"><text x="8" y="17">BUMPER</text><text x="8" y="45">RAMP</text></g><path d="M8 26H76" stroke="#ff5e6c" stroke-width="2"/><g font-size="12" font-weight="800" fill="#b52a45" text-anchor="end" style="font-family:var(--code)"><text id="cardBumper" x="77" y="17">100</text><text id="cardRamp" x="77" y="45">1000</text></g></g>
+    <g id="ball" transform="translate(485 752)"><ellipse cx="4" cy="6" rx="14" ry="13" fill="#0c0626" opacity=".5"/><circle r="13.5" fill="url(#steel)"/><circle cx="-4" cy="-5" r="3" fill="#fff"/></g>
+    <g id="pins"></g>
+  </svg>
+  </div>
+  <div class="tour">
+    <header class="mast">
+      <div><h1>Comet Run</h1><p>Pinball firmware tour · fixture</p></div>
+      <button id="theme">Dark theme</button>
+    </header>
+    <section class="play" id="play" aria-label="Try the table">
+      <div class="shots">
+        <button id="hit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/></svg>Hit the bumper</button>
+        <button id="ramp"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 21C7 12 17 13 17 4M12 8l5-5 5 5"/></svg>Shoot the ramp</button>
+      </div>
+      <div class="result" aria-live="polite"><p id="outcome">Ready to play</p><p id="note">Hit something, then open each file it touched.</p></div>
+    </section>
+    <section class="code" aria-label="Files that handle the hit">
+      <div class="edit">
+        <h2>Make a bumper worth 500</h2>
+        <div class="options">
+          <button id="original" aria-pressed="true">No edit</button>
+          <button id="editRule" aria-pressed="false"><span class="verb">Edit </span>bumper.c</button>
+          <button id="editTotal" aria-pressed="false"><span class="verb">Edit </span>score.c</button>
+        </div>
+        <p id="check"></p>
+      </div>
+      <ol class="route" id="route"></ol>
+    </section>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+function theme(dark) {
+  document.documentElement.style.colorScheme = document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  $('theme').textContent = dark ? 'Light theme' : 'Dark theme';
+}
+theme(matchMedia('(prefers-color-scheme: dark)').matches);
+$('theme').onclick = () => theme(document.documentElement.dataset.theme !== 'dark');
+const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// Points per target as shipped. Either edit makes a bumper worth 500, but
+// score_add() is shared, so multiplying there changes every other target.
+const targets = {
+  bumper: { points:100, file:'rules/bumper.c', name:'BUMPER_POINTS', lamp:'lamps_letter(hit->count);', where:'bumper' },
+  ramp: { points:1000, file:'rules/ramp.c', name:'RAMP_POINTS', lamp:'lamps_flash(RAMP_ARROW);', where:'ramp' }
+};
+const format = n => n.toLocaleString('en-US');
+let target = 'bumper', edit = 'original', open = 2, score = 0, hits = 0, last = null;
+
+function worth(name, change = edit) {
+  const base = change === 'editRule' && name === 'bumper' ? 500 : targets[name].points;
+  return change === 'editTotal' ? base * 5 : base;
+}
+function stops() {
+  const { points, file, name, lamp } = targets[target];
+  const changed = edit === 'editRule' && target === 'bumper';
+  return [
+    { file:'io/matrix.c', line:41, at:'2.0 ms', x:target === 'bumper' ? 160 : 330, y:target === 'bumper' ? 424 : 612, job:'Reads the switch under the ' + target,
+      code:[['if (closed(row, col) && settled(row, col))'], [`    queue_push(SW_${target.toUpperCase()});`, 'key']],
+      text:'Scans 64 switches every millisecond. A contact must hold for 2 ms, so one hit counts once.' },
+    { file:'core/events.c', line:18, at:'2.1 ms', x:42, y:98, job:'Finds the rule for that switch',
+      code:[['while (queue_pop(&hit))'], ['    rules[hit.target](&hit);', 'key']],
+      text:'Hands each hit to one rule. It never sees points.' },
+    { file, line:7, at:'2.2 ms', x:62, y:774, job:`Decides what a ${target} is worth`, only:true,
+      code:[...(changed ? [[`#define ${name} ${points}`, 'cut'], [`#define ${name} 500`, 'add']] : [[`#define ${name} ${points}`, 'key']]), [`score_add(${name});`], [lamp]],
+      text:`The only file on this route that knows about the ${target}. The other four handle every target.` },
+    { file:'core/score.c', line:22, at:'2.2 ms', x:520, y:96, job:'Adds the points and redraws the display',
+      code:[['void score_add(uint32_t points) {'], ...(edit === 'editTotal' ? [['    score += points;', 'cut'], ['    score += points * 5;', 'add']] : [['    score += points;', 'key']]), ['    display_draw(score);']],
+      text:'Every rule calls this function. A change here reaches every target on the table.' },
+    { file:'io/lamps.c', line:30, at:'10.0 ms', x:target === 'bumper' ? 104 : 378, y:target === 'bumper' ? 562 : 560, job:target === 'bumper' ? 'Lights the next letter' : 'Flashes the ramp arrows',
+      code:[['lamp[id] = ON;', 'key'], ['frame_dirty = true;']],
+      text:'Lamps refresh every 10 ms, so the light follows the score.' }
+  ];
+}
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+const svg = (tag, attributes, parent) => {
+  const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+  parent?.append(node);
+  return node;
+};
+function renderRoute() {
+  const focused = document.activeElement?.dataset?.stop;
+  $('route').replaceChildren(...stops().map((stop, i) => {
+    const item = element('li', i === open ? 'open' : '');
+    const button = element('button');
+    button.dataset.stop = i;
+    button.setAttribute('aria-expanded', i === open);
+    const label = element('span');
+    const name = element('b', '', stop.file);
+    if (stop.only) name.append(element('span', 'only', `Only for the ${target}`));
+    label.append(name, element('span', 'job', stop.job));
+    button.append(element('span', 'num', i + 1), label, element('time', '', stop.at));
+    button.onclick = () => { open = i; render() };
+    item.append(button);
+    if (i === open) {
+      const body = element('div', 'stop'), code = element('pre');
+      code.tabIndex = 0;
+      code.setAttribute('aria-label', `${stop.file} line ${stop.line}`);
+      for (const [text, kind] of stop.code) code.append(element('span', kind, text));
+      body.append(code, element('p', '', stop.text));
+      item.append(body);
+    }
+    return item;
+  }));
+  if (focused !== undefined) $('route').querySelector(`[data-stop="${focused}"]`).focus();
+}
+const pins = stops().map((_, i) => {
+  const pin = svg('g', { class:'pin' }, $('pins'));
+  svg('circle', { class:'halo', r:21 }, pin);
+  svg('circle', { r:14 }, pin);
+  svg('text', { y:6 }, pin).textContent = i + 1;
+  pin.onclick = () => { open = i; render() };
+  return pin;
+});
+const bumpers = [[196,392,'teal'], [262,322,'coral'], [214,486,'gold']].map(([x, y, paint], i) => {
+  const group = svg('g', { transform:`translate(${x} ${y})` }, $('bumpers'));
+  svg('ellipse', { cx:8, cy:11, rx:46, ry:44, fill:'#0c0626', opacity:.45 }, group);
+  const top = svg('g', {}, group);
+  svg('circle', { r:44, fill:'#fff4cf' }, top);
+  svg('circle', { r:38, fill:'#2a1048' }, top);
+  svg('circle', { r:34, fill:`url(#${paint})` }, top);
+  svg('path', { d:i === 1 ? 'M-30 -8Q0 8 31 -6M-31 9Q2 26 28 12' : i ? 'M-22 -20Q6 -4 27 -18M-34 2Q0 18 34 0M-24 22Q0 32 20 26' : 'M-28 -14Q2 0 30 -14M-33 6Q0 22 33 6', stroke:'#fff', 'stroke-width':6, opacity:.28, fill:'none' }, top);
+  svg('path', { d:'M-24 -20A32 32 0 0 1 4 -31', stroke:'#fff', 'stroke-width':5, 'stroke-linecap':'round', fill:'none', opacity:.85 }, top);
+  const label = svg('text', { class:'worth', y:7, stroke:'#2a1048', 'stroke-width':5, 'paint-order':'stroke' }, top);
+  return { top, label };
+});
+const letters = [...'COMET'].map((letter, i) => {
+  const angle = (i - 2) * .27, group = svg('g', { class:'letter', transform:`translate(${206 + Math.sin(angle) * 180} ${748 - Math.cos(angle) * 180})` }, $('letters'));
+  svg('circle', { r:15.5 }, group);
+  svg('text', { y:6 }, group).textContent = letter;
+  return group;
+});
+// Printed stars, placed by a fixed sequence so every render matches.
+let seed = 7;
+const next = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+for (let i = 0; i < 74; i++) svg('circle', { cx:50 + next() * 460, cy:210 + next() * 420, r:.7 + next() * 1.8, opacity:.35 + next() * .6 }, $('stars'));
+for (let i = 0; i < 30; i++) svg('circle', { cx:30 + next() * 500, cy:18 + next() * 150, r:.7 + next() * 1.6, opacity:.4 + next() * .6 }, $('glassStars'));
+
+function render() {
+  const route = stops();
+  renderRoute();
+  pins.forEach((pin, i) => {
+    pin.setAttribute('transform', `translate(${route[i].x} ${route[i].y})`);
+    pin.classList.toggle('on', i === open);
+  });
+  for (const { label } of bumpers) label.textContent = worth('bumper', edit === 'editRule' ? edit : 'original');
+  $('cardBumper').textContent = edit === 'editRule' ? 500 : 100;
+  letters.forEach((letter, i) => letter.classList.toggle('lit', i < (hits && (hits - 1) % 5 + 1)));
+  for (const arrow of document.querySelectorAll('.arrow')) arrow.classList.toggle('lit', last?.target === 'ramp');
+  $('score').textContent = score % 1e7;
+  const leaked = edit === 'editTotal';
+  $('play').classList.toggle('wrong', leaked && last?.target === 'ramp');
+  document.querySelector('.edit').classList.toggle('wrong', leaked);
+  if (last) {
+    $('outcome').textContent = `+${format(last.points)} from the ${last.target}`;
+    $('note').textContent = last.target === 'ramp' && leaked ? 'The ramp should still score 1,000. score.c multiplied it too.'
+      : last.target === 'bumper' && leaked ? 'The bumper is right. Shoot the ramp to see what else changed.'
+      : last.target === 'bumper' && edit === 'editRule' ? 'One constant changed. The ramp still scores 1,000.'
+      : `Five files handled it in 10 ms. Only ${targets[last.target].file} belongs to the ${last.target}.`;
+  } else {
+    $('outcome').textContent = 'Ready to play';
+    $('note').textContent = 'Hit something, then open each file it touched.';
+  }
+  for (const id of ['original', 'editRule', 'editTotal']) $(id).setAttribute('aria-pressed', id === edit);
+  $('check').textContent = leaked ? 'FAIL test_ramp_points: want 1000, got 5000' : edit === 'editRule' ? 'PASS test_bumper_points, test_ramp_points' : 'Two edits can do this. Which one breaks the ramp?';
+  $('check').style.color = edit === 'original' ? 'var(--sub)' : '';
+}
+const travel = {
+  bumper: ['485px 752px', '490px 380px', '370px 232px', '300px 270px', '246px 366px', '330px 420px', '300px 610px', '258px 792px'],
+  ramp: ['258px 792px', '326px 600px', '330px 480px', '392px 372px', '384px 288px', '250px 252px', '90px 330px', '84px 560px', '176px 772px']
+};
+function shoot(name) {
+  target = name;
+  const points = worth(name);
+  score += points;
+  if (name === 'bumper') hits++;
+  last = { target:name, points };
+  render();
+  if (still()) return;
+  const ball = $('ball');
+  ball.getAnimations().forEach(animation => animation.cancel());
+  ball.animate(travel[name].map(place => ({ transform:`translate(${place.replace(' ', ',')})` })), { duration:1250, easing:'cubic-bezier(.3,.1,.5,1)' });
+  if (name === 'bumper') bumpers[0].top.animate([{ transform:'none' }, { transform:'scale(1.2)' }, { transform:'none' }], { duration:260, delay:690 });
+  document.querySelectorAll('#route .num').forEach((num, i) => {
+    num.style.setProperty('--wait', `${.7 + i * .13}s`);
+    num.classList.add('pulse');
+  });
+}
+$('hit').onclick = () => shoot('bumper');
+$('ramp').onclick = () => shoot('ramp');
+$('original').onclick = () => { edit = 'original'; last = null; score = hits = 0; render() };
+$('editRule').onclick = () => { edit = 'editRule'; target = 'bumper'; open = 2; last = null; render() };
+$('editTotal').onclick = () => { edit = 'editTotal'; open = 3; last = null; render() };
+render();
+</script>
+</body>
+</html>

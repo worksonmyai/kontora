@@ -5,6 +5,7 @@ import { termState } from './terminal.js';
 import { parseBotsRoute } from './bots.js';
 import { ownCardMenuPlacement } from './board.js';
 import { editorRecovery } from './editor_recovery.js';
+import { savedTicketAgent } from './run_confirm.js';
 
 const SETTINGS_ROUTE_KEYS = ['general', 'environment', 'agents', 'stages', 'pipelines', 'templates', 'projects',
   'web', 'assistant', 'plannotator', 'notifications', 'statuses', 'display'];
@@ -214,9 +215,9 @@ export function kontoraDetail() {
           if (full.can_edit === false) selected.can_edit = false;
           if (full.can_control === false) selected.can_control = false;
           this._noteReconcileTicket?.(full);
-          const { edit_revision, path, agent, agent_override, pipeline, branch, base_branch } = full;
+          const { edit_revision, path, agent, agent_override, saved_agent, pipeline, branch, base_branch } = full;
           this.selectedTicket = { ...selected, body, body_hash, description, description_tail, notes,
-            edit_revision, path, agent, agent_override, pipeline, branch, base_branch };
+            edit_revision, path, agent, agent_override, saved_agent, pipeline, branch, base_branch };
           ++this._selectedTicketUpdateSeq;
         }
         return mine() && this.ticketDocumentReady();
@@ -2231,7 +2232,7 @@ export function kontoraDetail() {
     _editorSnapshot(ticket) {
       const snapshot = { description: this.descriptionText(ticket) };
       for (const key of ['path', 'branch', 'base_branch']) snapshot[key] = ticket[key] || '';
-      snapshot.agent = ticket.agent_override ? ticket.agent || '' : '';
+      snapshot.agent = savedTicketAgent(ticket);
       if (ticket.kind !== 'epic' && !this.sameTicket(this.selectedEpic, ticket)) snapshot.pipeline = ticket.pipeline || '';
       return snapshot;
     },
@@ -2276,7 +2277,7 @@ export function kontoraDetail() {
       const selected = this.selectedTicket || this.selectedEpic;
       if (selected === full) return true;
       for (const field of ['edit_revision', 'description', 'description_tail', 'body', 'body_hash', 'path', 'agent',
-        'agent_override', 'pipeline', 'branch', 'base_branch', 'document_deferred']) selected[field] = full[field];
+        'agent_override', 'saved_agent', 'pipeline', 'branch', 'base_branch', 'document_deferred']) selected[field] = full[field];
       return true;
     },
 

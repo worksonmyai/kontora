@@ -33,6 +33,7 @@ type View struct {
 	Path            string
 	Agent           string
 	AgentOverride   bool
+	SavedAgent      string
 	Attempt         int
 	InvocationID    string
 	CreatedAt       *time.Time
@@ -153,6 +154,7 @@ type GraphNodeView struct {
 	Runtime      string              `json:"runtime,omitempty"`
 	Format       string              `json:"format,omitempty"`
 	Agent        string              `json:"agent,omitempty"`
+	AgentSource  string              `json:"agent_source,omitempty"`
 	Verdicts     []string            `json:"verdicts,omitempty"`
 	Command      string              `json:"command,omitempty"`
 	Timeout      string              `json:"timeout,omitempty"`
@@ -278,7 +280,7 @@ func BuildGraphDefinitionWithCatalog(graph *config.WorkflowGraph, catalog config
 			Mode: n.Mode, Environment: n.Environment, Handoff: n.Handoff, FinalOutcome: n.FinalOutcome}
 		if n.Type == "artifact" {
 			// As with stage prompts, keep the authoring brief out of board data.
-			node.Title, node.Template = n.ArtifactTitle(), n.Template
+			node.Title, node.Template, node.AgentSource = n.ArtifactTitle(), n.Template, n.AgentSource
 			node.Format = n.ArtifactFormat()
 			node.Style, node.Runtime = n.Style, cmp.Or(n.Runtime, "auto")
 		}
@@ -459,7 +461,7 @@ func graphVisitContinuation(t *ticket.Ticket) bool {
 
 // ResolveViewAgent shares BuildView's agent rules without cloning preserved ticket YAML.
 func ResolveViewAgent(cfg *config.Config, t *ticket.Ticket) string {
-	return resolveViewAgent(cfg, t.Pipeline, t.Stage, t.Agent, t.Kontora && !t.IsPassiveEpic(), func() string {
+	return resolveViewAgent(cfg, t.Path, t.Pipeline, t.Stage, t.Agent, t.Kontora && !t.IsPassiveEpic(), func() string {
 		return lastViewAgent(t)
 	})
 }
@@ -473,9 +475,9 @@ func lastViewAgent(t *ticket.Ticket) string {
 	return ""
 }
 
-func resolveViewAgent(cfg *config.Config, pipeline, stage, agent string, standalone bool, lastAgent func() string) string {
+func resolveViewAgent(cfg *config.Config, path, pipeline, stage, agent string, standalone bool, lastAgent func() string) string {
 	if definition, ok := cfg.Pipelines[pipeline]; ok && definition.IsGraph() {
-		resolved, err := definition.Resolve(stage, agent)
+		resolved, err := definition.ResolveFor(cfg, path, stage, agent)
 		if err != nil {
 			return ""
 		}
@@ -567,7 +569,7 @@ func (r *BoardRecord) baseView() View {
 	v := View{ID: r.ID, Title: r.Title, Status: r.Status, Kind: r.Kind, EpicExecution: r.EpicExecution,
 		Path: r.Path, Pipeline: r.Pipeline, Stage: r.Stage, ScheduledAt: r.ScheduledAt, Branch: r.Branch, Parent: r.Parent,
 		CreatedAt: r.CreatedAt, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt, Attempt: r.Attempt,
-		Kontora: r.Kontora, ExecutionActive: r.ExecutionActive, OwnershipAllowsMutation: r.OwnershipAllowsMutation, AgentOverride: r.agent != ""}
+		Kontora: r.Kontora, ExecutionActive: r.ExecutionActive, OwnershipAllowsMutation: r.OwnershipAllowsMutation, AgentOverride: r.agent != "", SavedAgent: r.agent}
 	if e := r.extra; e != nil {
 		v.Template, v.InvocationID, v.BaseBranch, v.ClaimedBy = e.template, e.invocationID, e.baseBranch, e.claimedBy
 		v.ArchivedFrom, v.ArchivedBy, v.ArchiveNote, v.ArchivedAt = e.archivedFrom, e.archivedBy, e.archiveNote, e.archivedAt
@@ -588,6 +590,11 @@ func configureView(cfg *config.Config, v *View, passiveEpic bool) config.Workflo
 		if pipelineCfg.Graph != nil {
 			v.Stages = nil
 			v.GraphDefinition = BuildGraphDefinitionWithCatalog(pipelineCfg.Graph, cfg.PluginCatalog())
+			for i, n := range pipelineCfg.Graph.Nodes {
+				if n.AgentSource == "project" {
+					v.GraphDefinition.Nodes[i].Agent, _ = n.ArtifactAgent(cfg, v.Path, v.SavedAgent)
+				}
+			}
 			node, _ = pipelineCfg.Graph.Node(v.Stage)
 		}
 	}
@@ -632,7 +639,7 @@ func copyViewTime(at *time.Time) *time.Time {
 }
 
 func (r *BoardRecord) Agent(cfg *config.Config) string {
-	return resolveViewAgent(cfg, r.Pipeline, r.Stage, r.agent, r.Kontora && !r.PassiveEpic, func() string { return r.lastAgent })
+	return resolveViewAgent(cfg, r.Path, r.Pipeline, r.Stage, r.agent, r.Kontora && !r.PassiveEpic, func() string { return r.lastAgent })
 }
 
 func (r *BoardRecord) View(cfg *config.Config) View {

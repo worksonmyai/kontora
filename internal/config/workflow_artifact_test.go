@@ -76,6 +76,38 @@ func TestWorkflowArtifactResolution(t *testing.T) {
 	reloaded, err := LoadReader(strings.NewReader(string(data)))
 	require.NoError(t, err)
 	require.Equal(t, def, reloaded.Pipelines["work"])
+
+	for _, tc := range []struct{ field, path, want string }{
+		{"agent: claude, agent_source: node", "/repo", "claude"},
+		{"agent_source: project", "/repo", "claude"},
+		{"agent_source: project", "/other", "pi"},
+		{"agent_source: project", "/repo/subdir", ""},
+		{"agent_source: project", "/unassigned", ""},
+	} {
+		t.Run(tc.field+tc.path, func(t *testing.T) {
+			input := strings.Replace(artifactWorkflowConfig, "type: artifact", "type: artifact, "+tc.field, 1) + `
+projects:
+  repo: {path: /repo, agent: pi, artifact_agent: claude}
+  other: {path: /other, artifact_agent: pi}
+  unassigned: {path: /unassigned, agent: claude}
+`
+			cfg, err := LoadReader(strings.NewReader(input))
+			require.NoError(t, err)
+			data, err := yaml.Marshal(cfg)
+			require.NoError(t, err)
+			reloaded, err := LoadReader(strings.NewReader(string(data)))
+			require.NoError(t, err)
+			for _, override := range []string{"", "pi", "claude"} {
+				got, err := reloaded.Pipelines["work"].ResolveFor(reloaded, tc.path, "feature-tour", override)
+				if tc.want == "" {
+					require.ErrorContains(t, err, "artifact_agent")
+				} else {
+					require.NoError(t, err)
+				}
+				require.Equal(t, tc.want, got.Agent)
+			}
+		})
+	}
 }
 
 func TestWorkflowArtifactValidation(t *testing.T) {
@@ -93,6 +125,9 @@ func TestWorkflowArtifactValidation(t *testing.T) {
 		})
 	}
 	for _, tc := range []struct{ field, want string }{
+		{"agent_source: node", "requires agent"}, {"agent_source: node, agent: missing", "unknown agent"},
+		{"agent_source: project, agent: pi", "cannot be combined"}, {"agent_source: unknown", "agent_source must be"},
+		{"agent_source: null", "nonempty string"}, {"agent_source: true", "nonempty string"},
 		{"agent: missing", "unknown agent"}, {"runtime: tsx", "unknown artifact runtime"},
 		{"format: pdf", "unknown artifact format"}, {"format: null", "format must be"},
 		{"template: presentation-deck, format: page", "requires format"},
@@ -113,6 +148,10 @@ func TestWorkflowArtifactValidation(t *testing.T) {
 	}
 	_, err := LoadReader(strings.NewReader(strings.Replace(workflowConfig, "type: agent", "type: agent, title: Tour", 1)))
 	require.ErrorContains(t, err, `field "title" is not supported`)
+	_, err = LoadReader(strings.NewReader(strings.Replace(workflowConfig, "type: agent", "type: agent, agent_source: node", 1)))
+	require.ErrorContains(t, err, `field "agent_source" is not supported`)
+	_, err = LoadReader(strings.NewReader(artifactWorkflowConfig + "projects: {repo: {path: /repo, artifact_agent: missing}}\n"))
+	require.ErrorContains(t, err, `unknown artifact_agent "missing"`)
 }
 
 func TestWorkflowArtifactProducerAndFinalOutcome(t *testing.T) {

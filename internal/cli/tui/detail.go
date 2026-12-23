@@ -222,7 +222,9 @@ func (m detailModel) View() string {
 	writeMeta(&b, "path", m.ticket.Path)
 	if m.ticket.Agent != "" {
 		agentLabel := m.ticket.Agent
-		if m.ticket.AgentOverride {
+		if m.ticket.SavedAgent != "" && m.ticket.SavedAgent != m.ticket.Agent {
+			agentLabel += styleFaint.Render(" (ticket override: " + m.ticket.SavedAgent + ")")
+		} else if m.ticket.AgentOverride {
 			agentLabel += styleFaint.Render(" (override)")
 		}
 		writeMeta(&b, "agent", agentLabel)

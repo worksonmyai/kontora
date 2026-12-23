@@ -54,6 +54,14 @@ test('workflow and agent summaries distinguish artifact nodes using the same rec
   ] };
   assert.equal(state.createWorkflowSummary(), 'after, before, review · 3 stages');
   assert.equal(state.createAgentSummary(), 'review: reader · before: writer · after: designer');
+  const nodes = state.configCache.pipeline_infos[0].graph_definition.nodes;
+  nodes[1].agent_source = 'project';
+  nodes[2].agent_source = 'node';
+  state.createForm.agent = 'editor';
+  state.createProject = () => ({ artifact_agent: 'illustrator' });
+  assert.equal(state.createAgentSummary(), 'review: editor · before: illustrator · after: designer');
+  state.createProject = () => null;
+  assert.match(state.createAgentSummary(), /before: requires project artifact_agent/);
 });
 
 const labels = groups => groups.map(group => [group.label, group.rows.map(row => row.id)]);

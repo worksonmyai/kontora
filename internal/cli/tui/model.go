@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"errors"
 	"slices"
 	"time"
@@ -866,7 +867,7 @@ func (m model) fetchConfigForAgentCmd(target agentTarget, selected web.TicketInf
 func (m model) cycleAgentCmd(target agentTarget, agents []string, selected web.TicketInfo) tea.Cmd {
 	idx := 0
 	if selected.AgentOverride {
-		idx = max(0, slices.Index(agents, selected.Agent))
+		idx = max(0, slices.Index(agents, cmp.Or(selected.SavedAgent, selected.Agent)))
 	}
 	agent := agents[(idx+1)%len(agents)]
 	src := m.source

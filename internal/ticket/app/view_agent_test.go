@@ -12,7 +12,9 @@ func TestResolveViewAgentScalarParity(t *testing.T) {
 	cfg := &config.Config{
 		DefaultAgent:    "fallback",
 		ReworkIsBuiltin: true,
+		Projects:        map[string]config.Project{"repo": {Path: "/repo", ArtifactAgent: "designer"}},
 		Pipelines: map[string]config.PipelineDefinition{
+			"pages":        {Graph: &config.WorkflowGraph{Nodes: []config.WorkflowNode{{ID: "page", Type: "artifact", AgentSource: "project"}}}},
 			"work":         {Legacy: config.Pipeline{{Stage: "code", Agent: "coder"}, {Stage: "review", Agent: "reviewer"}}},
 			"empty":        {},
 			"with-rework":  {Legacy: config.Pipeline{{Stage: config.ReworkStageName, Agent: "reworker"}}},
@@ -25,6 +27,7 @@ func TestResolveViewAgentScalarParity(t *testing.T) {
 		want   string
 	}{
 		{"override", ticket.Ticket{Agent: "explicit", Pipeline: "work", Stage: "code"}, "explicit"},
+		{"project artifact", ticket.Ticket{Agent: "explicit", Pipeline: "pages", Stage: "page", Path: "/repo"}, "designer"},
 		{"pipeline", ticket.Ticket{Pipeline: "work", Stage: "review"}, "reviewer"},
 		{"rework override", ticket.Ticket{Agent: "explicit", Pipeline: "work", Stage: config.ReworkStageName, History: []ticket.HistoryEntry{{Agent: "previous"}}}, "explicit"},
 		{"rework latest nonempty history agent", ticket.Ticket{Pipeline: "work", Stage: config.ReworkStageName, History: []ticket.HistoryEntry{{Agent: "older"}, {Agent: "latest"}, {}}}, "latest"},
@@ -55,6 +58,11 @@ func TestResolveViewAgentScalarParity(t *testing.T) {
 				v := BuildView(cfg, &tc.ticket, detail)
 				assert.Equal(t, tc.want, v.Agent)
 				assert.Equal(t, tc.ticket.Agent != "", v.AgentOverride)
+				assert.Equal(t, tc.ticket.Agent, v.SavedAgent)
+				if tc.ticket.Pipeline == "pages" {
+					assert.Equal(t, "designer", v.GraphDefinition.Nodes[0].Agent)
+					assert.Equal(t, "project", v.GraphDefinition.Nodes[0].AgentSource)
+				}
 			}
 			assert.Zero(t, testing.AllocsPerRun(100, func() { ResolveViewAgent(cfg, &tc.ticket) }))
 		})

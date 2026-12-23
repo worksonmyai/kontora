@@ -130,7 +130,7 @@ Set these fields when creating a ticket, manually or with `kontora new`. Both `k
 | `kind` | no | — | `epic` for a ticket that groups others; absent for ordinary work. See [Epics](#epics). |
 | `epic_execution` | no | — | Empty for a passive epic; `agent` after explicit activation. Invalid on ordinary tickets. See [Epics](#epics). |
 | `pipeline` | no | — | Configured pipeline name, stored at creation or initialization using the [default precedence](configuration.md#projects). Empty means standalone execution with the ticket's agent or `default_agent`. |
-| `agent` | no | — | Override the agent for this ticket. Applies to standalone tickets or overrides the pipeline's agent at every stage. Filled in at creation from a matching [project](configuration.md#projects) when one is configured and no agent is given. |
+| `agent` | no | — | Override the agent for this ticket. Applies to standalone tickets and every stage except [artifact nodes](configuration.md#artifact-nodes) with `agent_source`. Filled in at creation from a matching [project](configuration.md#projects) when one is configured and no agent is given. |
 | `path` | yes | — | Path to the repository (supports `~`, e.g., `~/projects/kontora`). |
 | `base_branch` | no | — | Branch the ticket's work branch starts from. Empty means the repository's default branch. See [Base branch](#base-branch). |
 | `created` | no | — | RFC 3339 timestamp. Set automatically by `kontora new`. |

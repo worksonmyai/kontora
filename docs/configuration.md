@@ -1677,8 +1677,11 @@ invalid page cannot count as success.
 | `style` | Art direction and a bundled stylesheet, independent of the template. Defaults to `native`. |
 | `runtime` | `auto` (default), `html` or `react`. Both HTML and React produce one offline file. |
 | `prompt` | Literal task brief. Replaces only the default brief. Kontora still supplies the ticket, available evidence and output rules. |
-| `agent` | Configured agent name. A ticket override takes priority, followed by this field and then `default_agent`. |
+| `agent` | Configured agent name. Unless you set `agent_source`, a ticket override takes priority, followed by this field and then `default_agent`. |
+| `agent_source` | `node` uses the required `agent` on this node. `project` uses the matching project's `artifact_agent` and forbids `agent` on this node. Both ignore the ticket override. |
 | `timeout` | Positive duration such as `10m`. |
+
+Use `agent_source: project` to share a workflow across repositories that use different accounts. Kontora matches the ticket path against [projects](#projects) before starting any node. If the project or its `artifact_agent` is missing, the preview reports an error and pickup pauses the ticket. There is no fallback to another account. Upgrade all readers before adding these fields.
 
 Each artifact runs an agent with built-in instructions. Do not set `stage`,
 `verdicts`, `handoff`, `wake`, `completion` or `final_outcome` on the node.
@@ -2448,7 +2451,8 @@ projects:
 | `review_evidence` | no | Save [review evidence](#review-evidence) for new agent runs. Default: `false`. |
 | `pipeline` | no | Ordinary pipeline default at creation or initialization. |
 | `epic_child_pipeline` | for epic activation, Run, and Retry | Pipeline for eligible children. Also the creation and initialization default for children of passive or agent epics. If unset, ordinary child creation and initialization fall back to `pipeline`. |
-| `agent` | no | Agent written into new tickets for this repository. A ticket-level agent overrides the agent on every pipeline step. |
+| `agent` | no | Agent written into new tickets for this repository. Overrides each step except [artifact nodes](#artifact-nodes) with `agent_source`. |
+| `artifact_agent` | no | Configured agent for artifact nodes with `agent_source: project`. Does not change the ticket's `agent`. |
 | `prefix` | no | Ticket-ID prefix for this repository, instead of one derived from the directory name. Lowercase letters and digits only. |
 | `branch_prefix` | no | Overrides the top-level `branch_prefix` for this repository. |
 | `branch_naming` | no | Overrides the top-level [`branch_naming`](#branch-naming) mode for this repository. |
@@ -2500,8 +2504,7 @@ pipelines. Local Move and Plannotator rework do not retarget children. See
 Agent selection remains independent. A pipeline override or `--pipeline none`
 still allows the project to supply the agent. Initialization preserves a stored
 agent unless the request overrides it.
-A ticket-level agent replaces the configured agent on every pipeline step, not just the first.
-Set a project's `agent` only when one agent should run the whole pipeline for that repository.
+A ticket-level agent replaces each step's configured agent unless an artifact node sets `agent_source`.
 Leave it unset to keep each step's agent.
 
 A config reload, reparenting, or a path edit does not replace stored pipelines.

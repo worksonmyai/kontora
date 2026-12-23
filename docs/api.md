@@ -1189,6 +1189,8 @@ visit identity, loop usage, last result and selected edges). Detail includes the
 transition trace. These are projections of daemon-owned `graph_state`, not
 editable update fields. Do not derive ordinal progress from definition arrays.
 
+`agent` is the effective agent for the current stage. When `agent_override` is true, use `saved_agent` to edit the ticket's stored override. An artifact node with `agent_source: node` or `agent_source: project` can run a different agent. The project setting is `artifact_agent`.
+
 Ticket lists, detail responses, and `ticket_updated` events can include
 `workflow_card_progress` with an `index`, a `total`, and a `done` flag for each
 work node. For example, `{"index": 3, "total": 4, "done": [true, true, false, false]}`

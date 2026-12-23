@@ -163,7 +163,7 @@ func (o PluginAppOptions) bindGraph(g *config.WorkflowGraph, stages map[string]c
 	for i := range g.Nodes {
 		n := &g.Nodes[i]
 		if n.RunsAgent() {
-			if n.Agent != "" {
+			if n.Agent != "" || n.AgentSource != "" {
 				return fmt.Errorf("%s: agent is operator-bound", n.ID)
 			}
 			n.Agent = o.Agent

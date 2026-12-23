@@ -315,7 +315,7 @@ another board.
 
 ### `kontora view TICKET_ID`
 
-Prints the ticket's status, pipeline position, effective agent, and body. A ticket's `agent` override takes precedence over the pipeline stage's agent.
+Prints the ticket's status, pipeline position, effective agent, and body. A ticket's `agent` overrides the stage agent except on [artifact nodes](configuration.md#artifact-nodes) with `agent_source`.
 
 | Flag | Description |
 |------|-------------|

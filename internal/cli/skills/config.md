@@ -337,8 +337,10 @@ pipelines. Local Move and Plannotator rework do not retarget children. See
 `kontora skills show tickets Epics` for stage resets and
 `kontora skills show pipelines "Default selection"` for pipeline precedence.
 
-A project's `agent` becomes a ticket-level override for every pipeline step.
-Leave it unset to keep each step's configured agent.
+A project's `agent` becomes a ticket-level override for every pipeline step except
+artifact nodes with `agent_source`. Leave it unset to keep each step's configured agent.
+Set `artifact_agent` to a configured agent name for nodes with `agent_source: project`.
+Without that setting or a matching project, those workflows cannot start.
 
 Project `pipeline` and `epic_child_pipeline` must name configured pipelines; neither accepts
 `none`. No pipeline or agent may be named `none`.

@@ -1,4 +1,5 @@
 import { localScheduleText, parseScheduleInput, pickerToScheduleText, scheduleEchoParts, schedulePresets } from './format.js';
+import { savedTicketAgent } from './run_confirm.js';
 import { loadRecentTemplates, recentTemplatesKey, rememberTemplate, templateChoices, templateGroups } from './template_choices.js';
 import { applyPRResult, lookupPR, newPRField, parsePRLink, prComposerHTML, prFieldHTML, prFieldView } from './pr_field.js';
 import { applyBranchResult, branchComposerHTML, branchFieldView, branchInputValue, branchReady, editBranchField, lookupBranch, newBranchField } from './branch_field.js';
@@ -677,12 +678,18 @@ export function kontoraCreate() {
 
     createAgentSummary() {
       const agent = this.createForm.agent;
-      if (agent) return this.agentPickerMeta(this.formSettings(this.createConfig()).agentPickerAgents('create').find(item => item.name === agent));
       const workflow = this.createWorkflow();
       const graph = workflow?.graph_definition;
+      if (agent && !graph?.nodes.some(node => node.agent_source)) {
+        return this.agentPickerMeta(this.formSettings(this.createConfig()).agentPickerAgents('create').find(item => item.name === agent));
+      }
       const fallback = this.createConfig()?.default_agent || '';
       if (graph) return graph.nodes.filter(node => node.type === 'agent' || node.type === 'artifact')
-        .map(node => [node.type === 'artifact' ? node.id : node.template || node.id, node.agent || fallback]).filter(([, name]) => name)
+        .map(node => {
+          const name = node.agent_source === 'project' ? this.createProject()?.artifact_agent || 'requires project artifact_agent'
+            : node.agent_source === 'node' ? node.agent : agent || node.agent || fallback;
+          return [node.type === 'artifact' ? node.id : node.template || node.id, name];
+        }).filter(([, name]) => name)
         .map(([stage, name]) => `${stage}: ${name}`).join(' · ');
       if (workflow) return (workflow.stages || []).map((stage, i) => {
         const name = workflow.stage_agents?.[i] || (i === 0 ? workflow.default_agent : '');
@@ -1184,8 +1191,7 @@ export function kontoraCreate() {
 
     // The agent an untouched select shows: the one the project names, and
     // nothing else. Filling in the agent of the pipeline's first stage would
-    // write that name onto the ticket, and a ticket agent overrides every
-    // stage, so a two-stage pipeline would run stage two with the wrong agent.
+    // write that name onto the ticket and override later stages.
     syncCreateAgent() {
       if (this.createTouched.agent) return;
       var project = this.createProject();
@@ -1737,7 +1743,7 @@ export function kontoraCreate() {
         epicChild: !!ticket.epic_child,
         parentID: ticket.parent?.id ? this.ticketKey({ source: ticket.source, id: ticket.parent.id }) : '',
         // Only a stored override is explicit; ticket.agent can be a stage value.
-        agent: ticket.agent_override ? (ticket.agent || '') : '',
+        agent: savedTicketAgent(ticket),
         path: ticket.path || '',
         branch: ticket.branch || '',
         base_branch: ticket.base_branch || '',

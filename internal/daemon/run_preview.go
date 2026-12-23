@@ -154,7 +154,7 @@ func previewGraphRun(cfg *config.Config, t *ticket.Ticket, definition config.Pip
 	preview.Stages = append(preview.Stages, after.Stage)
 	switch {
 	case after.Next != nil:
-		resolved, err := definition.Resolve(after.Next.ID, t.Agent)
+		resolved, err := definition.ResolveFor(cfg, t.Path, after.Next.ID, t.Agent)
 		if err != nil {
 			return err
 		}

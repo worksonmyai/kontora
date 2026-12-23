@@ -146,6 +146,7 @@ type WorkflowNode struct {
 	Type         string             `yaml:"type"`
 	Stage        string             `yaml:"stage,omitempty"`
 	Agent        string             `yaml:"agent,omitempty"`
+	AgentSource  string             `yaml:"agent_source,omitempty" json:",omitempty"`
 	Title        string             `yaml:"title,omitempty" json:",omitempty"`
 	Template     string             `yaml:"template,omitempty" json:",omitempty"`
 	Format       string             `yaml:"format,omitempty" json:",omitempty"`
@@ -288,7 +289,7 @@ type workflowNodePlain WorkflowNode
 
 var workflowNodeFields = map[string][]string{
 	"agent":     {"stage", "agent", "verdicts", "wake", "handoff", "final_outcome", "completion", "bindings"},
-	"artifact":  {"title", "template", "format", "style", "runtime", "prompt", "agent", "timeout"},
+	"artifact":  {"title", "template", "format", "style", "runtime", "prompt", "agent", "agent_source", "timeout"},
 	"wait":      {"mode", "timeout", "environment", "poll", "inputs", "bindings", "with"},
 	"check":     {"command", "timeout"},
 	"action":    {"mode", "timeout", "inputs", "bindings", "with"},
@@ -612,17 +613,25 @@ type ResolvedNode struct {
 }
 
 func (p PipelineDefinition) Resolve(nodeID, override string) (ResolvedNode, error) {
+	return p.ResolveFor(nil, "", nodeID, override)
+}
+
+func (p PipelineDefinition) ResolveFor(cfg *Config, path, nodeID, override string) (ResolvedNode, error) {
 	if p.IsGraph() {
 		node, ok := p.Graph.Node(nodeID)
 		if !ok {
 			return ResolvedNode{}, fmt.Errorf("unknown workflow node %q", nodeID)
 		}
 		resolved := ResolvedNode{ID: node.ID, Kind: node.Type}
-		if node.RunsAgent() {
-			resolved.Template, resolved.Agent = node.Stage, node.Agent
-			if node.Type == "artifact" {
-				resolved.Template = node.Template
+		switch node.Type {
+		case "artifact":
+			name, err := node.ArtifactAgent(cfg, path, override)
+			if err != nil {
+				return ResolvedNode{}, err
 			}
+			resolved.Template, resolved.Agent = node.Template, name
+		case "agent":
+			resolved.Template, resolved.Agent = node.Stage, node.Agent
 			resolved.FinalOutcome = node.FinalOutcome
 			if override != "" {
 				resolved.Agent = override
@@ -1068,7 +1077,7 @@ func validateWorkflowCycles(g *WorkflowGraph, nodes map[string]WorkflowNode, adj
 
 func (n WorkflowNode) hasUnsupportedAgentFields() bool {
 	return !n.RunsAgent() && n.Agent != "" ||
-		n.Type != "artifact" && (n.Title != "" || n.Template != "" || n.Format != "" || n.Style != "" || n.Runtime != "" || n.Prompt != "") ||
+		n.Type != "artifact" && (n.AgentSource != "" || n.Title != "" || n.Template != "" || n.Format != "" || n.Style != "" || n.Runtime != "" || n.Prompt != "") ||
 		n.Type != "agent" && (n.Stage != "" || len(n.Verdicts) != 0 || n.Wake != nil || n.Handoff != "")
 }
 

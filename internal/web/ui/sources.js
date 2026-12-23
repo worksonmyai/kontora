@@ -1,11 +1,11 @@
-import { runCheckoutStart, runPreviewKind, runReviewKey } from './run_confirm.js';
+import { runCheckoutStart, runPreviewKind, runReviewKey, savedTicketAgent } from './run_confirm.js';
 
 const MONITOR_SVG = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>';
 
 function savedMoveSettings(ticket) {
   return {
     pipeline: ticket.pipeline === 'none' ? '' : ticket.pipeline || '',
-    agent: ticket.run_preview?.saved_agent ?? (ticket.agent_override ? ticket.agent || '' : ''),
+    agent: ticket.run_preview?.saved_agent ?? savedTicketAgent(ticket),
     path: ticket.path || '', branch: ticket.branch || '', base_branch: ticket.base_branch || '',
     notify: ticket.notify ?? null, notify_channels: ticket.notify_channels || [],
   };

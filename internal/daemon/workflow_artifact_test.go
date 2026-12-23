@@ -92,6 +92,22 @@ func TestWorkflowArtifactFingerprintAndPreview(t *testing.T) {
 			require.Equal(t, override, preview.Agent)
 		}
 	}
+	resolved.Nodes[0].AgentSource, resolved.Nodes[0].Agent = "project", ""
+	require.Contains(t, d.buildRunPreview(cfg, tk, path).Error, "artifact_agent")
+	cfg.Projects = map[string]config.Project{"repo": {Path: h.repoDir, ArtifactAgent: "agent1"}}
+	tk.Agent = "agent2"
+	preview := d.buildRunPreview(cfg, tk, path)
+	require.Empty(t, preview.Error)
+	require.Equal(t, "agent1", preview.Agent)
+	require.Equal(t, "agent2", preview.SavedAgent)
+	pinned := fingerprint(resolved)
+	cfg.Projects["other"] = config.Project{Path: h.wtDir, ArtifactAgent: "agent2"}
+	require.Equal(t, pinned, fingerprint(resolved))
+	cfg.Projects["repo"] = config.Project{Path: h.repoDir, ArtifactAgent: "agent2"}
+	require.NotEqual(t, pinned, fingerprint(resolved))
+	cfg.Projects["repo"] = config.Project{Path: h.repoDir, ArtifactAgent: "agent1"}
+	cfg.Agents["agent1"] = config.Agent{Binary: "pi", Effort: "high"}
+	require.NotEqual(t, pinned, fingerprint(resolved))
 }
 
 func TestWorkflowArtifactScratchRequiresStop(t *testing.T) {
@@ -142,9 +158,16 @@ func TestWorkflowArtifactExecution(t *testing.T) {
 	for _, verdict := range []string{"approve", "changes"} {
 		t.Run(verdict, func(t *testing.T) {
 			h := newHarness(t)
-			h.cfg.Pipelines["graph"] = config.PipelineDefinition{Graph: artifactTestGraph()}
+			graph := artifactTestGraph()
+			body := h.taskMD("tst-page", "todo", "graph")
+			if verdict == "changes" {
+				graph.Nodes[2].AgentSource, graph.Nodes[2].Agent = "project", ""
+				h.cfg.Projects = map[string]config.Project{"repo": {Path: h.repoDir, ArtifactAgent: "agent2"}}
+				body = strings.Replace(body, "status: todo", "status: todo\nagent: agent1", 1)
+			}
+			h.cfg.Pipelines["graph"] = config.PipelineDefinition{Graph: graph}
 			h.cfg.Agents["agent1"] = config.Agent{Binary: "claude"}
-			h.cfg.Agents["agent2"] = config.Agent{Binary: "pi"}
+			h.cfg.Agents["agent2"] = config.Agent{Binary: "pi", Effort: "high"}
 			cfg := loadWorkflowTestConfig(t, h.cfg)
 			pages := make(map[string][]byte)
 			for _, name := range []string{"feature-review", "recovery-replay"} {
@@ -194,6 +217,7 @@ func TestWorkflowArtifactExecution(t *testing.T) {
 					if inv.Stage == "recovery" {
 						page, title = pages["recovery-replay"], "Recovery"
 						assert.Equal(t, "agent2", p.Env[config.AgentEnvVar])
+						assert.Contains(t, args, "--thinking high")
 						assert.Equal(t, 5*time.Minute, p.Timeout)
 						assert.Contains(t, args, "Follow {{ .Unexpanded }} through restart.")
 						assert.Contains(t, args, artifact.StyleDirection("blueprint"))
@@ -215,7 +239,7 @@ func TestWorkflowArtifactExecution(t *testing.T) {
 			}
 			var summaries summarySpawns
 			d := h.newDaemon(cfg, WithRunner(runner), WithFinalSummarySpawner(summaries.spawner("unexpected")))
-			h.writeTicket("tst-page.md", h.taskMD("tst-page", "todo", "graph")+"{{ .Literal }}\n")
+			h.writeTicket("tst-page.md", body+"{{ .Literal }}\n")
 			stop := runDaemon(t, d)
 			tk := h.waitForStatus("tst-page.md", ticket.StatusHumanReview, 12*time.Second)
 			stop()
@@ -223,6 +247,9 @@ func TestWorkflowArtifactExecution(t *testing.T) {
 			require.Empty(t, deliveryGit(t, checkout, "status", "--porcelain"))
 			if verdict == "changes" {
 				require.Len(t, tk.History, 4)
+				require.Equal(t, "agent1", tk.Agent)
+				require.Equal(t, "agent2", tk.History[2].Agent)
+				require.Equal(t, "agent1", tk.History[3].Agent)
 				require.Equal(t, "repair", tk.History[3].Stage)
 				require.Equal(t, "repair complete", tk.FinalSummary)
 			} else {

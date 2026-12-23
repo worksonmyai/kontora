@@ -10,7 +10,9 @@ import (
 )
 
 func (n *WorkflowNode) resolveArtifact(defaultAgent string) {
-	n.Agent = cmp.Or(n.Agent, defaultAgent)
+	if n.AgentSource == "" {
+		n.Agent = cmp.Or(n.Agent, defaultAgent)
+	}
 	n.Runtime = cmp.Or(n.Runtime, "auto")
 	n.Style = cmp.Or(n.Style, "native")
 	n.Format = n.ArtifactFormat()
@@ -36,8 +38,42 @@ func (n WorkflowNode) ArtifactTitle() string {
 	return cmp.Or(strings.Join(words, " "), n.ID)
 }
 
+func (n WorkflowNode) ArtifactAgent(cfg *Config, path, override string) (string, error) {
+	switch n.AgentSource {
+	case "project":
+		if cfg != nil {
+			if _, project, ok := cfg.ProjectFor(path); ok && project.ArtifactAgent != "" {
+				return project.ArtifactAgent, nil
+			}
+		}
+		return "", fmt.Errorf("artifact %q requires a project with artifact_agent for path %q", n.ID, path)
+	case "node":
+		return n.Agent, nil
+	case "":
+		if cfg != nil {
+			return cmp.Or(override, n.Agent, cfg.DefaultAgent), nil
+		}
+		return cmp.Or(override, n.Agent), nil
+	default:
+		return "", fmt.Errorf("unknown artifact agent_source %q", n.AgentSource)
+	}
+}
+
 func (c *Config) validateWorkflowArtifact(n WorkflowNode) error {
-	if _, ok := c.Agents[n.Agent]; !ok {
+	switch n.AgentSource {
+	case "project":
+		if n.Agent != "" {
+			return fmt.Errorf("agent_source: project cannot be combined with agent")
+		}
+	case "node":
+		if n.Agent == "" {
+			return fmt.Errorf("agent_source: node requires agent")
+		}
+	case "":
+	default:
+		return fmt.Errorf("agent_source must be node or project")
+	}
+	if _, ok := c.Agents[n.Agent]; n.AgentSource != "project" && !ok {
 		return fmt.Errorf("unknown agent %q", n.Agent)
 	}
 	if n.Timeout.Duration < 0 {

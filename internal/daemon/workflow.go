@@ -71,7 +71,11 @@ func workflowFingerprint(cfg *config.Config, t *ticket.Ticket, graph *config.Wor
 			catalog = artifact.Version
 			node.Title = node.ArtifactTitle()
 			node.Format = node.ArtifactFormat()
-			node.Agent = cmp.Or(t.Agent, node.Agent, cfg.DefaultAgent)
+			name, err := node.ArtifactAgent(cfg, t.Path, t.Agent)
+			if err != nil {
+				return "", err
+			}
+			node.Agent = name
 			node.Runtime = cmp.Or(node.Runtime, "auto")
 			node.Style = cmp.Or(node.Style, "native")
 		}
@@ -118,7 +122,7 @@ func workflowFingerprint(cfg *config.Config, t *ticket.Ticket, graph *config.Wor
 			stages[node.Stage] = cfg.Stages[node.Stage]
 		}
 		name := node.Agent
-		if t.Agent != "" {
+		if node.Type == "agent" && t.Agent != "" {
 			name = t.Agent
 		}
 		agent, ok := cfg.Agents[name]
@@ -465,7 +469,7 @@ func (d *Daemon) runGraphTicket(root, task context.Context, cfg *config.Config, 
 }
 
 func (d *Daemon) runGraphExecutable(root, task context.Context, cfg *config.Config, log *slog.Logger, t *ticket.Ticket, path string, node config.WorkflowNode) {
-	resolved, err := cfg.Pipelines[t.Pipeline].Resolve(t.Stage, t.Agent)
+	resolved, err := cfg.Pipelines[t.Pipeline].ResolveFor(cfg, t.Path, t.Stage, t.Agent)
 	if err != nil {
 		d.pauseExecution(task, t, path, err.Error())
 		return

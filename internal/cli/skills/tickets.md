@@ -43,7 +43,7 @@ hand before the ticket runs.
 | `epic_execution` | no | Empty for passive grouping; `agent` after explicit activation. Invalid on ordinary tickets. |
 | `path` | yes | Repository the ticket works in. `~` is expanded at runtime. |
 | `pipeline` | no | Configured pipeline name, stored at creation or initialization. Empty means standalone with the ticket's agent or `default_agent`. |
-| `agent` | no | Agent override for this ticket. Replaces the pipeline's agent at every stage. |
+| `agent` | no | Agent override for this ticket. Replaces the stage agent except on artifact nodes with `agent_source`. |
 | `base_branch` | no | Branch the work branch starts from for an ordinary ticket, or the pull request's base branch for a PR ticket. Empty means the repository's default branch. |
 | `template` | no | ID of the template used to create the ticket. |
 | `inputs` | no | Workflow input IDs mapped to values. Edit pull request inputs in the dashboard. |

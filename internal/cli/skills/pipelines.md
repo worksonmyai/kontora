@@ -287,6 +287,7 @@ Every node has `id` and `type`. Each type accepts only these other fields:
 | Type | Fields |
 |------|--------|
 | `agent` | `stage` names a prompt template and `agent` names a configured agent. Optional `completion: exit_code` allows exit-code completion without a report. Optional `verdicts` declares the allowed verdicts, `wake` permits suspension, `handoff: previous` supplies predecessor evidence, `bindings` supplies snapshots for the stage's `plugin_tools`, and `final_outcome: true` saves the agent's summary when the node ends the pipeline successfully. |
+| `artifact` | One offline page. Optional `title`, `template`, `format`, `style`, `runtime`, `prompt`, `timeout`, `agent` and `agent_source`. Set `agent_source: node` to pin `agent` or `agent_source: project` to use the project's `artifact_agent`. See `kontora skills show artifacts`. |
 | `check` | `command` runs in the worktree. `timeout` must be positive. |
 | `condition` | Exactly one of `when` or a nonblank `command`. Only `command` accepts a `timeout`, which defaults to `1m`. |
 | `loop` | A positive `max`. |

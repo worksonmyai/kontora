@@ -363,6 +363,12 @@ func printWorkflowOverrides(w io.Writer, executionID string, overrides []ticket.
 func ArtifactNodeSettings(node app.GraphNodeView) string {
 	var s strings.Builder
 	fmt.Fprintf(&s, "%q", node.Title)
+	if node.AgentSource != "" {
+		fmt.Fprintf(&s, " agent_source %s", node.AgentSource)
+		if node.Agent != "" {
+			fmt.Fprintf(&s, " agent %s", node.Agent)
+		}
+	}
 	if node.Template != "" {
 		fmt.Fprintf(&s, " template %s", node.Template)
 	}

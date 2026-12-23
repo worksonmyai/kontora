@@ -16,6 +16,10 @@ export function runPreviewKind(preview) {
   return runKinds[preview.kind] || (preview.stages?.length ? '' : 'Single run, no stages');
 }
 
+export function savedTicketAgent(ticket) {
+  return ticket.agent_override ? ticket.saved_agent || ticket.agent || '' : '';
+}
+
 export function runReviewKey(ticket) {
   const preview = ticket.run_preview;
   const inputs = Object.keys(ticket.inputs || {}).sort().map(id => {
@@ -29,7 +33,7 @@ export function runReviewKey(ticket) {
   return JSON.stringify([preview && [preview.stages, preview.agent, preview.branch, preview.repo,
     preview.error, preview.kind, preview.action_mode, preview.config_revision], ticket.pipeline || '', ticket.stage || '',
     ticket.path || '', ticket.branch || '', ticket.base_branch || '', inputs,
-    ticket.agent_override ? ticket.agent : '', [...(ticket.blockers || [])].sort()]);
+    savedTicketAgent(ticket), [...(ticket.blockers || [])].sort()]);
 }
 
 // Where a branch input's checkout starts. The daemon refuses the run if the

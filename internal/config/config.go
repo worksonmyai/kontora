@@ -650,6 +650,7 @@ type Project struct {
 	Pipeline          string       `yaml:"pipeline"`
 	EpicChildPipeline string       `yaml:"epic_child_pipeline"`
 	Agent             string       `yaml:"agent"`
+	ArtifactAgent     string       `yaml:"artifact_agent,omitempty"`
 	Prefix            string       `yaml:"prefix"`
 	BranchPrefix      string       `yaml:"branch_prefix"`
 	BranchNaming      BranchNaming `yaml:"branch_naming"`
@@ -1796,6 +1797,9 @@ func (c *Config) validateProjects() error {
 			if _, ok := c.Agents[p.Agent]; !ok {
 				return fmt.Errorf("project %q: unknown agent %q", name, p.Agent)
 			}
+		}
+		if _, ok := c.Agents[p.ArtifactAgent]; p.ArtifactAgent != "" && !ok {
+			return fmt.Errorf("project %q: unknown artifact_agent %q", name, p.ArtifactAgent)
 		}
 		if slices.Contains(p.Notify, NoneSentinel) {
 			return fmt.Errorf("project %q notify: %q is not a status; use notify_channels: [none] to silence the project", name, NoneSentinel)

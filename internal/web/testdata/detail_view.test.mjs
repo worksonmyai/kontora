@@ -1437,7 +1437,7 @@ test('clean reconciliation updates the entire form but leaves live input and a p
   state.selectedTicket = { ...compact, status: 'open' };
   await state.startEditing();
   const fresh = { ...state.selectedTicket, description: 'No lead', edit_revision: 'fresh', agent_override: true,
-    agent: 'a', branch: 'topic', path: '/fresh', pipeline: 'p', base_branch: 'main' };
+    agent: 'page-agent', saved_agent: 'a', branch: 'topic', path: '/fresh', pipeline: 'p', base_branch: 'main' };
   const event = { target: { getAttribute: () => 'editForm.body' } };
   state.editorComposition(event, true);
   assert.equal(state.reconcileCleanEditor(fresh), false);

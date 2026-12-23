@@ -30,7 +30,7 @@ In a version 2 graph, only `id` and `type` are required. No stage is needed. For
   runtime: auto
 ```
 
-Route `complete` to the next node. Without a `failed` edge, failure pauses the workflow. Budget one agent run per page plus retries. The ticket agent override takes precedence over `agent`, then `default_agent`. Set `timeout` to limit the run. The node ID supplies the title unless you set `title`. A literal `prompt` replaces only the task brief. It cannot change the evidence, output or isolation rules.
+Route `complete` to the next node. Without a `failed` edge, failure pauses the workflow. Budget one agent run per page plus retries. By default the ticket agent overrides `agent`, then `default_agent`. To ignore the ticket override, set `agent_source: node` with an explicit `agent`, or `agent_source: project` without `agent`. The latter requires a matching project with `artifact_agent` before the workflow starts. Set `timeout` to limit the run. The node ID supplies the title unless you set `title`. A literal `prompt` replaces only the task brief. It cannot change the evidence, output or isolation rules.
 
 ## Choose the interaction
 

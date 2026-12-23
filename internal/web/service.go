@@ -691,6 +691,7 @@ type ProjectInfo struct {
 	Pipeline          string `json:"pipeline"`
 	EpicChildPipeline string `json:"epic_child_pipeline"`
 	Agent             string `json:"agent"`
+	ArtifactAgent     string `json:"artifact_agent,omitempty"`
 	BranchPrefix      string `json:"branch_prefix,omitempty"`
 	// NotifyChannels is the project's own channel list, which sits between a
 	// ticket's and the global default. The dashboard resolves the same three
@@ -817,6 +818,7 @@ type TicketInfo struct {
 	Project       string     `json:"project,omitempty"`
 	Agent         string     `json:"agent"`
 	AgentOverride bool       `json:"agent_override,omitempty"`
+	SavedAgent    string     `json:"saved_agent,omitempty"`
 	Attempt       int        `json:"attempt"`
 	InvocationID  string     `json:"invocation_id,omitempty"`
 	CreatedAt     *time.Time `json:"created_at,omitempty"`
@@ -1237,6 +1239,7 @@ func TicketInfoFromView(v app.View) TicketInfo {
 		Path:            v.Path,
 		Agent:           v.Agent,
 		AgentOverride:   v.AgentOverride,
+		SavedAgent:      v.SavedAgent,
 		InvocationID:    v.InvocationID,
 		Attempt:         v.Attempt,
 		CreatedAt:       v.CreatedAt,

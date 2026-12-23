@@ -822,7 +822,7 @@ the field and schema revisions from the selected daemon.
 
 `kontora view [--body | --notes | --last N | --json] TICKET_ID` prints the ticket's
 status, pipeline position, effective agent and body by default. A ticket's
-`agent` override takes precedence over the pipeline stage's agent.
+`agent` overrides the stage agent except on artifact nodes with `agent_source`.
 
 | Flag | Description |
 |------|-------------|

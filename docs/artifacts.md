@@ -90,6 +90,21 @@ pipelines:
 
 Each visit costs one agent invocation, plus retries. No stage or manual build command is required for either artifact. See [Artifact nodes](configuration.md#artifact-nodes) for defaults, failure handling and restart rules.
 
+### Choose a separate agent for the page
+
+By default, the ticket's agent overrides the node's `agent`. To keep the same page author regardless of the ticket, use `agent_source: node` with `agent: claude` or another configured name.
+
+For a shared workflow, set `artifact_agent` on each project, then add this node and connect its `complete` edge:
+
+```yaml
+- id: walkthrough
+  type: artifact
+  agent_source: project
+  template: change-review
+```
+
+For example, `projects.site.artifact_agent: designer` selects `designer` for a ticket in the `site` repository. The other nodes still use the ticket's agent. If the path has no matching project or that project lacks `artifact_agent`, Kontora refuses to start the workflow.
+
 ## Try the bundled examples
 
 Generate a local gallery in a temporary directory. Open the printed `gallery.html` path in a browser. The gallery runs bundled examples with sample data, never pages from tickets.

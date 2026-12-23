@@ -873,6 +873,7 @@ func (d *Daemon) GetConfig() web.ConfigInfo {
 			Pipeline:          p.Pipeline,
 			EpicChildPipeline: p.EpicChildPipeline,
 			Agent:             p.Agent,
+			ArtifactAgent:     p.ArtifactAgent,
 			BranchPrefix:      p.BranchPrefix,
 			NotifyChannels:    p.NotifyChannels,
 			Notify:            p.Notify,

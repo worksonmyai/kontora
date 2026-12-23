@@ -113,6 +113,9 @@ func TestWorkflowViewUsesActualTransitions(t *testing.T) {
 func TestWorkflowArtifactProjection(t *testing.T) {
 	graph := &config.WorkflowGraph{Nodes: []config.WorkflowNode{{ID: "story", Type: "artifact", Title: "New title", Template: "feature-overview", Style: "blueprint", Format: "presentation-deck"}}}
 	opts := PluginAppOptions{Agent: "operator"}
+	graph.Nodes[0].AgentSource = "project"
+	require.ErrorContains(t, opts.bindGraph(graph, nil), "operator-bound")
+	graph.Nodes[0].AgentSource = ""
 	require.NoError(t, opts.bindGraph(graph, nil))
 	require.Equal(t, "operator", graph.Nodes[0].Agent)
 	require.ErrorContains(t, opts.bindGraph(graph, nil), "operator-bound")

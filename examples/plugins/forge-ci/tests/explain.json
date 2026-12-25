@@ -1,0 +1,38 @@
+{
+  "version": 2,
+  "grants": ["provider.http:ci", "state.read", "state.write"],
+  "steps": [
+    {
+      "method": "probe",
+      "input": {"ticket_id": "ci-1", "commit": "0123456789abcdef0123456789abcdef01234567"},
+      "expect": [
+        {
+          "op": "http.request",
+          "request": {"provider": "ci", "path": "/checks/0123456789abcdef0123456789abcdef01234567", "method": "GET", "headers": {}, "body": ""},
+          "result": {"status": 200, "headers": {}, "body": "{\"name\":\"compile\",\"status\":\"passed\",\"url\":\"https://example.org/build/1\"}"}
+        }
+      ],
+      "result": {
+        "port": "pass", "summary": "compile passed 0123456789abcdef0123456789abcdef01234567",
+        "outputs": {"ci": [{"name": "compile", "status": "passed", "sha": "0123456789abcdef0123456789abcdef01234567", "url": "https://example.org/build/1"}]},
+        "data": {"commit": "0123456789abcdef0123456789abcdef01234567", "check": "compile", "url": "https://example.org/build/1"}
+      }
+    },
+    {
+      "method": "tool", "id": "explain",
+      "input": {
+        "snapshot": {"commit": "0123456789abcdef0123456789abcdef01234567", "check": "compile", "url": "https://example.org/build/1"},
+        "args": {}
+      },
+      "result": {"text": "compile passed for commit 0123456789abcdef0123456789abcdef01234567."}
+    },
+    {
+      "method": "tool", "id": "explain",
+      "input": {
+        "snapshot": {"commit": "0123456789abcdef0123456789abcdef01234567", "check": "compile", "url": "https://example.org/build/1"},
+        "args": {"detail": true}
+      },
+      "result": {"text": "compile passed for commit 0123456789abcdef0123456789abcdef01234567. Build: https://example.org/build/1"}
+    }
+  ]
+}

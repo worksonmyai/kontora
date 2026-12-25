@@ -1,0 +1,55 @@
+{
+  "version": 2,
+  "grants": ["provider.http:ci", "state.read", "state.write", "tickets.read", "workflows.read", "runs.read"],
+  "steps": [
+    {
+      "method": "probe",
+      "input": {"ticket_id": "ci-1", "commit": "0123456789abcdef0123456789abcdef01234567"},
+      "expect": [
+        {
+          "op": "http.request",
+          "request": {"provider": "ci", "path": "/checks/0123456789abcdef0123456789abcdef01234567", "method": "GET", "headers": {}, "body": ""},
+          "result": {"status": 200, "headers": {}, "body": "{\"name\":\"compile\",\"status\":\"failed\",\"url\":\"https://example.org/build/1\"}"}
+        }
+      ],
+      "result": {
+        "port": "fail", "summary": "compile failed 0123456789abcdef0123456789abcdef01234567",
+        "outputs": {"ci": [{"name": "compile", "status": "failed", "sha": "0123456789abcdef0123456789abcdef01234567", "url": "https://example.org/build/1"}]}
+      }
+    },
+    {
+      "method": "view", "id": "failures",
+      "input": {"tickets": [{"id": "ci-1"}]},
+      "result": {"components": [{"type": "ticket_list", "tickets": ["ci-1"], "tone": "error", "text": "compile failed 0123456789abcdef0123456789abcdef01234567"}]}
+    },
+    {
+      "method": "command", "id": "refresh", "advance": "1m",
+      "input": {"request_id": "refresh-1", "ticket_id": "ci-1", "revision": "rev-1"},
+      "expect": [
+        {"op": "workflows.get", "request": {"id": "ci-1"}, "result": {}},
+        {"op": "workflows.history", "request": {"id": "ci-1"}, "result": {"transitions": [{"outputs": {"ci": [{"sha": "0123456789abcdef0123456789abcdef01234567"}]}}]}},
+        {
+          "op": "http.request",
+          "request": {"provider": "ci", "path": "/checks/0123456789abcdef0123456789abcdef01234567", "method": "GET", "headers": {}, "body": ""},
+          "result": {"status": 200, "headers": {}, "body": "{\"name\":\"compile\",\"status\":\"passed\",\"url\":\"https://example.org/build/1\"}"}
+        }
+      ],
+      "result": {"summary": "compile passed 0123456789abcdef0123456789abcdef01234567"}
+    },
+    {
+      "method": "view", "id": "failures",
+      "input": {"tickets": [{"id": "ci-1"}]},
+      "result": {"components": []}
+    },
+    {
+      "method": "command", "id": "refresh",
+      "input": {"request_id": "refresh-2", "ticket_id": "ci-2", "revision": "rev-2"},
+      "expect": [
+        {"op": "workflows.get", "request": {"id": "ci-2"}, "result": {}},
+        {"op": "workflows.history", "request": {"id": "ci-2"}, "result": {}},
+        {"op": "runs.list", "request": {"id": "ci-2"}, "result": []}
+      ],
+      "error": {"contains": "refused: This ticket has no reported CI commit"}
+    }
+  ]
+}

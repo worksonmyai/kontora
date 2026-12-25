@@ -1,0 +1,39 @@
+{
+  "version": 2,
+  "grants": ["tickets.read", "tickets.fields.read:triage/priority"],
+  "steps": [
+    {
+      "method": "command", "id": "next", "input": {"request_id": "with-drafts"},
+      "expect": [{
+        "op": "tickets.query",
+        "request": {
+          "source": "primary", "column": "open", "limit": 1,
+          "fields": ["triage/priority"],
+          "field_filters": [{"key": "triage/priority", "in": ["high", "urgent"]}],
+          "field_sort": {"key": "triage/priority", "desc": true}
+        },
+        "result": {
+          "total": 3, "cursor": "next-page", "schema_revision": "s1",
+          "tickets": [{"id": "demo-2", "source": "primary", "status": "open",
+            "revision": "r1", "field_revision": "f1", "schema_revision": "s1",
+            "fields": {"triage/priority": "urgent"}}]
+        }
+      }],
+      "result": {"total": 3, "ticket": "demo-2", "priority": "urgent"}
+    },
+    {
+      "method": "command", "id": "next", "input": {"request_id": "without-drafts"},
+      "expect": [{
+        "op": "tickets.query",
+        "request": {
+          "source": "primary", "column": "open", "limit": 1,
+          "fields": ["triage/priority"],
+          "field_filters": [{"key": "triage/priority", "in": ["high", "urgent"]}],
+          "field_sort": {"key": "triage/priority", "desc": true}
+        },
+        "result": {"total": 0, "tickets": [], "schema_revision": "s1"}
+      }],
+      "result": {"total": 0}
+    }
+  ]
+}

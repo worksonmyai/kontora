@@ -1,0 +1,1496 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Run AI coding agents on tickets and review their changes from a web or terminal board.">
+      
+      
+      
+        <link rel="canonical" href="https://worksonmyai.github.io/kontora/plugin-fixture-operations/">
+      
+      
+        <link rel="prev" href="../plugin-development/">
+      
+      
+        <link rel="next" href="../cli/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+      
+        <title>Test with fixtures - Kontora</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=DM+Sans:300,300i,400,400i,700,700i%7CJetBrains+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"DM Sans";--md-code-font:"JetBrains Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../stylesheets/extra.css">
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="slate" data-md-color-primary="custom" data-md-color-accent="custom">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#plugin-fixture-operations" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="Kontora" class="md-header__button md-logo" aria-label="Kontora" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Kontora
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Test with fixtures
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="slate" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/worksonmyai/kontora" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    worksonmyai/kontora
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="Kontora" class="md-nav__button md-logo" aria-label="Kontora" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Kontora
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/worksonmyai/kontora" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    worksonmyai/kontora
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../getting-started/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting started
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Guides
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Guides
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../workflow-migration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Migrate a pipeline safely
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../artifacts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Artifacts
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../remote/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Remote access
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../automations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Automations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Lua plugins
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Lua plugins
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plugin-guide/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Start here
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plugins/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Install and operate
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plugin-development/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Develop a plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Test with fixtures
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Test with fixtures
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#callback-sequences" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Callback sequences
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Callback sequences">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#test-a-page-and-a-job" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Test a page and a job
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#test-a-row-action-and-expiry" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Test a row action and expiry
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#script-a-topic-publication" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Script a topic publication
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#test-a-topic-receiver" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Test a topic receiver
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#script-an-api-2-write" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Script an API 2 write
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#script-a-record-call" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Script a record call
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#ticket-and-automation-hosts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Ticket and automation hosts
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#http" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        HTTP
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#commands" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Commands
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#environment-and-state" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Environment and state
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../tickets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tickets
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#callback-sequences" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Callback sequences
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Callback sequences">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#test-a-page-and-a-job" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Test a page and a job
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#test-a-row-action-and-expiry" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Test a row action and expiry
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#script-a-topic-publication" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Script a topic publication
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#test-a-topic-receiver" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Test a topic receiver
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#script-an-api-2-write" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Script an API 2 write
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#script-a-record-call" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Script a record call
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#ticket-and-automation-hosts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Ticket and automation hosts
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#http" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        HTTP
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#commands" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Commands
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#environment-and-state" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Environment and state
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="plugin-fixture-operations">Plugin fixture operations<a class="headerlink" href="#plugin-fixture-operations" title="Permanent link">&para;</a></h1>
+<p>Start with <a href="#callback-sequences">a callback sequence</a>, <a href="#test-a-topic-receiver">test a topic receiver</a> or script <a href="#script-an-api-2-write">a ticket write</a>, <a href="#http">HTTP</a> or <a href="#commands">a command</a>. Check <code>kontora version</code> and <code>kontora plugin test -h</code> before using the examples.</p>
+<p>The fixture's <code>expect</code> array lists the effects of one callback in order. Each
+entry has an <code>op</code>, a <code>request</code>, and exactly one of <code>result</code> or <code>error</code>. Indexes
+in fixture errors start at 1. An unexpected call fails the fixture even if the
+Lua script catches the error. The fixture also fails if any entry is left unused.</p>
+<p>Request objects match without regard to key order. Arrays match in order.
+Numbers match the JSON spelling that the host receives. For example, <code>1.0</code>
+never matches <code>1</code>. Field names are case-sensitive. If Lua rejects arguments
+before reaching a scripted host, the rejected call consumes no entry.</p>
+<p>Use synthetic data. Scripted results do not update a real board or exercise the daemon's ticket validation, automation admission or crash recovery.</p>
+<h2 id="callback-sequences">Callback sequences<a class="headerlink" href="#callback-sequences" title="Permanent link">&para;</a></h2>
+<p><code>version</code> selects the fixture format. Use <code>kontora plugin call TARGET METHOD --fixture FILE</code> for one callback with a version 1 fixture. For API 2, use <code>kontora plugin test PACKAGE FILE</code> with a version 2 fixture. From the repository root:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>kontora<span class="w"> </span>plugin<span class="w"> </span><span class="nb">test</span><span class="w"> </span>docs/examples/plugins/forge-ci<span class="w"> </span>docs/examples/plugins/forge-ci/tests/checks.json
+</code></pre></div>
+<p>The <a href="../examples/plugins/forge-ci/tests/checks.json">example</a> probes a commit, checks the failed queue, refreshes the same commit and checks that the queue is empty. The last step expects a refusal for a ticket with no CI report. No service needs to listen on the example URL. A fixture cannot use the daemon, live environment, network or executables. <code>grants</code> enables only the requested operations on the fixture hosts.</p>
+<p>Set <code>version</code> to <code>2</code> and supply <code>steps</code> (1 to 256). Optional fields are <code>plugin_with</code>, <code>state</code>, <code>grants</code>, <code>env</code> and <code>clock</code>. The clock starts at the Unix epoch unless you give an RFC 3339 timestamp. Each step runs in a fresh worker with the same in-memory state. <code>advance</code> moves the UTC clock forward before a callback, for example <code>"5s"</code>. It does not fire schedules automatically.</p>
+<table>
+<thead>
+<tr>
+<th><code>method</code></th>
+<th>How to select and call it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>probe</code>, <code>action</code>, <code>deliver</code>, <code>doctor</code>, <code>event</code></td>
+<td>Use the same <a href="../plugin-development/#test-a-callback-offline">input as for one call</a>. Select with <code>input.mode</code> or <code>input.channel.type</code>, never a step <code>id</code>. Supply <code>with</code> for probe, action or delivery settings.</td>
+</tr>
+<tr>
+<td><code>command</code></td>
+<td>Set <code>id</code> to the local command ID. Put <code>request_id</code>, <code>args</code> and, for ticket commands, <code>ticket_id</code> and <code>revision</code> inside <code>input</code>. Set <code>input.confirmed</code> if required. See the <a href="../plugin-development/#test-the-command-and-panel-together">command and panel fixture</a>.</td>
+</tr>
+<tr>
+<td><code>view</code></td>
+<td>Give the view <code>id</code> and <code>input.tickets</code> snapshot. Use one primary ticket for a panel or tab. Supply only evidence permitted by the grants.</td>
+</tr>
+<tr>
+<td><code>job</code></td>
+<td>Set <code>id</code> to the local job name. Supply <code>input.args</code>, a positive <code>input.attempt</code> and an optional <code>input.checkpoint</code> object. See <a href="#test-a-page-and-a-job">job fixtures</a>.</td>
+</tr>
+<tr>
+<td><code>tool</code></td>
+<td>Set <code>id</code> to the local tool name. Supply <code>input.snapshot</code> and <code>input.args</code> as objects. Check <code>result.text</code>. No host calls are allowed. See <a href="../examples/plugins/forge-ci/tests/explain.json">Forge CI</a>.</td>
+</tr>
+<tr>
+<td><code>hook</code>, <code>schedule</code></td>
+<td>Set <code>id</code> to a declared callback. Supply hook context in <code>input</code>. The schedule uses the fixture clock.</td>
+</tr>
+<tr>
+<td><code>subscription</code></td>
+<td>Set the step <code>id</code> to the local subscription ID. Put the event fields directly in <code>input</code>, including <code>input.id</code> for the event ID. Lua receives <code>input.event</code>.</td>
+</tr>
+<tr>
+<td><code>retry</code></td>
+<td>Use the same subscription <code>id</code> and <code>advance</code> to the retry time. A permanent failure has no retry.</td>
+</tr>
+</tbody>
+</table>
+<p>Give each step its own ordered <code>expect</code> array. Use <code>result</code> for an exact JSON comparison or <code>error</code> for an expected callback failure, for example <code>{"contains":"retry later","retry_after":"5s","permanent":false}</code>. A transcript mismatch still fails the test. For a declared command refusal, match <code>"error": {"contains": "refused: This ticket has no reported CI commit"}</code>. The runner uses the declared public message only if the command returned before any possible effect. Use <code>state</code> to check selected keys after the callback and <code>absent</code> to check deleted keys. The runner reports the failing step without printing actual host arguments.</p>
+<p>API 2 resource operations such as <code>tickets.query</code>, <code>runs.outputs</code> and <code>workflows.history</code> take the Lua options object directly as <code>request</code>. Supply the JSON value returned by the host or a structured error, for example <code>{"code":"conflict","message":"revision changed"}</code>. See <code>kontora plugin schema</code> for the operations and fields. For <code>tickets.create</code>, omit <code>request_id</code> from the expectation if Lua also omits it. The fixture generates <code>fixture-N</code>, where <code>N</code> is the expectation number across all steps, starting at 1. The live daemon uses random IDs.</p>
+<h3 id="test-a-page-and-a-job">Test a page and a job<a class="headerlink" href="#test-a-page-and-a-job" title="Permanent link">&para;</a></h3>
+<p>From the Kontora checkout, run the <a href="../examples/plugins/release-center/plugin.lua">Release Center</a> fixtures:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="nv">pkg</span><span class="o">=</span>docs/examples/plugins/release-center
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>kontora<span class="w"> </span>plugin<span class="w"> </span><span class="nb">test</span><span class="w"> </span><span class="s2">"</span><span class="nv">$pkg</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$pkg</span><span class="s2">/tests/views.json"</span>
+<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>kontora<span class="w"> </span>plugin<span class="w"> </span><span class="nb">test</span><span class="w"> </span><span class="s2">"</span><span class="nv">$pkg</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$pkg</span><span class="s2">/tests/readiness.json"</span>
+<a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>kontora<span class="w"> </span>plugin<span class="w"> </span><span class="nb">test</span><span class="w"> </span><span class="s2">"</span><span class="nv">$pkg</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$pkg</span><span class="s2">/tests/not-ready.json"</span>
+<a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>kontora<span class="w"> </span>plugin<span class="w"> </span>dev<span class="w"> </span><span class="s2">"</span><span class="nv">$pkg</span><span class="s2">"</span>
+</code></pre></div>
+<p>The <a href="../examples/plugins/release-center/tests/views.json">view fixture</a> supplies two pages and checks a launch from the second page. Grant <code>tickets.read</code>. Supply only the selected <code>input.tickets</code>, up to the view's <code>page_size</code>. The runner does not select rows from a board. Include <code>input.page</code> in the expected view result as <code>page</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="p">{</span><span class="nt">"query"</span><span class="p">:{</span><span class="nt">"text"</span><span class="p">:</span><span class="s2">"release"</span><span class="p">,</span><span class="nt">"project"</span><span class="p">:</span><span class="s2">"demo"</span><span class="p">,</span><span class="nt">"status"</span><span class="p">:</span><span class="s2">"open"</span><span class="p">,</span><span class="nt">"sort"</span><span class="p">:</span><span class="s2">"title"</span><span class="p">},</span><span class="nt">"snapshot"</span><span class="p">:</span><span class="s2">"board-1"</span><span class="p">,</span><span class="nt">"total"</span><span class="p">:</span><span class="mi">3</span><span class="p">,</span><span class="nt">"next"</span><span class="p">:</span><span class="s2">"next-page"</span><span class="p">}</span>
+</code></pre></div>
+<p>For the next step, copy <code>next</code> to <code>query.cursor</code>. Use a synthetic snapshot and cursor. For a command, copy the last page and bound control into <code>input.inspection</code>. Use the fixture package name in qualified IDs, such as <code>release-center/list</code>. With <code>jobs.run</code> and confirmation, <code>scan</code> returns <code>{"job_id":"fixture-scan-1"}</code> for <code>request_id: "scan-1"</code>. The runner simulates the receipt only. It never schedules a job.</p>
+<p>Test each invocation separately with <code>method: "job"</code>. Grant <code>jobs.run</code> and <code>provider.http:readiness</code>. The only allowed expectations are bodyless <code>GET</code> or <code>HEAD</code> calls to granted providers. For example, the <a href="../examples/plugins/release-center/tests/readiness.json">readiness fixture</a> starts with this step:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="p">{</span>
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="w">  </span><span class="nt">"method"</span><span class="p">:</span><span class="s2">"job"</span><span class="p">,</span><span class="w"> </span><span class="nt">"id"</span><span class="p">:</span><span class="s2">"readiness"</span><span class="p">,</span><span class="w"> </span><span class="nt">"input"</span><span class="p">:{</span><span class="nt">"args"</span><span class="p">:{},</span><span class="nt">"attempt"</span><span class="p">:</span><span class="mi">1</span><span class="p">},</span>
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="w">  </span><span class="nt">"expect"</span><span class="p">:[{</span>
+<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="w">    </span><span class="nt">"op"</span><span class="p">:</span><span class="s2">"http.request"</span><span class="p">,</span>
+<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="w">    </span><span class="nt">"request"</span><span class="p">:{</span><span class="nt">"provider"</span><span class="p">:</span><span class="s2">"readiness"</span><span class="p">,</span><span class="nt">"method"</span><span class="p">:</span><span class="s2">"GET"</span><span class="p">,</span><span class="nt">"path"</span><span class="p">:</span><span class="s2">"/checks/1"</span><span class="p">,</span><span class="nt">"headers"</span><span class="p">:{},</span><span class="nt">"body"</span><span class="p">:</span><span class="s2">""</span><span class="p">},</span>
+<a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="w">    </span><span class="nt">"result"</span><span class="p">:{</span><span class="nt">"status"</span><span class="p">:</span><span class="mi">200</span><span class="p">,</span><span class="nt">"headers"</span><span class="p">:{},</span><span class="nt">"body"</span><span class="p">:</span><span class="s2">"{\"ready\":true}"</span><span class="p">}</span>
+<a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="w">  </span><span class="p">}],</span>
+<a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a><span class="w">  </span><span class="nt">"result"</span><span class="p">:{</span><span class="nt">"checkpoint"</span><span class="p">:{</span><span class="nt">"first_ready"</span><span class="p">:</span><span class="kc">true</span><span class="p">},</span><span class="nt">"progress"</span><span class="p">:</span><span class="s2">"Checked 1 of 2"</span><span class="p">}</span>
+<a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a><span class="p">}</span>
+</code></pre></div>
+<p>Copy the checkpoint into the next step's <code>input.checkpoint</code>. Set <code>attempt</code> to 2, expect <code>/checks/2</code> and assert <code>"result":{"result":"Ready"}</code>. To simulate a retry, increase <code>attempt</code> without advancing the checkpoint. The <a href="../examples/plugins/release-center/tests/not-ready.json">negative case</a> checks <code>Not ready</code>.</p>
+<p><code>plugin dev</code> renders the fixture pages and asserted job progress and results on loopback. The preview is read-only. It does not expose checkpoints or contact the configured service.</p>
+<h3 id="test-a-row-action-and-expiry">Test a row action and expiry<a class="headerlink" href="#test-a-row-action-and-expiry" title="Permanent link">&para;</a></h3>
+<p>Run <code>kontora plugin test docs/examples/plugins/release-slots</code>. The <a href="../examples/plugins/release-slots/tests/reserve.json">fixture</a> reserves a slot with an atomic batch. Its view has two controls with the same ticket and command but different presets. Advancing the clock by an hour changes the first control's choices. The old confirmation fails, while the other region's control still works.</p>
+<p>Set <code>input.inspection</code> on the command step to the qualified <code>view</code>, original <code>tickets</code> if present and complete bound <code>control</code>. The runner compares it with the last view step and a fresh render over the same tickets. Supply <code>revision</code> on a detail ticket to check a changed revision. Board snapshots have no per-ticket revision. Versioned fixtures use the same quotas and expiry rules as disk storage.</p>
+<p>For a <a href="../plugin-development/#bind-a-view-to-a-saved-report">report view</a>, give the view one ticket with <code>revision</code> and <code>review</code>. Set <code>review.id</code>, <code>project</code>, <code>stage</code> and zero-based <code>run</code> inside the review object. Copy <code>review.id</code> to the command's <code>input.inspection.report_id</code>. Do not supply <code>input.review</code> on the command. The runner adds it after checking the inspection. Run <code>kontora plugin test ./plugins/github-review</code> from the checkout for examples.</p>
+<h3 id="script-a-topic-publication">Script a topic publication<a class="headerlink" href="#script-a-topic-publication" title="Permanent link">&para;</a></h3>
+<p>For <a href="../plugin-development/#publish-a-topic">a publisher</a>, include <code>events.publish:build</code> in <code>grants</code>. Match the request and supply an acceptance in the step's <code>expect</code> list:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="p">[{</span><span class="nt">"op"</span><span class="p">:</span><span class="s2">"events.emit"</span><span class="p">,</span><span class="nt">"request"</span><span class="p">:{</span><span class="nt">"topic"</span><span class="p">:</span><span class="s2">"build"</span><span class="p">,</span><span class="nt">"request_id"</span><span class="p">:</span><span class="s2">"build-42"</span><span class="p">,</span><span class="nt">"data"</span><span class="p">:{</span><span class="nt">"commit"</span><span class="p">:</span><span class="s2">"abc"</span><span class="p">,</span><span class="nt">"status"</span><span class="p">:</span><span class="s2">"passed"</span><span class="p">}},</span><span class="nt">"result"</span><span class="p">:{</span><span class="nt">"event_id"</span><span class="p">:</span><span class="s2">"evt-42"</span><span class="p">}}]</span>
+</code></pre></div>
+<p>The fixture does not route the event. Test the receiver separately.</p>
+<h3 id="test-a-topic-receiver">Test a topic receiver<a class="headerlink" href="#test-a-topic-receiver" title="Permanent link">&para;</a></h3>
+<p>Save this as <code>notify.json</code> in the Kontora checkout root. <a href="../examples/plugins/forge-ci/plugin.lua">Forge CI</a> records the event ID without changing the workflow result.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="p">{</span>
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="w">  </span><span class="nt">"version"</span><span class="p">:</span><span class="w"> </span><span class="mi">2</span><span class="p">,</span>
+<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">  </span><span class="nt">"grants"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"events.subscribe:build"</span><span class="p">,</span><span class="w"> </span><span class="s2">"state.write"</span><span class="p">],</span>
+<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="w">  </span><span class="nt">"steps"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span>
+<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="w">    </span><span class="nt">"method"</span><span class="p">:</span><span class="w"> </span><span class="s2">"subscription"</span><span class="p">,</span>
+<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="w">    </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"notify"</span><span class="p">,</span>
+<a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="w">    </span><span class="nt">"input"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a><span class="w">      </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"evt-42"</span><span class="p">,</span><span class="w"> </span><span class="nt">"kind"</span><span class="p">:</span><span class="w"> </span><span class="s2">"build"</span><span class="p">,</span><span class="w"> </span><span class="nt">"version"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span>
+<a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a><span class="w">      </span><span class="nt">"data"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"commit"</span><span class="p">:</span><span class="w"> </span><span class="s2">"abc"</span><span class="p">,</span><span class="w"> </span><span class="nt">"status"</span><span class="p">:</span><span class="w"> </span><span class="s2">"passed"</span><span class="p">}</span>
+<a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a><span class="w">    </span><span class="p">},</span>
+<a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a><span class="w">    </span><span class="nt">"state"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"last_notification"</span><span class="p">:</span><span class="w"> </span><span class="s2">"evt-42"</span><span class="p">}</span>
+<a id="__codelineno-5-12" name="__codelineno-5-12" href="#__codelineno-5-12"></a><span class="w">  </span><span class="p">}]</span>
+<a id="__codelineno-5-13" name="__codelineno-5-13" href="#__codelineno-5-13"></a><span class="p">}</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>kontora<span class="w"> </span>plugin<span class="w"> </span><span class="nb">test</span><span class="w"> </span>docs/examples/plugins/forge-ci<span class="w"> </span>notify.json
+</code></pre></div>
+<p>The outer <code>version</code> selects the fixture format. <code>input.version</code> must match the topic contract. The runner wraps the event for Lua, so <code>handle(input)</code> reads <code>input.event.id</code> and <code>input.event.data</code>. Do not add an <code>event</code> wrapper in the fixture.</p>
+<h3 id="script-an-api-2-write">Script an API 2 write<a class="headerlink" href="#script-an-api-2-write" title="Permanent link">&para;</a></h3>
+<p>For the <a href="../plugin-development/#api-2-permissions-and-resources">ticket note callback</a>, request <code>tickets.note</code> in Lua and include it in fixture <code>grants</code>. If the command receives ticket <code>demo-1</code>, revision <code>r1</code> and request ID <code>note-1</code>, the step's <code>expect</code> array is:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="p">[</span>
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="w">  </span><span class="p">{</span>
+<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="w">    </span><span class="nt">"op"</span><span class="p">:</span><span class="w"> </span><span class="s2">"tickets.note"</span><span class="p">,</span>
+<a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="w">    </span><span class="nt">"request"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a><span class="w">      </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"demo-1"</span><span class="p">,</span><span class="w"> </span><span class="nt">"source"</span><span class="p">:</span><span class="w"> </span><span class="s2">"primary"</span><span class="p">,</span><span class="w"> </span><span class="nt">"revision"</span><span class="p">:</span><span class="w"> </span><span class="s2">"r1"</span><span class="p">,</span>
+<a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a><span class="w">      </span><span class="nt">"request_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"note-1"</span><span class="p">,</span><span class="w"> </span><span class="nt">"text"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Checked by the release team"</span>
+<a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a><span class="w">    </span><span class="p">},</span>
+<a id="__codelineno-7-8" name="__codelineno-7-8" href="#__codelineno-7-8"></a><span class="w">    </span><span class="nt">"result"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"demo-1"</span><span class="p">,</span><span class="w"> </span><span class="nt">"source"</span><span class="p">:</span><span class="w"> </span><span class="s2">"primary"</span><span class="p">,</span><span class="w"> </span><span class="nt">"revision"</span><span class="p">:</span><span class="w"> </span><span class="s2">"r2"</span><span class="p">}</span>
+<a id="__codelineno-7-9" name="__codelineno-7-9" href="#__codelineno-7-9"></a><span class="w">  </span><span class="p">}</span>
+<a id="__codelineno-7-10" name="__codelineno-7-10" href="#__codelineno-7-10"></a><span class="p">]</span>
+</code></pre></div>
+<p>Except for creation, the fixture requires <code>id</code>, <code>source: "primary"</code>, <code>revision</code> and <code>request_id</code> on writes. A note accepts exactly one nonblank <code>text</code> or <code>body</code> and an optional <code>parent</code>. The fixture rejects unknown note fields. It does not change a ticket or compare the revision with a live board. To model a conflict, replace <code>result</code> with <code>"error": {"code":"conflict","message":"revision changed"}</code>. Check how the callback handles it. To test permission denial, remove the grant and omit the expectation. The worker refuses the call before it reaches the scripted host.</p>
+<h3 id="script-a-record-call">Script a record call<a class="headerlink" href="#script-a-record-call" title="Permanent link">&para;</a></h3>
+<p><code>k.records</code> calls use the same format. Include <code>records.read:issues</code> or <code>records.write:issues</code> in the fixture <code>grants</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="p">[</span>
+<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="w">  </span><span class="p">{</span>
+<a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="w">    </span><span class="nt">"op"</span><span class="p">:</span><span class="w"> </span><span class="s2">"records.get"</span><span class="p">,</span>
+<a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a><span class="w">    </span><span class="nt">"request"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"collection"</span><span class="p">:</span><span class="w"> </span><span class="s2">"issues"</span><span class="p">,</span><span class="w"> </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"acme/app#7"</span><span class="p">},</span>
+<a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a><span class="w">    </span><span class="nt">"error"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"code"</span><span class="p">:</span><span class="w"> </span><span class="s2">"not_found"</span><span class="p">,</span><span class="w"> </span><span class="nt">"message"</span><span class="p">:</span><span class="w"> </span><span class="s2">"record not found"</span><span class="p">}</span>
+<a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a><span class="w">  </span><span class="p">},</span>
+<a id="__codelineno-8-7" name="__codelineno-8-7" href="#__codelineno-8-7"></a><span class="w">  </span><span class="p">{</span>
+<a id="__codelineno-8-8" name="__codelineno-8-8" href="#__codelineno-8-8"></a><span class="w">    </span><span class="nt">"op"</span><span class="p">:</span><span class="w"> </span><span class="s2">"records.put"</span><span class="p">,</span>
+<a id="__codelineno-8-9" name="__codelineno-8-9" href="#__codelineno-8-9"></a><span class="w">    </span><span class="nt">"request"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-8-10" name="__codelineno-8-10" href="#__codelineno-8-10"></a><span class="w">      </span><span class="nt">"collection"</span><span class="p">:</span><span class="w"> </span><span class="s2">"issues"</span><span class="p">,</span><span class="w"> </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"acme/app#7"</span><span class="p">,</span><span class="w"> </span><span class="nt">"request_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"first"</span><span class="p">,</span><span class="w"> </span><span class="nt">"create"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
+<a id="__codelineno-8-11" name="__codelineno-8-11" href="#__codelineno-8-11"></a><span class="w">      </span><span class="nt">"data"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"title"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Login fails"</span><span class="p">,</span><span class="w"> </span><span class="nt">"status"</span><span class="p">:</span><span class="w"> </span><span class="s2">"open"</span><span class="p">}</span>
+<a id="__codelineno-8-12" name="__codelineno-8-12" href="#__codelineno-8-12"></a><span class="w">    </span><span class="p">},</span>
+<a id="__codelineno-8-13" name="__codelineno-8-13" href="#__codelineno-8-13"></a><span class="w">    </span><span class="nt">"result"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"acme/app#7"</span><span class="p">,</span><span class="w"> </span><span class="nt">"revision"</span><span class="p">:</span><span class="w"> </span><span class="s2">"r1"</span><span class="p">}</span>
+<a id="__codelineno-8-14" name="__codelineno-8-14" href="#__codelineno-8-14"></a><span class="w">  </span><span class="p">}</span>
+<a id="__codelineno-8-15" name="__codelineno-8-15" href="#__codelineno-8-15"></a><span class="p">]</span>
+</code></pre></div>
+<p>The fixture checks the request, the shape of the result and the exact grants. It rejects <code>tickets</code> in a result, <code>link</code>, <code>unlink</code> and the <code>ticket</code> filter without <code>tickets.read</code>. It does not store records, sort them or check <code>data</code> against the collection's declaration. Use <code>conflict</code>, <code>uncertain</code> and <code>unavailable</code> errors to test those cases. The <a href="../examples/plugins/tracker/tests/publish.json">tracker</a> and <a href="../examples/plugins/triage-reader/tests/next.json">triage-reader</a> fixtures are complete examples.</p>
+<p>The table below describes the legacy call shapes.</p>
+<h2 id="ticket-and-automation-hosts">Ticket and automation hosts<a class="headerlink" href="#ticket-and-automation-hosts" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th><code>op</code></th>
+<th><code>request</code> fields</th>
+<th><code>result</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>tickets.get</code></td>
+<td><code>id</code> (string)</td>
+<td>Ticket object</td>
+</tr>
+<tr>
+<td><code>tickets.list</code></td>
+<td><code>options</code> (object, <code>{}</code> if omitted in Lua)</td>
+<td>Array of ticket objects</td>
+</tr>
+<tr>
+<td><code>tickets.create</code></td>
+<td><code>request</code> (object)</td>
+<td>Ticket object</td>
+</tr>
+<tr>
+<td><code>tickets.note</code></td>
+<td><code>id</code>, <code>body</code> (strings)</td>
+<td><code>null</code></td>
+</tr>
+<tr>
+<td><code>tickets.move</code></td>
+<td><code>id</code>, <code>status</code> (strings)</td>
+<td><code>null</code></td>
+</tr>
+<tr>
+<td><code>tickets.run</code></td>
+<td><code>id</code> (string)</td>
+<td><code>null</code></td>
+</tr>
+<tr>
+<td><code>automations.run</code></td>
+<td><code>key</code> (string), <code>options</code> (object, <code>{}</code> if omitted in Lua)</td>
+<td>Automation run object</td>
+</tr>
+</tbody>
+</table>
+<p>Supply the result fields that your callback uses. For <code>tickets.list</code> and
+<code>tickets.create</code>, the inner object matches the Lua table as JSON. For
+<code>automations.run</code>, <code>options</code> accepts only <code>request_id</code> (string) and <code>input</code>
+(any JSON value), both optional. Use a nonempty <code>error</code> string to raise a Lua
+error instead of returning a result.</p>
+<h2 id="http">HTTP<a class="headerlink" href="#http" title="Permanent link">&para;</a></h2>
+<p>Use <code>http.request</code> for <code>k.http.request</code>. For a named provider, put <code>provider.http:ci</code> in fixture <code>grants</code>. Match the request before the host adds credentials:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="p">{</span><span class="nt">"provider"</span><span class="p">:</span><span class="s2">"ci"</span><span class="p">,</span><span class="nt">"path"</span><span class="p">:</span><span class="s2">"/checks/123"</span><span class="p">,</span><span class="nt">"method"</span><span class="p">:</span><span class="s2">"GET"</span><span class="p">,</span><span class="nt">"headers"</span><span class="p">:{</span><span class="nt">"Accept"</span><span class="p">:</span><span class="s2">"application/json"</span><span class="p">},</span><span class="nt">"body"</span><span class="p">:</span><span class="s2">""</span><span class="p">}</span>
+</code></pre></div>
+<p>Named requests match the header spelling and <strong>string values</strong> from Lua. Use <code>{}</code> for no headers. The worker checks the <a href="../plugin-development/#http-requests">allowed headers</a> and rejects <code>1xx</code> and <code>3xx</code> responses except <code>304</code>. Direct requests return redirects. Neither follows them.</p>
+<p>For direct requests, match all of these fields:</p>
+<table>
+<thead>
+<tr>
+<th>Request field</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>method</code></td>
+<td>Effective method string. The default is <code>GET</code>.</td>
+</tr>
+<tr>
+<td><code>url</code></td>
+<td>URL string from Go's HTTP request.</td>
+</tr>
+<tr>
+<td><code>host</code></td>
+<td>Host from the request URL, including the port if present. Only legacy scripts can override it with a different <code>Host</code> header.</td>
+</tr>
+<tr>
+<td><code>headers</code></td>
+<td>Object of header names to arrays of strings. Use Go's header spelling, such as <code>Content-Type</code> and <code>Etag</code>. Omit <code>Host</code>. Legacy requests include any authorization derived from the URL. Use <code>{}</code> for no headers.</td>
+</tr>
+<tr>
+<td><code>body</code></td>
+<td>Body string, or <code>""</code> for no body.</td>
+</tr>
+</tbody>
+</table>
+<p>API 2 rejects credentials in the URL. To test a bearer token, supply a synthetic <code>env.CI_TOKEN</code> and grant <code>credential:CI_TOKEN</code> and the exact HTTP origin. Set <code>headers = { Authorization = "Bearer " .. k.credentials.get("CI_TOKEN") }</code> in Lua. For <code>env.CI_TOKEN</code> set to <code>fake</code>, expect <code>"headers":{"Authorization":["Bearer fake"]}</code>.</p>
+<p>Neither fixture dials a server or uses a cookie jar. For both, <code>result</code> requires an integer <code>status</code> (100 to 999), a
+<code>headers</code> object of names to arrays of strings, and a <code>body</code> string. Use <code>{}</code>
+and <code>""</code> for empty headers and body. Set an optional <code>body_error</code> string to
+simulate a read error after the supplied bytes. The supported values are
+<code>read failed</code>, <code>connection refused</code>, <code>network timeout</code>, <code>context canceled</code>, and
+<code>context deadline exceeded</code>. Lua sees response header names in Go's spelling
+as well. For status <code>101</code>, the API 2 worker rejects the protocol upgrade. A legacy script receives an empty <code>body</code> and no <code>body_error</code>.</p>
+<p>An <code>error</code> string simulates a failure before response headers. Use
+<code>transport failed</code> or one of the classified failures above, except <code>read failed</code>.</p>
+<h2 id="commands">Commands<a class="headerlink" href="#commands" title="Permanent link">&para;</a></h2>
+<p>Use <code>exec</code> for <code>k.exec</code>. For a named profile, put <code>provider.exec:checks</code> in fixture <code>grants</code> and match <code>{"profile":"checks","args":["--version"]}</code>. The fixture does not look up an executable or start a
+process. Match all of these fields:</p>
+<table>
+<thead>
+<tr>
+<th>Request field</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>cmd</code></td>
+<td>Nonempty array of argument strings, starting with the executable name or path.</td>
+</tr>
+<tr>
+<td><code>dir</code></td>
+<td>Directory string, or <code>""</code> if omitted.</td>
+</tr>
+<tr>
+<td><code>env</code></td>
+<td>Object of explicit environment overrides with string values. Use <code>{}</code> if none. The object never includes inherited values or a generated <code>PWD</code>.</td>
+</tr>
+<tr>
+<td><code>stdin</code></td>
+<td>Input string, or <code>""</code> if omitted.</td>
+</tr>
+<tr>
+<td><code>timeout</code></td>
+<td>Requested duration as formatted by Go, such as <code>"1m0s"</code> for Lua <code>"60s"</code>. Use <code>"0s"</code> if omitted. The call deadline does not change this value.</td>
+</tr>
+<tr>
+<td><code>stdout_tail</code></td>
+<td>Requested byte count as an integer, or <code>0</code> if omitted.</td>
+</tr>
+</tbody>
+</table>
+<p>The <code>result</code> object requires an integer <code>code</code> (0 to 255) and strings <code>stdout</code>
+and <code>stderr</code>. Supply the output the callback should receive, including any
+truncation. Use a nonempty <code>error</code> string to raise a Lua error instead.</p>
+<h2 id="environment-and-state">Environment and state<a class="headerlink" href="#environment-and-state" title="Permanent link">&para;</a></h2>
+<p>The optional fixture <code>env</code> object maps environment variable names to strings.
+<code>os.getenv</code> reads only this object. Missing and empty strings return <code>nil</code>.
+Version 1 leaves the clock and local time zone unchanged.</p>
+<p>The optional <code>state</code> object sets the initial values of <code>k.state</code>. A missing key
+returns <code>nil</code>; a key with a JSON <code>null</code> value returns <code>k.json.null</code>. State changes
+stay in memory and do not write to the plugin's state directory.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.instant", "navigation.sections", "content.code.copy", "toc.follow"], "search": "../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

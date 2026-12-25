@@ -1,0 +1,23 @@
+version: 1
+templates:
+  draft:
+    name: Release review
+    title: Prepare release
+    body: |
+      Release candidate:
+      Changes since the last release:
+      Test evidence:
+      Rollback plan:
+    pipeline: ship
+stages:
+  review:
+    prompt_file: prompts/review.md
+pipelines:
+  ship:
+    version: 2
+    entry: inspect
+    nodes:
+      - {id: inspect, type: agent, stage: review}
+      - {id: handoff, type: end, status: human_review}
+    edges:
+      - {from: {node: inspect, port: complete}, to: handoff}

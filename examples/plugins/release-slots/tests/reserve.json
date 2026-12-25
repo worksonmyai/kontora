@@ -1,0 +1,47 @@
+{
+  "version": 2,
+  "grants": ["tickets.read", "state.read", "state.write"],
+  "steps": [
+    {
+      "method": "command", "id": "reserve",
+      "input": {"ticket_id":"ci-1", "revision":"r1", "request_id":"first", "confirmed":true, "args":{"region":"east", "window":"morning"}},
+      "result": {"slot":"east:morning", "reserved":true},
+      "state": {"east:morning":"ci-1", "latest":"east:morning"}
+    },
+    {
+      "method": "view", "id": "slots",
+      "input": {"tickets":[{"id":"ci-1", "status":"open"}]},
+      "result": {"components":[{
+        "type":"table", "columns":["Ticket","Status"], "rows":[["ci-1","open"]],
+        "searchable":true, "sortable":true, "page_size":10,
+        "actions":[
+          {"row":1, "type":"form", "label":"Reserve east", "ticket":"ci-1", "command":"release-slots/reserve", "preset":{"region":"east"}, "choices":{"window":["evening"]}},
+          {"row":1, "type":"form", "label":"Reserve west", "ticket":"ci-1", "command":"release-slots/reserve", "preset":{"region":"west"}, "choices":{"window":["morning","evening"]}}
+        ]
+      }]}
+    },
+    {
+      "method": "command", "id": "reserve", "advance": "1h",
+      "input": {
+        "ticket_id":"ci-1", "revision":"r1", "request_id":"stale", "confirmed":true,
+        "args":{"region":"east", "window":"evening"},
+        "inspection":{"view":"release-slots/slots", "control":{
+          "row":1, "type":"form", "label":"Reserve east", "ticket":"ci-1", "command":"release-slots/reserve", "preset":{"region":"east"}, "choices":{"window":["evening"]}
+        }}
+      },
+      "error": {"contains":"inspected view control"}, "absent":["east:morning", "east:evening"]
+    },
+    {
+      "method": "command", "id": "reserve",
+      "input": {
+        "ticket_id":"ci-1", "revision":"r1", "request_id":"next", "confirmed":true,
+        "args":{"region":"west", "window":"evening"},
+        "inspection":{"view":"release-slots/slots", "control":{
+          "row":1, "type":"form", "label":"Reserve west", "ticket":"ci-1", "command":"release-slots/reserve", "preset":{"region":"west"}, "choices":{"window":["morning","evening"]}
+        }}
+      },
+      "result": {"slot":"west:evening", "reserved":true},
+      "state": {"latest":"west:evening", "west:evening":"ci-1"}, "absent":["east:morning"]
+    }
+  ]
+}

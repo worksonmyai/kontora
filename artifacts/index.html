@@ -1,0 +1,1464 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Run AI coding agents on tickets and review their changes from a web or terminal board.">
+      
+      
+      
+        <link rel="canonical" href="https://worksonmyai.github.io/kontora/artifacts/">
+      
+      
+        <link rel="prev" href="../workflow-migration/">
+      
+      
+        <link rel="next" href="../remote/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+      
+        <title>Artifacts - Kontora</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=DM+Sans:300,300i,400,400i,700,700i%7CJetBrains+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"DM Sans";--md-code-font:"JetBrains Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../stylesheets/extra.css">
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="slate" data-md-color-primary="custom" data-md-color-accent="custom">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#artifacts" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="Kontora" class="md-header__button md-logo" aria-label="Kontora" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Kontora
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Artifacts
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="slate" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/worksonmyai/kontora" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    worksonmyai/kontora
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="Kontora" class="md-nav__button md-logo" aria-label="Kontora" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Kontora
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/worksonmyai/kontora" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    worksonmyai/kontora
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../getting-started/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting started
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Guides
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Guides
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../workflow-migration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Migrate a pipeline safely
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Artifacts
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Artifacts
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#find-a-revision" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Find a revision
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#add-two-pages-to-a-workflow" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Add two pages to a workflow
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Add two pages to a workflow">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#choose-a-separate-agent-for-the-page" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Choose a separate agent for the page
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#try-the-bundled-examples" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Try the bundled examples
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#choose-what-to-show" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Choose what to show
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#build-a-page-locally" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Build a page locally
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#catalog" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Catalog
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../remote/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Remote access
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../automations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Automations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Lua plugins
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Lua plugins
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plugin-guide/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Start here
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plugins/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Install and operate
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plugin-development/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Develop a plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plugin-fixture-operations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Test with fixtures
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../tickets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tickets
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#find-a-revision" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Find a revision
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#add-two-pages-to-a-workflow" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Add two pages to a workflow
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Add two pages to a workflow">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#choose-a-separate-agent-for-the-page" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Choose a separate agent for the page
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#try-the-bundled-examples" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Try the bundled examples
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#choose-what-to-show" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Choose what to show
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#build-a-page-locally" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Build a page locally
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#catalog" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Catalog
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="artifacts">Artifacts<a class="headerlink" href="#artifacts" title="Permanent link">&para;</a></h1>
+<p>An <code>artifact</code> node asks an agent to make one offline HTML page. For example, a reviewer can request a walkthrough of a change and a replay of a failed job. Each page gets its own entry in the ticket's <strong>Artifacts</strong> tab.</p>
+<p><strong>The board shows HTML source only.</strong> A scripted page could navigate back to the board, even inside a sandboxed frame. Kontora displays the source as text and never runs the page's scripts. <strong>Download</strong> saves the original file. Opening that file in a browser can run untrusted code. Only run pages you trust.</p>
+<h2 id="find-a-revision">Find a revision<a class="headerlink" href="#find-a-revision" title="Permanent link">&para;</a></h2>
+<ol>
+<li>Open an active or archived ticket and select <strong>Artifacts</strong>. The tab appears after the first successful capture.</li>
+<li>Select an entry to load its latest successful revision. On a phone, use <strong>Back to artifacts</strong> to choose another entry.</li>
+<li>Use <strong>Revision</strong> to find an earlier run, including runs from a previous workflow execution.</li>
+<li>Select <strong>Expand</strong> to hide the list and ticket controls. <strong>Exit focus</strong> restores them without losing your place in the source.</li>
+</ol>
+<p>The tab counts nodes, not runs. Two nodes with the same title still have separate entries. Rerunning one node adds a revision. If a new run finishes while you read, select <strong>Newer revision available</strong> to switch. A failed retry leaves the last success in the list. If the saved file is missing, the viewer shows <strong>Unavailable</strong> instead of another revision.</p>
+<p>To check a particular run, select the node in <strong>Workflow</strong>. The <strong>Node inspector</strong> links to the latest successful run in that execution. Earlier successful runs have their own links. On an active ticket on a phone, open <strong>Ticket</strong>, <strong>Workflow graph</strong>, then <strong>Full trace and runs</strong>. Select the artifact title to open that run's revision. <strong>Back to Workflow</strong> returns to the link. Inspecting the node or opening the list alone never fetches a page.</p>
+<p>Only local captures from the primary ticket folder appear here. Imported history, secondary folders and peer servers do not supply pages. Ordinary files in <code>outputs.artifacts</code> still appear in <a href="../cli/#delivery-outputs">Deliverables</a>.</p>
+<h2 id="add-two-pages-to-a-workflow">Add two pages to a workflow<a class="headerlink" href="#add-two-pages-to-a-workflow" title="Permanent link">&para;</a></h2>
+<p>This version 2 graph runs two agents in sequence after each review. <strong>Walkthrough</strong> explains the change. <strong>Recovery</strong> follows one job across a restart. Neither page replaces the reviewer's verdict.</p>
+<ul>
+<li>If the reviewer requests changes, <code>fix-review</code> receives the review evidence. After one repair, the graph repeats the review and both pages. A second request for changes pauses the workflow.</li>
+<li>If the reviewer approves, a human must release <code>approval</code> before <code>commit</code> runs. Reading or downloading a page never releases a wait.</li>
+</ul>
+<p>Run <code>kontora setup --recipe review-pages</code> to print the starter graph. For a plan without implementation or a commit, use <code>kontora setup --recipe plan-page</code> instead. Neither command changes existing pipelines.</p>
+<p>The shorter example below uses Claude and focuses the replay on a daemon restart. The starter graph lets the agent choose a failure from the review evidence. Choose either this example or the starter graph. Merge the entries into your <a href="../configuration/#workflow-graphs">configuration</a> without overwriting existing stages or changing your current <code>default_agent</code>. Adapt the recovery prompt to the failure you want to explore. Run <code>kontora doctor</code>, then select <code>review-pages</code> on the ticket.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nt">agents</span><span class="p">:</span>
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">  </span><span class="nt">claude</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">binary</span><span class="p">:</span><span class="w"> </span><span class="nv">claude</span><span class="p p-Indicator">}</span>
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="nt">default_agent</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">claude</span>
+<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="nt">stages</span><span class="p">:</span>
+<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="w">  </span><span class="nt">implement</span><span class="p">:</span>
+<a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="w">    </span><span class="nt">prompt</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">|</span>
+<a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="w">      </span><span class="no">{{ .Ticket.Description }}</span>
+<a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="w">      </span><span class="no">Implement the change and run the relevant tests. Do not commit or push.</span>
+<a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="w">  </span><span class="nt">review</span><span class="p">:</span>
+<a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a><span class="w">    </span><span class="nt">prompt</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">|</span>
+<a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a><span class="w">      </span><span class="no">{{ .Ticket.Description }}</span>
+<a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a><span class="w">      </span><span class="no">Inspect the diff and tests without editing. Summarize findings with file locations.</span>
+<a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a><span class="w">      </span><span class="no">Report approve or changes as the verdict.</span>
+<a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a><span class="w">  </span><span class="nt">fix-review</span><span class="p">:</span>
+<a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a><span class="w">    </span><span class="nt">prompt</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Address the review findings and rerun the tests. Do not commit or push.</span>
+<a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a><span class="w">  </span><span class="nt">commit</span><span class="p">:</span>
+<a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a><span class="w">    </span><span class="nt">prompt</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Commit only the reviewed ticket changes locally. Do not push.</span>
+<a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a><span class="nt">pipelines</span><span class="p">:</span>
+<a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a><span class="w">  </span><span class="nt">review-pages</span><span class="p">:</span>
+<a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a><span class="w">    </span><span class="nt">version</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">2</span>
+<a id="__codelineno-0-21" name="__codelineno-0-21" href="#__codelineno-0-21"></a><span class="w">    </span><span class="nt">entry</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">implement</span>
+<a id="__codelineno-0-22" name="__codelineno-0-22" href="#__codelineno-0-22"></a><span class="w">    </span><span class="nt">nodes</span><span class="p">:</span>
+<a id="__codelineno-0-23" name="__codelineno-0-23" href="#__codelineno-0-23"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">id</span><span class="p">:</span><span class="w"> </span><span class="nv">implement</span><span class="p p-Indicator">,</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">agent</span><span class="p p-Indicator">,</span><span class="nt"> stage</span><span class="p">:</span><span class="w"> </span><span class="nv">implement</span><span class="p p-Indicator">,</span><span class="nt"> agent</span><span class="p">:</span><span class="w"> </span><span class="nv">claude</span><span class="p p-Indicator">}</span>
+<a id="__codelineno-0-24" name="__codelineno-0-24" href="#__codelineno-0-24"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">id</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">review</span>
+<a id="__codelineno-0-25" name="__codelineno-0-25" href="#__codelineno-0-25"></a><span class="w">        </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">agent</span>
+<a id="__codelineno-0-26" name="__codelineno-0-26" href="#__codelineno-0-26"></a><span class="w">        </span><span class="nt">stage</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">review</span>
+<a id="__codelineno-0-27" name="__codelineno-0-27" href="#__codelineno-0-27"></a><span class="w">        </span><span class="nt">agent</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">claude</span>
+<a id="__codelineno-0-28" name="__codelineno-0-28" href="#__codelineno-0-28"></a><span class="w">        </span><span class="nt">verdicts</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">approve</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">changes</span><span class="p p-Indicator">]</span>
+<a id="__codelineno-0-29" name="__codelineno-0-29" href="#__codelineno-0-29"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">id</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">walkthrough</span>
+<a id="__codelineno-0-30" name="__codelineno-0-30" href="#__codelineno-0-30"></a><span class="w">        </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">artifact</span>
+<a id="__codelineno-0-31" name="__codelineno-0-31" href="#__codelineno-0-31"></a><span class="w">        </span><span class="nt">template</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">change-review</span>
+<a id="__codelineno-0-32" name="__codelineno-0-32" href="#__codelineno-0-32"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">id</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">recovery</span>
+<a id="__codelineno-0-33" name="__codelineno-0-33" href="#__codelineno-0-33"></a><span class="w">        </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">artifact</span>
+<a id="__codelineno-0-34" name="__codelineno-0-34" href="#__codelineno-0-34"></a><span class="w">        </span><span class="nt">template</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">scenario-simulator</span>
+<a id="__codelineno-0-35" name="__codelineno-0-35" href="#__codelineno-0-35"></a><span class="w">        </span><span class="nt">style</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">blueprint</span>
+<a id="__codelineno-0-36" name="__codelineno-0-36" href="#__codelineno-0-36"></a><span class="w">        </span><span class="nt">prompt</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">|</span>
+<a id="__codelineno-0-37" name="__codelineno-0-37" href="#__codelineno-0-37"></a><span class="w">          </span><span class="no">Follow one job through a daemon restart.</span>
+<a id="__codelineno-0-38" name="__codelineno-0-38" href="#__codelineno-0-38"></a><span class="w">          </span><span class="no">Let me compare recovery before and after the change.</span>
+<a id="__codelineno-0-39" name="__codelineno-0-39" href="#__codelineno-0-39"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">id</span><span class="p">:</span><span class="w"> </span><span class="nv">approved</span><span class="p p-Indicator">,</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">condition</span><span class="p p-Indicator">,</span><span class="nt"> when</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">field</span><span class="p">:</span><span class="w"> </span><span class="nv">verdict</span><span class="p p-Indicator">,</span><span class="nt"> equals</span><span class="p">:</span><span class="w"> </span><span class="nv">approve</span><span class="p p-Indicator">}}</span>
+<a id="__codelineno-0-40" name="__codelineno-0-40" href="#__codelineno-0-40"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">id</span><span class="p">:</span><span class="w"> </span><span class="nv">repairs</span><span class="p p-Indicator">,</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">loop</span><span class="p p-Indicator">,</span><span class="nt"> max</span><span class="p">:</span><span class="w"> </span><span class="nv">1</span><span class="p p-Indicator">}</span>
+<a id="__codelineno-0-41" name="__codelineno-0-41" href="#__codelineno-0-41"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">id</span><span class="p">:</span><span class="w"> </span><span class="nv">fix-review</span><span class="p p-Indicator">,</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">agent</span><span class="p p-Indicator">,</span><span class="nt"> stage</span><span class="p">:</span><span class="w"> </span><span class="nv">fix-review</span><span class="p p-Indicator">,</span><span class="nt"> agent</span><span class="p">:</span><span class="w"> </span><span class="nv">claude</span><span class="p p-Indicator">,</span><span class="nt"> handoff</span><span class="p">:</span><span class="w"> </span><span class="nv">previous</span><span class="p p-Indicator">}</span>
+<a id="__codelineno-0-42" name="__codelineno-0-42" href="#__codelineno-0-42"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">id</span><span class="p">:</span><span class="w"> </span><span class="nv">inspect</span><span class="p p-Indicator">,</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">end</span><span class="p p-Indicator">,</span><span class="nt"> status</span><span class="p">:</span><span class="w"> </span><span class="nv">paused</span><span class="p p-Indicator">}</span>
+<a id="__codelineno-0-43" name="__codelineno-0-43" href="#__codelineno-0-43"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">id</span><span class="p">:</span><span class="w"> </span><span class="nv">approval</span><span class="p p-Indicator">,</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">wait</span><span class="p p-Indicator">,</span><span class="nt"> mode</span><span class="p">:</span><span class="w"> </span><span class="nv">human</span><span class="p p-Indicator">}</span>
+<a id="__codelineno-0-44" name="__codelineno-0-44" href="#__codelineno-0-44"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">id</span><span class="p">:</span><span class="w"> </span><span class="nv">commit</span><span class="p p-Indicator">,</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">agent</span><span class="p p-Indicator">,</span><span class="nt"> stage</span><span class="p">:</span><span class="w"> </span><span class="nv">commit</span><span class="p p-Indicator">,</span><span class="nt"> agent</span><span class="p">:</span><span class="w"> </span><span class="nv">claude</span><span class="p p-Indicator">}</span>
+<a id="__codelineno-0-45" name="__codelineno-0-45" href="#__codelineno-0-45"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">id</span><span class="p">:</span><span class="w"> </span><span class="nv">finish</span><span class="p p-Indicator">,</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">end</span><span class="p p-Indicator">,</span><span class="nt"> status</span><span class="p">:</span><span class="w"> </span><span class="nv">human_review</span><span class="p p-Indicator">}</span>
+<a id="__codelineno-0-46" name="__codelineno-0-46" href="#__codelineno-0-46"></a><span class="w">    </span><span class="nt">edges</span><span class="p">:</span>
+<a id="__codelineno-0-47" name="__codelineno-0-47" href="#__codelineno-0-47"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">from</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">node</span><span class="p">:</span><span class="w"> </span><span class="nv">implement</span><span class="p p-Indicator">,</span><span class="nt"> port</span><span class="p">:</span><span class="w"> </span><span class="nv">complete</span><span class="p p-Indicator">},</span><span class="nt"> to</span><span class="p">:</span><span class="w"> </span><span class="nv">review</span><span class="p p-Indicator">}</span>
+<a id="__codelineno-0-48" name="__codelineno-0-48" href="#__codelineno-0-48"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">from</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">node</span><span class="p">:</span><span class="w"> </span><span class="nv">review</span><span class="p p-Indicator">,</span><span class="nt"> port</span><span class="p">:</span><span class="w"> </span><span class="nv">complete</span><span class="p p-Indicator">},</span><span class="nt"> to</span><span class="p">:</span><span class="w"> </span><span class="nv">walkthrough</span><span class="p p-Indicator">}</span>
+<a id="__codelineno-0-49" name="__codelineno-0-49" href="#__codelineno-0-49"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">from</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">node</span><span class="p">:</span><span class="w"> </span><span class="nv">walkthrough</span><span class="p p-Indicator">,</span><span class="nt"> port</span><span class="p">:</span><span class="w"> </span><span class="nv">complete</span><span class="p p-Indicator">},</span><span class="nt"> to</span><span class="p">:</span><span class="w"> </span><span class="nv">recovery</span><span class="p p-Indicator">}</span>
+<a id="__codelineno-0-50" name="__codelineno-0-50" href="#__codelineno-0-50"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">from</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">node</span><span class="p">:</span><span class="w"> </span><span class="nv">recovery</span><span class="p p-Indicator">,</span><span class="nt"> port</span><span class="p">:</span><span class="w"> </span><span class="nv">complete</span><span class="p p-Indicator">},</span><span class="nt"> to</span><span class="p">:</span><span class="w"> </span><span class="nv">approved</span><span class="p p-Indicator">}</span>
+<a id="__codelineno-0-51" name="__codelineno-0-51" href="#__codelineno-0-51"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">from</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">node</span><span class="p">:</span><span class="w"> </span><span class="nv">approved</span><span class="p p-Indicator">,</span><span class="nt"> port</span><span class="p">:</span><span class="w"> </span><span class="s">"false"</span><span class="p p-Indicator">},</span><span class="nt"> to</span><span class="p">:</span><span class="w"> </span><span class="nv">repairs</span><span class="p p-Indicator">}</span>
+<a id="__codelineno-0-52" name="__codelineno-0-52" href="#__codelineno-0-52"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">from</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">node</span><span class="p">:</span><span class="w"> </span><span class="nv">repairs</span><span class="p p-Indicator">,</span><span class="nt"> port</span><span class="p">:</span><span class="w"> </span><span class="nv">repeat</span><span class="p p-Indicator">},</span><span class="nt"> to</span><span class="p">:</span><span class="w"> </span><span class="nv">fix-review</span><span class="p p-Indicator">}</span>
+<a id="__codelineno-0-53" name="__codelineno-0-53" href="#__codelineno-0-53"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">from</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">node</span><span class="p">:</span><span class="w"> </span><span class="nv">fix-review</span><span class="p p-Indicator">,</span><span class="nt"> port</span><span class="p">:</span><span class="w"> </span><span class="nv">complete</span><span class="p p-Indicator">},</span><span class="nt"> to</span><span class="p">:</span><span class="w"> </span><span class="nv">review</span><span class="p p-Indicator">}</span>
+<a id="__codelineno-0-54" name="__codelineno-0-54" href="#__codelineno-0-54"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">from</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">node</span><span class="p">:</span><span class="w"> </span><span class="nv">repairs</span><span class="p p-Indicator">,</span><span class="nt"> port</span><span class="p">:</span><span class="w"> </span><span class="nv">exhausted</span><span class="p p-Indicator">},</span><span class="nt"> to</span><span class="p">:</span><span class="w"> </span><span class="nv">inspect</span><span class="p p-Indicator">}</span>
+<a id="__codelineno-0-55" name="__codelineno-0-55" href="#__codelineno-0-55"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">from</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">node</span><span class="p">:</span><span class="w"> </span><span class="nv">approved</span><span class="p p-Indicator">,</span><span class="nt"> port</span><span class="p">:</span><span class="w"> </span><span class="s">"true"</span><span class="p p-Indicator">},</span><span class="nt"> to</span><span class="p">:</span><span class="w"> </span><span class="nv">approval</span><span class="p p-Indicator">}</span>
+<a id="__codelineno-0-56" name="__codelineno-0-56" href="#__codelineno-0-56"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">from</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">node</span><span class="p">:</span><span class="w"> </span><span class="nv">approval</span><span class="p p-Indicator">,</span><span class="nt"> port</span><span class="p">:</span><span class="w"> </span><span class="nv">released</span><span class="p p-Indicator">},</span><span class="nt"> to</span><span class="p">:</span><span class="w"> </span><span class="nv">commit</span><span class="p p-Indicator">}</span>
+<a id="__codelineno-0-57" name="__codelineno-0-57" href="#__codelineno-0-57"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">from</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">node</span><span class="p">:</span><span class="w"> </span><span class="nv">commit</span><span class="p p-Indicator">,</span><span class="nt"> port</span><span class="p">:</span><span class="w"> </span><span class="nv">complete</span><span class="p p-Indicator">},</span><span class="nt"> to</span><span class="p">:</span><span class="w"> </span><span class="nv">finish</span><span class="p p-Indicator">}</span>
+</code></pre></div>
+<p>Each visit costs one agent invocation, plus retries. No stage or manual build command is required for either artifact. See <a href="../configuration/#artifact-nodes">Artifact nodes</a> for defaults, failure handling and restart rules.</p>
+<h3 id="choose-a-separate-agent-for-the-page">Choose a separate agent for the page<a class="headerlink" href="#choose-a-separate-agent-for-the-page" title="Permanent link">&para;</a></h3>
+<p>By default, the ticket's agent overrides the node's <code>agent</code>. To keep the same page author regardless of the ticket, use <code>agent_source: node</code> with <code>agent: claude</code> or another configured name.</p>
+<p>For a shared workflow, set <code>artifact_agent</code> on each project, then add this node and connect its <code>complete</code> edge:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">id</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">walkthrough</span>
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">  </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">artifact</span>
+<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">  </span><span class="nt">agent_source</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">project</span>
+<a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="w">  </span><span class="nt">template</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">change-review</span>
+</code></pre></div>
+<p>For example, <code>projects.site.artifact_agent: designer</code> selects <code>designer</code> for a ticket in the <code>site</code> repository. The other nodes still use the ticket's agent. If the path has no matching project or that project lacks <code>artifact_agent</code>, Kontora refuses to start the workflow.</p>
+<h2 id="try-the-bundled-examples">Try the bundled examples<a class="headerlink" href="#try-the-bundled-examples" title="Permanent link">&para;</a></h2>
+<p>Generate a local gallery in a temporary directory. Open the printed <code>gallery.html</code> path in a browser. The gallery runs bundled examples with sample data, never pages from tickets.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="nv">dir</span><span class="o">=</span><span class="k">$(</span>mktemp<span class="w"> </span>-d<span class="k">)</span>
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>kontora<span class="w"> </span>artifact<span class="w"> </span>gallery<span class="w"> </span>--dir<span class="w"> </span><span class="s2">"</span><span class="nv">$dir</span><span class="s2">"</span>
+</code></pre></div>
+<p>Start with <code>feature-overview</code>. Run the sample ticket on Studio. Disconnect Studio and check what the board can still tell you. Reconnect to see the result. The demo never contacts a server.</p>
+<p>For a failure simulation, select <code>scenario-simulator</code>, then choose <code>recovery-replay</code> under <strong>Example</strong>. Move the restart across the write at 40 ms. Compare the queue rows before and after the fix. Select <strong>Phone</strong> to check the narrow layout.</p>
+<p><strong>Suggested</strong> pairs each example with a style. Choose a specific style to keep it as you switch examples. Changing the style restarts the example. <strong>Copy YAML</strong> copies the node with the selected example's style. For a specialized example it copies the parent template and a short <code>prompt</code>. Add the node under <code>nodes</code> and connect its <code>complete</code> edge. If you omit <code>style</code> in a workflow, Kontora still uses <code>native</code>.</p>
+<h2 id="choose-what-to-show">Choose what to show<a class="headerlink" href="#choose-what-to-show" title="Permanent link">&para;</a></h2>
+<p>Choose a template for the task. Use <code>feature-overview</code> to let someone try the feature. Use <code>change-review</code> to compare the same input before and after a change. The agent can combine techniques. A demo can reveal the architecture when a reader disconnects a machine, for example. It need not follow a fixed layout. Without a template, the agent chooses the interaction.</p>
+<p>Choose the format separately. <strong>Slide deck</strong> requests slides with keyboard navigation inside the same offline HTML file. The gallery shows a bundled example, not a conversion of your page. Select <strong>Preview slide sample</strong> to try the controls without changing the workflow node. This example combines a feature demo with slides. Omit <code>template</code> to let the agent choose what goes on the slides.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">id</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">demo</span>
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="w">  </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">artifact</span>
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="w">  </span><span class="nt">template</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">feature-overview</span>
+<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="w">  </span><span class="nt">format</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">presentation-deck</span>
+<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="w">  </span><span class="nt">prompt</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Let me try a remote run and see who owns the ticket after a disconnect.</span>
+</code></pre></div>
+<p>Catalog version 4 still accepts <code>feature-review</code> for <code>change-review</code>, <code>decision-simulator</code> for <code>scenario-simulator</code>, and all previous example names. <code>template: presentation-deck</code> still requests slides. Check <a href="../configuration/#artifact-nodes">active workflows before upgrading</a>.</p>
+<p>Give the agent the question, evidence and anything that should stay fixed. To review a cache change, ask for a plot of both strategies against hit rate. Let the reader change the cost of a miss and see where the lines cross. Keep the axes fixed. Label estimates separately from measurements.</p>
+<p>The style supplies both a stylesheet and art direction. The agent compares the initial view with the state that explains the change. Browser checks depend on the tools available to the agent.</p>
+<h2 id="build-a-page-locally">Build a page locally<a class="headerlink" href="#build-a-page-locally" title="Permanent link">&para;</a></h2>
+<p>Use the <a href="../cli/#artifact-commands">artifact commands</a> to adapt an example outside a workflow. Start in a fresh directory outside your checkout:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="nv">dir</span><span class="o">=</span><span class="k">$(</span>mktemp<span class="w"> </span>-d<span class="k">)</span>
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>kontora<span class="w"> </span>artifact<span class="w"> </span>list<span class="w"> </span>recovery-replay
+<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>kontora<span class="w"> </span>artifact<span class="w"> </span>list<span class="w"> </span>blueprint
+<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a>kontora<span class="w"> </span>artifact<span class="w"> </span>list<span class="w"> </span>library
+<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a>kontora<span class="w"> </span>artifact<span class="w"> </span>init<span class="w"> </span>--dir<span class="w"> </span><span class="s2">"</span><span class="nv">$dir</span><span class="s2">"</span><span class="w"> </span>recovery-replay
+<a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a>kontora<span class="w"> </span>artifact<span class="w"> </span>build<span class="w"> </span>--dir<span class="w"> </span><span class="s2">"</span><span class="nv">$dir</span><span class="s2">"</span><span class="w"> </span>--style<span class="w"> </span>blueprint<span class="w"> </span>--title<span class="w"> </span>Recovery
+<a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a>kontora<span class="w"> </span>artifact<span class="w"> </span>check<span class="w"> </span>--dir<span class="w"> </span><span class="s2">"</span><span class="nv">$dir</span><span class="s2">"</span><span class="w"> </span>--style<span class="w"> </span>blueprint
+</code></pre></div>
+<p>Edit <code>source.html</code>, then repeat <code>build</code> and <code>check</code>. To start with a blank page, skip <code>init</code> and write your own <code>source.html</code>. Replace the sample job, times and test names with evidence from the ticket and checkout. Label gaps in the evidence. Keep secrets out of the page. Anyone who can read the ticket can read the capture.</p>
+<p>For a document or diagram, use HTML with inline CSS and JavaScript. For coordinated views or a simulation, write a TSX component with a default export. Pass its path and <code>--runtime react</code> to both commands. Use the bundled React and <code>@kontora/artifacts</code> imports. Do not install packages, run project scripts or load remote resources.</p>
+<p><code>check</code> recompiles the source and compares the bytes with <code>page.html</code>. It does not check types, run scripts or inspect the layout. Fix any reported errors and repeat both commands with the same settings. For a trusted example, compare the initial view with the expected change below. Repeat with the keyboard, a narrow screen and reduced motion. Report any checks you could not run.</p>
+<p>In a workflow, use the private directory in <code>KONTORA_ARTIFACT_DIR</code> instead of creating one. The agent can inspect the checkout. The instruction to leave it unchanged does not restrict filesystem access. Do not publish the page externally.</p>
+<p>For a successful version 2 <a href="../cli/#supervised-results">result</a>, copy the final build's JSON object unchanged into <code>outputs.documents</code> as its only entry. Include no other outputs. Kontora verifies <code>kind: kontora-page-v1</code>, <code>path: page.html</code> and the SHA-256 digest. The file must be a nonempty regular file of at most 100 MiB. A missing or invalid capture cannot take <code>complete</code>. Run <code>kontora skills show artifacts</code> for the agent instructions.</p>
+<h2 id="catalog">Catalog<a class="headerlink" href="#catalog" title="Permanent link">&para;</a></h2>
+<!-- BEGIN generated artifact catalog -->
+
+<p>Version <code>4</code>. Choose a template for the task and a style for its appearance.</p>
+<table>
+<thead>
+<tr>
+<th>Template</th>
+<th>Suggested style</th>
+<th>Use it to</th>
+<th>Try this</th>
+<th>Expected result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>feature-overview</code></td>
+<td><code>paper-cut</code></td>
+<td>Let the reader try one useful task from start to finish. Label simulated behavior and show what the feature cannot do.</td>
+<td>Run the ticket on Studio. Disconnect Studio, reconnect and open the wallpaper.</td>
+<td>While disconnected, the board shows only the last known state. Reconnecting reveals the finished job on Studio.</td>
+</tr>
+<tr>
+<td><code>change-review</code></td>
+<td><code>darkroom</code></td>
+<td>Compare behavior on the same input. Connect each finding to code and tests. Distinguish reported fixes from verified outcomes and open questions.</td>
+<td>Select Sailboat. Switch to Before, then back to After.</td>
+<td>The old crop shows the lighthouse. Converting the focus to pixels moves the crop 800 px right and brings the boat into frame.</td>
+</tr>
+<tr>
+<td><code>architecture-explorer</code></td>
+<td><code>paper-cut</code></td>
+<td>Follow one operation through the system. Select a component to see what it owns, what it depends on and what happens if it fails.</td>
+<td>Select Lose tile C3. Inspect the offline reader, then turn off Start with edition 7.</td>
+<td>The phone keeps the longer route until the new map is complete. Without a previous edition, it has no offline route.</td>
+</tr>
+<tr>
+<td><code>scenario-simulator</code></td>
+<td><code>newsprint</code></td>
+<td>Change one condition at a time and see how the outcome changes. Keep a baseline in view and let the reader undo the experiment.</td>
+<td>Select Frequent retries, then Slow writes. Drag the cursor to compare costs.</td>
+<td>Caching saves 12 minutes at 16% retries. Slower writes move the crossing from 10% to 25%, outside the chart.</td>
+</tr>
+<tr>
+<td><code>investigation</code></td>
+<td><code>field-notes</code></td>
+<td>Reconstruct an incident from independent sources and rewind to check what was known.</td>
+<td>Include the roof camera. Rewind to 12:10, then advance five minutes.</td>
+<td>The alarm sounded at 12:10. The first photo showing the east vent shut arrives at 12:15.</td>
+</tr>
+<tr>
+<td><code>plan-studio</code></td>
+<td><code>native</code></td>
+<td>Explore a working design alongside the implementation steps it changes.</td>
+<td>Choose Together, Phone and Simulate sale. Move both riders.</td>
+<td>Three plan steps change. When 6A sells, the two riders can stay together in 7D and 7C.</td>
+</tr>
+<tr>
+<td><code>benchmark-report</code></td>
+<td><code>signal</code></td>
+<td>Compare measurements under matched conditions. Inspect individual cases and flag missing or incomparable trials before drawing conclusions.</td>
+<td>Choose 16 tracks, then change the percentile from p95 to p50.</td>
+<td>At p95, serial mixing takes exactly 4 ms. The pool exceeds the budget by 0.6 ms. At p50, the pool is 1 ms faster.</td>
+</tr>
+<tr>
+<td><code>codebase-tour</code></td>
+<td><code>pixel-lab</code></td>
+<td>Follow one real input through the files that handle it. Mark the files that every input shares. Let the reader try an edit in the right place and in the wrong one.</td>
+<td>Hit the bumper. Choose Edit score.c, then shoot the ramp.</td>
+<td>The bumper and the ramp share four of five files. Multiplying in score.c raises the ramp from 1,000 to 5,000 points and fails its test.</td>
+</tr>
+<tr>
+<td><code>concept-explainer</code></td>
+<td><code>paper-cut</code></td>
+<td>Run a small real input through the mechanism. Let the reader change one part and count what moves. Compare it with the simpler rule it replaces.</td>
+<td>Send Ben home. Choose Remainder, then return to Ring and give each chef three spots.</td>
+<td>Ten of 12 plates change chef with the remainder rule, six on a ring with one spot per chef and three with three spots.</td>
+</tr>
+<tr>
+<td><code>runbook</code></td>
+<td><code>technical-manual</code></td>
+<td>Rehearse the steps for one alert. Show what each command returns, how long it takes and where the answer leads. Keep the tempting shortcut available.</td>
+<td>Run all four steps. Select the shortcut to restart the compressor first, then run them again.</td>
+<td>The standby pump starts after five minutes and the ice recovers. Restarting first takes 12 minutes, and the rink closes at minute 15.</td>
+</tr>
+<tr>
+<td><code>threat-model</code></td>
+<td><code>cinema</code></td>
+<td>Follow each attacker from the entry point to the asset. Let the reader add a control and see where the route stops. Show what each control leaves open.</td>
+<td>Turn on Signed commands and select Stolen tablet. Then turn on Key expires each shift.</td>
+<td>Signatures stop the stranger but not the thief, whose tablet holds a key. Signatures and expiring keys together stop both.</td>
+</tr>
+<tr>
+<td><code>release-notes</code></td>
+<td><code>native</code></td>
+<td>Let the reader try each change in the product itself. Keep the previous version one click away. List what the release leaves out.</td>
+<td>Press Play. Switch to 2.9, then return to 3.0 and raise the swing.</td>
+<td>In 2.9 every step sits on the grid. At 62% swing, every second step plays 30 ms late.</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>Specialized example</th>
+<th>Template</th>
+<th>Use it to</th>
+<th>Try this</th>
+<th>Expected result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>design-comparison</code></td>
+<td><code>change-review</code></td>
+<td>Compare two designs at the same scale without losing landmarks.</td>
+<td>Switch to Grayscale. Drag the divider across both junctions and compare the routes.</td>
+<td>Only the second turn is marked in Split. Revised shows both turns and a solid route to the dome even without color.</td>
+</tr>
+<tr>
+<td><code>api-migration</code></td>
+<td><code>change-review</code></td>
+<td>Rehearse a client upgrade against old and new request contracts.</td>
+<td>Choose v2, check Past end, then restore the preview.</td>
+<td>The server returns 16 kB instead of the full 64 kB loop. A range past the end returns 416. Restoring the preview returns 206.</td>
+</tr>
+<tr>
+<td><code>test-explorer</code></td>
+<td><code>change-review</code></td>
+<td>Filter a regression suite and inspect the failing assertion and its boundary inputs.</td>
+<td>Show Failures. Increase the top padding twice, then reset and compare with Patched.</td>
+<td>At 3 px, two accents lose pixels. Both fit with 5 px. The patch reserves enough space at 3 px too.</td>
+</tr>
+<tr>
+<td><code>recovery-replay</code></td>
+<td><code>scenario-simulator</code></td>
+<td>Move a failure across a boundary and compare recovery on a shared timeline.</td>
+<td>Select 100 · Saved, then drag the restart back across 80 and 40 ms.</td>
+<td>Both runs skip retry at 100 ms. Only Before duplicates J-417 from 40 through 79 ms.</td>
+</tr>
+<tr>
+<td><code>release-walkthrough</code></td>
+<td><code>scenario-simulator</code></td>
+<td>Rehearse a staged deployment and decide when to roll back.</td>
+<td>Select Expand, fill the buffer, then roll back.</td>
+<td>Frame loss reaches 8.6%, above the 1% limit. The rollout stops. Rolling back returns all 24 cameras to version 4.1.</td>
+</tr>
+<tr>
+<td><code>data-migration</code></td>
+<td><code>scenario-simulator</code></td>
+<td>Rehearse a data move while writes continue. Let the reader insert a row during the copy, switch reads and find what was lost.</td>
+<td>Pin a new specimen, finish the backfill and read from the new table. Undo all three, write to both tables and repeat.</td>
+<td>The backfill stops at ID 24, so specimen 25 disappears from the website. Writing to both tables keeps all 25.</td>
+</tr>
+<tr>
+<td><code>trace-explorer</code></td>
+<td><code>benchmark-report</code></td>
+<td>Find the critical path in one trace. Let the reader speed up a span and see how much of the gain reaches the total.</td>
+<td>Select fetch north, then undo it. Decode the frames in parallel and respond before the cache write.</td>
+<td>Doubling the speed of fetch north saves nothing. The two ordering changes cut 1,200 ms to 850 ms without making any span faster.</td>
+</tr>
+</tbody>
+</table>
+<p>Slide example (<code>presentation-deck</code>): Advance to Photos, mark lost detail, then jump to Result. Show the first blend. The exposures preserve different details. The first blend shows the same gull twice. The final blend keeps one gull and the steps.</p>
+<table>
+<thead>
+<tr>
+<th>Style</th>
+<th>Art direction</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>native</code></td>
+<td>Make the working object the largest element. Put controls at the point of use and show the result in place. Reserve blue for selection.</td>
+</tr>
+<tr>
+<td><code>blueprint</code></td>
+<td>Draw a measured cutaway. Align labels to construction lines and mark the critical distance or interval with a dimension line. Keep the reference points fixed.</td>
+</tr>
+<tr>
+<td><code>newsprint</code></td>
+<td>Lead with the finding in heavy serif type. Set the main figure across columns with a short caption. Use fine rules to separate evidence from commentary.</td>
+</tr>
+<tr>
+<td><code>field-notes</code></td>
+<td>Draw the subject as a specimen. Pin observations to the relevant parts with fine leaders. Set uncertain interpretations apart in italic margin notes.</td>
+</tr>
+<tr>
+<td><code>observatory</code></td>
+<td>Frame a wide field with a precise reticle. Keep landmarks visible as the reader focuses on one signal. Use light to mark the selected observation.</td>
+</tr>
+<tr>
+<td><code>swiss-grid</code></td>
+<td>Set a striking number or shape against a tight grid of small labels. Use an asymmetric split and give red one consistent meaning.</td>
+</tr>
+<tr>
+<td><code>technical-manual</code></td>
+<td>Pair a parts drawing or code listing with a keyed procedure. Highlight the exact part or line affected by the current step. Align identifiers for scanning.</td>
+</tr>
+<tr>
+<td><code>darkroom</code></td>
+<td>Use a contact sheet or a single large exposure. Register both versions to the same marks. Let the reader inspect a crop without losing the full frame.</td>
+</tr>
+<tr>
+<td><code>signal</code></td>
+<td>Treat the view as a calibrated instrument. Align traces to one scale, label its units and move a cursor with the reading. Keep the limit in view.</td>
+</tr>
+<tr>
+<td><code>paper-cut</code></td>
+<td>Build a scene from flat cut shapes with offset shadows. Separate layers to expose a dependency. Keep the outer silhouette recognizable as the reader explores.</td>
+</tr>
+<tr>
+<td><code>pixel-lab</code></td>
+<td>Draw original pixel silhouettes on a coarse grid. Step between discrete states. Let each tile stand for a real unit and keep text at full resolution.</td>
+</tr>
+<tr>
+<td><code>cinema</code></td>
+<td>Compose a wide opening shot around one subject. Cut closer for the turning point, then show its consequence. Keep a visual landmark across cuts and captions short.</td>
+</tr>
+</tbody>
+</table>
+<p>Components in <code>@kontora/artifacts</code>: <code>SplitView</code>, <code>Inspector</code>, <code>Panel</code>, <code>Toolbar</code>, <code>Callout</code>, <code>Disclosure</code>, <code>Badge</code>, <code>Metric</code>, <code>CommandBar</code>, <code>Filter</code>, <code>SegmentedControl</code>, <code>Toggle</code>, <code>Stepper</code>, <code>SlideNav</code>, <code>Breadcrumbs</code>, <code>CodeBlock</code>, <code>DiffView</code>, <code>EvidenceLink</code>, <code>FileTree</code>, <code>FindingList</code>, <code>DataTable</code>, <code>DependencyGraph</code>, <code>SequenceDiagram</code>, <code>StateMachine</code>, <code>Timeline</code>, <code>Scrubber</code>, <code>Playback</code>, <code>BarChart</code>, <code>LineChart</code>, <code>Sparkline</code>, <code>DonutChart</code>, <code>Heatmap</code>, <code>ProgressBar</code>, <code>CompareSlider</code>, <code>DeviceFrame</code>, <code>Slide</code>, <code>Legend</code>, <code>EmptyState</code>, <code>Checklist</code>, <code>KeyValue</code>.</p>
+<p>Motion patterns: <code>path-draw</code>, <code>message-travel</code>, <code>branch-change</code>, <code>synchronized-scrub</code>, <code>timeline-playback</code>, <code>diagram-zoom</code>, <code>shared-element</code>, <code>before-after-wipe</code>, <code>chart-transition</code>, <code>reorder</code>, <code>staged-reveal</code>, <code>slide-transition</code>.</p>
+<!-- END generated artifact catalog -->
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.instant", "navigation.sections", "content.code.copy", "toc.follow"], "search": "../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

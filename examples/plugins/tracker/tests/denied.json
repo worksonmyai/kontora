@@ -1,0 +1,9 @@
+{
+  "version": 2,
+  "grants": ["state.read", "tickets.read"],
+  "steps": [{
+    "method": "command", "id": "publish",
+    "input": {"request_id": "no-record-grant", "args": {"id": "acme/app#7", "title": "Login fails", "status": "open"}},
+    "error": {"contains": "permission denied"}
+  }]
+}

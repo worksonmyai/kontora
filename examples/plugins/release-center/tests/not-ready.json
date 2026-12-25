@@ -1,0 +1,36 @@
+{
+  "version": 2,
+  "grants": ["jobs.run", "provider.http:readiness"],
+  "steps": [
+    {
+      "method": "job", "id": "readiness",
+      "input": {"args": {}, "attempt": 1},
+      "expect": [{
+        "op": "http.request",
+        "request": {"provider": "readiness", "method": "GET", "path": "/checks/1", "headers": {}, "body": ""},
+        "result": {"status": 200, "headers": {}, "body": "{\"ready\":\"true\"}"}
+      }],
+      "error": {"contains": "Expected a boolean ready field"}
+    },
+    {
+      "method": "job", "id": "readiness",
+      "input": {"args": {}, "attempt": 2},
+      "expect": [{
+        "op": "http.request",
+        "request": {"provider": "readiness", "method": "GET", "path": "/checks/1", "headers": {}, "body": ""},
+        "result": {"status": 200, "headers": {}, "body": "{\"ready\":false}"}
+      }],
+      "result": {"checkpoint": {"first_ready": false}, "progress": "Checked 1 of 2"}
+    },
+    {
+      "method": "job", "id": "readiness",
+      "input": {"args": {}, "attempt": 3, "checkpoint": {"first_ready": false}},
+      "expect": [{
+        "op": "http.request",
+        "request": {"provider": "readiness", "method": "GET", "path": "/checks/2", "headers": {}, "body": ""},
+        "result": {"status": 200, "headers": {}, "body": "{\"ready\":true}"}
+      }],
+      "result": {"result": "Not ready"}
+    }
+  ]
+}

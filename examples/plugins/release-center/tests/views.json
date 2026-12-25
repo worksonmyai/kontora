@@ -1,0 +1,75 @@
+{
+  "version": 2,
+  "grants": ["tickets.read", "jobs.run", "provider.http:readiness"],
+  "steps": [
+    {
+      "method": "view", "id": "list",
+      "input": {
+        "page": {
+          "query": {"text": "release", "project": "demo", "status": "open", "sort": "title"},
+          "snapshot": "board-1", "total": 3, "next": "next-page"
+        },
+        "tickets": [
+          {"id": "rel-2", "title": "Release API", "status": "open"},
+          {"id": "rel-1", "title": "Release CLI", "status": "open"}
+        ]
+      },
+      "result": {
+        "page": {
+          "query": {"text": "release", "project": "demo", "status": "open", "sort": "title"},
+          "snapshot": "board-1", "total": 3, "next": "next-page"
+        },
+        "components": [
+          {"type": "table", "columns": ["ID", "Title", "Status"], "rows": [["rel-2", "Release API", "open"], ["rel-1", "Release CLI", "open"]]},
+          {"type": "button", "command": "release-center/scan", "label": "Scan readiness"}
+        ]
+      }
+    },
+    {
+      "method": "view", "id": "list",
+      "input": {
+        "page": {
+          "query": {"text": "release", "project": "demo", "status": "open", "sort": "title", "cursor": "next-page"},
+          "snapshot": "board-1", "total": 3
+        },
+        "tickets": [{"id": "rel-3", "title": "Release UI", "status": "open"}]
+      },
+      "result": {
+        "page": {
+          "query": {"text": "release", "project": "demo", "status": "open", "sort": "title", "cursor": "next-page"},
+          "snapshot": "board-1", "total": 3
+        },
+        "components": [
+          {"type": "table", "columns": ["ID", "Title", "Status"], "rows": [["rel-3", "Release UI", "open"]]},
+          {"type": "button", "command": "release-center/scan", "label": "Scan readiness"}
+        ]
+      }
+    },
+    {
+      "method": "command", "id": "scan",
+      "input": {
+        "request_id": "scan-1", "confirmed": true,
+        "inspection": {
+          "view": "release-center/list",
+          "page": {
+            "query": {"text": "release", "project": "demo", "status": "open", "sort": "title", "cursor": "next-page"},
+            "snapshot": "board-1", "total": 3
+          },
+          "control": {"type": "button", "command": "release-center/scan", "label": "Scan readiness"}
+        }
+      },
+      "result": {"job_id": "fixture-scan-1"}
+    },
+    {
+      "method": "view", "id": "details",
+      "input": {"tickets": [{"id": "rel-3", "title": "Release UI", "status": "open", "pipeline": "rel-ship"}]},
+      "result": {"components": [
+        {"type": "section", "label": "Release review", "children": [
+          {"type": "key_value", "label": "Status", "value": "open"},
+          {"type": "key_value", "label": "Pipeline", "value": "rel-ship"},
+          {"type": "text", "text": "Check Jobs for board readiness. A passing scan does not approve or deploy this ticket."}
+        ]}
+      ]}
+    }
+  ]
+}

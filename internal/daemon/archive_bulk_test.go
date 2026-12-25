@@ -103,6 +103,41 @@ func TestBulkArchiveAPI(t *testing.T) {
 	}
 }
 
+func TestBulkArchiveEpicWithChildren(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ids  []string
+	}{
+		{name: "children listed first", ids: []string{"arc-a", "arc-b", "arc-epic"}},
+		{name: "epic listed first", ids: []string{"arc-epic", "arc-a", "arc-b"}},
+		{name: "one child left out", ids: []string{"arc-a", "arc-epic"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			d := h.newDaemon(h.cfg)
+			h.writeTicket("arc-epic.md", "---\nid: arc-epic\nkontora: true\nkind: epic\nstatus: done\n---\n# Epic\n")
+			// Without its only done child, the epic would derive to cancelled.
+			for id, status := range map[string]string{"arc-a": "done", "arc-b": "cancelled"} {
+				h.writeTicket(id+".md", fmt.Sprintf("---\nid: %s\nkontora: true\nstatus: %s\nparent: arc-epic\n---\n# Child\n", id, status))
+			}
+			require.NoError(t, d.initialScan(h.tasksDir))
+			refs := make([]web.ArchiveTicketRef, len(tc.ids))
+			for i, id := range tc.ids {
+				refs[i].ID = id
+			}
+
+			resp, err := d.ArchiveTickets(t.Context(), web.ArchiveTicketsRequest{Tickets: refs})
+			require.NoError(t, err)
+			d.background.Wait()
+			require.ElementsMatch(t, tc.ids, resp.Archived)
+			for _, id := range tc.ids {
+				require.Equal(t, ticket.StatusArchived, h.readTask(id+".md").Status, id)
+			}
+			require.Equal(t, ticket.StatusDone, h.readTask("arc-epic.md").ArchivedFrom)
+		})
+	}
+}
+
 type archiveAnswer func()
 
 func (a archiveAnswer) Read(p []byte) (int, error) {

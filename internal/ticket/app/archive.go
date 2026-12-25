@@ -51,7 +51,7 @@ type ArchiveEntry struct {
 
 // ArchiveResult holds successful writes, even when a later save fails.
 type ArchiveResult struct {
-	Archived []ArchiveEntry // sorted by ID
+	Archived []ArchiveEntry // in save order, epics first
 }
 
 // IDs returns the archived ticket IDs, in the order of Archived.
@@ -289,11 +289,18 @@ func (s *Service) archiveBatch(ids []string, now time.Time, read func(MutationRe
 			}
 			ready = append(ready, st)
 		}
-		for i, st := range ready {
-			if err := repo.Save(st); err != nil {
-				return fmt.Errorf("saving %s: %w", st.Ticket.ID, err)
+		// Archiving a child makes the daemon rewrite its parent epic, unless the
+		// epic is already archived.
+		for _, epics := range []bool{true, false} {
+			for i, st := range ready {
+				if (st.Ticket.Kind == ticket.KindEpic) != epics {
+					continue
+				}
+				if err := repo.Save(st); err != nil {
+					return fmt.Errorf("saving %s: %w", st.Ticket.ID, err)
+				}
+				result.Archived = append(result.Archived, entries[i])
 			}
-			result.Archived = append(result.Archived, entries[i])
 		}
 		return nil
 	})

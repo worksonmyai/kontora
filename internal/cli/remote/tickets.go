@@ -71,6 +71,22 @@ func (c *Client) ArchivePrimaryTicket(id, note string) (json.RawMessage, error) 
 	return c.primaryTicketAction(id, "/archive", body)
 }
 
+// ArchivePrimaryTickets archives all the tickets or, if the daemon refuses one, none.
+func (c *Client) ArchivePrimaryTickets(refs []web.ArchiveTicketRef) error {
+	var out web.ArchiveTicketsResponse
+	err := c.doJSONWithin(writeRequestTimeout, http.MethodPost, "/api/tickets/archive", web.ArchiveTicketsRequest{Tickets: refs}, &out)
+	if status, ok := errors.AsType[*httpError](err); ok && !status.jsonBody && (status.status == http.StatusNotFound || status.status == http.StatusMethodNotAllowed) {
+		return errors.New("the running daemon does not support bulk archive; restart it on the current version")
+	}
+	if err != nil {
+		return err
+	}
+	if len(out.Archived) != len(refs) {
+		return fmt.Errorf("daemon confirmed %d of %d archived tickets. Check with kontora ls --archived", len(out.Archived), len(refs))
+	}
+	return nil
+}
+
 func (c *Client) RestorePrimaryTicket(id string) (json.RawMessage, error) {
 	return c.primaryTicketAction(id, "/restore", nil)
 }

@@ -10,10 +10,12 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/lipgloss/table"
 
+	"github.com/worksonmyai/kontora/internal/cli/remote"
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
 	"github.com/worksonmyai/kontora/internal/ticket/store"
+	"github.com/worksonmyai/kontora/internal/web"
 )
 
 // archiveTitleWidth caps the title column so one long heading cannot push the
@@ -73,6 +75,16 @@ func Archive(cfg *config.Config, w io.Writer, opts ArchiveOpts) error {
 	}
 
 	if !opts.Yes {
+		// Find out before the prompt that a running daemon cannot take the write.
+		if err := withTicketLaunchLock(cfg, func(daemonActive bool) error {
+			if !daemonActive {
+				return nil
+			}
+			_, err := archiveClient(cfg)
+			return err
+		}); err != nil {
+			return err
+		}
 		ok, err := confirmArchive(w, opts.In, len(entries), archiveNoun(opts, len(entries)))
 		if err != nil {
 			return err
@@ -84,9 +96,13 @@ func Archive(cfg *config.Config, w io.Writer, opts ArchiveOpts) error {
 	}
 
 	var result app.ArchiveResult
-	err = withOfflineTicketWrite(cfg, "apply an archive sweep", func() error {
+	err = withTicketLaunchLock(cfg, func(daemonActive bool) error {
 		var err error
-		result, err = svc.ApplyArchive(preview)
+		if daemonActive {
+			result, err = archiveThroughDaemon(cfg, preview)
+		} else {
+			result, err = svc.ApplyArchive(preview)
+		}
 		return err
 	})
 
@@ -95,15 +111,36 @@ func Archive(cfg *config.Config, w io.Writer, opts ArchiveOpts) error {
 		fmt.Fprintf(w, "%s Archived %d %s.\n", styleOK.Render("✓"), n, archiveNoun(opts, n))
 	}
 	if err != nil {
-		if n > 0 {
-			return fmt.Errorf("archived before failure: %s: %w", strings.Join(result.IDs(), ", "), err)
-		}
-		return err
+		return result.WithArchived(err)
 	}
 	if n == 0 {
 		_, err = fmt.Fprintln(w, styleFaint.Render("Nothing was archived."))
 	}
 	return err
+}
+
+func archiveClient(cfg *config.Config) (*remote.Client, error) {
+	client, err := LocalClient(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("daemon lock %q is held, so the archive must go through the daemon: %w", cfg.DaemonLockPath(), err)
+	}
+	return client, nil
+}
+
+func archiveThroughDaemon(cfg *config.Config, preview app.ArchivePreview) (app.ArchiveResult, error) {
+	client, err := archiveClient(cfg)
+	if err != nil {
+		return app.ArchiveResult{}, err
+	}
+	targets := preview.Targets()
+	refs := make([]web.ArchiveTicketRef, len(targets))
+	for i, target := range targets {
+		refs[i] = web.ArchiveTicketRef{ID: target.ID, Revision: target.Revision}
+	}
+	if err := client.ArchivePrimaryTickets(refs); err != nil {
+		return app.ArchiveResult{}, err
+	}
+	return app.ArchiveResult{Archived: preview.Entries()}, nil
 }
 
 // confirmArchive asks whether to archive n tickets and reads the answer from

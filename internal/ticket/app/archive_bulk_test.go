@@ -37,24 +37,38 @@ func archiveForTest(s *Service, opts ArchiveOptions, dryRun bool, now time.Time,
 }
 
 func TestArchiveBulkReportsPartialSave(t *testing.T) {
-	repo := newMemRepo()
-	for _, id := range []string{"first", "second", "third"} {
-		repo.add(id, "---\nid: "+id+"\nstatus: done\n---\n# Reviewed\n")
-	}
-	saveFailure := errors.New("disk full")
-	repo.saveErrFor = map[string]error{"second": saveFailure}
 	stat := func(string) (os.FileInfo, error) {
 		return fakeFileInfo{modTime: archiveNow.AddDate(0, 0, -40)}, nil
 	}
-	rt := &spyRuntime{}
-	svc := New(Static(testCfg()), repo, rt)
+	for _, tc := range []struct {
+		name  string
+		apply func(*Service) (ArchiveResult, error)
+	}{
+		{name: "offline sweep", apply: func(svc *Service) (ArchiveResult, error) {
+			return archiveForTest(svc, ArchiveOptions{Days: 30}, false, archiveNow, stat)
+		}},
+		{name: "daemon request", apply: func(svc *Service) (ArchiveResult, error) {
+			return svc.ArchiveTickets([]ArchiveTarget{{ID: "first"}, {ID: "second"}, {ID: "third"}})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newMemRepo()
+			for _, id := range []string{"first", "second", "third"} {
+				repo.add(id, "---\nid: "+id+"\nstatus: done\n---\n# Reviewed\n")
+			}
+			saveFailure := errors.New("disk full")
+			repo.saveErrFor = map[string]error{"second": saveFailure}
+			rt := &spyRuntime{}
 
-	result, err := archiveForTest(svc, ArchiveOptions{Days: 30}, false, archiveNow, stat)
-	require.ErrorIs(t, err, saveFailure)
-	assert.ErrorContains(t, err, "saving second")
-	assert.Equal(t, []string{"first"}, result.IDs())
-	assert.Equal(t, []string{"first"}, rt.updated)
-	assert.Equal(t, ticket.StatusArchived, repo.tickets["first"].Ticket.Status)
-	assert.Equal(t, ticket.StatusDone, repo.tickets["second"].Ticket.Status)
-	assert.Equal(t, ticket.StatusDone, repo.tickets["third"].Ticket.Status)
+			result, err := tc.apply(New(Static(testCfg()), repo, rt))
+			require.ErrorIs(t, err, saveFailure)
+			assert.ErrorContains(t, err, "saving second")
+			assert.ErrorContains(t, result.WithArchived(err), "archived before failure: first: ")
+			assert.Equal(t, []string{"first"}, result.IDs())
+			assert.Equal(t, []string{"first"}, rt.updated)
+			assert.Equal(t, ticket.StatusArchived, repo.tickets["first"].Ticket.Status)
+			assert.Equal(t, ticket.StatusDone, repo.tickets["second"].Ticket.Status)
+			assert.Equal(t, ticket.StatusDone, repo.tickets["third"].Ticket.Status)
+		})
+	}
 }

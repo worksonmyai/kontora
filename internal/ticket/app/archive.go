@@ -66,6 +66,14 @@ func (r ArchiveResult) IDs() []string {
 	return ids
 }
 
+// WithArchived adds the tickets already archived to an error from a later save.
+func (r ArchiveResult) WithArchived(err error) error {
+	if len(r.Archived) == 0 {
+		return err
+	}
+	return fmt.Errorf("archived before failure: %s: %w", strings.Join(r.IDs(), ", "), err)
+}
+
 // ArchiveFingerprint identifies the bytes and metadata of a regular ticket file.
 type ArchiveFingerprint struct {
 	Digest     [sha256.Size]byte
@@ -75,6 +83,11 @@ type ArchiveFingerprint struct {
 
 func (f ArchiveFingerprint) Matches(other ArchiveFingerprint) bool {
 	return f.Digest == other.Digest && f.Mode == other.Mode && f.ModifiedAt.Equal(other.ModifiedAt)
+}
+
+// Revision is an opaque form of the fingerprint for the daemon API.
+func (f ArchiveFingerprint) Revision() string {
+	return fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%x %d %d", f.Digest, f.ModifiedAt.UnixNano(), f.Mode)))
 }
 
 type archiveCandidate struct {
@@ -94,6 +107,15 @@ func (p ArchivePreview) Entries() []ArchiveEntry {
 		entries[i] = candidate.entry
 	}
 	return entries
+}
+
+// Targets returns the reviewed tickets in the form ArchiveTickets accepts.
+func (p ArchivePreview) Targets() []ArchiveTarget {
+	targets := make([]ArchiveTarget, len(p.candidates))
+	for i, candidate := range p.candidates {
+		targets[i] = ArchiveTarget{ID: candidate.entry.ID, Revision: candidate.fingerprint.Revision()}
+	}
+	return targets
 }
 
 func (s *Service) PreviewArchive(opts ArchiveOptions) (ArchivePreview, error) {
@@ -175,32 +197,93 @@ func (s *Service) previewArchive(opts ArchiveOptions, now time.Time, fingerprint
 }
 
 func (s *Service) applyArchive(preview ArchivePreview, now time.Time, fingerprint archiveFingerprintReader) (ArchiveResult, error) {
+	candidates := make(map[string]archiveCandidate, len(preview.candidates))
+	ids := make([]string, len(preview.candidates))
+	for i, candidate := range preview.candidates {
+		ids[i] = candidate.entry.ID
+		candidates[candidate.entry.ID] = candidate
+	}
+	return s.archiveBatch(ids, now, func(repo MutationRepository, id string) (*StoredTicket, error) {
+		st, err := repo.Get(id)
+		if err != nil {
+			return nil, fmt.Errorf("archive preview changed for %s: %w; run archive again", id, err)
+		}
+		current, err := fingerprint(st)
+		if err != nil {
+			return nil, err
+		}
+		candidate := candidates[id]
+		if st.Ticket.ID != id || !ticket.IsCanonicalPath(st.FilePath, id) || st.Ticket.Status != candidate.entry.Status || !current.Matches(candidate.fingerprint) {
+			return nil, archivePreviewChanged(id)
+		}
+		return st, nil
+	})
+}
+
+func archivePreviewChanged(id string) error {
+	return fmt.Errorf("%w: archive preview changed for %s; run archive again", ErrInvalidState, id)
+}
+
+// ArchiveTarget names one ticket for ArchiveTickets. An empty Revision accepts
+// the current file.
+type ArchiveTarget struct {
+	ID       string
+	Revision string
+}
+
+// ArchiveTickets archives closed tickets of any age. It checks all of them
+// before the first save, so one refusal leaves every file unchanged.
+func (s *Service) ArchiveTickets(targets []ArchiveTarget) (ArchiveResult, error) {
+	revisions := make(map[string]string, len(targets))
+	ids := make([]string, len(targets))
+	for i, target := range targets {
+		ids[i] = target.ID
+		revisions[target.ID] = target.Revision
+	}
+	return s.archiveBatch(ids, time.Now(), func(repo MutationRepository, id string) (*StoredTicket, error) {
+		st, err := repo.Get(id)
+		if err != nil {
+			return nil, fmt.Errorf("ticket %s: %w", id, err)
+		}
+		if want := revisions[id]; want != "" {
+			current, err := archiveFingerprint(st)
+			if err != nil {
+				return nil, err
+			}
+			if current.Revision() != want {
+				return nil, archivePreviewChanged(id)
+			}
+		}
+		// An editor does not take the board lock and can still write before the save.
+		st.GuardFile = true
+		return st, nil
+	})
+}
+
+func (s *Service) archiveBatch(ids []string, now time.Time, read func(MutationRepository, string) (*StoredTicket, error)) (ArchiveResult, error) {
 	var result ArchiveResult
-	if len(preview.candidates) == 0 {
+	if len(ids) == 0 {
 		return result, nil
 	}
 	err := s.repo.WithMutation(func(repo MutationRepository) error {
-		ready := make([]*StoredTicket, 0, len(preview.candidates))
-		for _, candidate := range preview.candidates {
-			id := candidate.entry.ID
-			st, err := repo.Get(id)
-			if err != nil {
-				return fmt.Errorf("archive preview changed for %s: %w; run archive again", id, err)
-			}
-			current, err := fingerprint(st)
+		ready := make([]*StoredTicket, 0, len(ids))
+		entries := make([]ArchiveEntry, 0, len(ids))
+		for _, id := range ids {
+			st, err := read(repo, id)
 			if err != nil {
 				return err
 			}
 			t := st.Ticket
-			if t.ID != id || !ticket.IsCanonicalPath(st.FilePath, id) || t.Status != candidate.entry.Status || !current.Matches(candidate.fingerprint) {
-				return fmt.Errorf("archive preview changed for %s; run archive again", id)
-			}
 			if err := ordinary(st); err != nil {
 				return err
 			}
 			if err := refuseAction(t, "archive"); err != nil {
 				return err
 			}
+			if err := requireArchivable(t); err != nil {
+				return err
+			}
+			entries = append(entries, ArchiveEntry{ID: t.ID, Title: t.Title(), Path: t.Path, Status: t.Status})
 			if err := setArchiveFields(t, t.Status, now, ArchivedBySweep, ""); err != nil {
 				return fmt.Errorf("archiving %s: %w", id, err)
 			}
@@ -210,14 +293,23 @@ func (s *Service) applyArchive(preview ArchivePreview, now time.Time, fingerprin
 			if err := repo.Save(st); err != nil {
 				return fmt.Errorf("saving %s: %w", st.Ticket.ID, err)
 			}
-			result.Archived = append(result.Archived, preview.candidates[i].entry)
+			result.Archived = append(result.Archived, entries[i])
 		}
 		return nil
 	})
 	for _, entry := range result.Archived {
+		s.runtime.ReconcileDependencies(entry.ID)
 		s.runtime.BroadcastUpdated(entry.ID)
 	}
 	return result, err
+}
+
+func requireArchivable(t *ticket.Ticket) error {
+	if archivableStatuses[t.Status] {
+		return nil
+	}
+	return fmt.Errorf("%w: cannot archive ticket %s in status %s (only %s, %s or %s can be archived)",
+		ErrInvalidState, t.ID, t.Status, ticket.StatusDone, ticket.StatusCancelled, ticket.StatusLegacyClosed)
 }
 
 // The values archived_by carries, naming which surface archived the ticket.
@@ -270,9 +362,8 @@ func (s *Service) archiveTicket(id, note, by string, now time.Time) (Result, err
 		if err := refuseAction(t, "archive"); err != nil {
 			return Result{}, err
 		}
-		if !archivableStatuses[t.Status] {
-			return Result{}, fmt.Errorf("%w: cannot archive ticket %s in status %s (only %s, %s or %s can be archived)",
-				ErrInvalidState, id, t.Status, ticket.StatusDone, ticket.StatusCancelled, ticket.StatusLegacyClosed)
+		if err := requireArchivable(t); err != nil {
+			return Result{}, err
 		}
 
 		if err := setArchiveFields(t, t.Status, now, by, note); err != nil {

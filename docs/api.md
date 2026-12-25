@@ -66,6 +66,7 @@ When the web server is enabled, the following endpoints are exposed:
 | `GET /api/stats` | Aggregate ticket and run statistics (JSON). Optional filters: `range` (`1d`, `1w`, `30d`, `90d`, or `all`; default `90d`), `project`, and `pipeline`. |
 | `GET /api/today` | Read today's primary-board activity and any cached briefing. Accepts an optional `project` filter. |
 | `POST /api/today/briefing` | Write or replace the briefing for today's board or the optional `project` filter. |
+| `POST /api/tickets/archive` | Archive several closed tickets together. See [Archive](#archive). |
 | `POST /api/tickets/{id}/archive` | Archive a closed ticket (optional `{"note": "..."}` body). |
 | `POST /api/tickets/{id}/restore` | Return an archived ticket to the status it was archived from. |
 | `GET /api/config` | Available pipelines, agents, and projects (JSON). `agents` remains the sorted agent-name list; `agent_infos` adds sorted `{name, model, effort}` metadata for each agent. `bot_agents` lists the configured agents that can run bot chats. The top-level `default_pipeline` exposes the global pipeline default. Projects are sorted by name and carry `name`, `path`, `resolved_path` (`~` expanded), `pipeline`, `epic_child_pipeline`, `agent`, optional `notify`, and `notify_channels`. Optional top-level `default_notify` exposes `notifications.default_statuses`. `channels` and `default_channels` are the configured notification channel names and `notifications.default`; names only, never a chat id or a webhook URL. |
@@ -2735,6 +2736,16 @@ The batch response returns `pages` instead of `tickets`. Each page includes `off
 The server can stop a batch early to keep the response near 2 MiB. It always includes the first available page. `next_offset` gives the next unread position, or zero at the end. To continue, send the same filters, sort and cutoff, with the returned `snapshot` and `next_offset` as the new `offset`. A 409 means the results changed. Restart without `snapshot` rather than joining different versions. Omit `snapshot` when checking for changes to retained pages.
 
 `POST /api/tickets/{id}/archive` sets `status: archived` and writes four frontmatter fields: `archived_from`, the closed status the ticket held; `archived_at`; `archived_by`, which is `web` here and `sweep` for [`kontora archive`](cli.md); and `archive_note` when the body carried one. It answers 409 unless the ticket is `done`, `cancelled` or the legacy `closed`, and writes no file when it refuses. An archived ticket keeps its file, its branch and its logs, and leaves `GET /api/tickets` — `?all=true` still lists it, and `GET /api/tickets/{id}` still answers it, with the four fields on the payload.
+
+`POST /api/tickets/archive` archives several closed tickets in one request:
+
+```json
+{"tickets": [{"id": "kon-a1"}, {"id": "kon-a2"}]}
+```
+
+It writes the same fields as the single route, with `archived_by: sweep` and no note. The response is `{"archived": ["kon-a1", "kon-a2"]}`. The daemon checks every ticket before it writes any file. If one is missing (404) or cannot be archived (409), the request archives none. An empty list, a repeated ID or an unknown field returns 400. A body over 1 MiB returns 413. If a write fails partway, the error names the tickets already archived, and the daemon does not roll them back.
+
+Each entry also accepts an optional `revision`. `kontora archive` sends it so that the daemon refuses a ticket file that changed after the preview. It is an opaque hash of the file's contents, modification time and mode, and no API response returns it.
 
 `POST /api/tickets/{id}/restore` writes `archived_from` back into `status` and removes all four fields. A ticket archived before those fields existed, or one whose `archived_from` names a status that is no longer a board column, restores to `done` rather than staying stranded in `archived`. It answers 409 for a ticket that is not archived.
 

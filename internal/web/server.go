@@ -236,6 +236,7 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	// prefers it: a ticket whose id is literally "archived" is unreachable by
 	// that path. Every other route reaches it.
 	mux.HandleFunc("GET /api/tickets/archived", s.handleListArchived)
+	mux.HandleFunc("POST /api/tickets/archive", s.handleArchiveTickets)
 	mux.HandleFunc("POST /api/tickets/{id}/archive", s.handleArchive)
 	mux.HandleFunc("POST /api/tickets/{id}/restore", s.handleRestore)
 	mux.HandleFunc("POST /api/tickets/{id}/note", s.handleAddNote)

@@ -94,7 +94,9 @@ func changesState(req *http.Request) bool {
 func (c *Client) unknownOutcome(req *http.Request, err error) error {
 	check := "Check the current state"
 	path := strings.TrimPrefix(req.URL.Path, "/api/")
-	if rest, ok := strings.CutPrefix(path, "tickets/"); ok {
+	if path == "tickets/archive" {
+		check = "Check with kontora ls --archived"
+	} else if rest, ok := strings.CutPrefix(path, "tickets/"); ok {
 		id, _, _ := strings.Cut(rest, "/")
 		check = "Check with kontora view " + id
 	} else if path == "tickets" || path == "templates/create" {

@@ -2,8 +2,11 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -15,6 +18,7 @@ import (
 
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/web"
 )
 
 type archiveConfirmReader struct{ change func() }
@@ -196,6 +200,40 @@ func TestArchiveFrozenApplyRefusesDaemonStartedDuringPrompt(t *testing.T) {
 	var output bytes.Buffer
 	require.NoError(t, Archive(cfg, &output, ArchiveOpts{Days: 30, DryRun: true}))
 	assert.Contains(t, output.String(), "reviewed")
+}
+
+func TestArchiveReportsUnusableDaemon(t *testing.T) {
+	for _, tc := range []struct {
+		name, wantErr string
+		webDisabled   bool
+		wantPrompt    bool
+	}{
+		{name: "web API disabled", webDisabled: true, wantErr: "web.enabled is false"},
+		{name: "daemon without bulk archive", wantPrompt: true, wantErr: "restart it on the current version"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			cfg, cfgPath := archiveTestConfig(t, dir)
+			holdDaemonLock(t, cfgPath)
+			writeTicketAged(t, dir, "reviewed", "done", "", "Reviewed", 40)
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(web.ConfigInfo{TicketsDir: dir})
+			})
+			srv := httptest.NewServer(mux)
+			defer srv.Close()
+			configureTestAPI(cfg, srv)
+			cfg.Web.Enabled = new(!tc.webDisabled)
+
+			prompted := false
+			err := Archive(cfg, io.Discard, ArchiveOpts{Days: 30, In: archiveConfirmReader{change: func() { prompted = true }}})
+			require.ErrorContains(t, err, tc.wantErr)
+			assert.Equal(t, tc.wantPrompt, prompted)
+			got, err := ticket.ParseFile(filepath.Join(dir, "reviewed.md"))
+			require.NoError(t, err)
+			assert.Equal(t, ticket.StatusDone, got.Status)
+		})
+	}
 }
 
 func TestOfflineTicketWriteHoldsConfigLockDuringMutation(t *testing.T) {

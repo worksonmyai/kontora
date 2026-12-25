@@ -1616,6 +1616,37 @@ func (d *Daemon) archiveTicket(ctx context.Context, id, note string) error {
 	return mapAppError(err)
 }
 
+var _ web.BulkArchiveService = (*Daemon)(nil)
+
+// ArchiveTickets archives several closed tickets in one mutation. If a save
+// fails, the error names the tickets already archived.
+func (d *Daemon) ArchiveTickets(ctx context.Context, req web.ArchiveTicketsRequest) (web.ArchiveTicketsResponse, error) {
+	if err := req.Validate(); err != nil {
+		return web.ArchiveTicketsResponse{}, err
+	}
+	release, err := d.ordinaryMutationAdmissionContext(ctx, req.Tickets[0].ID)
+	if err != nil {
+		return web.ArchiveTicketsResponse{}, err
+	}
+	defer release()
+	targets := make([]app.ArchiveTarget, len(req.Tickets))
+	batch := make(ticketBatch, len(req.Tickets))
+	for i, ref := range req.Tickets {
+		if err := d.ordinaryMutationAllowedContext(ctx, ref.ID); err != nil {
+			return web.ArchiveTicketsResponse{}, err
+		}
+		targets[i] = app.ArchiveTarget{ID: ref.ID, Revision: ref.Revision}
+		batch[ref.ID] = true
+	}
+	ctx = context.WithValue(ctx, terminalTransitionKey{}, batch)
+	ctx = context.WithValue(ctx, archiveTransitionKey{}, batch)
+	result, err := d.buildServiceContext(ctx).ArchiveTickets(targets)
+	if err != nil {
+		return web.ArchiveTicketsResponse{}, mapAppError(result.WithArchived(err))
+	}
+	return web.ArchiveTicketsResponse{Archived: result.IDs()}, nil
+}
+
 // RestoreTicket returns an archived ticket to the status it was archived from.
 func (d *Daemon) RestoreTicket(id string) error {
 	return d.restoreTicket(context.Background(), id)

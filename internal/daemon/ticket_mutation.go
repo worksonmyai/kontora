@@ -126,7 +126,11 @@ func (d *Daemon) withTicketMutationScope(ctx context.Context, origin notify.Orig
 			return err
 		}
 		defer unlock()
-		repo := &daemonMutationRepository{d: d, disk: store.NewDiskRepo(dir), dir: dir, origin: origin, ctx: ctx}
+		disk := store.NewDiskRepo(dir)
+		if _, bulk := ctx.Value(archiveTransitionKey{}).(ticketBatch); bulk {
+			disk = store.NewArchiveDiskRepo(dir)
+		}
+		repo := &daemonMutationRepository{d: d, disk: disk, dir: dir, origin: origin, ctx: ctx}
 		repo.pluginWrite, _ = ctx.Value(pluginTicketWriteKey{}).(*pluginTicketWrite)
 		mutationErr := fn(repo)
 		restored = repo.restoredAfterMutation
@@ -220,6 +224,19 @@ func setTicketRunTrigger(t *ticket.Ticket, chain []string) error {
 
 // Archive and restore dispatch their ticket events and dependency reconciliation after the mutation.
 type archiveTransitionKey struct{}
+
+// ticketBatch replaces the single ticket ID in a transition key for a bulk archive.
+type ticketBatch map[string]bool
+
+func inTransition(ctx context.Context, key any, id string) bool {
+	switch value := ctx.Value(key).(type) {
+	case string:
+		return value == id
+	case ticketBatch:
+		return value[id]
+	}
+	return false
+}
 
 type daemonMutationRepository struct {
 	d                     *Daemon
@@ -422,7 +439,7 @@ func continuesTicketRun(t *ticket.Ticket) bool {
 
 func (r *daemonMutationRepository) updateSavedTicket(current *ticket.Ticket, next *ticketState, write ticketWrite) {
 	t := next.ticket
-	archiveTransition := r.ctx.Value(archiveTransitionKey{}) == t.ID
+	archiveTransition := inTransition(r.ctx, archiveTransitionKey{}, t.ID)
 	var cached *ticketState
 	if archiveTransition {
 		cached = r.d.tickets[t.ID]
@@ -438,7 +455,7 @@ func (r *daemonMutationRepository) updateSavedTicket(current *ticket.Ticket, nex
 		previous = cached.ticket
 	}
 	r.d.reconcileSavedScheduleLocked(previous, t)
-	if r.ctx.Value(terminalTransitionKey{}) == t.ID {
+	if inTransition(r.ctx, terminalTransitionKey{}, t.ID) {
 		r.d.authorizeTerminalCleanupLocked(r.d.ticketLog(t.ID), current, t, next.filePath)
 	}
 	if !archiveTransition {

@@ -853,7 +853,7 @@ Marks every `done` or `cancelled` ticket whose file has not been modified for at
 
 Apply uses only the candidates printed by the same invocation, including with `--yes`. If any candidate changes before the preflight, apply refuses before saving any ticket. A save error reports any tickets already archived; it does not roll them back. A separate `--dry-run` does not pin the candidates for a later invocation.
 
-Apply refuses while the selected config's daemon holds its lock. This does not cover daemons started from other config directories or external file sync.
+If the selected config's daemon is running, apply sends the reviewed tickets to it through [`POST /api/tickets/archive`](api.md#archive). The command checks the connection before it asks for confirmation. If the web API is disabled or the daemon serves another `tickets_dir`, stop the daemon to archive from disk. Without a daemon, apply writes the files itself and holds the daemon lock until it finishes. This does not cover daemons started from other config directories or external file sync.
 
 Each ticket the sweep archives records `archived_from` (the closed status it held), `archived_at`, and `archived_by: sweep`. The web UI writes the same three when a ticket is archived by hand, so a swept ticket restores from its Archive view the same way.
 

@@ -50,6 +50,14 @@ func (defs pluginDefs) hostCalls() map[string]pluginCall {
 			Signature:   "fun(id: string): userdata",
 			Description: "API 2 commands only. Return this opaque refusal instead of a result table, before any possible effect. The ID must be declared in the command's refusals.",
 		},
+		"telegram.review": {
+			Signature:   "fun(layout: {heading?: string, done?: boolean}): userdata",
+			Description: "Telegram handler render callbacks only. heading is one line of up to 200 plain-text characters. done = true asks for the Done button. Go adds the Final Outcome.",
+		},
+		"telegram.complete_review": {
+			Signature:   "fun(): userdata",
+			Description: "Telegram handler on_click callbacks only. Return it to complete the review that was tapped. Go checks the user, the message and the displayed revision again.",
+		},
 		"permanent":       {Signature: "fun(message: string): userdata"},
 		"retry_after":     {Signature: "fun(delay: string, message: string): userdata"},
 		"duration":        {Signature: "fun(duration: string): number"},

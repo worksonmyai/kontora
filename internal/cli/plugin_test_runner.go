@@ -162,6 +162,8 @@ func (r *pluginTestRunner) run(ctx context.Context, step fixture.Step) error {
 		return r.job(ctx, step)
 	case "tool":
 		return r.tool(ctx, step)
+	case pluginwire.TelegramRender, pluginwire.TelegramClick:
+		return r.telegram(ctx, step)
 	case "view":
 		return r.view(ctx, step)
 	case "hook":

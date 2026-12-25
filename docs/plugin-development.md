@@ -198,6 +198,7 @@ return k.plugin {
 | `tools` | API 2. [Read-only callbacks for Pi stages](#explain-accepted-evidence). |
 | `state_version` | API 2. Positive integer for [versioned state](#store-state). Omit for the legacy format. |
 | `subscriptions`, `hooks`, `schedules` | API 2. Lists of [event handlers, synchronous decisions and scheduled callbacks](#choose-a-background-callback-or-hook). |
+| `telegram_handlers` | API 2. List of [handlers for Telegram review messages](#handle-a-telegram-review). |
 | `topics` | API 2. Map each [topic name](#publish-a-topic) to a version and public fields. |
 
 Use nonempty names without `/` for wait `mode`, channel `type`, and action `name`. Names must be unique across all three lists. If you configure this script under `plugins.ci`, the mode is `ci/build` even though the script declares `name = "my-ci"`.
@@ -206,7 +207,7 @@ API 2 uses one namespace for these names and the IDs of commands, views, hooks, 
 
 Both numbered APIs include `api_version` in plugin context. `version` names your release; `kontora_version` identifies the host. Neither is the package SHA-256 or the running instance's `active_runtime.install_id`.
 
-For optional features, check `k.features.views` or another feature in a callback. The feature table is available after declaration, not while building the descriptor. Supported names are `actions`, `channels`, `collections`, `commands`, `durable_events`, `events`, `hooks`, `jobs`, `permissions`, `plugin_events`, `plugin_tools`, `providers`, `review_report`, `rich_views`, `schedules`, `state_store`, `ticket_fields`, `view_controls`, `view_queries`, `views`, `waits`, `workflow_bindings` and `workflow_inputs`. A feature is not a grant. Unknown required features prevent loading.
+For optional features, check `k.features.views` or another feature in a callback. The feature table is available after declaration, not while building the descriptor. Supported names are `actions`, `channels`, `collections`, `commands`, `durable_events`, `events`, `hooks`, `jobs`, `permissions`, `plugin_events`, `plugin_tools`, `providers`, `review_report`, `rich_views`, `schedules`, `state_store`, `telegram_handlers`, `ticket_fields`, `view_controls`, `view_queries`, `views`, `waits`, `workflow_bindings` and `workflow_inputs`. A feature is not a grant. Unknown required features prevent loading.
 
 ### Settings fields
 
@@ -826,6 +827,36 @@ tools = {{
 Use public `string`, `int` or `bool` arguments without defaults. `run` receives only `snapshot` and `args`. Return nonblank plain text. Both arguments and output have an 8 KiB limit. The daemon allows three seconds per call and 32 calls per invocation across all selected tools.
 
 Do not call the host, even for logging, settings, state, time or credentials. Other callbacks' grants do not apply. Test with [synthetic evidence](examples/plugins/forge-ci/tests/explain.json) before enabling the tool.
+
+### Handle a Telegram review
+
+A [Telegram review channel](configuration.md#review-from-telegram) works without Lua. Add a handler to set a heading or to decide when **Done** is available. Add `telegram_handlers` to `required_features`:
+
+```lua
+telegram_handlers = {{
+  id = 'outcome',
+  render = function(input)
+    return k.telegram.review { heading = 'Ready for review', done = input.can_complete }
+  end,
+  on_click = function(input)
+    if input.outcome:find('Blocked:', 1, true) then return nil end
+    return k.telegram.complete_review()
+  end,
+}},
+```
+
+Both callbacks are required. Set `review.handler` on the channel to `PLUGIN/outcome`.
+
+| Callback | Input | Return |
+|----------|-------|--------|
+| `render` | `ticket.id`, `ticket.title`, `outcome`, `can_complete` | `k.telegram.review{heading=..., done=...}`. The heading is one line of up to 200 plain-text characters. `nil` declines. |
+| `on_click` | `ticket.id`, `ticket.title`, `outcome`, `user_id` | `k.telegram.complete_review()`. `nil` declines. |
+
+Kontora adds the ticket, the Final Outcome and the button label. It calls `on_click` only after it checks the bot, chat, message and user. `complete_review` takes no arguments: it applies to the tapped message. Kontora then checks the ticket revision again before it writes.
+
+If `render` declines or fails, Kontora sends the outcome without **Done**. If `on_click` declines or fails, the ticket does not change and the user can tap again. If the plugin reloads after the message, Kontora refuses the tap and removes the button.
+
+Each callback has three seconds and cannot call the host, even for logging, settings, state, time or credentials. The [Telegram Review package](https://github.com/worksonmyai/kontora/tree/main/plugins/telegram-review) is a complete example with fixtures.
 
 ### Poll a wait mode
 

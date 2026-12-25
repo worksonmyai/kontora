@@ -12,6 +12,12 @@ notifications:
       type: telegram
       secret_env: KONTORA_TELEGRAM_TOKEN
       chat_id: "123456789"
+    reviews:
+      type: telegram
+      secret_env: KONTORA_TELEGRAM_TOKEN
+      chat_id: "-100123"
+      review:
+        allowed_user_ids: ["123456", 7]
     mm:
       type: mattermost
       secret_file: ~/.config/kontora/mattermost-webhook

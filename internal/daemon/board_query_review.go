@@ -105,28 +105,34 @@ func (s *boardSnapshot) collectReviews(ctx context.Context, q *web.BoardQueryReq
 
 // GetBoardReviewOutcome reads the primary ticket from disk even if the watcher has not seen the latest edit.
 func (d *Daemon) GetBoardReviewOutcome(ctx context.Context, id string) (web.BoardReviewOutcome, error) {
-	var outcome web.BoardReviewOutcome
+	outcome, _, err := d.boardReviewOutcome(ctx, id)
+	return outcome, err
+}
+
+// boardReviewOutcome also reports whether the outcome is settled: no execution
+// owns the ticket and no summary pass can still write one.
+func (d *Daemon) boardReviewOutcome(ctx context.Context, id string) (outcome web.BoardReviewOutcome, settled bool, err error) {
 	if !ticket.IsSafeID(id) {
-		return outcome, web.ErrTicketNotFound
+		return outcome, false, web.ErrTicketNotFound
 	}
 	if err := lockWithContext(ctx, &d.mu); err != nil {
-		return outcome, err
+		return outcome, false, err
 	}
 	dir := expandTilde(d.config().TicketsDir)
 	tracked := d.tickets[id]
 	canonical := tracked != nil && filepath.Clean(tracked.filePath) == filepath.Join(dir, id+".md")
 	d.mu.Unlock()
 	if !canonical {
-		return outcome, web.ErrTicketNotFound
+		return outcome, false, web.ErrTicketNotFound
 	}
 
 	// Parse and hash the full document without blocking board queries or ticket writes.
 	stored, err := store.NewDiskRepo(dir).GetRegular(id)
 	if errors.Is(err, os.ErrNotExist) {
-		return outcome, web.ErrTicketNotFound
+		return outcome, false, web.ErrTicketNotFound
 	}
 	if err != nil {
-		return outcome, err
+		return outcome, false, err
 	}
 	t := stored.Ticket
 	revision, revisionErr := app.ReviewRevision(t)
@@ -137,17 +143,18 @@ func (d *Daemon) GetBoardReviewOutcome(ctx context.Context, id string) (web.Boar
 	}
 
 	if err := lockWithContext(ctx, &d.mu); err != nil {
-		return web.BoardReviewOutcome{}, err
+		return web.BoardReviewOutcome{}, false, err
 	}
 	defer d.mu.Unlock()
 	if d.tickets[id] == nil {
-		return web.BoardReviewOutcome{}, web.ErrTicketNotFound
+		return web.BoardReviewOutcome{}, false, web.ErrTicketNotFound
 	}
 	if d.tickets[id] != tracked || expandTilde(d.config().TicketsDir) != dir {
-		return web.BoardReviewOutcome{}, fmt.Errorf("%w: ticket changed while reading the outcome", web.ErrInvalidState)
+		return web.BoardReviewOutcome{}, false, fmt.Errorf("%w: ticket changed while reading the outcome", web.ErrInvalidState)
 	}
-	if eligible && d.checkTransferAdmissionLocked(id) == nil && d.checkReviewExecutionLocked(t) == nil {
+	idle := d.checkTransferAdmissionLocked(id) == nil && d.checkReviewExecutionLocked(t) == nil
+	if eligible && idle {
 		outcome.ReviewRevision = revision
 	}
-	return outcome, nil
+	return outcome, idle && t.InvocationID == "" && !d.telegramReviews.summaryActive(id), nil
 }

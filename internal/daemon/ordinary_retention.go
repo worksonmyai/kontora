@@ -101,6 +101,7 @@ func (d *Daemon) finishOrdinaryRun(ctx context.Context, cancel context.CancelFun
 	} else {
 		delete(d.executions, ticketID)
 		delete(d.running, ticketID)
+		d.telegramReviews.wake(ticketID)
 		if branchKey != "" && d.runningBranches[branchKey] == ticketID {
 			delete(d.runningBranches, branchKey)
 		}

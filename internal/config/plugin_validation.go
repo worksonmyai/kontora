@@ -140,7 +140,7 @@ func (s PluginSettings) Validate(with json.RawMessage) error {
 }
 
 func (c *Config) validatePluginChannel(ch NotifyChannel, hasSecret bool) error {
-	if ch.URL != "" || ch.Method != "" || ch.Headers != nil || ch.ChatID != "" || ch.Channel != "" {
+	if ch.URL != "" || ch.Method != "" || ch.Headers != nil || ch.ChatID != "" || ch.Channel != "" || ch.Review != nil {
 		return fmt.Errorf("plugin channels accept only type, secret_env, secret_file and with")
 	}
 	if err := c.checkPluginType(ch.Type); err != nil {

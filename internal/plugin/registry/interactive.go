@@ -87,8 +87,8 @@ func (r *Registry) Invoke(ctx context.Context, kind, id, generation string, prep
 	r.mu.Lock()
 	expected := r.entries[name]
 	r.mu.Unlock()
-	// Tools and jobs have their own validated inputs and isolated worker slots.
-	if kind == "tool" || kind == "job" || expected == nil || expected.identity.InstallID != generation || expected.Descriptor.APIVersion != 2 {
+	// These kinds have their own validated inputs and isolated worker slots.
+	if kind == "tool" || kind == "job" || pluginwire.IsTelegramKind(kind) || expected == nil || expected.identity.InstallID != generation || expected.Descriptor.APIVersion != 2 {
 		observeRejected(ctx, expected, generation, "registry_queue", queued)
 		return nil, ErrUnavailable
 	}

@@ -37,6 +37,9 @@ func (p *Plugin) Invoke(ctx context.Context, kind, id string, input json.RawMess
 	if kind == "tool" {
 		return p.invokeTool(ctx, id, input)
 	}
+	if pluginwire.IsTelegramKind(kind) {
+		return p.invokeTelegram(ctx, kind, id, input)
+	}
 	key := callbackKey{kind, p.localType(id)}
 	execState := new(execCallState)
 	ctx = context.WithValue(ctx, execCallKey{}, execState)

@@ -414,6 +414,7 @@ func (v *vm) openLibraries(opts *Options) *glua.LTable {
 		}))
 		k.RawSetString("credentials", credentials)
 		k.RawSetString("refuse", v.callOnly("k.refuse", refuse))
+		k.RawSetString("telegram", v.telegramModule())
 	}
 	v.registerBaseModules(k)
 	v.registerHostModules(k, opts)
@@ -478,6 +479,9 @@ func livePluginEnv(key string) string {
 
 func (v *vm) deniedHostCall(name string) *glua.LFunction {
 	return v.L.NewFunction(func(L *glua.LState) int {
+		if pluginwire.IsTelegramKind(v.isolatedKind) {
+			L.RaiseError("%s is denied in Telegram handlers", name)
+		}
 		L.RaiseError("%s is denied in plugin tools and job steps", name)
 		return 0
 	})

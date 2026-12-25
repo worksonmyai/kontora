@@ -667,6 +667,7 @@ notifications:
 | `secret_file` | all | File that holds the credential. Set at most one of `secret_env` and `secret_file`. |
 | `with` | plugin | Settings declared by the channel type. Omit only if the channel type has no required settings. Plugin channels accept only `type`, `secret_env`, `secret_file`, and `with`. |
 | `chat_id` | telegram | Chat the bot posts to. Required. |
+| `review` | telegram | `{allowed_user_ids: ["123456"], handler: PLUGIN/HANDLER}`. Send the Final Outcome with a **Done** button. `handler` is optional. |
 | `channel` | mattermost | Overrides the channel of the incoming webhook. |
 | `url` | webhook | `http` or `https` endpoint. Required. |
 | `method` | webhook | `POST` (default), `PUT` or `PATCH`. |
@@ -676,6 +677,13 @@ The credential is the bot token for `telegram`, the whole incoming-webhook URL
 for `mattermost`, and an optional bearer token for `webhook`. The config cannot
 hold a credential itself: `secret:` is rejected at load. `kontora doctor`
 checks that each channel's credential resolves, without printing it.
+
+With `review`, a `human_review` message waits up to 2 minutes and 10 seconds for
+the Final Outcome. Only the listed numeric user IDs can press **Done**, and
+`chat_id` must be numeric. Without a usable outcome, or if it is too long for one
+message, there is no button. The button is refused after the ticket or channel
+changes, after 24 hours, and after a daemon restart. Use a bot that no webhook or
+other program reads: the daemon logs a conflict but does not remove the webhook.
 
 `mattermost` posts `{"text": ...}`, plus `channel` when set. A Slack incoming
 webhook accepts the same body, so use `type: mattermost` with the Slack webhook

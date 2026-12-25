@@ -152,7 +152,7 @@ func (c *pluginChanges) compare(prefix string, old, next map[string]any) {
 		case "version":
 			c.report("changed", path, false)
 			continue
-		case "commands", "tools", "views", "hooks", "schedules", "subscriptions", "web_views":
+		case "commands", "tools", "telegram_handlers", "views", "hooks", "schedules", "subscriptions", "web_views":
 			c.declarations(path, "id", a, b)
 			continue
 		case "actions", "jobs":

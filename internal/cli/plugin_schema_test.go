@@ -34,10 +34,10 @@ func TestPluginSchema(t *testing.T) {
 		If:   schemaProperty("tools", &pluginType{MinItems: new(1)}),
 		Then: schemaProperty("required_features", &pluginType{Contains: &pluginType{Enum: []string{"plugin_tools"}}}),
 	})
-	require.ElementsMatch(t, []string{"api_version", "name", "version", "min_host_version", "required_features", "state_version", "permissions", "settings", "ticket_fields", "actions", "channels", "waits", "commands", "jobs", "tools", "views", "web_views", "hooks", "schedules", "subscriptions", "topics", "collections", "collection_reads", "doctor", "on"}, slices.Collect(maps.Keys(root.Properties)))
+	require.ElementsMatch(t, []string{"api_version", "name", "version", "min_host_version", "required_features", "state_version", "permissions", "settings", "ticket_fields", "actions", "channels", "waits", "commands", "jobs", "tools", "telegram_handlers", "views", "web_views", "hooks", "schedules", "subscriptions", "topics", "collections", "collection_reads", "doctor", "on"}, slices.Collect(maps.Keys(root.Properties)))
 	for _, tc := range []struct{ group, callback string }{
 		{"actions", "run"}, {"waits", "probe"}, {"channels", "deliver"}, {"jobs", "step"},
-		{"tools", "run"}, {"views", "render"}, {"hooks", "run"}, {"schedules", "run"}, {"subscriptions", "handle"},
+		{"tools", "run"}, {"telegram_handlers", "render"}, {"telegram_handlers", "on_click"}, {"views", "render"}, {"hooks", "run"}, {"schedules", "run"}, {"subscriptions", "handle"},
 	} {
 		name := strings.TrimPrefix(root.Properties[tc.group].Items.Ref, "#/$defs/")
 		require.NotEmpty(t, root.Properties[tc.group].Description, tc.group)

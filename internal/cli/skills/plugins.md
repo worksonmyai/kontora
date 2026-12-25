@@ -33,6 +33,7 @@ Check `kontora version`, `kontora plugin -h` and `kontora plugin schema` on the 
 | Page tickets or resume a read-only scan | See `kontora skills show plugins 'Build an application'`. |
 | Let a person refresh data from a panel | A `command` to fetch and store data, a `view` to display it. |
 | Explain an accepted workflow result to Pi | A graph stage with `plugin_tools`. See `kontora skills show plugins 'Explain evidence in Pi'`. |
+| Change a Telegram review message or refuse its **Done** button | A `telegram_handlers` entry. See `kontora skills show plugins 'Handle a Telegram review'`. |
 | Show GitHub checks for a saved report | A local `review_report` view. See `kontora skills show plugins 'GitHub Review'`. |
 | Notify another package | See `kontora skills show plugins 'Publish a topic'`. |
 | Refuse a stage launch | A synchronous `hook` with `on_failure = "pause"`. A `subscription` only observes. |
@@ -789,6 +790,14 @@ for `subscriptions`. Test real delivery only on an approved scratch board.
 Declare `plugin_tools` in `required_features`. Each entry in `tools` needs `id`, `label`, `description`, `snapshot` and `run(input)`. The snapshot contract must match one producer port. Return plain text using only `input.snapshot` and `input.args`. Optional `fields` describe public string, int or bool arguments without defaults. Do not call the host, including logging. Arguments and output each have an 8 KiB limit. The daemon allows three seconds per call and 32 calls per invocation across all selected tools.
 
 Use a graph agent stage with `plugin_tools: {ci: forge/explain}` and set `bindings: {ci: {node: ci, port: pass}}` on the agent node. Enable the loopback web listener. The effective agent must be Pi. Call `kontora_plugin_ci` only in that invocation. For offline tests use `method: tool` and assert `result.text` as in `docs/examples/plugins/forge-ci/tests/explain.json`.
+
+## Handle a Telegram review
+
+A Telegram channel with `review` works without Lua. To change the heading or withhold **Done**, declare `telegram_handlers` in `required_features` and set `review.handler: PLUGIN/HANDLER` on the channel. Each entry in `telegram_handlers` needs `id`, `render(input)` and `on_click(input)`.
+
+`render` reads `input.ticket`, `input.outcome` and `input.can_complete`. Return `k.telegram.review{heading='...', done=true}`. `on_click` also gets `input.user_id`. Return `k.telegram.complete_review()`. Return `nil` from either callback to decline. Kontora inserts the Final Outcome and checks the user, message and ticket revision itself. Lua cannot select a ticket or chat.
+
+A failed or declined `render` sends the outcome without **Done**. A failed or declined `on_click` leaves the ticket unchanged. Each callback has three seconds and cannot call the host, including logging. For offline tests use `method: telegram_render` and `method: telegram_click` as in `plugins/telegram-review/tests/`.
 
 ## Publish a topic
 

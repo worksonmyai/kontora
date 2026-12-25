@@ -546,6 +546,9 @@ type Daemon struct {
 	startupConfigHash *[sha256.Size]byte
 	startupPlugins    configload.Plugins
 
+	telegramReviews *telegramReviews
+	telegramAPI     string
+
 	pluginRuntime  atomic.Pointer[registry.Registry]
 	pluginViews    pluginViewCache
 	pluginJobs     pluginJobQueue
@@ -733,6 +736,7 @@ func (d *Daemon) clearLiveRun(ticketID string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	delete(d.liveRuns, ticketID)
+	d.telegramReviews.wake(ticketID)
 }
 
 // newTicketState builds a ticketState and stats filePath once to cache its
@@ -808,6 +812,7 @@ func New(cfg *config.Config, opts ...Option) *Daemon {
 		companion:           newCompanionState(),
 		automationWake:      make(chan struct{}, 1),
 		webBound:            make(chan struct{}),
+		telegramReviews:     newTelegramReviews(),
 		automationRoot:      os.Getenv("KONTORA_AUTOMATIONS_ROOT"),
 		stats:               newStatsCache(),
 	}
@@ -845,6 +850,7 @@ func New(cfg *config.Config, opts ...Option) *Daemon {
 	d.pluginHistory = observe.New(func(ctx context.Context, phase string, duration time.Duration) {
 		d.metrics.PluginPhase(ctx, phase, duration)
 	})
+	d.telegramReviews.attach(d)
 	d.notifierPinned = d.notifier != nil
 	d.initNotifications()
 	d.initEvents()
@@ -1061,6 +1067,7 @@ func (d *Daemon) run(ctx context.Context, ready chan<- struct{}) error {
 	// the background wait registered above it drains.
 	if notifyWorker != nil {
 		d.background.Go(func() { notifyWorker(ctx) })
+		d.background.Go(func() { d.telegramReviews.run(ctx) })
 	}
 
 	var wg sync.WaitGroup
@@ -2699,7 +2706,11 @@ func (d *Daemon) startFinalSummary(ctx context.Context, t *ticket.Ticket, p hand
 		status:    t.Status,
 		expected:  t.Clone(),
 	}
-	d.background.Go(func() { d.runFinalSummary(ctx, params) })
+	done := d.telegramReviews.summaryStarted(p.ticketID)
+	d.background.Go(func() {
+		defer done()
+		d.runFinalSummary(ctx, params)
+	})
 }
 
 type prepareWorktreeParams struct {

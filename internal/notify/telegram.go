@@ -33,10 +33,6 @@ func (t *Telegram) Request(ctx context.Context, e Event) (*http.Request, error) 
 	if t.Token == "" {
 		return nil, errNoCredential
 	}
-	base := t.BaseURL
-	if base == "" {
-		base = telegramAPI
-	}
 	body, err := json.Marshal(map[string]string{
 		"chat_id": t.ChatID,
 		// The rendered text carries ticket titles and summaries, which can hold
@@ -47,7 +43,15 @@ func (t *Telegram) Request(ctx context.Context, e Event) (*http.Request, error) 
 	if err != nil {
 		return nil, err
 	}
-	return post(ctx, http.MethodPost, base+"/bot"+url.PathEscape(t.Token)+"/sendMessage", body, nil)
+	return t.post(ctx, "sendMessage", body)
+}
+
+func (t *Telegram) post(ctx context.Context, method string, body []byte) (*http.Request, error) {
+	base := t.BaseURL
+	if base == "" {
+		base = telegramAPI
+	}
+	return post(ctx, http.MethodPost, base+"/bot"+url.PathEscape(t.Token)+"/"+method, body, nil)
 }
 
 func telegramRetryAfter(body []byte) time.Duration {

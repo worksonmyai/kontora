@@ -851,6 +851,33 @@ test('Settings plugin notification preview shows descriptor fields and preserves
   }, { rawConfig, config: { channel_types } });
 });
 
+test('Settings Telegram notification edits keep the review block until the type changes', async t => {
+  const rawConfig = settingsRaw.replace('    telegram:\n', `    personal:
+      type: telegram
+      secret_env: FIXTURE_TOKEN
+      chat_id: '5'
+      review:
+        allowed_user_ids: ['123456'] # keep reviewer
+    telegram:\n`);
+  await withPage(t, 1280, 'dark', async (page, fixture) => {
+    await routeTo(page, '#/settings/notifications');
+    const card = page.getByRole('region', { name: 'personal notification channel' });
+    const save = async () => {
+      await settingsButton(page, 'Save & reload').click();
+      await page.waitForFunction(() => !Alpine.$data(document.body).settingsSaving);
+      return yaml.parse(fixture.rawConfig).notifications.channels.personal;
+    };
+    await card.getByLabel('Credential source').selectOption('file');
+    await card.getByRole('textbox', { name: 'personal credential file' }).fill('/fixtures/token');
+    assert.deepEqual(await save(), {
+      type: 'telegram', chat_id: '5', review: { allowed_user_ids: ['123456'] }, secret_file: '/fixtures/token',
+    });
+    assert.match(fixture.rawConfig, /# keep reviewer/);
+    await card.getByRole('combobox', { name: 'personal channel type' }).selectOption('mattermost');
+    assert.deepEqual(await save(), { type: 'mattermost', secret_file: '/fixtures/token' });
+  }, { rawConfig });
+});
+
 test('Settings notification removal clears unsaved channel drafts before re-adding the same name', async t => {
   await withPage(t, 1280, 'dark', async (page, fixture) => {
     await routeTo(page, '#/settings/notifications');

@@ -339,11 +339,12 @@ type NotifyChannel struct {
 	// webhook. At most one of the two.
 	SecretEnv  string            `yaml:"secret_env"`
 	SecretFile string            `yaml:"secret_file"`
-	URL        string            `yaml:"url"`     // webhook
-	Method     string            `yaml:"method"`  // webhook, default POST
-	Headers    map[string]string `yaml:"headers"` // webhook
-	ChatID     string            `yaml:"chat_id"` // telegram
-	Channel    string            `yaml:"channel"` // mattermost override
+	URL        string            `yaml:"url"`              // webhook
+	Method     string            `yaml:"method"`           // webhook, default POST
+	Headers    map[string]string `yaml:"headers"`          // webhook
+	ChatID     string            `yaml:"chat_id"`          // telegram
+	Channel    string            `yaml:"channel"`          // mattermost override
+	Review     *TelegramReview   `yaml:"review,omitempty"` // telegram
 	With       json.RawMessage   `yaml:"-" json:"with,omitempty"`
 	// The built-in channel decoder accepts Secret so validation can recommend
 	// secret_env or secret_file.
@@ -1632,6 +1633,9 @@ func (c *Config) validateNotifyChannel(name string, ch NotifyChannel) error {
 	if len(ch.With) != 0 {
 		return fmt.Errorf("notifications.channels %q: with requires a plugin channel type", name)
 	}
+	if ch.Review != nil && ch.Type != NotifyTelegram {
+		return fmt.Errorf("notifications.channels %q: review requires type %s", name, NotifyTelegram)
+	}
 
 	switch ch.Type {
 	case NotifyTelegram:
@@ -1640,6 +1644,9 @@ func (c *Config) validateNotifyChannel(name string, ch NotifyChannel) error {
 		}
 		if ch.ChatID == "" {
 			return fmt.Errorf("notifications.channels %q: telegram needs chat_id", name)
+		}
+		if err := c.validateTelegramReview(ch); err != nil {
+			return fmt.Errorf("notifications.channels %q: review: %w", name, err)
 		}
 	case NotifyMattermost:
 		if !hasSecret {

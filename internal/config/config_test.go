@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"net/http"
@@ -3037,6 +3038,10 @@ func TestLoadNotificationsValid(t *testing.T) {
 	assert.Equal(t, NotifyChannel{
 		Type: NotifyMattermost, SecretFile: "~/.config/kontora/mattermost-webhook", Channel: "town-square",
 	}, n.Channels["mm"])
+	assert.Equal(t, NotifyChannel{
+		Type: NotifyTelegram, SecretEnv: "KONTORA_TELEGRAM_TOKEN", ChatID: "-100123",
+		Review: &TelegramReview{AllowedUserIDs: []string{"123456", "7"}},
+	}, n.Channels["reviews"])
 	assert.Equal(t, http.MethodPost, n.Channels["hook"].Method, "a webhook without a method defaults to POST")
 	assert.Equal(t, http.MethodPut, n.Channels["put"].Method, "a method is uppercased, because http sends it as written")
 	assert.Equal(t, []string{"mm"}, cfg.Projects["work-repo"].NotifyChannels)
@@ -3171,6 +3176,40 @@ func TestLoadRejectsNotifications(t *testing.T) {
 			for _, want := range tt.wantErr {
 				assert.ErrorContains(t, err, want)
 			}
+		})
+	}
+}
+
+func TestTelegramReviewConfig(t *testing.T) {
+	const users = `allowed_user_ids: ["123456"]`
+	for _, tt := range []struct {
+		name, channel, review, wantErr string
+	}{
+		{name: "null is the same as no review", review: "null"},
+		{name: "empty block", review: "{}", wantErr: "allowed_user_ids must list at least one"},
+		{name: "empty list", review: "{allowed_user_ids: []}", wantErr: "allowed_user_ids must list at least one"},
+		{name: "username", review: `{allowed_user_ids: ["@alex"]}`, wantErr: `"@alex" must be a positive numeric user ID`},
+		{name: "negative user", review: `{allowed_user_ids: ["-5"]}`, wantErr: "must be a positive numeric user ID"},
+		{name: "zero user", review: `{allowed_user_ids: ["0"]}`, wantErr: "must be a positive numeric user ID"},
+		{name: "padded user", review: `{allowed_user_ids: ["007"]}`, wantErr: "must be a positive numeric user ID"},
+		{name: "duplicate user", review: `{allowed_user_ids: ["5", 5]}`, wantErr: `"5" is listed twice`},
+		{name: "unknown key", review: "{" + users + ", users: [1]}", wantErr: "field users not found"},
+		{name: "channel name instead of a chat ID", channel: `type: telegram, secret_env: T, chat_id: "@reviews"`, review: "{" + users + "}", wantErr: `chat_id "@reviews" must be a numeric chat ID`},
+		{name: "mattermost", channel: "type: mattermost, secret_env: T", review: "{" + users + "}", wantErr: "review requires type telegram"},
+		{name: "webhook", channel: "type: webhook, url: https://example.invalid", review: "{" + users + "}", wantErr: "review requires type telegram"},
+		{name: "plugin channel", channel: "type: slack/message, secret_env: T", review: "{" + users + "}", wantErr: "field review not found in type plugin channel"},
+		{name: "malformed handler", review: "{" + users + ", handler: outcome}", wantErr: `expected plugin/handler, got "outcome"`},
+		{name: "handler of an unknown plugin", review: "{" + users + ", handler: reviews/outcome}", wantErr: `plugin "reviews" is not configured`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			channel := cmp.Or(tt.channel, `type: telegram, secret_env: T, chat_id: "5"`)
+			cfg, err := LoadReader(strings.NewReader("agents: {claude: {binary: claude}}\nnotifications: {channels: {tg: {" + channel + ", review: " + tt.review + "}}}\n"))
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Nil(t, cfg.Notifications.Channels["tg"].Review)
 		})
 	}
 }
